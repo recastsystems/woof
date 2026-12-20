@@ -154,3 +154,27 @@ def test_lbc_wait_returns_only_when_every_scheduled_hour_is_complete(tmp_path, c
     atomic_json(failed / "lbc-failed.json", {"error": "boundary worker exited 2"})
     assert cli.main(["lbc-wait", str(failed), "--timeout", "30"]) == 1
     assert "boundary producer failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_relative_boundary_files_survive_native_working_directory(tmp_path, monkeypatch, streamed):
+    source = tmp_path / "region"
+    output = tmp_path / "history"
+    source.mkdir()
+    output.mkdir()
+    times = stamps()[:2]
+    if streamed:
+        atomic_json(source / "lbc-series.json", {"schema": SERIES, "valid_times": times})
+    for stamp, value in zip(times, (1., 4.)):
+        publish(source, stamp, value)
+    start = datetime.strptime(times[0], FORMAT)
+    monkeypatch.chdir(tmp_path)
+    expected = LbcPool(LbcInventory(initial_paths(source)))
+    expected.start(start)
+    actual = LbcPool(LbcInventory(initial_paths("region")))
+    monkeypatch.chdir(output)
+    actual.start(start)
+    expected.advance()
+    actual.advance()
+    for field in expected._state.fields:
+        assert actual.tendency(field).tobytes() == expected.tendency(field).tobytes()

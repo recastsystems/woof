@@ -62,10 +62,11 @@ struct Request {
     turbines: Vec<Turbine>,
     #[serde(default = "default_domain")]
     domain: String,
-    #[serde(default = "default_width")]
-    width: u32,
-    #[serde(default = "default_height")]
-    height: u32,
+    /// The maps' pixels; neither named plans the canvas from the domain (`panel::PLANNED`).
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
     #[serde(default)]
     observations: Vec<Observation>,
     #[serde(default = "default_distance")]
@@ -79,12 +80,6 @@ fn default_record_selection() -> String {
 }
 fn default_domain() -> String {
     "d01".into()
-}
-fn default_width() -> u32 {
-    1200
-}
-fn default_height() -> u32 {
-    900
 }
 fn default_distance() -> f64 {
     25.
@@ -176,6 +171,11 @@ fn clock(t: i64) -> String {
     d.format(if t % 3600 == 0 { "%m/%d %HZ" } else { "%m/%d %H:%MZ" })
         .to_string()
 }
+/// The valid time an unthemed hub-height map shows at its right: the catalog's clock ("12/12 06Z"), as every
+/// other header writes it. It was the receipts' RFC 3339 stamp ("2026-12-12T06:00:00+00:00").
+fn hub_map_valid(t: i64) -> String {
+    clock(t)
+}
 /// "F024", or "+003:30" when the lead is not whole hours.
 fn lead_label(init: i64, valid: i64) -> String {
     let s = (valid - init).max(0);
@@ -192,7 +192,28 @@ fn lead_label(init: i64, valid: i64) -> String {
 /// WOOF engine) named no valid time, start, forecast hour or model -- its
 /// valid time sat in the right-hand slot a run's theme fills with its source
 /// label -- and showed the turbine row's id as "iec_class_2 | ideal 2.000 MW
-/// | AGL" (WOOF-NAM run_4168035244154ae9, 2026-11-14).
+/// | AGL" (WOOF-NAM the recorded run, 2026-11-14).
+/// A statistics window in the catalog's own clock: "12/12 06Z to 09Z", the end's date written only when it is another
+/// day's ("12/12 18Z to 12/13 06Z").
+/// THE BREAKAGE THIS PREVENTS (12 Dec 2026): a hub-height map's header read "2026-12-12T06:00:00+00:00 to
+/// 2026-12-12T09:00:00+00:00 | 3600 s ramp", machine timestamps and seconds on a customer's map.
+fn window_words(start: i64, end: i64) -> String {
+    let (from, to) = (clock(start), clock(end));
+    match (from.split_once(' '), to.split_once(' ')) {
+        (Some((day_from, _)), Some((day_to, hour_to))) if day_from == day_to => format!("{from} to {hour_to}"),
+        _ => format!("{from} to {to}"),
+    }
+}
+/// A ramp window in plain units: "1 h", "30 min", "45 s".
+fn duration_words(seconds: f64) -> String {
+    if seconds > 0.0 && seconds % 3600.0 == 0.0 {
+        format!("{} h", seconds / 3600.0)
+    } else if seconds > 0.0 && seconds % 60.0 == 0.0 {
+        format!("{} min", seconds / 60.0)
+    } else {
+        format!("{seconds} s")
+    }
+}
 fn hub_rows(
     title: &str,
     suffix: &str,
@@ -676,7 +697,15 @@ fn draw(
     };
     let detail = blank.clone().unwrap_or_else(|| detail.to_owned());
     let model = rustwx_render::active_theme().model_name("WRF");
-    let (title, detail) = hub_rows(&p.title, suffix, init, time, &model, &detail);
+    let (width, height) = crate::panel::canvas_size(r.width, r.height, (1200, 900));
+    // A planned canvas names the units in its title and not over the bar: they belong to the quantity, not after the
+    // lead that ends this title.
+    let quantity = if width == crate::panel::PLANNED {
+        rustwx_render::chrome_plan::title_with_units(p.title.clone(), &p.units)
+    } else {
+        p.title.clone()
+    };
+    let (title, detail) = hub_rows(&quantity, suffix, init, time, &model, &detail);
     let path = render_panel(PanelRequest {
         lat_deg: &g.lat,
         lon_deg: &g.lon,
@@ -694,9 +723,9 @@ fn draw(
         subtitle_left: detail.into(),
         subtitle_center: None,
         // (a run's theme draws its source label, and a licence's credit, in this slot)
-        subtitle_right: utc(time),
-        width: r.width,
-        height: r.height,
+        subtitle_right: hub_map_valid(time),
+        width,
+        height,
         contours: vec![],
         colorbar: true,
         overlays: None,
@@ -941,8 +970,8 @@ fn run(r: Request) -> Result<(), String> {
         || !token(&r.domain)
         || !(r.render_frames == "all" || r.render_frames == "last")
         || !["auto", "cpu", "cuda"].contains(&r.compute_backend.as_str())
-        || r.width < 320
-        || r.height < 240
+        || r.width.is_some_and(|width| width < 320)
+        || r.height.is_some_and(|height| height < 240)
         || r.inputs.is_empty()
         || !r.observation_max_distance_km.is_finite()
         || r.observation_max_distance_km <= 0.
@@ -1195,10 +1224,9 @@ fn run(r: Request) -> Result<(), String> {
                 records.first().and_then(|r| r.3),
                 upper,
                 &format!(
-                    "{} to {} | {} s ramp | {} m/s threshold",
-                    utc(frames[0].time),
-                    utc(frames.last().unwrap().time),
-                    r.options.ramp_window_seconds,
+                    "{} | {} ramp | {} m/s threshold",
+                    window_words(frames[0].time, frames.last().unwrap().time),
+                    duration_words(r.options.ramp_window_seconds),
                     r.options.ramp_ms
                 ),
             )
@@ -1454,6 +1482,13 @@ pub fn cli(args: &[String]) -> Option<Result<(), String>> {
 mod tests {
     use super::*;
     #[test]
+    fn an_unthemed_hub_maps_valid_time_is_written_as_the_other_headers_write_it() {
+        let six = DateTime::parse_from_rfc3339("2026-12-12T06:00:00Z").unwrap().timestamp();
+        assert_eq!(hub_map_valid(six), "12/12 06Z");
+        assert_eq!(hub_map_valid(six + 1800), "12/12 06:30Z");
+        assert_ne!(hub_map_valid(six), utc(six), "the receipts keep RFC 3339; the map does not");
+    }
+    #[test]
     fn shipped_rows_validate() {
         let curves: Vec<Turbine> = serde_json::from_str(CURVES).unwrap();
         for c in curves {
@@ -1549,4 +1584,19 @@ pub fn product_catalog() -> Vec<String> {
         .map(|p| p.name)
         .chain(std::iter::once("hub_all".into()))
         .collect()
+}
+
+#[cfg(test)]
+mod header_words_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_and_the_ramp_are_written_in_the_catalogs_words() {
+        let six = DateTime::parse_from_rfc3339("2026-12-12T06:00:00Z").unwrap().timestamp();
+        assert_eq!(window_words(six, six + 3 * 3600), "12/12 06Z to 09Z");
+        assert_eq!(window_words(six + 12 * 3600, six + 24 * 3600), "12/12 18Z to 12/13 06Z");
+        assert_eq!(duration_words(3600.0), "1 h");
+        assert_eq!(duration_words(1800.0), "30 min");
+        assert_eq!(duration_words(45.0), "45 s");
+    }
 }

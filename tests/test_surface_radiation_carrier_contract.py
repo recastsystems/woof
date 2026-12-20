@@ -676,6 +676,7 @@ def test_the_check_is_capturable_inside_a_cuda_graph():
     fields = {name: cp.asarray(value)
               for name, value in _fields(glw=300.0, swdown=0.0).items()}
     ledger = health_ledger.HealthLedger()
+    cp.cuda.get_current_stream().synchronize()  # the arrays above are ready before another stream reads them
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
         with health_ledger.deferring(ledger):
@@ -683,17 +684,26 @@ def test_the_check_is_capturable_inside_a_cuda_graph():
             # capture below records only settled launches.
             _check(contract, 2, fields)
             stream.synchronize()
+            before = dict(ledger._describe)
             stream.begin_capture()
             try:
                 _check(contract, 2, fields)
             finally:
                 graph = stream.end_capture()
+        # A healthy drain releases the descriptions (fb25a1427c), so a
+        # replayer re-registers the sites its capture recorded, as
+        # woof.core.physics_graph and the Noah-MP graph do on every replay.
+        sites = {site: describe for site, describe in ledger._describe.items()
+                 if before.get(site) is not describe}
+        assert sites
         graph.launch(stream)
         stream.synchronize()
     ledger.drain()                             # healthy: nothing flagged
     fields["glw"][0, 0] = cp.float32(np.nan)
+    cp.cuda.get_current_stream().synchronize()
     with stream:
         graph.launch(stream)
+        ledger._describe.update(sites)
         stream.synchronize()
     with pytest.raises(CarrierContractError, match="not finite"):
         ledger.drain()

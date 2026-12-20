@@ -45,6 +45,11 @@ m.tbsvpw=(const float*)tables[6];
     if(radar) {
         float dbz[UDM_COLUMN_KMAX];
         m.udm_mp_reflectivity(q,qrs,qrs+nz,qrs+2*nz,ncr+2*nz,qrs+3*nz,t,p,dbz,1,nz,1,1);
+#if GPUWM_WRF_EXACT
+        // WRF's max(-35., dbz(k)) writes -35 where its rain has mass and no number and dbz(k) is NaN.
+        for(int k=0;k<nz;k++)f[23][k*columns+col]=tc_max(dbz[k],-35.f);
+#else
         for(int k=0;k<nz;k++)f[23][k*columns+col]=tc_max(-35.f,dbz[k]);
+#endif
     }
 }

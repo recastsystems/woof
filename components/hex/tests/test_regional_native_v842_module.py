@@ -49,6 +49,8 @@ def admitted_inventory(path, monkeypatch):
     first=file_fixture(read_arrays(path/'first-input.bin',INPUT),START)
     following=file_fixture(read_arrays(path/'next-input.bin',INPUT),END)
     monkeypatch.setattr(lbc,'read_lbc_file',lambda admitted: admitted)
+    # The boundary series reads through read_lbc_file_shared (lbc.py); admit the fixture there too.
+    monkeypatch.setattr(lbc,'read_lbc_file_shared',lambda admitted,**options: admitted)
     return SimpleNamespace(latest_before=lambda when: first,
                            earliest_strictly_after=lambda when: following)
 

@@ -402,7 +402,9 @@ def test_prepared_runner_capability_query_is_side_effect_free_without_run_args(
         # HRRR Alaska and the public RRFS v1 retrospectives.
         "nam", "nam218", "narr", "hrrr-ak", "rrfs-public",
         # 3.0.13: the RRFS ensemble members on the Alaska, Hawaii and Puerto Rico domains.
-        "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"} | model_table_rows)
+        "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr",
+        # 3.0.16: RAP on its own 13 km rotated grid, pressure and hybrid levels.
+        "rap13", "rap-native-na"} | model_table_rows)
     assert payload["physics_profile_ids"] == list(runner.PHYSICS_PROFILES)
     assert payload["report_schema"] == runner.REPORT_SCHEMA
     assert payload["window"]["limit_policy"] \
@@ -429,6 +431,8 @@ def test_prepared_runner_capability_query_is_side_effect_free_without_run_args(
         "icon-d2": "uniform-positive-whole-hour",
         "rap": "uniform-positive-whole-hour",
         "rap-native": "uniform-positive-whole-hour",
+        "rap13": "uniform-positive-whole-hour",
+        "rap-native-na": "uniform-positive-whole-hour",
         "rrfs": "uniform-positive-whole-hour",
     }
     twentycr = payload["source_profiles"]["20crv3"]
@@ -4398,7 +4402,7 @@ def test_hash_bound_history_cadence_refuses_a_disagreeing_cli_cadence(capsys):
 
 
 def test_quicklook_domain_runs_its_own_default_history_cadence(tmp_path):
-    """U-E3 (2026-10-26, WOOF run_2f1ab5667c4cbdf6): a single-domain run
+    """U-E3 (2026-10-26, a recorded run): a single-domain run
     with ``--quicklook-interval 300`` on 15-minute full frames refused its
     own default before the first step.  ``_clock_defaults`` reads the
     TOML's declared history_interval_s (900, the FULL cadence), the parsed

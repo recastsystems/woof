@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -20,15 +19,18 @@ from woof import fetch, prefetch
 def test_jobs_run_side_by_side_and_each_is_reported():
     running, most = [0], [0]
     lock = threading.Lock()
+    together = threading.Barrier(3, timeout=60)
 
     def job(n, fail=False):
         def run():
             with lock:
                 running[0] += 1
                 most[0] = max(most[0], running[0])
-            time.sleep(0.2)
-            with lock:
-                running[0] -= 1
+            try:
+                together.wait()  # all three running at once, however late a thread starts; one at a time breaks it
+            finally:
+                with lock:
+                    running[0] -= 1
             if fail:
                 raise RuntimeError("HTTP status 403 from the publisher")
             return n * 1_000_000, f"{n} file(s)"

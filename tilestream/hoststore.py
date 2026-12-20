@@ -532,7 +532,7 @@ def manifest_from_arrays(arrays: Mapping[str, Any], nz: int, ny: int, nx: int,
     ``square_slab``: the inventory is one slab of a real forecast, square only
     because of where the split fell. The read stays positional and gives the
     rules the same forecast's other slabs give. THE BREAKAGE THIS PREVENTS
-    (2026-10-31, a 12 -> 3 km run on a four-way box, run_2e85dd03e500d428):
+    (2026-10-31, a 12 -> 3 km run on a four-way box, the recorded run):
     "ny == nx == 72" stopped the forecast 8 s in.
     """
     nz, ny, nx = int(nz), int(ny), int(nx)

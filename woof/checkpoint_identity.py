@@ -62,10 +62,18 @@ CAMPAIGN_IMPLICIT_RUN_KEYS = {
     # earlier checkpoint and public document ran, so it is absent there;
     # option 2 (published-description C_bd(T_air, p_sfc)) binds by name.
     "opt_snow_compact": 1,
+    "rain_mix6_off": False,
+    # Theta relaxed on inflow cells only (experimental): off in every earlier run.
+    "relax_theta_inflow_only": False,
+    # The isobaric ground floor (experimental): off in every earlier run.
+    "vinterp_ground_floor": False,
     # The lateral-boundary hydrometeor envelope (fix/door-10): 25 km is the
     # constant every earlier run served with, so it is absent there; any
     # other value (0 serves the linear table) binds.
     "lbc_hydrometeor_envelope_km": 25.0,
+    # The RUC snow energy closure (experimental): off in every earlier run.
+    "ruc_snow_closure": False,
+    "qv_relaxation_mass": "standard",
     "cu_rad_feedback": False,
     "rrtmg_aer3_source": "operational_fork",
     # Disabled moving frames preserve all earlier document/restart identities.
@@ -175,6 +183,12 @@ def drop_capability_campaign_keys(values: dict) -> None:
     # configurations; off, keep every identity unchanged.
     if not values.get("noahmp_wetland", 0):
         values.pop("noahmp_wetland", None)
+    # The experimental physics options (woof.core.pbl3d, cloud_shadow3d,
+    # p3_wet_ice) did not exist in earlier configurations; off, keep every
+    # identity unchanged.
+    for key in ("pbl3d_opt", "cloud_shadow_3d", "p3_wet_ice_refl"):
+        if not values.get(key, 0):
+            values.pop(key, None)
     # Only NTU reads its aerosol population selector. Earlier non-NTU
     # checkpoint and experiment identities contain no such key.
     if int(values.get("mp_physics", 0) or 0) != 56:
@@ -952,9 +966,8 @@ def urban_algorithm_identity(cfg):
             if option == 1 else URBAN_ALGORITHM_IDENTITIES[option])
 
 from woof.wrf_exact import ENABLED as _WRF_EXACT  # noqa: E402
-from woof.numerics import is_strict as _strict_numerics  # noqa: E402
 from woof.wrf_exact import referee_correctly_rounded_trig as _new_native_trig  # noqa: E402
-from woof.numerics import mode as _numerics_mode  # noqa: E402
+from woof.numerics import peek as _numerics_mode  # noqa: E402  (never fixes the process mode)
 
 # The registry declares all generations, independently of the builder's
 # environment. Checkpoints still bind the generation actually selected.
@@ -1022,7 +1035,7 @@ CUMULUS_ALGORITHM_IDENTITIES = {
     # and persistent per-step rain. Equal to the scheme's
     # table row (woof.core.column_cumulus), held there by
     # tests/test_nsas_admission.py.
-    94: SAS_ALGORITHM_IDENTITIES["strict" if _strict_numerics() else "fast"],
+    94: SAS_ALGORITHM_IDENTITIES["strict" if _numerics_mode() == "strict" else "fast"],
     96: "new-sas-nscv-wrf461-cu_nsas-v1",
     2: "betts-miller-janjic-wrf461-bmjdrv-v1",
     93: "grell-devenyi-wrf461-grelldrv-stock-v1",

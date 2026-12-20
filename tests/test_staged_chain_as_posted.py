@@ -81,7 +81,17 @@ def _run(tmp_path, monkeypatch, *, fetch, prep, forecast=None):
         return ["python", "-m", "runner", "--source", bundle["source"],
                 "--outdir", str(kw["outdir"])]
 
-    monkeypatch.setattr(runplan, "_run_fetch", fetch)
+    def naming_its_folder(arguments, run_dir, **options):
+        # The fetch names the folder it chose before it schedules anything.
+        from woof import fetch_folder
+
+        out = Path(arguments[arguments.index("--out") + 1])
+        asked = fetch_folder.CHOSEN.get()
+        fetch_folder.write_note(asked.note, fetch_folder.Settled(
+            folder=out, key="r", asked=out))
+        return fetch(arguments, run_dir, **options)
+
+    monkeypatch.setattr(runplan, "_run_fetch", naming_its_folder)
     monkeypatch.setattr(runplan, "_run_prep", prep)
     monkeypatch.setattr(runplan, "_staged_forecast", forecast or (
         lambda argv, *, layout, observer: staged.append(("forecast", argv))))
@@ -341,7 +351,7 @@ def test_the_chain_names_what_keeps_it_whole_window_first():
     assert "whole cycle" in runplan._staged_beside_refusal(
         {"source": "hrrr-prs", "as_posted": False}, one)
     # A domain tree prepares as posted too: its head prepares every child
-    # under the input plan (WOOF run_9498bc66b5fdd08c waited 14.5 min in
+    # under the input plan (a recorded run waited 14.5 min in
     # fetch for the 06Z cycle's last lead before this guard was retired).
     assert runplan._staged_beside_refusal(
         {"source": "hrrr-prs"}, tree) is None
@@ -349,11 +359,14 @@ def test_the_chain_names_what_keeps_it_whole_window_first():
         {"source": "gefs"}, one)
     assert "normalizes" in runplan._staged_beside_refusal(
         {"source": "icon-global"}, one)
-    # A separate initial analysis (the HRRR recipe's initial_source) is
-    # checked against the whole window, so the chain fetches it whole first
-    # instead of reaching the preparation's as-posted refusal.
-    assert "separate initial analysis" in runplan._staged_beside_refusal(
-        {"source": "rap-native"}, one, separate_initial=True)
+    # A separate initial analysis (the HRRR recipe's initial_source, the
+    # storm-scale ensemble's HRRR start under GFS or ECMWF edges) prepares as
+    # posted: it is joined before the preparation, which starts on it and the
+    # window's start needs rather than on the window's last lead.
+    assert runplan._staged_beside_refusal(
+        {"source": "rap-native"}, one, separate_initial=True) is None
+    assert runplan._staged_beside_refusal(
+        {"source": "gfs-pressure"}, one, separate_initial=True) is None
     assert runplan._staged_beside_refusal(
         {"source": "rap-native"}, one, separate_initial=False) is None
 

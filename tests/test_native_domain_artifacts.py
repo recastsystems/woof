@@ -145,12 +145,13 @@ def test_atomic_staging_sibling_rejects_unsafe_explicit_nonce(
         _atomic_staging_sibling(tmp_path / "prepared", nonce=nonce)
 
 
-def test_atomic_staging_sibling_fixes_exact_gfs_windows_path_budget(tmp_path):
+def test_atomic_staging_sibling_fixes_exact_gfs_windows_path_budget(path_budget_root):
     # Reproduce the failed proof's 160-character case root.  Win32 directory
     # creation reserves room for an 8.3 name, so the legacy 248-character
     # innermost directory raised WinError 206 despite being below 260.
-    if len(str(tmp_path)) >= 160:
-        pytest.skip("temporary root already exceeds the regression budget")
+    tmp_path = path_budget_root
+    if len(str(tmp_path)) >= 159:
+        pytest.skip("cannot fit a 160-character child path here, use a shorter --basetemp")
     case = tmp_path / ("x" * (160 - len(str(tmp_path)) - 1))
     assert len(str(case)) == 160
     legacy_outer = case / (
@@ -575,7 +576,7 @@ def test_the_staging_measure_is_the_deepest_path_the_tree_writer_touches(
 
 
 def test_the_refusal_measures_the_staged_export_a_short_name_writes(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """A short output name publishes shallow and stages deep.
 
     Its tree fits at 237 characters, but the unchanged-WRF export stages
@@ -584,11 +585,12 @@ def test_the_refusal_measures_the_staged_export_a_short_name_writes(
     so only a shorter folder helps.  Without that export the deepest
     staged path is a prepared cache's header written aside, which fits.
     """
+    tmp_path = path_budget_root
     from woof import fetch_guard
     from woof.native_domain_artifacts import published_path_refusal
 
-    if len(str(tmp_path)) >= 170:
-        pytest.skip("temporary root already exceeds the 176-character folder")
+    if len(str(tmp_path)) >= 175:
+        pytest.skip("cannot fit a 176-character child path here, use a shorter --basetemp")
     folder = tmp_path / ("p" * (176 - len(str(tmp_path)) - 1))
     output = folder / "o"
     assert len(str(deepest_published_hierarchy_path(

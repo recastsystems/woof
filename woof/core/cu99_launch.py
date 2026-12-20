@@ -113,7 +113,8 @@ def launch_tiles(kernel, arrays, scalars, options, *, tile, stream):
         ctypes.cast(_cuda_driver().cuLaunchKernel, ctypes.c_void_p), int(function.ptr),
         int(stream.ptr), ctypes.byref(args), int(tile))
     if result > 0:
-        from cupy.cuda.driver import CUDADriverError
+        # cupy.cuda.driver is an attribute of cupy.cuda, not an importable module; the error class lives here.
+        from cupy_backends.cuda.api.driver import CUDADriverError
         raise CUDADriverError(result)
     if result < 0:
         raise ValueError(f"CU99 Rust launch rejected metadata ({result}) before submission")

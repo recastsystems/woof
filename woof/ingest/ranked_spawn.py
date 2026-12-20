@@ -99,14 +99,63 @@ def _scatter_birth(inventory, destination, cfg, spec, rank):
                      allow_pageable=True).execute(source, target)
 
 
+def fit_birth_cut(cfg, gid, options, admission, reprice):
+    """``(options, admission row)`` a split nest is born with.
+
+    The cut the run was admitted at (the row's ``shares`` when
+    :func:`woof.core.devices_memory.fit_tree_cut` fitted one, else the even
+    cut) stays when it fits the cards as they stand after the parents.
+    Otherwise :func:`woof.core.devices.fit_split_cut`, the function that
+    admission used, cuts by the memory free on each card now, priced with
+    ``reprice(options)``.  Shares named in ``[devices]`` are kept, and so is
+    the configured cut when ``reprice`` is ``None``."""
+    import cupy as cp
+
+    from woof.core.devices import fit_split_cut
+    from woof.core.devices_memory import birth_need_bytes
+
+    admitted = admission.get("shares")
+    if reprice is None or (options.shares is not None and admitted is None):
+        return options, admission
+    need, free = birth_need_bytes(admission), {}
+    for card in need:
+        with cp.cuda.Device(card):
+            free[card] = int(card_free_bytes())
+    fitted = fit_split_cut(
+        replace(options, shares=None), need_bytes=need, free_bytes=free,
+        grid=options.resolved_grid(cfg.nx, cfg.ny), start=admitted,
+        price=lambda cut: birth_need_bytes(reprice(cut)))
+    if fitted.shares == (None if admitted is None else tuple(admitted)):
+        if admitted is not None:
+            print(f"[devices] d{gid:02d} birth at the admitted cut: shares = "
+                  f"{list(fitted.shares)} ("
+                  + ", ".join(f"card {c} {size_text(need[c])} of {size_text(free[c])} free"
+                              for c in need) + ")", flush=True)
+        return fitted, admission
+    row = {**reprice(fitted), "shares": list(fitted.shares)}
+    print(f"[devices] d{gid:02d} birth: the "
+          + ("even cut" if admitted is None else f"admitted cut {list(admitted)}") + " needs "
+          + ", ".join(f"card {c} {size_text(need[c])} ({size_text(free[c])} free)" for c in need)
+          + f"; cut by the memory left on each card: shares = {list(fitted.shares)} ("
+          + ", ".join(f"card {c} {size_text(size)}" for c, size in birth_need_bytes(row).items())
+          + ")", flush=True)
+    return fitted, row
+
+
 def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
                              options, preparer, blend_width, trigger_receipt,
-                             vertical, admission):
-    """Reconstruct on each rank and publish only the completed host mirror."""
+                             vertical, admission, reprice=None):
+    """Reconstruct on each rank and publish only the completed host mirror.
+
+    ``reprice(options)`` (the caller's tree pricing for this grid) lets a
+    birth with no ``[devices] shares`` take a cut that fits the cards after
+    the parents (:func:`fit_birth_cut`); the slabs, the newborn's stepper
+    (``bundle.devices``) and the receipt all use that cut."""
     import cupy as cp
 
     cfg = child_dc.run
     gid = int(child_dc.grid_id)
+    options, admission = fit_birth_cut(cfg, gid, options, admission, reprice)
     grid = _child_grid(child_dc, parent_node)
     # The live halo must fit the allocation admitted before the forecast.
     map_factor = maximum_map_factor(geography={
@@ -119,8 +168,8 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
             f"d{gid:02d} spawn needs halo {decision.halo}, above the admitted "
             f"halo {admission['halo']}; leave this grid resident or lower its acoustic reach")
     card_admission = []
-    for row in admission["cards"]:
-        card, need = row["card"], row["total_bytes"]
+    from woof.core.devices_memory import birth_need_bytes
+    for card, need in birth_need_bytes(admission).items():
         with cp.cuda.Device(card):
             free = card_free_bytes()
         if free < need:
@@ -199,7 +248,7 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
                     static_fields=fields, positive_definite_clamp=clamped)
     preparer.publish(child, child_dc, parent_node)
     bundle = SimpleNamespace(store=store, geography=geography, scalars=scalars,
-                             template=template, boundaries=None)
+                             template=template, boundaries=None, devices=options)
     birth = (bundle, decision, tuple(slab.state for slab in slabs))
     births = getattr(preparer, "ranked_births", None)
     if births is not None:
@@ -216,6 +265,8 @@ def materialize_ranked_spawn(child_dc, parent_node, *, static_fields,
         "placement": [int(child_dc.i_parent_start), int(child_dc.j_parent_start)],
         "trigger": trigger_receipt,
         "device_admission": card_admission,
+        # A cut the run fitted for itself; a configured one is in [devices].
+        **({"devices": options.to_json()} if admission.get("shares") is not None else {}),
         "statics": static_fields.get("receipt"),
         "terrain_by_rank": terrain_rows,
         "land_surface_by_rank": land_rows,

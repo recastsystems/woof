@@ -13,8 +13,9 @@ ZERO floating-point atomicAdd: bitwise repeatable (Gate 4 = 0 differing bytes).
 from __future__ import annotations
 
 import pathlib
-from functools import lru_cache
 import numpy as np
+
+from woof.ad.regional.precision import W, load_unit
 import cupy as cp
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -41,7 +42,9 @@ _LBC_KIND_TO_ARG = {
 }
 
 
-@lru_cache(maxsize=4)
+_MODS: dict = {}
+
+
 def _load_mod(filename: str) -> cp.RawModule:
     # CuPy appends -ftz=true to RawModule options, and NVRTC 12 refuses that beside --ftz=false ("--ftz (-ftz)
     # defined more than once"): on recast-woof[gpu-cu12] the adjoint stopped at its first backward pass.  The units
@@ -52,11 +55,7 @@ def _load_mod(filename: str) -> cp.RawModule:
     install()
     src = MARKER + (_HERE / filename).read_text(encoding="utf-8")
     opts = ("-std=c++17", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1")
-    mod = cp.RawModule(code=src, options=opts)
-    mod.compile()
-    from woof.certify.kernel_manifest import record_module
-    record_module(f"woof.ad.regional:{filename}", source=src, options=opts, module=mod)
-    return mod
+    return load_unit(_MODS, filename, src, opts, f"woof.ad.regional:{filename}")
 
 
 def _diff6_lbc_fn(name: str):
@@ -89,14 +88,14 @@ def _as_cot_f64(cotangents_out: dict, idx: int, shape: tuple):
     arr = cotangents_out.get(idx, None)
     if arr is None:
         return None
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _as_tan_f64(tangents_in: dict, idx: int, shape: tuple):
     arr = tangents_in.get(idx, None)
     if arr is None:
-        return cp.zeros(shape, dtype=cp.float64)
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+        return cp.zeros(shape, dtype=W.dtype)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _get_grad_target(grads_in: dict, idx: int, shape: tuple):
@@ -105,12 +104,12 @@ def _get_grad_target(grads_in: dict, idx: int, shape: tuple):
     """
     existing = grads_in.get(idx, None)
     if existing is None:
-        buf = cp.zeros(shape, dtype=cp.float64)
+        buf = cp.zeros(shape, dtype=W.dtype)
         grads_in[idx] = buf
         return buf
-    if existing.dtype == cp.float64 and existing.flags.c_contiguous and existing.shape == tuple(shape):
+    if existing.dtype == W.dtype and existing.flags.c_contiguous and existing.shape == tuple(shape):
         return existing
-    buf = cp.ascontiguousarray(existing, dtype=cp.float64)
+    buf = cp.ascontiguousarray(existing, dtype=W.dtype)
     grads_in[idx] = buf
     return buf
 
@@ -205,8 +204,8 @@ def jvp_wrf_smag_km_bc(meta_launch, pre_args, tangents_in):
     bx, by = int(pre_args[5]), int(pre_args[6])
     d0 = _as_tan_f64(tangents_in, 0, (nz, ny, nx))
     d1 = _as_tan_f64(tangents_in, 1, (nz, ny, nx))
-    o0 = cp.empty((nz, ny, nx), dtype=cp.float64)
-    o1 = cp.empty((nz, ny, nx), dtype=cp.float64)
+    o0 = cp.empty((nz, ny, nx), dtype=W.dtype)
+    o1 = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag_km_bc_jvp")(
         grid, block,
@@ -233,10 +232,10 @@ def bwd_wrf_smag2d_km(meta_launch, pre_args, cotangents_out, grads_in):
 
     from woof.ad.regional.smag_branches import smag2d_km_branches
     branches = smag2d_km_branches(pre_args)
-    adj_d12_cell = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_sx = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_sy = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_d12_cell = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_rdzw = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_sx = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_sy = cp.empty((nz, ny, nx), dtype=W.dtype)
 
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag2d_km_bwd_stage1")(
@@ -251,8 +250,8 @@ def bwd_wrf_smag2d_km(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag2d_km_bwd_gather")(
         grid2, block2,
@@ -278,8 +277,8 @@ def jvp_wrf_smag2d_km(meta_launch, pre_args, tangents_in):
     dd12 = _as_tan_f64(tangents_in, 26, (nz, ny, nx))
     from woof.ad.regional.smag_branches import smag2d_km_branches
     branches = smag2d_km_branches(pre_args)
-    o_km = cp.empty((nz, ny, nx), dtype=cp.float64)
-    o_kh = cp.empty((nz, ny, nx), dtype=cp.float64)
+    o_km = cp.empty((nz, ny, nx), dtype=W.dtype)
+    o_kh = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag2d_km_jvp")(
         grid, block,
@@ -307,10 +306,10 @@ def bwd_wrf_smag_deform(meta_launch, pre_args, cotangents_out, grads_in):
         return
 
     sh = (nz, ny, nx)
-    au11, av22, au12, av12 = [cp.empty(sh, dtype=cp.float64) for _ in range(4)]
-    auw_xc, avw_yc, auw_co, avw_co = [cp.empty(sh, dtype=cp.float64) for _ in range(4)]
-    atzx11, atzy22, atzy12, atzx12 = [cp.empty(sh, dtype=cp.float64) for _ in range(4)]
-    ardzw1122, arr12 = cp.empty(sh, dtype=cp.float64), cp.empty(sh, dtype=cp.float64)
+    au11, av22, au12, av12 = [cp.empty(sh, dtype=W.dtype) for _ in range(4)]
+    auw_xc, avw_yc, auw_co, avw_co = [cp.empty(sh, dtype=W.dtype) for _ in range(4)]
+    atzx11, atzy22, atzy12, atzx12 = [cp.empty(sh, dtype=W.dtype) for _ in range(4)]
+    ardzw1122, arr12 = cp.empty(sh, dtype=W.dtype), cp.empty(sh, dtype=W.dtype)
 
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag_deform_bwd_stage1")(
@@ -339,9 +338,9 @@ def bwd_wrf_smag_deform(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    adj_rdzw = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid_m, block_m = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_deform_bwd_gather_metrics")(
         grid_m, block_m,
@@ -362,9 +361,9 @@ def jvp_wrf_smag_deform(meta_launch, pre_args, tangents_in):
     du = _as_tan_f64(tangents_in, 0, (nz, ny, nx + 1))
     dv = _as_tan_f64(tangents_in, 1, (nz, ny + 1, nx))
     dphp = _as_tan_f64(tangents_in, 3, (nz + 1, ny, nx))
-    o11 = cp.empty((nz, ny, nx), dtype=cp.float64)
-    o22 = cp.empty((nz, ny, nx), dtype=cp.float64)
-    o12 = cp.empty((nz, ny, nx), dtype=cp.float64)
+    o11 = cp.empty((nz, ny, nx), dtype=W.dtype)
+    o22 = cp.empty((nz, ny, nx), dtype=W.dtype)
+    o12 = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag_deform_jvp")(
         grid, block,
@@ -399,7 +398,7 @@ def bwd_wrf_smag_hd_u(meta_launch, pre_args, cotangents_out, grads_in):
     g_tend += cot_t
 
     su = (nz, ny, nx + 1)
-    c_divh, c_t11u, c_t12u, c_zxu, c_zyu, c_tdz = [cp.empty(su, dtype=cp.float64) for _ in range(6)]
+    c_divh, c_t11u, c_t12u, c_zxu, c_zyu, c_tdz = [cp.empty(su, dtype=W.dtype) for _ in range(6)]
     grid1, block1 = _grid3(nx + 1, ny, nz)
     _smag_fn("wrf_smag_hd_u_bwd_stage1")(
         grid1, block1,
@@ -411,11 +410,11 @@ def bwd_wrf_smag_hd_u(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_t11 = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_t12 = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_t11 = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_t12 = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    adj_rdzw = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_hd_u_bwd_stage2")(
         grid2, block2,
@@ -427,9 +426,9 @@ def bwd_wrf_smag_hd_u(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_d12_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_ra_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_ka_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
+    adj_d12_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_ra_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_ka_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
     grid3, block3 = _grid3(nx + 1, ny + 1, nz)
     _smag_fn("smag_bwd_tau12_slot_to_fields")(
         grid3, block3,
@@ -440,7 +439,7 @@ def bwd_wrf_smag_hd_u(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_rho = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_rho = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid4, block4 = _grid3(nx, ny, nz)
     _smag_fn("smag_bwd_gather_tau_normal_and_12")(
         grid4, block4,
@@ -467,7 +466,7 @@ def jvp_wrf_smag_hd_u(meta_launch, pre_args, tangents_in):
     dd11 = _as_tan_f64(tangents_in, 23, (nz, ny, nx))
     dd12 = _as_tan_f64(tangents_in, 24, (nz, ny, nx))
     dt_in = _as_tan_f64(tangents_in, 25, (nz, ny, nx + 1))
-    dt_out = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
+    dt_out = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
     grid, block = _grid3(nx + 1, ny, nz)
     _smag_fn("wrf_smag_hd_u_jvp")(
         grid, block,
@@ -501,7 +500,7 @@ def bwd_wrf_smag_hd_v(meta_launch, pre_args, cotangents_out, grads_in):
     g_tend += cot_t
 
     sv = (nz, ny + 1, nx)
-    c_divh, c_t22v, c_t12v, c_zxv, c_zyv, c_tdz = [cp.empty(sv, dtype=cp.float64) for _ in range(6)]
+    c_divh, c_t22v, c_t12v, c_zxv, c_zyv, c_tdz = [cp.empty(sv, dtype=W.dtype) for _ in range(6)]
     grid1, block1 = _grid3(nx, ny + 1, nz)
     _smag_fn("wrf_smag_hd_v_bwd_stage1")(
         grid1, block1,
@@ -513,11 +512,11 @@ def bwd_wrf_smag_hd_v(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_t22 = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_t12 = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_t22 = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_t12 = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    adj_rdzw = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_hd_v_bwd_stage2")(
         grid2, block2,
@@ -529,9 +528,9 @@ def bwd_wrf_smag_hd_v(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_d12_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_ra_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    adj_ka_s = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
+    adj_d12_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_ra_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    adj_ka_s = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
     grid3, block3 = _grid3(nx + 1, ny + 1, nz)
     _smag_fn("smag_bwd_tau12_slot_to_fields")(
         grid3, block3,
@@ -542,7 +541,7 @@ def bwd_wrf_smag_hd_v(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_rho = cp.empty((nz, ny, nx), dtype=cp.float64)
+    adj_rho = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid4, block4 = _grid3(nx, ny, nz)
     _smag_fn("smag_bwd_gather_tau_normal_and_12")(
         grid4, block4,
@@ -569,7 +568,7 @@ def jvp_wrf_smag_hd_v(meta_launch, pre_args, tangents_in):
     dd22 = _as_tan_f64(tangents_in, 23, (nz, ny, nx))
     dd12 = _as_tan_f64(tangents_in, 24, (nz, ny, nx))
     dt_in = _as_tan_f64(tangents_in, 25, (nz, ny + 1, nx))
-    dt_out = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
+    dt_out = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny + 1, nz)
     _smag_fn("wrf_smag_hd_v_jvp")(
         grid, block,
@@ -605,8 +604,8 @@ def bwd_wrf_smag_hd_w(meta_launch, pre_args, cotangents_out, grads_in):
 
     s13 = (nz + 1, ny, nx + 1)
     s23 = (nz + 1, ny + 1, nx)
-    tau13_buf = cp.empty(s13, dtype=cp.float64)
-    tau23_buf = cp.empty(s23, dtype=cp.float64)
+    tau13_buf = cp.empty(s13, dtype=W.dtype)
+    tau23_buf = cp.empty(s23, dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_hd_w_pre_tau")(
         grid2, block2,
@@ -617,7 +616,7 @@ def bwd_wrf_smag_hd_w(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
     sw = (nz + 1, ny, nx)
-    c_divh, c_t13m, c_t23m, c_zxw, c_zyw, ardz_dir = [cp.empty(sw, dtype=cp.float64) for _ in range(6)]
+    c_divh, c_t13m, c_t23m, c_zxw, c_zyw, ardz_dir = [cp.empty(sw, dtype=W.dtype) for _ in range(6)]
     grid1, block1 = _grid3(nx, ny, nz + 1)
     _smag_fn("wrf_smag_hd_w_bwd_stage1_pretau")(
         grid1, block1,
@@ -629,8 +628,8 @@ def bwd_wrf_smag_hd_w(meta_launch, pre_args, cotangents_out, grads_in):
     )
     del tau13_buf, tau23_buf
 
-    adef13, aravg13, akavg13 = [cp.empty(s13, dtype=cp.float64) for _ in range(3)]
-    adef23, aravg23, akavg23 = [cp.empty(s23, dtype=cp.float64) for _ in range(3)]
+    adef13, aravg13, akavg13 = [cp.empty(s13, dtype=W.dtype) for _ in range(3)]
+    adef23, aravg23, akavg23 = [cp.empty(s23, dtype=W.dtype) for _ in range(3)]
     _smag_fn("wrf_smag_hd_w_bwd_stage2")(
         grid2, block2,
         gargs + (
@@ -641,8 +640,8 @@ def bwd_wrf_smag_hd_w(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    c13_eff, c13_rz, c13_zx, c13_wavg, c13_what = [cp.empty(s13, dtype=cp.float64) for _ in range(5)]
-    c23_eff, c23_rz, c23_zy, c23_wavg, c23_what = [cp.empty(s23, dtype=cp.float64) for _ in range(5)]
+    c13_eff, c13_rz, c13_zx, c13_wavg, c13_what = [cp.empty(s13, dtype=W.dtype) for _ in range(5)]
+    c23_eff, c23_rz, c23_zy, c23_wavg, c23_what = [cp.empty(s23, dtype=W.dtype) for _ in range(5)]
     _smag_fn("wrf_smag_hd_w_bwd_stage3_def")(
         grid2, block2,
         gargs + (
@@ -654,10 +653,10 @@ def bwd_wrf_smag_hd_w(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_rho = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_zx = cp.empty(s13, dtype=cp.float64)
-    adj_zy = cp.empty(s23, dtype=cp.float64)
-    adj_rdz = cp.empty(sw, dtype=cp.float64)
+    adj_rho = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_zx = cp.empty(s13, dtype=W.dtype)
+    adj_zy = cp.empty(s23, dtype=W.dtype)
+    adj_rdz = cp.empty(sw, dtype=W.dtype)
     _smag_fn("wrf_smag_hd_w_bwd_stage4_gather")(
         grid2, block2,
         gargs + (
@@ -687,7 +686,7 @@ def jvp_wrf_smag_hd_w(meta_launch, pre_args, tangents_in):
     dqv = _as_tan_f64(tangents_in, 6, (nz, ny, nx))
     dkm = _as_tan_f64(tangents_in, 22, (nz, ny, nx))
     dt_in = _as_tan_f64(tangents_in, 23, (nz + 1, ny, nx))
-    dt_out = cp.empty((nz + 1, ny, nx), dtype=cp.float64)
+    dt_out = cp.empty((nz + 1, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz + 1)
     _smag_fn("wrf_smag_hd_w_jvp")(
         grid, block,
@@ -721,8 +720,8 @@ def bwd_wrf_smag_flux_s(meta_launch, pre_args, cotangents_out, grads_in):
 
     sx = (nz, ny, nx + 1)
     sy = (nz, ny + 1, nx)
-    ax_ravg, ax_kavg, ax_tzx, ax_rdzu, ax_sd, ax_swd = [cp.empty(sx, dtype=cp.float64) for _ in range(6)]
-    ay_ravg, ay_kavg, ay_tzy, ay_rdzv, ay_sd, ay_swd = [cp.empty(sy, dtype=cp.float64) for _ in range(6)]
+    ax_ravg, ax_kavg, ax_tzx, ax_rdzu, ax_sd, ax_swd = [cp.empty(sx, dtype=W.dtype) for _ in range(6)]
+    ay_ravg, ay_kavg, ay_tzy, ay_rdzv, ay_sd, ay_swd = [cp.empty(sy, dtype=W.dtype) for _ in range(6)]
     grid1, block1 = _grid3(nx + 1, ny + 1, nz)
     _smag_fn("wrf_smag_flux_s_bwd_stage1")(
         grid1, block1,
@@ -737,10 +736,10 @@ def bwd_wrf_smag_flux_s(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_rho = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
+    adj_rho = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_rdzw = cp.empty((nz, ny, nx), dtype=W.dtype)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_flux_s_bwd_stage2")(
         grid2, block2,
@@ -767,8 +766,8 @@ def jvp_wrf_smag_flux_s(meta_launch, pre_args, tangents_in):
     dqv = _as_tan_f64(tangents_in, 6, (nz, ny, nx))
     df = _as_tan_f64(tangents_in, 22, (nz, ny, nx))
     dkh = _as_tan_f64(tangents_in, 23, (nz, ny, nx))
-    dfx = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
-    dfy = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
+    dfx = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
+    dfy = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
     grid, block = _grid3(nx + 1, ny + 1, nz)
     _smag_fn("wrf_smag_flux_s_jvp")(
         grid, block,
@@ -798,7 +797,7 @@ def bwd_wrf_smag_hd_s(meta_launch, pre_args, cotangents_out, grads_in):
     g_tend += cot_t
 
     sh = (nz, ny, nx)
-    c_divh, c_h1, c_h2, c_zxm, c_zym, adj_rdzw = [cp.empty(sh, dtype=cp.float64) for _ in range(6)]
+    c_divh, c_h1, c_h2, c_zxm, c_zym, adj_rdzw = [cp.empty(sh, dtype=W.dtype) for _ in range(6)]
     grid1, block1 = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag_hd_s_bwd_stage1")(
         grid1, block1,
@@ -809,8 +808,8 @@ def bwd_wrf_smag_hd_s(meta_launch, pre_args, cotangents_out, grads_in):
         ),
     )
 
-    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
+    adj_zx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    adj_zy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
     grid2, block2 = _grid3(nx + 1, ny + 1, nz + 1)
     _smag_fn("wrf_smag_hd_s_bwd_stage2")(
         grid2, block2,
@@ -832,7 +831,7 @@ def jvp_wrf_smag_hd_s(meta_launch, pre_args, tangents_in):
     dfx = _as_tan_f64(tangents_in, 22, (nz, ny, nx + 1))
     dfy = _as_tan_f64(tangents_in, 23, (nz, ny + 1, nx))
     dt_in = _as_tan_f64(tangents_in, 24, (nz, ny, nx))
-    dt_out = cp.empty((nz, ny, nx), dtype=cp.float64)
+    dt_out = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag_hd_s_jvp")(
         grid, block,
@@ -870,8 +869,8 @@ def bwd_diff6(meta_launch, pre_args, cotangents_out, grads_in):
     g_tend += cot_t
 
     sh = (nlev, nys, nxs)
-    wx0, wx1, wy0, wy1 = [cp.empty(sh, dtype=cp.float64) for _ in range(4)]
-    amx0, amx1, amy0, amy1 = [cp.empty(sh, dtype=cp.float64) for _ in range(4)]
+    wx0, wx1, wy0, wy1 = [cp.empty(sh, dtype=W.dtype) for _ in range(4)]
+    amx0, amx1, amy0, amy1 = [cp.empty(sh, dtype=W.dtype) for _ in range(4)]
 
     grid, block = _grid3(nxs, nys, nlev)
     _diff6_lbc_fn("diff6_bwd_stage1")(
@@ -883,7 +882,7 @@ def bwd_diff6(meta_launch, pre_args, cotangents_out, grads_in):
             np.int32(nlev), np.int32(ny), np.int32(nys), np.int32(nx), np.int32(nxs),
             np.int32(variant), np.int32(wstag),
             np.int32(i_lo), np.int32(i_hi), np.int32(j_lo), np.int32(j_hi),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     _diff6_lbc_fn("diff6_bwd_gather_f")(
@@ -918,7 +917,7 @@ def jvp_diff6(meta_launch, pre_args, tangents_in):
     df = _as_tan_f64(tangents_in, 0, (nlev, nys, nxs))
     dt_in = _as_tan_f64(tangents_in, 1, (nlev, nys, nxs))
     dmut = _as_tan_f64(tangents_in, 2, (ny, nx))
-    dt_out = cp.empty((nlev, nys, nxs), dtype=cp.float64)
+    dt_out = cp.empty((nlev, nys, nxs), dtype=W.dtype)
     grid, block = _grid3(nxs, nys, nlev)
     _diff6_lbc_fn("diff6_jvp")(
         grid, block,
@@ -928,7 +927,7 @@ def jvp_diff6(meta_launch, pre_args, tangents_in):
             np.int32(nlev), np.int32(ny), np.int32(nys), np.int32(nx), np.int32(nxs),
             np.int32(variant), np.int32(wstag),
             np.int32(i_lo), np.int32(i_hi), np.int32(j_lo), np.int32(j_hi),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     return {1: dt_out}
@@ -955,8 +954,8 @@ def bwd_diff6_seam_u(meta_launch, pre_args, cotangents_out, grads_in):
     nh = h1 - h0 + 1
     if nh <= 0:
         return
-    wx0, wx1, wy0, wy1 = [cp.empty((nlev, nh), dtype=cp.float64) for _ in range(4)]
-    amx0, amx1, amy0, amy1 = [cp.empty((nlev, nh), dtype=cp.float64) for _ in range(4)]
+    wx0, wx1, wy0, wy1 = [cp.empty((nlev, nh), dtype=W.dtype) for _ in range(4)]
+    amx0, amx1, amy0, amy1 = [cp.empty((nlev, nh), dtype=W.dtype) for _ in range(4)]
     grid1, block1 = (_cdiv(nh, 64), 1, nlev), (64, 1, 1)
     _diff6_lbc_fn("diff6_seam_u_bwd_stage1")(
         grid1, block1,
@@ -966,7 +965,7 @@ def bwd_diff6_seam_u(meta_launch, pre_args, cotangents_out, grads_in):
             coef, np.int32(mono), np.int32(slopeopt), dzthr_x, dzthr_y,
             np.int32(nlev), np.int32(ny), np.int32(nx),
             np.int32(h0), np.int32(h1), np.int32(bndc),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     grid_f, block_f = _grid3(nx + 1, ny, nlev)
@@ -1001,7 +1000,7 @@ def jvp_diff6_seam_u(meta_launch, pre_args, tangents_in):
     df = _as_tan_f64(tangents_in, 0, (nlev, ny, nx + 1))
     dt_in = _as_tan_f64(tangents_in, 1, (nlev, ny, nx + 1))
     dmut = _as_tan_f64(tangents_in, 2, (ny, nx))
-    dt_out = cp.empty((nlev, ny, nx + 1), dtype=cp.float64)
+    dt_out = cp.empty((nlev, ny, nx + 1), dtype=W.dtype)
     grid, block = _grid3(nx + 1, ny, nlev)
     _diff6_lbc_fn("diff6_seam_u_jvp")(
         grid, block,
@@ -1010,7 +1009,7 @@ def jvp_diff6_seam_u(meta_launch, pre_args, tangents_in):
             coef, np.int32(mono), np.int32(slopeopt), dzthr_x, dzthr_y,
             np.int32(nlev), np.int32(ny), np.int32(nx),
             np.int32(h0), np.int32(h1), np.int32(bndc),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     return {1: dt_out}
@@ -1037,8 +1036,8 @@ def bwd_diff6_seam_v(meta_launch, pre_args, cotangents_out, grads_in):
     nh = h1 - h0 + 1
     if nh <= 0:
         return
-    wx0, wx1, wy0, wy1 = [cp.empty((nlev, nh), dtype=cp.float64) for _ in range(4)]
-    amx0, amx1, amy0, amy1 = [cp.empty((nlev, nh), dtype=cp.float64) for _ in range(4)]
+    wx0, wx1, wy0, wy1 = [cp.empty((nlev, nh), dtype=W.dtype) for _ in range(4)]
+    amx0, amx1, amy0, amy1 = [cp.empty((nlev, nh), dtype=W.dtype) for _ in range(4)]
     grid1, block1 = (_cdiv(nh, 64), 1, nlev), (64, 1, 1)
     _diff6_lbc_fn("diff6_seam_v_bwd_stage1")(
         grid1, block1,
@@ -1048,7 +1047,7 @@ def bwd_diff6_seam_v(meta_launch, pre_args, cotangents_out, grads_in):
             coef, np.int32(mono), np.int32(slopeopt), dzthr_x, dzthr_y,
             np.int32(nlev), np.int32(ny), np.int32(nx),
             np.int32(h0), np.int32(h1), np.int32(bndc),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     grid_f, block_f = _grid3(nx, ny + 1, nlev)
@@ -1083,7 +1082,7 @@ def jvp_diff6_seam_v(meta_launch, pre_args, tangents_in):
     df = _as_tan_f64(tangents_in, 0, (nlev, ny + 1, nx))
     dt_in = _as_tan_f64(tangents_in, 1, (nlev, ny + 1, nx))
     dmut = _as_tan_f64(tangents_in, 2, (ny, nx))
-    dt_out = cp.empty((nlev, ny + 1, nx), dtype=cp.float64)
+    dt_out = cp.empty((nlev, ny + 1, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny + 1, nlev)
     _diff6_lbc_fn("diff6_seam_v_jvp")(
         grid, block,
@@ -1092,7 +1091,7 @@ def jvp_diff6_seam_v(meta_launch, pre_args, tangents_in):
             coef, np.int32(mono), np.int32(slopeopt), dzthr_x, dzthr_y,
             np.int32(nlev), np.int32(ny), np.int32(nx),
             np.int32(h0), np.int32(h1), np.int32(bndc),
-            np.float64(_diff6_width()),
+            W.scalar(_diff6_width()),
         ),
     )
     return {1: dt_out}
@@ -1121,9 +1120,9 @@ def bwd_install_mu_boundary(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_mup is None and cot_old is None:
         return
     if cot_mup is None:
-        cot_mup = cp.zeros((ny, nx), dtype=cp.float64)
+        cot_mup = cp.zeros((ny, nx), dtype=W.dtype)
     if cot_old is None:
-        cot_old = cp.zeros((frame_count,), dtype=cp.float64)
+        cot_old = cp.zeros((frame_count,), dtype=W.dtype)
 
     grid, block = _grid2(nx, ny)
     _diff6_lbc_fn("install_mu_boundary_bwd")(
@@ -1150,8 +1149,8 @@ def jvp_install_mu_boundary(meta_launch, pre_args, tangents_in):
     dst = _as_tan_f64(tangents_in, 7, pre_args[7].shape)
     dn = _as_tan_f64(tangents_in, 8, pre_args[8].shape)
     dnt = _as_tan_f64(tangents_in, 9, pre_args[9].shape)
-    o_mup = cp.empty((ny, nx), dtype=cp.float64)
-    o_old = cp.zeros((frame_count,), dtype=cp.float64)
+    o_mup = cp.empty((ny, nx), dtype=W.dtype)
+    o_old = cp.zeros((frame_count,), dtype=W.dtype)
     grid, block = _grid2(nx, ny)
     _diff6_lbc_fn("install_mu_boundary_jvp")(
         grid, block,
@@ -1186,8 +1185,8 @@ def bwd_finalize_state_field(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_t is None:
         return
 
-    cot_m_new = cp.empty((nz, ny, nx), dtype=cp.float64)
-    cot_m_old = cp.empty((nz, ny, nx), dtype=cp.float64)
+    cot_m_new = cp.empty((nz, ny, nx), dtype=W.dtype)
+    cot_m_old = cp.empty((nz, ny, nx), dtype=W.dtype)
     n_tot = nz * ny * nx
     _diff6_lbc_fn("finalize_state_field_bwd_stage1")(
         (_cdiv(n_tot, 256),), (256,),
@@ -1235,7 +1234,7 @@ def jvp_finalize_state_field(meta_launch, pre_args, tangents_in):
     dst = _as_tan_f64(tangents_in, 18, pre_args[18].shape)
     dn = _as_tan_f64(tangents_in, 19, pre_args[19].shape)
     dnt = _as_tan_f64(tangents_in, 20, pre_args[20].shape)
-    out = cp.empty((nz, ny, nx), dtype=cp.float64)
+    out = cp.empty((nz, ny, nx), dtype=W.dtype)
     n_tot = nz * ny * nx
     _diff6_lbc_fn("finalize_state_field_jvp")(
         (_cdiv(n_tot, 256),), (256,),
@@ -1289,7 +1288,7 @@ def bwd_state_specified_relaxation(meta_launch, pre_args, cotangents_out, grads_
     if cot_t is None:
         return
 
-    cot_mass = cp.empty((nz, ny, nx), dtype=cp.float64)
+    cot_mass = cp.empty((nz, ny, nx), dtype=W.dtype)
     grid, block = _grid3(nx, ny, nz)
     _diff6_lbc_fn("state_relax_bwd_field_and_mass")(
         grid, block,
@@ -1376,7 +1375,7 @@ def jvp_state_specified_relaxation(meta_launch, pre_args, tangents_in):
     dst = _as_tan_f64(tangents_in, 23, pre_args[23].shape)
     dn = _as_tan_f64(tangents_in, 24, pre_args[24].shape)
     dnt = _as_tan_f64(tangents_in, 25, pre_args[25].shape)
-    out = cp.empty((nz, ny, nx), dtype=cp.float64)
+    out = cp.empty((nz, ny, nx), dtype=W.dtype)
 
     grid, block = _grid3(nx, ny, nz)
     _diff6_lbc_fn("state_relax_jvp")(
@@ -1426,7 +1425,7 @@ def jvp_flow_dependent_batch(meta_launch, pre_args, tangents_in):
     out = {}
     for n in range(nfield):
         dn = _as_tan_f64(tangents_in, n, (nz, ny, nx))
-        on = cp.empty((nz, ny, nx), dtype=cp.float64)
+        on = cp.empty((nz, ny, nx), dtype=W.dtype)
         fn(grid, block, (dn, on, u_flux, v_flux, np.int32(spec_zone), np.int32(nz), np.int32(ny), np.int32(nx)))
         out[n] = on
     return out

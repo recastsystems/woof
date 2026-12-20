@@ -141,3 +141,11 @@ def test_km3_chain_matches_every_compiled_wrf461_word():
                     moved.append((name, iso, key))
     assert not moved, f"{len(moved)} engine arrays differ from compiled WRF 4.6.1: {moved[:20]}"
     assert not wdiv, f"vertical w departs from the declared xkmv choice: {wdiv}"
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

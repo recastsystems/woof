@@ -158,6 +158,10 @@ def inventory(run: Path, *, domain=None) -> list[dict]:
     files = [run] if run.is_file() else sorted(run.rglob("wrfout*"))
     files = [p for p in files if p.is_file() and (p.name.startswith("wrfout") and
              p.suffix not in {".json", ".partial", ".tmp", ".lock"} or p.suffix in (".rws", ".wcol"))]
+    if run.is_dir():
+        # A resumed run writes the frames after its checkpoint again in its own segment folder.
+        from woof.stage_reuse import drop_superseded_frames
+        files = drop_superseded_frames(run, files)
     if not files and run.is_dir():
         files = sorted(run.rglob("*.rws"))
     if not files and run.is_dir():

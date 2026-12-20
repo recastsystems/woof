@@ -27,10 +27,12 @@ from types import SimpleNamespace
 import numpy as np
 from netCDF4 import Dataset
 
+from woof.hex.errors import MpasPortError
 from woof.hex.lbc import LBC_REQUIRED_VARIABLES, LBC_OPTIONAL_SCALAR_VARIABLES
 from woof.hex.lbc_stream import FORMAT, READY, SERIES, atomic_json, file_name, sha256
 from woof.hex.moving_remap import SphericalCells
 from woof.hex import analysis_remap as transfer
+from woof.hex.handover_numbers import RIME_SPECIES
 
 
 def valid_time(path):
@@ -45,18 +47,45 @@ def valid_time(path):
     return datetime.strptime(match.group(1), '%Y-%m-%d_%H.%M.%S')
 
 
+class ParentHistoryRefusal(MpasPortError, ValueError):
+    """A parent history that cannot start or bound a region, named in one sentence."""
+
+
+def require_edge_wind(path):
+    """Refuse a parent frame that holds no wind on the cell edges, the wind the model steps.
+
+    THE BREAKAGE THIS PREVENTS: limited-area runs of the WOOF-ArWen route left ``normal_u`` out of their history until 0.7.8
+    (drivers.run_cuda_v841_full_physics_x4.without_native_edge_pad), and a region cut from one stopped after its mesh
+    was built with "u=None is refused", which names neither the file nor what to do."""
+    with Dataset(path) as dataset:
+        if not {'normal_u', 'u', 'ru'} & set(dataset.variables):
+            raise ParentHistoryRefusal(
+                f"the parent's history {path} lacks the wind on cell edges (normal_u), so no region can be cut from "
+                "it: woof hex before 0.7.8 left that wind out of the history of regional runs on ArWen physics; run "
+                "the parent again with this version.")
+
+
 def load_history(path, reference_path, geometry, species):
     """Rehydrate public history on the same initialized parent grid."""
     from woof.hex.driver import load_mpas_initial_state
+    require_edge_wind(path)
     with Dataset(path) as dataset, Dataset(reference_path) as reference:
         for name in ('indexToCellID', 'indexToEdgeID'):
             if name not in dataset.variables or not np.array_equal(dataset[name][:], reference[name][:]):
                 raise ValueError(f'parent history {name} differs from the analysis geometry: {path}')
         velocity = 'normal_u' if 'normal_u' in dataset.variables else 'u'
+        # P3 has one ice category: its history holds the rime pair and no snow or graupel.  THE BREAKAGE: a P3 region
+        # cut from a P3 parent stopped with "qs=None is refused".  Only a region that takes the rime pair reads such a
+        # frame; any other row would start the parent's graupel as cloud ice, so it keeps the refusal.
+        one_ice = set(RIME_SPECIES) <= set(species) and set(RIME_SPECIES) <= set(dataset.variables)
+        present = tuple(name for name in species
+                        if not (one_ice and name in ('qs', 'qg') and name not in dataset.variables))
     state, reference, saved = load_mpas_initial_state(path, geometry.mesh, geometry.vertical,
-        scalar_names=species, reference_path=reference_path, terrain_metrics=geometry.terrain_metrics,
+        scalar_names=present, reference_path=reference_path, terrain_metrics=geometry.terrain_metrics,
         allow_regional_sentinels=bool(geometry.mesh.is_regional), cold_start=True,
         return_saved_diagnostics=True, normal_velocity_name=velocity)
+    if present != tuple(species):
+        state.scalars = transfer.with_zero_planes(state.scalars, present, tuple(species))
     return SimpleNamespace(mesh=geometry.mesh, vertical=geometry.vertical, terrain_metrics=geometry.terrain_metrics,
                             state=state, reference=reference, saved_diagnostics=saved)
 

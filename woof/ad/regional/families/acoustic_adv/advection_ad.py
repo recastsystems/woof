@@ -16,6 +16,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _CUDA_SRC = r"""
 #define I3(k, j, i, ny, nx) ((size_t)(k) * (ny) * (nx) + (size_t)(j) * (nx) + (i))
 #define I3S(k, j, i, ny, nxs) ((size_t)(k) * (ny) * (nxs) + (size_t)(j) * (nxs) + (i))
@@ -2875,16 +2877,11 @@ void flux_div_w_jvp(
 }
 """
 
-_MOD = None
+_MOD: dict = {}
 
 def _get_mod():
-    global _MOD
-    if _MOD is None:
-        from woof.certify.kernel_manifest import record_module
-        _MOD = cp.RawModule(code=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _MOD.compile()
-        record_module("woof.ad.regional:advection_ad", source=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_MOD)
-    return _MOD
+    return load_unit(_MOD, "advection_ad", _CUDA_SRC, ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:advection_ad")
 
 def _ptr(arr):
     return arr.data.ptr if arr is not None else 0
@@ -2893,7 +2890,7 @@ def _cot(cotangents_out, idx):
     v = cotangents_out.get(idx)
     if v is None:
         return None
-    return cp.ascontiguousarray(v, dtype=cp.float64)
+    return cp.ascontiguousarray(v, dtype=W.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -2923,7 +2920,7 @@ def bwd_flux_div_scalar(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[5], pre_args[6], pre_args[7], pre_args[8],
                 cot_t,
                 np.uint64(_ptr(g_ru)), np.uint64(_ptr(g_rv)), np.uint64(_ptr(g_rw)),
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
             ),
@@ -2936,7 +2933,7 @@ def bwd_flux_div_scalar(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[5], pre_args[6], pre_args[7], pre_args[8],
                 cot_t,
                 grads_in[0],
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
             ),
@@ -2947,7 +2944,7 @@ def bwd_flux_div_scalar(meta_launch, pre_args, cotangents_out, grads_in):
             ((ncol + 255) // 256,), (256,),
             (
                 pre_args[0], pre_args[1], pre_args[2], cot_t, grads_in[8],
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx), np.int32(open_x), np.int32(open_y),
             ),
         )
@@ -2959,10 +2956,10 @@ def jvp_flux_div_scalar(pre_args, tangents_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_t = cp.zeros(pre_args[4].shape, dtype=cp.float64)
+    j_t = cp.zeros(pre_args[4].shape, dtype=W.dtype)
     bx = 128
     _get_mod().get_function("flux_div_scalar_jvp")(
         ((nx + bx - 1) // bx, ny, nz), (bx, 1, 1),
@@ -2972,7 +2969,7 @@ def jvp_flux_div_scalar(pre_args, tangents_in):
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))),
             np.uint64(_ptr(_t(4))), np.uint64(_ptr(_t(8))),
-            j_t, np.float64(dx_inv), np.float64(dy_inv),
+            j_t, W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -2994,12 +2991,12 @@ def bwd_flux_div_u(meta_launch, pre_args, cotangents_out, grads_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    cot_fx = cp.empty((nz, ny, nx), dtype=cp.float64)
-    b_velx = cp.empty((nz, ny, nx), dtype=cp.float64)
-    cot_fy = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    b_vely = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    cot_fz = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    b_velz = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
+    cot_fx = cp.empty((nz, ny, nx), dtype=W.dtype)
+    b_velx = cp.empty((nz, ny, nx), dtype=W.dtype)
+    cot_fy = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    b_vely = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    cot_fz = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    b_velz = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
     mod = _get_mod()
     bx = 128
     grid_all = ((nx + 1 + bx - 1) // bx, ny + 1, nz + 1)
@@ -3009,7 +3006,7 @@ def bwd_flux_div_u(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[0], pre_args[1], pre_args[2], pre_args[3],
             pre_args[5], pre_args[6], pre_args[7], pre_args[8],
             cot_t, cot_fx, b_velx, cot_fy, b_vely, cot_fz, b_velz,
-            np.float64(dx_inv), np.float64(dy_inv),
+            W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -3023,7 +3020,7 @@ def bwd_flux_div_u(meta_launch, pre_args, cotangents_out, grads_in):
                 cot_t, cot_fx, b_velx, cot_fy, b_vely, cot_fz, b_velz,
                 np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(1))),
                 np.uint64(_ptr(grads_in.get(2))), np.uint64(_ptr(grads_in.get(3))),
-                np.float64(dy_inv),
+                W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
             ),
@@ -3034,7 +3031,7 @@ def bwd_flux_div_u(meta_launch, pre_args, cotangents_out, grads_in):
             ((ncol + 255) // 256,), (256,),
             (
                 pre_args[0], pre_args[1], pre_args[2], cot_t, grads_in[8],
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(spec),
             ),
@@ -3047,10 +3044,10 @@ def jvp_flux_div_u(pre_args, tangents_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_t = cp.zeros(pre_args[4].shape, dtype=cp.float64)
+    j_t = cp.zeros(pre_args[4].shape, dtype=W.dtype)
     bx = 128
     _get_mod().get_function("flux_div_u_jvp")(
         ((nx + 1 + bx - 1) // bx, ny, nz), (bx, 1, 1),
@@ -3060,7 +3057,7 @@ def jvp_flux_div_u(pre_args, tangents_in):
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))),
             np.uint64(_ptr(_t(4))), np.uint64(_ptr(_t(8))),
-            j_t, np.float64(dx_inv), np.float64(dy_inv),
+            j_t, W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -3082,12 +3079,12 @@ def bwd_flux_div_v(meta_launch, pre_args, cotangents_out, grads_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    cot_fy = cp.empty((nz, ny, nx), dtype=cp.float64)
-    b_vely = cp.empty((nz, ny, nx), dtype=cp.float64)
-    cot_fx = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    b_velx = cp.empty((nz, ny + 1, nx + 1), dtype=cp.float64)
-    cot_fz = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    b_velz = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
+    cot_fy = cp.empty((nz, ny, nx), dtype=W.dtype)
+    b_vely = cp.empty((nz, ny, nx), dtype=W.dtype)
+    cot_fx = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    b_velx = cp.empty((nz, ny + 1, nx + 1), dtype=W.dtype)
+    cot_fz = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    b_velz = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
     mod = _get_mod()
     bx = 128
     grid_all = ((nx + 1 + bx - 1) // bx, ny + 1, nz + 1)
@@ -3097,7 +3094,7 @@ def bwd_flux_div_v(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[0], pre_args[1], pre_args[2], pre_args[3],
             pre_args[5], pre_args[6], pre_args[7], pre_args[8],
             cot_t, cot_fy, b_vely, cot_fx, b_velx, cot_fz, b_velz,
-            np.float64(dx_inv), np.float64(dy_inv),
+            W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -3111,7 +3108,7 @@ def bwd_flux_div_v(meta_launch, pre_args, cotangents_out, grads_in):
                 cot_t, cot_fy, b_vely, cot_fx, b_velx, cot_fz, b_velz,
                 np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(1))),
                 np.uint64(_ptr(grads_in.get(2))), np.uint64(_ptr(grads_in.get(3))),
-                np.float64(dx_inv),
+                W.scalar(dx_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
             ),
@@ -3122,7 +3119,7 @@ def bwd_flux_div_v(meta_launch, pre_args, cotangents_out, grads_in):
             ((ncol + 255) // 256,), (256,),
             (
                 pre_args[0], pre_args[1], pre_args[2], cot_t, grads_in[8],
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(spec),
             ),
@@ -3135,10 +3132,10 @@ def jvp_flux_div_v(pre_args, tangents_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_t = cp.zeros(pre_args[4].shape, dtype=cp.float64)
+    j_t = cp.zeros(pre_args[4].shape, dtype=W.dtype)
     bx = 128
     _get_mod().get_function("flux_div_v_jvp")(
         ((nx + bx - 1) // bx, ny + 1, nz), (bx, 1, 1),
@@ -3148,7 +3145,7 @@ def jvp_flux_div_v(pre_args, tangents_in):
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))),
             np.uint64(_ptr(_t(4))), np.uint64(_ptr(_t(8))),
-            j_t, np.float64(dx_inv), np.float64(dy_inv),
+            j_t, W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -3170,12 +3167,12 @@ def bwd_flux_div_w(meta_launch, pre_args, cotangents_out, grads_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    cot_fx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    b_velx = cp.empty((nz + 1, ny, nx + 1), dtype=cp.float64)
-    cot_fy = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    b_vely = cp.empty((nz + 1, ny + 1, nx), dtype=cp.float64)
-    cot_fz = cp.empty((nz, ny, nx), dtype=cp.float64)
-    b_velz = cp.empty((nz, ny, nx), dtype=cp.float64)
+    cot_fx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    b_velx = cp.empty((nz + 1, ny, nx + 1), dtype=W.dtype)
+    cot_fy = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    b_vely = cp.empty((nz + 1, ny + 1, nx), dtype=W.dtype)
+    cot_fz = cp.empty((nz, ny, nx), dtype=W.dtype)
+    b_velz = cp.empty((nz, ny, nx), dtype=W.dtype)
     mod = _get_mod()
     bx = 128
     grid_all = ((nx + 1 + bx - 1) // bx, ny + 1, nz + 1)
@@ -3185,7 +3182,7 @@ def bwd_flux_div_w(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[0], pre_args[1], pre_args[2], pre_args[3],
             pre_args[5], pre_args[6], pre_args[7], pre_args[8],
             cot_t, cot_fx, b_velx, cot_fy, b_vely, cot_fz, b_velz,
-            np.float64(dx_inv), np.float64(dy_inv),
+            W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),
@@ -3198,7 +3195,7 @@ def bwd_flux_div_w(meta_launch, pre_args, cotangents_out, grads_in):
                 cot_t, cot_fx, b_velx, cot_fy, b_vely, cot_fz, b_velz,
                 np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(1))),
                 np.uint64(_ptr(grads_in.get(2))), np.uint64(_ptr(grads_in.get(3))),
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(spec), np.int32(vorder),
             ),
@@ -3210,7 +3207,7 @@ def bwd_flux_div_w(meta_launch, pre_args, cotangents_out, grads_in):
             (
                 pre_args[0], pre_args[1], pre_args[2], pre_args[6], pre_args[7],
                 cot_t, grads_in[8],
-                np.float64(dx_inv), np.float64(dy_inv),
+                W.scalar(dx_inv), W.scalar(dy_inv),
                 np.int32(nz), np.int32(ny), np.int32(nx), np.int32(open_x), np.int32(open_y),
             ),
         )
@@ -3222,10 +3219,10 @@ def jvp_flux_div_w(pre_args, tangents_in):
     open_x, open_y, has_msf, spec, vorder = (
         int(pre_args[14]), int(pre_args[15]), int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     )
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_t = cp.zeros(pre_args[4].shape, dtype=cp.float64)
+    j_t = cp.zeros(pre_args[4].shape, dtype=W.dtype)
     bx = 128
     _get_mod().get_function("flux_div_w_jvp")(
         ((nx + bx - 1) // bx, ny, nz + 1), (bx, 1, 1),
@@ -3235,7 +3232,7 @@ def jvp_flux_div_w(pre_args, tangents_in):
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))),
             np.uint64(_ptr(_t(4))), np.uint64(_ptr(_t(8))),
-            j_t, np.float64(dx_inv), np.float64(dy_inv),
+            j_t, W.scalar(dx_inv), W.scalar(dy_inv),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(has_msf), np.int32(spec), np.int32(vorder),
         ),

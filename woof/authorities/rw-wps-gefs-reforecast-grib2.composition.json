@@ -193,7 +193,7 @@
     "land": {
       "source_id": "gefs-reforecast-land",
       "mapping_role": "land_mapping",
-      "mapping_sha256": "55af957db69d20353833dc4f47a8b270cb164e8c7abe5c8bbcd4ce96c4449df2",
+      "mapping_sha256": "0eca5cf1c748cf2a9aa1b329d40625139ed9be24540db5631e7ea4136fa88ae7",
       "data_role": "land_data",
       "provenance_role": "land_provenance",
       "fields": [
@@ -205,7 +205,7 @@
     "seaice": {
       "source_id": "ncep-r1-seaice",
       "mapping_role": "seaice_mapping",
-      "mapping_sha256": "754251fa04dedae5dff4ff65bc040546871a82951424431c5de240f2850caa9b",
+      "mapping_sha256": "00105b77d35be364de12a6fd174c5745f4bc506332e4da3412fcec11f78320db",
       "data_role": "seaice_data",
       "provenance_role": "seaice_provenance",
       "fields": [

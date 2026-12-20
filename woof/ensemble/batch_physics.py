@@ -698,7 +698,9 @@ def prepare_registered_column_batch(state, cfg, *, members, ny, nx, dt,
         import cupy as array_module
     from woof.physics_registry import consumer_row_for_selector
     from woof.core.physics_inventory import ring_guard_row
+    from types import SimpleNamespace
     from woof.core import microphysics, constants as c
+    from woof.core.fed_numbers import number_unnumbered_mass
     members, ny, nx = _positive(members, "members"), _positive(ny, "ny"), _positive(nx, "nx")
     if cfg.mp_physics != 55 or not cfg.moist or not np.isfinite(dt) or dt <= 0:
         raise ValueError("this native column binding requires moist mp_physics=55 and positive finite dt")
@@ -741,12 +743,20 @@ def prepare_registered_column_batch(state, cfg, *, members, ny, nx, dt,
         ring = PreparedPhysicsRing(fields, members=members, ny=ny, nx=nx,
                                    width=cfg.spec_zone, available_bytes=available_bytes,
                                    zero_fields=("h_diabatic",), array_module=array_module)
+    members_view = SimpleNamespace(
+        thb=base["thb"], use_theta_m=getattr(state, "use_theta_m", 0),
+        physics=getattr(state, "physics", None),
+        **{name: volume(getattr(state, name)) for name in ("thp", "p", "qv", "qi", "ni", "qr", "nr")})
     def launch(*, refl_10cm_due=False):
         if int(array_module.cuda.runtime.getDevice()) != device:
             raise RuntimeError("registered column launch uses a different current device")
         if ring is not None:
             ring.capture()
         try:
+            # apply() numbers a mass that has no number before the scheme
+            # sizes it, inside its ring guard; a packed member that skipped it
+            # kept ISHMAEL's 460 mg particles its ordinary run no longer has.
+            number_unnumbered_mass(members_view, cfg, dt)
             return microphysics._apply_registered_column(state, cfg, dt, row,
                 refl_10cm_due=refl_10cm_due, prepare=prepare)
         finally:

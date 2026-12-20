@@ -1085,3 +1085,28 @@ def test_a_second_gpuwm_on_the_path_does_not_lend_its_version(
     assert Path(payload["file"]).resolve().is_relative_to(site.resolve())
     assert payload["version"] == "9.8.7"
     assert Path(payload["from"]).resolve() == site.resolve()
+
+
+def test_the_identity_status_takes_no_index_lock(tmp_path, monkeypatch):
+    """A git status killed at its timeout must leave no .git/index.lock (11 Dec 2026: a loaded node left one four
+    times in an afternoon, and every later git write in the checkout failed)."""
+    import subprocess
+    from woof import provenance, runtime_manifest
+
+    seen = []
+
+    def run(argv, *args, **kwargs):
+        seen.append((list(argv), (kwargs.get("env") or {}).get("GIT_OPTIONAL_LOCKS")))
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 1)
+
+    monkeypatch.setattr(runtime_manifest, "git_checkout_root", lambda root: root)
+    monkeypatch.setattr(provenance.subprocess, "run", run)
+    monkeypatch.setattr(runtime_manifest.subprocess, "check_output", run)
+    provenance.git_identity(tmp_path)
+    try:
+        runtime_manifest._git(tmp_path, "status", "--short")
+    except subprocess.TimeoutExpired:
+        pass
+    status = [lock for argv, lock in seen if "status" in argv]
+    assert status == ["0", "0"], seen
+

@@ -3163,7 +3163,7 @@ L400:
 // none under GPUWM_WRF_EXACT=1, all of them otherwise).
 #define SSIB_FIX_SEAICE_SNOW_UNITS 1   // SSIB_SEAICE returns metres (:1732)
 #define SSIB_FIX_T2_CANOPY_AIR     2   // driver overwrites T2 with TSK (:4289)
-#define SSIB_FIXES_ALL             3
+#define SSIB_FIX_CANOPY_LEVEL      4   // lowest level at or below the canopy top
 
 // One column's state, by name (field-major in global memory).
 struct SsibCol {
@@ -3240,7 +3240,8 @@ __device__ void ss_ssib(SsibCol &c, int itime, float ddtt, float zlat,
                         float zwind2, float umm, float vmm, float qm, float tm,
                         float pm, float psur, int ivgtyp, float swdown1,
                         float day, float &cloud, float &ta, float &uv10,
-                        int sw_physics, int mminlu, int &err)
+                        int sw_physics, int mminlu, int &err, int fixes,
+                        float &zref)
 {
     float capac[3] = {0.f}, satcap[3] = {0.f}, green[3] = {0.f};
     float vcover[3] = {0.f}, zlt[3] = {0.f}, chil[3] = {0.f}, topt[3] = {0.f};
@@ -3307,6 +3308,16 @@ __device__ void ss_ssib(SsibCol &c, int itime, float ddtt, float zlat,
     ss_vegout(tran, ref, green, vcover, chil, rstpar, topt, tl, tu, defac,
               ph1, ph2, zlt, z0, xdd, z2, z1, rdc, rbc, rootd, soref, bee,
               phsat, poros, satco, slope, zdepth, mon_cor, itype);
+    // DIVERGENCE (default arm): RASIT5 (module_sf_ssib.F:3914-4031) needs its
+    // reference level above the canopy top Z2.  At or below it, WRF pulls the
+    // displacement height to 0.1 m under the level, ALOG((ZWIND-D)/Z0) turns
+    // negative for any forest roughness, and USTAR with it: WRF's own build
+    // gives about -3.7 m/s over 35 m forest with the level at 29 m, and the
+    // boundary-layer scheme then raises a negative number to a power.  The
+    // level is measured from the canopy top there, as Noah-MP measures its
+    // reference height; a level above the canopy is untouched.
+    if ((fixes & SSIB_FIX_CANOPY_LEVEL) && zwind <= z2) zwind = z2 + zwind;
+    zref = zwind;
     if (itype == 12) ss_crops(zlat, day, chil, zlt, green, vcover);
     if (itime == 1) {
         stlev1 = 0.05f;
@@ -3770,6 +3781,7 @@ extern "C" __global__ void ssib_surface_step(
     const float u1 = FRC(F_U1), v1 = FRC(F_V1);
     const float xice_threshold = 0.02f;
     float day = 0.f, cloudfrac = 0.f, uv10 = 0.f, zdiff = 0.f;
+    float zref = 0.5f * FRC(F_DZ8W1);
     float t2 = FRC(F_T2_SFCLAY);
     CV(SWVISDIR) = FRC(F_SWVISDIR);
     CV(SWVISDIF) = FRC(F_SWVISDIF);
@@ -3795,7 +3807,7 @@ extern "C" __global__ void ssib_surface_step(
                     FRC(F_RAINCV), FRC(F_GLW), FRC(F_DZ8W1), u1, v1,
                     FRC(F_QV1), FRC(F_T1), FRC(F_P1), FRC(F_PSFC), ivgtyp,
                     FRC(F_SWDOWN), day, cloudfrac, t2, uv10, ra_sw_physics,
-                    mminlu, err);
+                    mminlu, err, fixes, zref);
         }
         if (!(err & (SSIB_ERR_VEGMAP | SSIB_ERR_MAP))) {
             CV(BR) = CV(SSIB_BR);
@@ -3807,7 +3819,7 @@ extern "C" __global__ void ssib_surface_step(
             // this very argument, beside its canopy-air humidity Q2.
             if (!(fixes & SSIB_FIX_T2_CANOPY_AIR)) t2 = CV(TSK);
             if (itimestep != 1) {
-                zdiff = (0.5f * FRC(F_DZ8W1)) - CV(SSIBXDD);
+                zdiff = zref - CV(SSIBXDD);
                 if (zdiff <= CV(ZNT)) zdiff = CV(ZNT) + 0.2f;
                 CV(GZ1OZ0) = ss_log(zdiff / CV(ZNT));
             }

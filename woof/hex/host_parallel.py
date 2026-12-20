@@ -24,8 +24,9 @@ never more than the CPUs this process may use); ``1`` restores one thread.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import os
+import threading
 from typing import Any, Callable
 
 import numpy as np
@@ -62,9 +63,53 @@ def column_blocks(columns: int, workers: int) -> list[slice]:
     return [slice(start, min(start + size, columns)) for start in range(0, columns, size)]
 
 
+_POOLS: dict[int, ThreadPoolExecutor] = {}
+_POOLS_LOCK = threading.Lock()
+_IN_POOL = threading.local()
+
+
+def _kept_pool_on() -> bool:
+    """``WOOF_HEX_HOST_POOL=0``: every run_blocks call starts and joins its own threads, as before."""
+    return os.environ.get("WOOF_HEX_HOST_POOL", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _mark_pool_thread() -> None:
+    _IN_POOL.active = True
+
+
+def _kept_pool(workers: int) -> ThreadPoolExecutor:
+    """The process's pool of ``workers`` host threads, started at its first use and kept (one per width)."""
+    with _POOLS_LOCK:
+        pool = _POOLS.get(workers)
+        if pool is None:
+            pool = _POOLS[workers] = ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="hex-host-copy", initializer=_mark_pool_thread)
+        return pool
+
+
+def _forget_pools_in_child() -> None:
+    # A forked child holds the parent's pool objects but none of their threads.
+    global _POOLS_LOCK
+    _POOLS.clear()
+    _POOLS_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_pools_in_child)
+
+
 def run_blocks(function: Callable[[slice], Any], columns: int, *, elements: int,
                worker_limit: int | None = None) -> None:
-    """Call ``function(block)`` for every column block, on threads when it pays."""
+    """Call ``function(block)`` for every column block, on threads when it pays.
+
+    The blocks go to a pool kept for the life of the process (``WOOF_HEX_HOST_POOL=0``: a pool started and joined
+    by each call).  Every block has finished before this returns or raises; the first failure in block order is
+    raised.  A call made from one of the kept pool's own threads starts its own threads, so a nested call never
+    waits on the threads it occupies.  THE COST THIS REMOVES (3 h hrrrv5 warm restart, 129,042-cell 3 km limited
+    area, a rented 96 GB card's 32-core host, py-spy, 17 Dec 2026): starting and joining up to 32 threads in every
+    call held the forecast thread for 2.4 of the 5.1 s it spent in this function (thread starts in submit 1.8 s,
+    joins 0.6 s); the restart's physics pool restore spent 1.4 s in this function before the first step.
+    """
 
     workers = threads()
     if worker_limit is not None:
@@ -78,10 +123,19 @@ def run_blocks(function: Callable[[slice], Any], columns: int, *, elements: int,
     if len(blocks) == 1:
         function(blocks[0])
         return
-    with ThreadPoolExecutor(max_workers=min(workers, len(blocks)),
-                            thread_name_prefix="hex-host-copy") as pool:
-        for _ in pool.map(function, blocks):
-            pass
+    if not _kept_pool_on() or getattr(_IN_POOL, "active", False):
+        with ThreadPoolExecutor(max_workers=min(workers, len(blocks)),
+                                thread_name_prefix="hex-host-copy") as pool:
+            for _ in pool.map(function, blocks):
+                pass
+        return
+    pool = _kept_pool(workers)
+    futures = [pool.submit(function, block) for block in blocks]
+    wait(futures)
+    for future in futures:
+        error = future.exception()
+        if error is not None:
+            raise error
 
 
 def transposed_copy(value: np.ndarray, axes: tuple[int, int]) -> np.ndarray:

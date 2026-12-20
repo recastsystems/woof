@@ -178,6 +178,79 @@ def _prepared_component_route_plan(member_inputs, *, card, collector, array_modu
     return (decision, None) if decision.eligible else (None, decision.ordinary_reason)
 
 
+def products_experimental(render_products=None):
+    """True when the products carry the ``experimental`` keyword (``--products all,experimental``).
+
+    The one switch for 3.0.15's experimental maps: the renderer's experimental rows (rustwx-products
+    plot_design::EXPERIMENTAL_ROWS) and the ensemble's winter types (batch_products.EXPERIMENTAL_THRESHOLDS).
+    """
+    from woof.rustwx import EXPERIMENTAL_KEYWORD, product_spec_terms
+    if isinstance(render_products, (list, tuple)):
+        render_products = ",".join(str(value) for value in render_products)
+    return any(term.strip().casefold() == EXPERIMENTAL_KEYWORD
+               for term in product_spec_terms(str(render_products or "")))
+
+
+#: The host switch for the ensemble percentile maps, beside the `percentile` products keyword: on, 1 or true (any
+#: case) turns them on at every level of batch_products.PERCENTILE_LEVELS; a comma list of some of those levels (for
+#: example 10,50,90) turns them on at those levels only; anything else, or unset, leaves them off. A host that sets it
+#: never touches a single-run product list, so no renderer build that lacks the keyword can be handed it.
+PERCENTILES_ENV = "WOOF_ENSEMBLE_PERCENTILES"
+
+
+def percentile_levels():
+    """The percentile levels the host switch asks for (:data:`PERCENTILES_ENV`): every level of
+    batch_products.PERCENTILE_LEVELS for on, 1 or true; the listed ones, in the table's order, for a comma list of
+    table levels (``10,50,90``); None when it is unset, off, or names a level the table does not have (no partial
+    reading of a mistyped list)."""
+    import os
+    from woof.ensemble.batch_products import PERCENTILE_LEVELS
+    value = os.environ.get(PERCENTILES_ENV, "").strip().casefold()
+    if value in ("on", "1", "true"):
+        return tuple(PERCENTILE_LEVELS)
+    try:
+        asked = {float(term) for term in value.split(",") if term.strip()}
+    except ValueError:
+        return None
+    if not asked or not asked <= set(PERCENTILE_LEVELS):
+        return None
+    return tuple(level for level in PERCENTILE_LEVELS if level in asked)
+
+
+def products_percentile(render_products=None):
+    """True when the ensemble percentile maps are asked for: the products carry the ``percentile`` keyword
+    (``--products all,percentile``) or WOOF_ENSEMBLE_PERCENTILES is on; False when no ensemble map is drawn
+    (:func:`ensemble_maps_off`).
+
+    Experimental, opt-in: the ensemble percentile maps (batch_products.PERCENTILE_LEVELS: the 10th, 25th, 50th, 75th
+    and 90th percentiles across members of the rain windows, the rain total, 10 m wind and gust). The single run draws
+    nothing for it (rustwx.single_run_products takes it out of the single-run renderer's list).
+    """
+    import os
+    from woof.rustwx import PERCENTILE_KEYWORD, product_spec_terms
+    if isinstance(render_products, (list, tuple)):
+        render_products = ",".join(str(value) for value in render_products)
+    if ensemble_maps_off(render_products):
+        return False
+    if percentile_levels() is not None:
+        return True
+    return any(term.strip().casefold() == PERCENTILE_KEYWORD
+               for term in product_spec_terms(str(render_products or "")))
+
+
+def ensemble_maps_off(render_products=None):
+    """True when this process draws none of its own ensemble maps.
+
+    Two switches say it, and both reach the collector as no map kinds (render_products empty): the door's
+    `--products none` (door.production_run_scope) and WOOF_ENSEMBLE_MAPS=none (a roster's processes).  With a
+    member pool the collector then settles each hour without a product worker
+    (HeadlineDiagnosticCollector._schedule_product); without one it still writes the aggregate frame.
+    """
+    import os
+    return any(str(value or "").strip().lower() == "none"
+               for value in (render_products, os.environ.get("WOOF_ENSEMBLE_MAPS")))
+
+
 class PreparedEnsembleSession:
     """The worker and source-provider interface, independent of a CLI route.
 
@@ -199,8 +272,10 @@ class PreparedEnsembleSession:
                  cards=None, device_scope=None, renderer=None, member_roster=None,
                  stochastic_provider=None, array_module=None,
                  card_bootstrap_factory=None, source_execution=None,
-                 identical_members=None, restart_roster=None):
+                 identical_members=None, restart_roster=None, render_products=None):
         self.request = EnsembleRequest.from_mapping(request)
+        #: The door's --products (`none` draws no ensemble map either: ensemble_maps_off).
+        self.render_products = render_products
         if identical_members is not None and (
                 not isinstance(identical_members, str) or not identical_members.strip()):
             raise ValueError("identical_members states, in words, why this engine gate "
@@ -350,6 +425,10 @@ class PreparedEnsembleSession:
                 if self.member_roster is not None else inputs if self.input_provider is None else
                 self.input_provider(shared_inputs=inputs, member_id=member, request=self.request))
             member_inputs_by_id[member] = self._configured_member_inputs(prepared)
+        if self.restart_roster is None:
+            from woof.prepared_single_domain_forecast import refuse_start_without_ring_numbers
+            for prepared in member_inputs_by_id.values():
+                refuse_start_without_ring_numbers(prepared)
         # Native selectors belong to each original member configuration. An
         # automatic owner preserves off variants while owning active variants.
         if self.stochastic_provider is None and any(
@@ -446,6 +525,20 @@ class PreparedEnsembleSession:
                 member_order=self.member_order,
                 member_metadata=metadata,
                 retain_member_diagnostics=self.request.retain_member_diagnostics,
+                **({"member_pool": Path(out) / "member-pool"} if getattr(self.request, "member_pool", False) else {}),
+                # WOOF_ENSEMBLE_MAPS=none: the run's member pool and columns are kept (without a pool, its reductions
+                # and products too), its own
+                # ensemble maps are not drawn. THE BREAKAGE THIS PREVENTS (the eight-card cycle, 11 Dec 2026): each
+                # two-member process of a storm-scale roster drew its own 389 ensemble map families every hour
+                # (142,102 pictures nobody reads; the pooled collector draws the ensemble's maps from every member),
+                # holding the box's CPUs at a load of 130 to 150 while the members stepped.
+                # The door's --products none says the same (ensemble_maps_off); with a member pool each hour is then
+                # settled without a product worker (HeadlineDiagnosticCollector._schedule_product). THE BREAKAGE THIS
+                # PREVENTS (12 Dec 2026): `woof run --member-pool --products none` drew 500 or more maps of its one
+                # member every hour.
+                **({"render_products": ()} if ensemble_maps_off(getattr(self, "render_products", None)) else {}),
+                **({"experimental": True} if products_experimental(getattr(self, "render_products", None)) else {}),
+                **({"percentile": True} if products_percentile(getattr(self, "render_products", None)) else {}),
                 columns_end_time=exp.start_time + timedelta(seconds=float(exp.run_seconds)),
                 **({"resume": True} if resumed is not None else {}))
         if self.request.cyclone_products and 'common_grid' in self.request.cyclone_products:
@@ -1028,7 +1121,7 @@ class PreparedEnsembleSession:
                         # collector lock and stop every other member's frame
                         # submissions for the whole backlog. A finished
                         # member must not fail the run on this
-                        # (run_4a75cc2fe19d92f7, 6 h HRRR WoFS with a 1 km
+                        # (the recorded run, 6 h HRRR WoFS with a 1 km
                         # nest, 2026-10-28).
                         reason = "product drain exceeded bounded checkpoint hold"
                         manifest.setdefault("ensemble_checkpoint_deferrals", []).append(

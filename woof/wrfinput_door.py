@@ -60,6 +60,8 @@ class WrfinputRun:
     #: What ``--lake-state`` chose, as one sentence for plan review; None
     #: when the flag was not given (the run keeps lake_state_source=auto).
     lake_state_note: str | None = None
+    edge_hold: float | None = None
+    edge_advect_minutes: int | None = None
 
     @property
     def grid_ids(self) -> tuple[int, ...]:
@@ -210,8 +212,17 @@ def refuse_latlon_files(metadata: Mapping[int, object]) -> None:
 
 
 def synthesize_wps_namelist(metadata: Mapping[int, WrfinputMetadata], *,
-                            record_times=None) -> str:
+                            record_times=None, start_dates: bool = True) -> str:
     """Write the ``&share``/``&geogrid`` facts out of the wrfinput files.
+
+    ``start_dates=False`` writes no ``&share start_date``, so the
+    importer takes every domain's start from ``namelist.input`` alone and
+    the caller checks its input files against those starts itself (the
+    met_em door does, naming the file a domain's start needs).  Breakage
+    it prevents: the met_em door wrote the ROOT's start for every domain
+    here, and the importer then refused a WRF delayed nest (a d02
+    ``start_*`` later than d01's) as a per-domain start mismatch against
+    a namelist.wps the user never wrote.
 
     This is the whole difference between this door and
     ``woof import-namelist``.  A ``real.exe`` handoff has no
@@ -289,9 +300,9 @@ def synthesize_wps_namelist(metadata: Mapping[int, WrfinputMetadata], *,
         "&share",
         " wrf_core = 'ARW',",
         f" max_dom = {len(ordered)},",
-        " start_date = " + ", ".join(
+        *(() if not start_dates else (" start_date = " + ", ".join(
             f"'{record_times[item.grid_id].strftime('%Y-%m-%d_%H:%M:%S')}'"
-            if record_times is not None else f"'{start}'" for item in ordered) + ",",
+            if record_times is not None else f"'{start}'" for item in ordered) + ",",)),
         "/",
         "",
         "&geogrid",
@@ -494,12 +505,14 @@ def require_preserved_wrf_selectors(report):
 #: the config validator already knows.  ``ruc_soilprop`` picks the RUC
 #: SOILPROP lineage: the engine default is the operational form, stock WRF
 #: 4.6.1-4.8.0 runs ``wrf_461`` (woof.wrf_reference.REFERENCE_STOCK_SELECTORS),
-#: so a bitwise proof of a RUC recipe against stock WRF has to name it.
+#: and the importer infers it for stock 4.6.1. Select it explicitly when
+#: the source version or lineage does not identify that release.
 SCHEME_SELECTORS = frozenset({
     "solar_generation", "ysu_version", "shinhong_version", "cu_gf_version",
     "bl_mynn_version", "mynn_sfclay_variant", "gwdo_version",
     "windfarm_fitch_version", "ntu_version", "udm_version",
-    "urban_water_balance", "noahmp_snow_age", "ruc_soilprop"})
+    "urban_water_balance", "noahmp_snow_age", "ruc_soilprop",
+    "qv_relaxation_mass"})
 
 
 def check_scheme_selectors(selectors) -> None:
@@ -509,6 +522,45 @@ def check_scheme_selectors(selectors) -> None:
         raise ConfigurationRefused(
             f"--scheme {', '.join(unknown)}: not a scheme generation selector; "
             f"the door accepts {sorted(SCHEME_SELECTORS)}")
+
+
+def edge_advection_step(coverage, minutes):
+    """Every reset of the refined clock must coincide with a new segment."""
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
+        raise ValueError("--edge-advect-minutes requires positive whole minutes")
+    seconds = 60 * minutes
+    for a, b in zip(coverage.times, (*coverage.times[1:], coverage.end)):
+        duration = (b - a).total_seconds()
+        if seconds >= duration or duration % seconds:
+            raise ValueError(f"--edge-advect-minutes must be shorter than and divide "
+                             f"each WRF boundary interval ({duration:g} seconds)")
+    return seconds
+
+
+def add_edge_advection_argument(parser):
+    from woof.cli_numbers import positive_int
+    if "--edge-advect-minutes" not in parser._option_string_actions:
+        parser.add_argument(
+            "--edge-advect-minutes", type=positive_int, metavar="MIN",
+            help="Experimental for WRF inputs, off by default. Advect vapor, "
+                 "potential temperature and winds along edges. MIN must divide "
+                 "each interval. In a 3 km test, 15 min shortened a 209 km "
+                 "rain band to 166 km.")
+
+
+def add_edge_hold_argument(parser):
+    if "--edge-hold" in parser._option_string_actions:
+        return
+
+    from woof.cli_numbers import nonnegative_float
+
+    parser.add_argument(
+        "--edge-hold", type=nonnegative_float, metavar="KM",
+        help="Hydrometeor envelope in km (0 keeps the linear table). With "
+             "WRF inputs, opt into linear GPUWM wrfbdy hydrometeor tables. "
+             "Prepare them with lbc_hydrometeor_envelope_km = 0. Experimental "
+             "Morrison handover derives missing number tables in correct mode. Without "
+             "the flag WRF inputs retain flow-dependent condensate.")
 
 
 def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
@@ -521,6 +573,8 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
                          urban_controls: dict | None = None,
                          check_projection: bool = True,
                          restart_from: str | Path | None = None,
+                         edge_hold: float | None = None,
+                         edge_advect_minutes: int | None = None,
                          lake_state: str | None = None,
                          lake_state_path: str | Path | None = None) -> WrfinputRun:
     """Read, translate and CHECK one real.exe handoff.  No field is decoded.
@@ -662,6 +716,9 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
         from woof.verify_exact.replay import set_toml_key
         for key, value in scheme_selectors.items():
             toml_text = set_toml_key(toml_text, key, value)
+    if edge_hold is not None:
+        from woof.verify_exact.replay import set_toml_key
+        toml_text = set_toml_key(toml_text, "lbc_hydrometeor_envelope_km", edge_hold)
     # --lake-state, through the one function the met_em door calls too.
     from woof.ingest.lake_state import select_lake_state
     toml_text, lake_state_note = select_lake_state(toml_text, lake_state, lake_state_path)
@@ -697,6 +754,14 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
     if check_projection:
         check_projection_agreement(experiment, metadata)
     coverage = wrfbdy_coverage(bdy)
+    if edge_advect_minutes is not None:
+        step = edge_advection_step(coverage, edge_advect_minutes)
+        if (warm and restart_clock.elapsed_seconds % step != 0
+                and restart_clock.dtbc_seconds >= step):
+            raise ValueError("--edge-advect-minutes cannot reuse a WRF restart "
+                             "clock beyond the refined boundary interval")
+        # Preparation reuse and restart identity must distinguish the knots.
+        toml_text += f"\n# Experimental WRF edge advection step {step} s\n"
     check_boundary_coverage(coverage, experiment.run_seconds,
                             source=str(namelist))
     _check_start_time(experiment, metadata, coverage, source=str(namelist))
@@ -713,7 +778,8 @@ def resolve_wrfinput_run(directory: str | Path, *, name: str | None = None,
         restart_paths=(None if restart_paths is None
                        else MappingProxyType(dict(sorted(restart_paths.items())))),
         restart_clock=restart_clock, restart_notes=restart_notes,
-        lake_state_note=lake_state_note)
+        lake_state_note=lake_state_note, edge_hold=edge_hold,
+        edge_advect_minutes=edge_advect_minutes)
 
 
 #: WRF's &dynamics base-state constants and their Registry defaults

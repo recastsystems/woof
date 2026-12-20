@@ -338,6 +338,10 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
     _prepare_fields(thb, phb, state.thp, state.php, np.int32(ny*nx),
                     np.int32(state.thb.ndim == 3),
                     np.int32(state.phb.ndim == 3), np.float32(c.G), theta, dz)
+    if getattr(state, "use_theta_m", 0):
+        # Dry theta for the scheme, as mp_physics = 10 takes it: the kernel's sum is moist theta here, and
+        # moist_physics_finish would add the vapour factor as heating on every step.
+        theta[...] = state.total_theta()
     launch_exner(state.p, pii)
     rainnc=state.scratch((ny,nx),"mp_rainnc")
     rainncv=state.scratch((ny,nx),"mp_rainncv")

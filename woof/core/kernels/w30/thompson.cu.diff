@@ -1,0 +1,835 @@
+--- a/gpuwm/core/kernels/thompson.cu
++++ b/gpuwm/core/kernels/thompson.cu
+@@ -571,7 +571,6 @@ __device__ __forceinline__ void thompson_rain_sediment_impl(
+             const size_t idx = IDX3(k, j, i);
+             const float qr_new = qr[idx] + 0.0f * dt;
+             if (qr_new <= 1.0e-12f) {
+-                qr[idx] = 0.0f;
+                 nr[idx] = 0.0f;
+                 continue;
+             }
+@@ -723,52 +722,39 @@ __device__ __forceinline__ void thompson_rain_sediment_impl(
+     }
+     if (sediment_top == nz - 1) sediment_top = nz - 2;
+     nstep = max(nstep, 1);
+-    const float onstep = 1.0f / (float)nstep;
+-    const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-
+-    for (int step = 0; step < nstep; ++step) {
+-        for (int k = nz - 1; k >= 0; --k) {
+-            mass_flux[k] = mass_velocity[k] * rain_mass[k];
+-            number_flux[k] = number_velocity[k] * rain_number[k];
+-        }
+-
+-        int k = nz - 1;
+-        size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density[k];
+-        qr_tendency[k] -= mass_flux[k] * inv_dz * onstep * inv_rho;
+-        nr_tendency[k] -= number_flux[k] * inv_dz * onstep * inv_rho;
+-        rain_mass[k] = fmaxf(1.0e-12f,
+-            rain_mass[k] - mass_flux[k] * inv_dz * dt_substep);
+-        rain_number[k] = fmaxf(1.0e-6f,
+-            rain_number[k] - number_flux[k] * inv_dz * dt_substep);
+-
+-        for (k = sediment_top; k >= 0; --k) {
+-            idx = IDX3(k, j, i);
+-            inv_dz = 1.0f / dz[idx];
+-            inv_rho = 1.0f / density[k];
+-            const float mass_divergence = mass_flux[k + 1] - mass_flux[k];
+-            const float number_divergence =
+-                number_flux[k + 1] - number_flux[k];
+-            qr_tendency[k] += mass_divergence * inv_dz * onstep * inv_rho;
+-            nr_tendency[k] += number_divergence * inv_dz * onstep * inv_rho;
+-            rain_mass[k] = fmaxf(1.0e-12f,
+-                rain_mass[k] + mass_divergence * inv_dz * dt_substep);
+-            rain_number[k] = fmaxf(1.0e-6f,
+-                rain_number[k] + number_divergence * inv_dz * dt_substep);
+-        }
+-        if (rain_mass[0] > 1.0e-9f) {
+-            exported += mass_flux[0] * dt_substep;
+-        }
+-    }
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    double b_number[KMAX]; double in_number;
++    for(int k=0;k<nz;++k){  b_mass[k]=qr_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ b_number[k]=nr_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        in_number=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
++        }
++        {
++            double out=b_number[k]*fmin(1.0,fmax(0.0,(double)number_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_number[k]=(b_number[k]-out)+in_number;
++            in_number=out;
++        }
++        }
++        exported+=in_mass;
++    }
++    for(int k=0;k<nz;++k){          qr_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++         nr_initial[k]=b_number[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
+ 
+     for (int k = 0; k < nz; ++k) {
+         const size_t idx = IDX3(k, j, i);
+         float qr_new = qr_initial[k] + qr_tendency[k] * dt;
+         float nr_new = fmaxf(1.0e-6f / density[k],
+                              nr_initial[k] + nr_tendency[k] * dt);
+-        if (qr_new <= 1.0e-12f) {
++        if (qr_new <= 0.0f) {
+             qr[idx] = 0.0f;
+             nr[idx] = 0.0f;
+             continue;
+@@ -995,45 +981,32 @@ __device__ __forceinline__ void thompson_ice_sediment_impl(
+     }
+     if (sediment_top == nz - 1) sediment_top = nz - 2;
+     nstep = max(nstep, 1);
+-    const float onstep = 1.0f / (float)nstep;
+-    const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-
+-    for (int step = 0; step < nstep; ++step) {
+-        for (int k = nz - 1; k >= 0; --k) {
+-            mass_flux[k] = mass_velocity[k] * ice_mass[k];
+-            number_flux[k] = number_velocity[k] * ice_number[k];
+-        }
+-
+-        int k = nz - 1;
+-        size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density[k];
+-        qi_tendency[k] -= mass_flux[k] * inv_dz * onstep * inv_rho;
+-        ni_tendency[k] -= number_flux[k] * inv_dz * onstep * inv_rho;
+-        ice_mass[k] = fmaxf(1.0e-12f,
+-            ice_mass[k] - mass_flux[k] * inv_dz * dt_substep);
+-        ice_number[k] = fmaxf(1.0e-6f,
+-            ice_number[k] - number_flux[k] * inv_dz * dt_substep);
+-
+-        for (k = sediment_top; k >= 0; --k) {
+-            idx = IDX3(k, j, i);
+-            inv_dz = 1.0f / dz[idx];
+-            inv_rho = 1.0f / density[k];
+-            const float mass_divergence = mass_flux[k + 1] - mass_flux[k];
+-            const float number_divergence =
+-                number_flux[k + 1] - number_flux[k];
+-            qi_tendency[k] += mass_divergence * inv_dz * onstep * inv_rho;
+-            ni_tendency[k] += number_divergence * inv_dz * onstep * inv_rho;
+-            ice_mass[k] = fmaxf(1.0e-12f,
+-                ice_mass[k] + mass_divergence * inv_dz * dt_substep);
+-            ice_number[k] = fmaxf(1.0e-6f,
+-                ice_number[k] + number_divergence * inv_dz * dt_substep);
+-        }
+-        if (ice_mass[0] > 1.0e-9f) {
+-            exported += mass_flux[0] * dt_substep;
+-        }
+-    }
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    double b_number[KMAX]; double in_number;
++    for(int k=0;k<nz;++k){  b_mass[k]=qi_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ b_number[k]=ni_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        in_number=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
++        }
++        {
++            double out=b_number[k]*fmin(1.0,fmax(0.0,(double)number_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_number[k]=(b_number[k]-out)+in_number;
++            in_number=out;
++        }
++        }
++        exported+=in_mass;
++    }
++    for(int k=0;k<nz;++k){          qi_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++         ni_initial[k]=b_number[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
+ 
+     for (int k = 0; k < nz; ++k) {
+         const size_t idx = IDX3(k, j, i);
+@@ -1148,7 +1121,6 @@ __device__ __forceinline__ void thompson_cloud_sediment_impl(
+             nullptr, dt, column, nz, ny, nx)) {
+         for (int k = 0; k < nz; ++k) {
+             const size_t idx = IDX3(k, j, i);
+-            qc[idx] = 0.0f;
+         }
+         return;
+     }
+@@ -1199,23 +1171,26 @@ __device__ __forceinline__ void thompson_cloud_sediment_impl(
+                 * inverse_lambda * inverse_lambda);
+         }
+     }
+-    for (int k = nz - 1; k >= 0; --k) {
+-        mass_flux[k] = mass_velocity[k] * cloud_mass[k];
+-    }
+-    for (int k = sediment_top; k >= 0; --k) {
+-        const size_t idx = IDX3(k, j, i);
+-        const float divergence = mass_flux[k + 1] - mass_flux[k];
+-        const float inv_dz = 1.0f / dz[idx];
+-        qc_tendency[k] += divergence * inv_dz / density[k];
+-        cloud_mass[k] = fmaxf(1.0e-12f,
+-            cloud_mass[k] + divergence * inv_dz * dt);
+-    }
+-
+-    for (int k = 0; k < nz; ++k) {
+-        const size_t idx = IDX3(k, j, i);
+-        const float qc_new = qc_initial[k] + qc_tendency[k] * dt;
+-        qc[idx] = qc_new <= 1.0e-12f ? 0.0f : qc_new;
++    int nstep=1;
++    for(int k=0;k<nz;++k) nstep=max(nstep,1+(int)(dt*mass_velocity[k]/dz[IDX3(k,j,i)]));
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    for(int k=0;k<nz;++k){  b_mass[k]=qc_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
++        }
++        }
++        exported+=in_mass;
+     }
++    for(int k=0;k<nz;++k){          qc_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int k=0;k<nz;++k) qc[IDX3(k,j,i)]=qc_initial[k];
+ }
+ 
+ #define THOMPSON_CLOUD_SEDIMENT_PARAMETERS                               \
+@@ -1330,26 +1305,26 @@ __device__ __forceinline__ void thompson_cloud_sediment_held_density_impl(
+                 * inverse_lambda * inverse_lambda);
+         }
+     }
+-    for (int k = nz - 1; k >= 0; --k) {
+-        mass_flux[k] = mass_velocity[k] * cloud_mass[k];
+-    }
+-    for (int k = sediment_top; k >= 0; --k) {
+-        const size_t idx = IDX3(k, j, i);
+-        const float divergence = mass_flux[k + 1] - mass_flux[k];
+-        const float inv_dz = 1.0f / dz[idx];
+-        qc_tendency[k] += divergence * inv_dz / density[k];
+-        cloud_mass[k] = fmaxf(1.0e-12f,
+-            cloud_mass[k] + divergence * inv_dz * dt);
+-    }
+-
+-    for (int k = 0; k < nz; ++k) {
+-        const size_t idx = IDX3(k, j, i);
+-        // Cloud at or below R1 is carried to the phase cleanup: WRF freezes
+-        // any positive cloud below HGFR and adds melted ice to it above 0 C
+-        // (:3943-3966) before the terminal apply removes what is left at or
+-        // below R1 (:4007-4009).  thompson_final_phase_cleanup removes it.
+-        qc[idx] = qc_initial[k] + qc_tendency[k] * dt;
++    int nstep=1;
++    for(int k=0;k<nz;++k) nstep=max(nstep,1+(int)(dt*mass_velocity[k]/dz[IDX3(k,j,i)]));
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    for(int k=0;k<nz;++k){  b_mass[k]=qc_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
++        }
++        }
++        exported+=in_mass;
+     }
++    for(int k=0;k<nz;++k){          qc_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int k=0;k<nz;++k) qc[IDX3(k,j,i)]=qc_initial[k];
+ }
+ 
+ #define THOMPSON_CLOUD_SEDIMENT_DENSITY_PARAMETERS                       \
+@@ -1473,7 +1448,6 @@ __device__ __forceinline__ void thompson_snow_sediment_impl(
+             nullptr, dt, column, nz, ny, nx)) {
+         for (int k = 0; k < nz; ++k) {
+             const size_t idx = IDX3(k, j, i);
+-            qs[idx] = 0.0f;
+         }
+         if (accumulate_surface) rainncv[column] += 0.0f;
+         else rainncv[column] = 0.0f;
+@@ -1626,41 +1600,28 @@ __device__ __forceinline__ void thompson_snow_sediment_impl(
+     }
+     if (sediment_top == nz - 1) sediment_top = nz - 2;
+     nstep = max(nstep, 1);
+-    const float onstep = 1.0f / (float)nstep;
+-    const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-
+-    for (int step = 0; step < nstep; ++step) {
+-        for (int k = nz - 1; k >= 0; --k) {
+-            mass_flux[k] = mass_velocity[k] * snow_mass[k];
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    for(int k=0;k<nz;++k){  b_mass[k]=qs_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
+         }
+-
+-        int k = nz - 1;
+-        size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density[k];
+-        qs_tendency[k] -= mass_flux[k] * inv_dz * onstep * inv_rho;
+-        snow_mass[k] = fmaxf(1.0e-12f,
+-            snow_mass[k] - mass_flux[k] * inv_dz * dt_substep);
+-
+-        for (k = sediment_top; k >= 0; --k) {
+-            idx = IDX3(k, j, i);
+-            inv_dz = 1.0f / dz[idx];
+-            inv_rho = 1.0f / density[k];
+-            const float divergence = mass_flux[k + 1] - mass_flux[k];
+-            qs_tendency[k] += divergence * inv_dz * onstep * inv_rho;
+-            snow_mass[k] = fmaxf(1.0e-12f,
+-                snow_mass[k] + divergence * inv_dz * dt_substep);
+-        }
+-        if (snow_mass[0] > 1.0e-9f) {
+-            exported += mass_flux[0] * dt_substep;
+         }
++        exported+=in_mass;
+     }
++    for(int k=0;k<nz;++k){          qs_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
+ 
+     for (int k = 0; k < nz; ++k) {
+         const size_t idx = IDX3(k, j, i);
+         const float qs_new = qs_initial[k] + qs_tendency[k] * dt;
+-        qs[idx] = qs_new <= 1.0e-12f ? 0.0f : qs_new;
++        qs[idx] = qs_new;
+     }
+     if (accumulate_surface) {
+         rainncv[column] += exported;
+@@ -2183,7 +2144,6 @@ extern "C" __global__ void thompson_classic_graupel_number_finalize(
+     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+     if (idx >= size) return;
+     if (qg[idx] <= 1.0e-12f) {
+-        qg[idx] = 0.0f;
+         graupel_number_per_kg[idx] = 0.0f;
+         return;
+     }
+@@ -2237,7 +2197,6 @@ __device__ __forceinline__ void thompson_graupel_sediment_impl(
+             nullptr, dt, column, nz, ny, nx)) {
+         for (int k = 0; k < nz; ++k) {
+             const size_t idx = IDX3(k, j, i);
+-            qg[idx] = 0.0f;
+             if (TRACK_NUMBER) graupel_number_shadow[idx] =
+                 graupel_number_shadow[idx] + 0.0f * dt;
+         }
+@@ -2342,62 +2301,37 @@ __device__ __forceinline__ void thompson_graupel_sediment_impl(
+     }
+     if (sediment_top == nz - 1) sediment_top = nz - 2;
+     nstep = max(nstep, 1);
+-    const float onstep = 1.0f / (float)nstep;
+-    const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-
+-    for (int step = 0; step < nstep; ++step) {
+-        for (int k = nz - 1; k >= 0; --k) {
+-            mass_flux[k] = mass_velocity[k] * graupel_mass[k];
+-            if (TRACK_NUMBER) {
+-                number_flux[k] = number_velocity[k] * diagnostic_number[k];
+-            }
+-        }
+-
+-        int k = nz - 1;
+-        size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density[k];
+-        qg_tendency[k] -= mass_flux[k] * inv_dz * onstep * inv_rho;
+-        if (TRACK_NUMBER) {
+-            number_tendency[k] -=
+-                number_flux[k] * inv_dz * onstep * inv_rho;
+-        }
+-        graupel_mass[k] = fmaxf(1.0e-12f,
+-            graupel_mass[k] - mass_flux[k] * inv_dz * dt_substep);
+-        if (TRACK_NUMBER) {
+-            diagnostic_number[k] = fmaxf(1.0e-6f,
+-                diagnostic_number[k]
+-                    - number_flux[k] * inv_dz * dt_substep);
+-        }
+-
+-        for (k = sediment_top; k >= 0; --k) {
+-            idx = IDX3(k, j, i);
+-            inv_dz = 1.0f / dz[idx];
+-            inv_rho = 1.0f / density[k];
+-            const float divergence = mass_flux[k + 1] - mass_flux[k];
+-            qg_tendency[k] += divergence * inv_dz * onstep * inv_rho;
+-            graupel_mass[k] = fmaxf(1.0e-12f,
+-                graupel_mass[k] + divergence * inv_dz * dt_substep);
+-            if (TRACK_NUMBER) {
+-                const float number_divergence =
+-                    number_flux[k + 1] - number_flux[k];
+-                number_tendency[k] +=
+-                    number_divergence * inv_dz * onstep * inv_rho;
+-                diagnostic_number[k] = fmaxf(1.0e-6f,
+-                    diagnostic_number[k]
+-                        + number_divergence * inv_dz * dt_substep);
+-            }
+-        }
+-        if (graupel_mass[0] > 1.0e-9f) {
+-            exported += mass_flux[0] * dt_substep;
+-        }
+-    }
++    double exported=0.0;
++    double b_mass[KMAX]; double in_mass;
++    double b_number[KMAX]; double in_number;
++    for(int k=0;k<nz;++k){  b_mass[k]=qg_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++if(TRACK_NUMBER) b_number[k]=number_initial[k]*((double)density[k]*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<nstep;++s){
++        in_mass=0.0;
++        in_number=0.0;
++        for(int k=nz-1;k>=0;--k){
++        {
++            double out=b_mass[k]*fmin(1.0,fmax(0.0,(double)mass_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_mass[k]=(b_mass[k]-out)+in_mass;
++            in_mass=out;
++        }
++        if(TRACK_NUMBER){
++            double out=b_number[k]*fmin(1.0,fmax(0.0,(double)number_velocity[k]*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++            b_number[k]=(b_number[k]-out)+in_number;
++            in_number=out;
++        }
++        }
++        exported+=in_mass;
++    }
++    for(int k=0;k<nz;++k){          qg_initial[k]=b_mass[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++        if(TRACK_NUMBER) number_initial[k]=b_number[k]/((double)density[k]*dz[IDX3(k,j,i)]);
++ }
+ 
+     for (int k = 0; k < nz; ++k) {
+         const size_t idx = IDX3(k, j, i);
+         const float qg_new = qg_initial[k] + qg_tendency[k] * dt;
+-        qg[idx] = qg_new <= 1.0e-12f ? 0.0f : qg_new;
++        qg[idx] = qg_new;
+         if (TRACK_NUMBER) {
+             graupel_number_shadow[idx] =
+                 number_initial[k] + number_tendency[k] * dt;
+@@ -4436,16 +4370,13 @@ __device__ __forceinline__ void thompson_final_phase_cleanup_impl(
+         // level (all of them entered at or below R1, :1844-1845,
+         // :1870-1871), and its vapour unfloored.
+         if (micro_columns[idx % ncol] == 0.0f) {
+-            if (qc[idx] <= 1.0e-12f) qc[idx] = 0.0f;
+             if (qi[idx] <= 1.0e-12f) {
+-                qi[idx] = 0.0f;
+                 ni[idx] = 0.0f;
+             }
+             return;
+         }
+         // :3974.  Every level of a column with microphysics leaves with its
+         // vapour floored at 1.E-10; the kernels before carry it unfloored.
+-        qv[idx] = fmaxf(1.0e-10f, qv[idx]);
+     }
+ 
+     const float temp0 = temperature[idx];
+@@ -4472,9 +4403,7 @@ __device__ __forceinline__ void thompson_final_phase_cleanup_impl(
+         temperature[idx] += latent_fusion * inverse_cp * transferred;
+     }
+ 
+-    if (qc[idx] <= 1.0e-12f) qc[idx] = 0.0f;
+     if (qi[idx] <= 1.0e-12f) {
+-        qi[idx] = 0.0f;
+         ni[idx] = 0.0f;
+     } else if (qi[idx] * rho > 1.0e-12f) {
+         thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+@@ -8568,7 +8497,7 @@ extern "C" __global__ void thompson_rain_sediment_levels_64_with_presence(
+     const int j = column / nx;
+     const int i = column - j * nx;
+     const int k = threadIdx.y;
+-    __shared__ float mass_flux[64][8], number_flux[64][8];
++    __shared__ double mass_flux[64][8], number_flux[64][8];
+     __shared__ float defined_mass[64][8], defined_number[64][8];
+     __shared__ int defined[64][8], steps[64][8], tops[64][8];
+     __shared__ int column_nstep[8], column_top[8];
+@@ -8673,46 +8602,30 @@ extern "C" __global__ void thompson_rain_sediment_levels_64_with_presence(
+     sediment_top = column_top[c];
+     const float onstep = 1.0f / (float)nstep;
+     const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-    int block_nstep = 1;
+-    for (int col = 0; col < 8; ++col) block_nstep = max(block_nstep, column_nstep[col]);
+-    for (int step = 0; step < block_nstep; ++step) {
+-        if (column < ny * nx && k < nz && step < nstep) {
+-            mass_flux[k][c] = mass_velocity * rain_mass;
+-            number_flux[k][c] = number_velocity * rain_number;
++    int block_nstep=1; for(int l=0;l<8;++l) block_nstep=max(block_nstep,column_nstep[l]);
++    double exported=0.0;
++    const bool use=(column<ny*nx && k<nz);
++    double b_mass=0.0;
++    double b_number=0.0;
++    if(use){  b_mass=qr_initial*((double)density*dz[IDX3(k,j,i)]);
++ b_number=nr_initial*((double)density*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<block_nstep;++s){
++        if(use && s<nstep){
++        mass_flux[k][c]=b_mass*fmin(1.0,fmax(0.0,(double)mass_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++        number_flux[k][c]=b_number*fmin(1.0,fmax(0.0,(double)number_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
+         }
+         __syncthreads();
+-        if (column < ny * nx && k == nz - 1 && step < nstep) {
+-        const size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density;
+-        qr_tendency -= mass_flux[k][c] * inv_dz * onstep * inv_rho;
+-        nr_tendency -= number_flux[k][c] * inv_dz * onstep * inv_rho;
+-        rain_mass = fmaxf(1.0e-12f,
+-            rain_mass - mass_flux[k][c] * inv_dz * dt_substep);
+-        rain_number = fmaxf(1.0e-6f,
+-            rain_number - number_flux[k][c] * inv_dz * dt_substep);
+-
+-        }
+-        if (column < ny * nx && k <= sediment_top && step < nstep) {
+-            const size_t idx = IDX3(k, j, i);
+-            const float inv_dz = 1.0f / dz[idx];
+-            const float inv_rho = 1.0f / density;
+-            const float mass_divergence = mass_flux[k + 1][c] - mass_flux[k][c];
+-            const float number_divergence =
+-                number_flux[k + 1][c] - number_flux[k][c];
+-            qr_tendency += mass_divergence * inv_dz * onstep * inv_rho;
+-            nr_tendency += number_divergence * inv_dz * onstep * inv_rho;
+-            rain_mass = fmaxf(1.0e-12f,
+-                rain_mass + mass_divergence * inv_dz * dt_substep);
+-            rain_number = fmaxf(1.0e-6f,
+-                rain_number + number_divergence * inv_dz * dt_substep);
+-        }
+-        if (column < ny * nx && k == 0 && step < nstep && rain_mass > 1.0e-9f) {
+-            exported += mass_flux[0][c] * dt_substep;
++        if(use && s<nstep){
++        b_mass=(b_mass-mass_flux[k][c])+(k+1<nz ? mass_flux[k+1][c] : 0.0);
++        b_number=(b_number-number_flux[k][c])+(k+1<nz ? number_flux[k+1][c] : 0.0);
++            if(k==0) exported+=mass_flux[0][c];
+         }
+         __syncthreads();
+     }
++    if(use){          qr_initial=b_mass/((double)density*dz[IDX3(k,j,i)]);
++         nr_initial=b_number/((double)density*dz[IDX3(k,j,i)]);
++ }
+     if (column < ny * nx && k == 0) {
+     if (accumulate_surface) {
+         rainncv[column] += exported;
+@@ -8726,7 +8639,7 @@ extern "C" __global__ void thompson_rain_sediment_levels_64_with_presence(
+         float qr_new = qr_initial + qr_tendency * dt;
+         float nr_new = fmaxf(1.0e-6f / density,
+                              nr_initial + nr_tendency * dt);
+-        if (qr_new <= 1.0e-12f) {
++        if (qr_new <= 0.0f) {
+             qr[idx] = 0.0f;
+             nr[idx] = 0.0f;
+             return;
+@@ -8762,7 +8675,7 @@ extern "C" __global__ void thompson_ice_sediment_levels_64_with_density(
+     const int j = column / nx;
+     const int i = column - j * nx;
+     const int k = threadIdx.y;
+-    __shared__ float mass_flux[64][8], number_flux[64][8];
++    __shared__ double mass_flux[64][8], number_flux[64][8];
+     __shared__ float defined_mass[64][8], defined_number[64][8];
+     __shared__ int defined[64][8], steps[64][8], tops[64][8];
+     __shared__ int column_nstep[8], column_top[8];
+@@ -8880,46 +8793,30 @@ extern "C" __global__ void thompson_ice_sediment_levels_64_with_density(
+     sediment_top = column_top[c];
+     const float onstep = 1.0f / (float)nstep;
+     const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-    int block_nstep = 1;
+-    for (int col = 0; col < 8; ++col) block_nstep = max(block_nstep, column_nstep[col]);
+-    for (int step = 0; step < block_nstep; ++step) {
+-        if (column < ny * nx && k < nz && step < nstep) {
+-            mass_flux[k][c] = mass_velocity * ice_mass;
+-            number_flux[k][c] = number_velocity * ice_number;
++    int block_nstep=1; for(int l=0;l<8;++l) block_nstep=max(block_nstep,column_nstep[l]);
++    double exported=0.0;
++    const bool use=(column<ny*nx && k<nz);
++    double b_mass=0.0;
++    double b_number=0.0;
++    if(use){  b_mass=qi_initial*((double)density*dz[IDX3(k,j,i)]);
++ b_number=ni_initial*((double)density*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<block_nstep;++s){
++        if(use && s<nstep){
++        mass_flux[k][c]=b_mass*fmin(1.0,fmax(0.0,(double)mass_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++        number_flux[k][c]=b_number*fmin(1.0,fmax(0.0,(double)number_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
+         }
+         __syncthreads();
+-        if (column < ny * nx && k == nz - 1 && step < nstep) {
+-        const size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density;
+-        qi_tendency -= mass_flux[k][c] * inv_dz * onstep * inv_rho;
+-        ni_tendency -= number_flux[k][c] * inv_dz * onstep * inv_rho;
+-        ice_mass = fmaxf(1.0e-12f,
+-            ice_mass - mass_flux[k][c] * inv_dz * dt_substep);
+-        ice_number = fmaxf(1.0e-6f,
+-            ice_number - number_flux[k][c] * inv_dz * dt_substep);
+-
+-        }
+-        if (column < ny * nx && k <= sediment_top && step < nstep) {
+-            const size_t idx = IDX3(k, j, i);
+-            const float inv_dz = 1.0f / dz[idx];
+-            const float inv_rho = 1.0f / density;
+-            const float mass_divergence = mass_flux[k + 1][c] - mass_flux[k][c];
+-            const float number_divergence =
+-                number_flux[k + 1][c] - number_flux[k][c];
+-            qi_tendency += mass_divergence * inv_dz * onstep * inv_rho;
+-            ni_tendency += number_divergence * inv_dz * onstep * inv_rho;
+-            ice_mass = fmaxf(1.0e-12f,
+-                ice_mass + mass_divergence * inv_dz * dt_substep);
+-            ice_number = fmaxf(1.0e-6f,
+-                ice_number + number_divergence * inv_dz * dt_substep);
+-        }
+-        if (column < ny * nx && k == 0 && step < nstep && ice_mass > 1.0e-9f) {
+-            exported += mass_flux[0][c] * dt_substep;
++        if(use && s<nstep){
++        b_mass=(b_mass-mass_flux[k][c])+(k+1<nz ? mass_flux[k+1][c] : 0.0);
++        b_number=(b_number-number_flux[k][c])+(k+1<nz ? number_flux[k+1][c] : 0.0);
++            if(k==0) exported+=mass_flux[0][c];
+         }
+         __syncthreads();
+     }
++    if(use){          qi_initial=b_mass/((double)density*dz[IDX3(k,j,i)]);
++         ni_initial=b_number/((double)density*dz[IDX3(k,j,i)]);
++ }
+     if (column < ny * nx && k == 0) {
+     rainncv[column] = exported;
+     snowncv[column] = exported;
+@@ -8975,7 +8872,7 @@ extern "C" __global__ void thompson_snow_sediment_levels_64_with_rain_profile_an
+     const int j = column / nx;
+     const int i = column - j * nx;
+     const int k = threadIdx.y;
+-    __shared__ float mass_flux[64][8], defined_mass[64][8], rain_speed[64][8];
++    __shared__ double mass_flux[64][8], defined_mass[64][8], rain_speed[64][8];
+     __shared__ int defined[64][8], rain_defined[64][8], steps[64][8], tops[64][8];
+     __shared__ int column_nstep[8], column_top[8];
+     float density;
+@@ -9144,35 +9041,25 @@ extern "C" __global__ void thompson_snow_sediment_levels_64_with_rain_profile_an
+     sediment_top = column_top[c];
+     const float onstep = 1.0f / (float)nstep;
+     const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-    int block_nstep = 1;
+-    for (int col = 0; col < 8; ++col) block_nstep = max(block_nstep, column_nstep[col]);
+-    for (int step = 0; step < block_nstep; ++step) {
+-        if (column < ny * nx && k < nz && step < nstep) mass_flux[k][c] = mass_velocity * snow_mass;
+-        __syncthreads();
+-        if (column < ny * nx && k == nz - 1 && step < nstep) {
+-        const size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density;
+-        qs_tendency -= mass_flux[k][c] * inv_dz * onstep * inv_rho;
+-        snow_mass = fmaxf(1.0e-12f,
+-            snow_mass - mass_flux[k][c] * inv_dz * dt_substep);
+-
+-        }
+-        if (column < ny * nx && k <= sediment_top && step < nstep) {
+-            const size_t idx = IDX3(k, j, i);
+-            const float inv_dz = 1.0f / dz[idx];
+-            const float inv_rho = 1.0f / density;
+-            const float divergence = mass_flux[k + 1][c] - mass_flux[k][c];
+-            qs_tendency += divergence * inv_dz * onstep * inv_rho;
+-            snow_mass = fmaxf(1.0e-12f,
+-                snow_mass + divergence * inv_dz * dt_substep);
++    int block_nstep=1; for(int l=0;l<8;++l) block_nstep=max(block_nstep,column_nstep[l]);
++    double exported=0.0;
++    const bool use=(column<ny*nx && k<nz);
++    double b_mass=0.0;
++    if(use){  b_mass=qs_initial*((double)density*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<block_nstep;++s){
++        if(use && s<nstep){
++        mass_flux[k][c]=b_mass*fmin(1.0,fmax(0.0,(double)mass_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
+         }
+-        if (column < ny * nx && k == 0 && step < nstep && snow_mass > 1.0e-9f) {
+-            exported += mass_flux[0][c] * dt_substep;
++        __syncthreads();
++        if(use && s<nstep){
++        b_mass=(b_mass-mass_flux[k][c])+(k+1<nz ? mass_flux[k+1][c] : 0.0);
++            if(k==0) exported+=mass_flux[0][c];
+         }
+         __syncthreads();
+     }
++    if(use){          qs_initial=b_mass/((double)density*dz[IDX3(k,j,i)]);
++ }
+     if (column < ny * nx && k == 0) {
+     if (accumulate_surface) {
+         rainncv[column] += exported;
+@@ -9187,7 +9074,7 @@ extern "C" __global__ void thompson_snow_sediment_levels_64_with_rain_profile_an
+     if (column < ny * nx && k < nz) {
+         const size_t idx = IDX3(k, j, i);
+         const float qs_new = qs_initial + qs_tendency * dt;
+-        qs[idx] = qs_new <= 1.0e-12f ? 0.0f : qs_new;
++        qs[idx] = qs_new;
+     }
+ }
+ extern "C" __global__ void thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow(
+@@ -9230,7 +9117,7 @@ extern "C" __global__ void thompson_graupel_sediment_levels_64_with_density_and_
+     const int i = column - j * nx;
+     const bool live = column < ny * nx && active_columns[column] != 0.0f;
+     const float* graupel_number_per_kg = nullptr;
+-    __shared__ float mass_flux[64][8], number_flux[64][8];
++    __shared__ double mass_flux[64][8], number_flux[64][8];
+     __shared__ float defined_mass[64][8], defined_number[64][8];
+     __shared__ int defined[64][8], steps[64][8], tops[64][8];
+     __shared__ int column_nstep[8], column_top[8];
+@@ -9352,56 +9239,30 @@ extern "C" __global__ void thompson_graupel_sediment_levels_64_with_density_and_
+     sediment_top = column_top[c];
+     const float onstep = 1.0f / (float)nstep;
+     const float dt_substep = dt * onstep;
+-    float exported = 0.0f;
+-    int block_nstep = 1;
+-    for (int col = 0; col < 8; ++col) block_nstep = max(block_nstep, column_nstep[col]);
+-    for (int step = 0; step < block_nstep; ++step) {
+-        if (live && k < nz && step < nstep) {
+-            mass_flux[k][c] = mass_velocity * graupel_mass;
+-            number_flux[k][c] = number_velocity * diagnostic_number;
++    int block_nstep=1; for(int l=0;l<8;++l) block_nstep=max(block_nstep,column_nstep[l]);
++    double exported=0.0;
++    const bool use=(live && k<nz);
++    double b_mass=0.0;
++    double b_number=0.0;
++    if(use){  b_mass=qg_initial*((double)density*dz[IDX3(k,j,i)]);
++ b_number=number_initial*((double)density*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<block_nstep;++s){
++        if(use && s<nstep){
++        mass_flux[k][c]=b_mass*fmin(1.0,fmax(0.0,(double)mass_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++        number_flux[k][c]=b_number*fmin(1.0,fmax(0.0,(double)number_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
+         }
+         __syncthreads();
+-        if (live && k == nz - 1 && step < nstep) {
+-        const size_t idx = IDX3(k, j, i);
+-        float inv_dz = 1.0f / dz[idx];
+-        float inv_rho = 1.0f / density;
+-        qg_tendency -= mass_flux[k][c] * inv_dz * onstep * inv_rho;
+-        if (true) {
+-            number_tendency -=
+-                number_flux[k][c] * inv_dz * onstep * inv_rho;
+-        }
+-        graupel_mass = fmaxf(1.0e-12f,
+-            graupel_mass - mass_flux[k][c] * inv_dz * dt_substep);
+-        if (true) {
+-            diagnostic_number = fmaxf(1.0e-6f,
+-                diagnostic_number
+-                    - number_flux[k][c] * inv_dz * dt_substep);
+-        }
+-
+-        }
+-        if (live && k <= sediment_top && step < nstep) {
+-            const size_t idx = IDX3(k, j, i);
+-            const float inv_dz = 1.0f / dz[idx];
+-            const float inv_rho = 1.0f / density;
+-            const float divergence = mass_flux[k + 1][c] - mass_flux[k][c];
+-            qg_tendency += divergence * inv_dz * onstep * inv_rho;
+-            graupel_mass = fmaxf(1.0e-12f,
+-                graupel_mass + divergence * inv_dz * dt_substep);
+-            if (true) {
+-                const float number_divergence =
+-                    number_flux[k + 1][c] - number_flux[k][c];
+-                number_tendency +=
+-                    number_divergence * inv_dz * onstep * inv_rho;
+-                diagnostic_number = fmaxf(1.0e-6f,
+-                    diagnostic_number
+-                        + number_divergence * inv_dz * dt_substep);
+-            }
+-        }
+-        if (live && k == 0 && step < nstep && graupel_mass > 1.0e-9f) {
+-            exported += mass_flux[0][c] * dt_substep;
++        if(use && s<nstep){
++        b_mass=(b_mass-mass_flux[k][c])+(k+1<nz ? mass_flux[k+1][c] : 0.0);
++        b_number=(b_number-number_flux[k][c])+(k+1<nz ? number_flux[k+1][c] : 0.0);
++            if(k==0) exported+=mass_flux[0][c];
+         }
+         __syncthreads();
+     }
++    if(use){          qg_initial=b_mass/((double)density*dz[IDX3(k,j,i)]);
++         number_initial=b_number/((double)density*dz[IDX3(k,j,i)]);
++ }
+     if (live && k == 0) {
+     if (accumulate_surface) {
+         rainncv[column] += exported;
+@@ -9416,7 +9277,7 @@ extern "C" __global__ void thompson_graupel_sediment_levels_64_with_density_and_
+     if (live && k < nz) {
+         const size_t idx = IDX3(k, j, i);
+         const float qg_new = qg_initial + qg_tendency * dt;
+-        qg[idx] = qg_new <= 1.0e-12f ? 0.0f : qg_new;
++        qg[idx] = qg_new;
+         if (true) {
+             graupel_number_shadow[idx] =
+                 number_initial + number_tendency * dt;
+@@ -9446,7 +9307,7 @@ extern "C" __global__ void thompson_cloud_sediment_levels_64_with_density_and_ma
+     const int k = threadIdx.y;
+     const bool live = column < ny * nx
+         && (cloud_active_columns == nullptr || cloud_active_columns[column] != 0.0f);
+-    __shared__ float depth[64][8], mass[64][8], mass_flux[64][8];
++    __shared__ double depth[64][8], mass[64][8], mass_flux[64][8];
+     __shared__ int top[8];
+     float density, cloud_mass, mass_velocity, qc_tendency, qc_initial;
+     const float am_r = 3.1415926536f * 1000.0f / 6.0f;
+@@ -9497,19 +9358,35 @@ extern "C" __global__ void thompson_cloud_sediment_levels_64_with_density_and_ma
+                 * inverse_lambda * inverse_lambda);
+         }
+     }
+-    if (live && k < nz) mass_flux[k][c] = mass_velocity * cloud_mass;
++    __shared__ int steps[64][8], counts[8];
++    steps[k][c]=(live && k<nz) ? 1+(int)(dt*mass_velocity/dz[IDX3(k,j,i)]) : 1;
+     __syncthreads();
+-    if (live && k <= sediment_top) {
+-        const size_t idx = IDX3(k, j, i);
+-        const float divergence = mass_flux[k + 1][c] - mass_flux[k][c];
+-        const float inv_dz = 1.0f / dz[idx];
+-        qc_tendency += divergence * inv_dz / density;
+-        cloud_mass = fmaxf(1.0e-12f,
+-            cloud_mass + divergence * inv_dz * dt);
++    if(k==0){
++        int n=1;
++        for(int l=0;l<nz;++l) n=max(n,steps[l][c]);
++        counts[c]=n;
+     }
+-    if (live && k < nz) {
+-        const size_t idx = IDX3(k, j, i);
+-        qc[idx] = qc_initial + qc_tendency * dt;
++    __syncthreads();
++    int nstep=counts[c],block_nstep=1;
++    for(int l=0;l<8;++l) block_nstep=max(block_nstep,counts[l]);
++    double exported=0.0;
++    const bool use=(live && k<nz);
++    double b_mass=0.0;
++    if(use){  b_mass=qc_initial*((double)density*dz[IDX3(k,j,i)]);
++ }
++    for(int s=0;s<block_nstep;++s){
++        if(use && s<nstep){
++        mass_flux[k][c]=b_mass*fmin(1.0,fmax(0.0,(double)mass_velocity*dt/(nstep*(double)dz[IDX3(k,j,i)])));
++        }
++        __syncthreads();
++        if(use && s<nstep){
++        b_mass=(b_mass-mass_flux[k][c])+(k+1<nz ? mass_flux[k+1][c] : 0.0);
++            if(k==0) exported+=mass_flux[0][c];
++        }
++        __syncthreads();
+     }
++    if(use){          qc_initial=b_mass/((double)density*dz[IDX3(k,j,i)]);
++ }
++    if(use) qc[IDX3(k,j,i)]=qc_initial;
+ }
+ #endif  // __CUDACC_RTC__

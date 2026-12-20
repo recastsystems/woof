@@ -12,7 +12,7 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.9"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.10"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -234,7 +234,7 @@ What it does:
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.9"
+pip install "recast-woof-rda[gpu,dev]==1.2.10"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

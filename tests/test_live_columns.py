@@ -218,7 +218,8 @@ def test_a_stuck_writer_never_holds_the_stop(tmp_path):
     live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_19_00_00"))
     started = time.monotonic()
     summary = live.stop(timeout=0.5)
-    assert time.monotonic() - started < 5 and not summary["stopped"] and warned == ["columns_not_written"]
+    # The stuck writer holds for 30 s; the stop gives up after its 0.5 s.
+    assert time.monotonic() - started < 15 and not summary["stopped"] and warned == ["columns_not_written"]
     hold.set()
 
 

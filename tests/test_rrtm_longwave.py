@@ -785,6 +785,7 @@ def test_the_longwave_solve_runs_under_stream_capture_bit_exact() -> None:
         np.full((ny, nx), -87.0, F), p_top=state.p_top)
     call = dict(atmosphere=atmosphere, fields=fields, state=state, cfg=cfg)
 
+    cp.cuda.get_current_stream().synchronize()  # the arrays above are ready before another stream reads them
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
         # Eager warmup: caches the auto-sized chunk, the device constant

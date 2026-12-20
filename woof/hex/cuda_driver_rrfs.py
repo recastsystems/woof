@@ -1272,6 +1272,9 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
             and current.scalars.shape[0] > 0
         ):
             scalar_stage = cp.array(outer_saved.scalars, copy=True)
+            budget = getattr(getattr(physics_post_transport_callback, "__self__", None), "budget", None)
+            if budget is not None:
+                budget.transport_start(outer_saved, current, split_flux_u, self.regional_v841)
             for stage in scalar_schedule.stages:
                 if self.halo_exchanger_v841 is not None:
                     # Round D: the six-species stage block becomes owner truth
@@ -1326,6 +1329,8 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
                                {"scalar_tendency": physics_tendencies.scalars}),
                         )
                         scalar_stage = transported.scalars
+                        if budget is not None:
+                            budget.snapshot("preadjust", current, scalar_stage)
                         self.regional_v841.bdy_adjust_scalars(scalar_stage, stage.stage)
                         self._validate_finite_scalars_v841(scalar_stage, validation_flag)
                         continue
@@ -1356,6 +1361,8 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
                         scalar_tendency=rrfs_scalar_source,
                     )
                     scalar_stage=scalar_result.scalars
+                    if budget is not None and stage.stage == 3:
+                        budget.snapshot("preadjust", current, scalar_stage)
                     self.regional_v841.bdy_adjust_scalars(
                         scalar_stage, stage.stage
                     )
@@ -1402,6 +1409,8 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
                 # into held tendencies whose ring-1 values owned cut edges
                 # consume -- the measured step-12 divergence of the first
                 # cross-node run.
+                if budget is not None:
+                    budget.snapshot("prehalo", current, scalar_stage)
                 self.halo_exchanger_v841.round_transport(scalar_stage)
             current.scalars = scalar_stage
             scalar_stage_timesteps = tuple(

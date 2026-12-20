@@ -7,6 +7,7 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
  157 | 100  |   *  |      | RH       | %       | Relative Humidity                        |  0  |  1  |  1  | 100 |
  133 | 100  |   *  |      | SPECHUMD | kg kg-1 | Specific Humidity                        |  0  |  1  |  0  | 100 |
  156 | 100  |   *  |      | HGT      | m       | Height                                   |  0  |  3  |  5  | 100 |
+ 129 | 100  |   *  |      | GEOPT    | m2 s-2  |                                          |  0  |  3  |  4  | 100 |
  167 | 105  |   2  |      | TT       | K       | Temperature at 2 m                       |  0  |  0  |  0  | 103 |
  168 | 105  |   2  |      | DEWPT    | K       | Dewpoint at 2 m                          |  0  |  0  |  6  | 103 |
  165 | 105  |  10  |      | UU       | m s-1   | U at 10 m                                |  0  |  2  |  2  | 103 |
@@ -54,6 +55,12 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 # Sea ice: 10-2-0 is an area fraction. A thickness field (10-2-1) is never
 # selected as fraction. When the primary omits fraction, a same-valid-time
 # fraction-only donor can be an additional input to the same writer.
+# Pressure-level geopotential z (0-3-4 on level 100): GEOPT is scratch, read only when a
+# file carries z and no gh on its pressure levels (AIFS and IFS files cut to z, q, t, u, v;
+# the open-data downloads select gh). The writer derives HGT = GEOPT / 9.81 for every level
+# that lacks gh, and the rows' decode.geopotential_gravity (9.80665, ECMWF's gh = z / g0)
+# re-derives those heights (init_sources.heights_from_geopotential), so z reads as the gh
+# the same file would carry. A file with gh keeps it: the writer never replaces HGT.
 # SOILGEO is scratch. The blank SOILHGT selector declares the derived
 # SOILGEO / 9.81 output. Without that declaration the writer computes the
 # height but drops it, leaving the init's source terrain at zero.

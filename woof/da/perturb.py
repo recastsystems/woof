@@ -2152,6 +2152,37 @@ def device_working_bytes(cfg: PerturbationConfig,
     return int(peak)
 
 
+def _on_dry_theta(apply):
+    """Run ``apply(state, ...)`` on dry theta when the state carries moist theta.
+
+    The draws, the humidity cap and the hydrostatic balance are written for dry theta.  On the moist variable a vapour
+    draw moved temperature too (0.48 K for each g/kg) and the balance counted the vapour factor twice.  A cell the
+    call leaves alone gets its own words back.
+    """
+    import functools
+
+    @functools.wraps(apply)
+    def on_dry_theta(state, *args, **kwargs):
+        if not getattr(state, "use_theta_m", 0) or getattr(state, "qv", None) is None:
+            return apply(state, *args, **kwargs)
+        base = state.thb if getattr(state.thb, "ndim", 0) == 3 else state.thb[:, None, None]
+        kept, vapour = state.thp.copy(), state.qv.copy()
+        state.thp[...] = state.total_theta() - base
+        dry = state.thp.copy()
+        state.use_theta_m = 0
+        try:
+            return apply(state, *args, **kwargs)
+        finally:
+            state.use_theta_m = 1
+            xp = _array_module(state.thp)
+            factor = np.float32(1.0) + np.float32(c.RVOVRD) * state.qv
+            same = (state.thp == dry) & (state.qv == vapour)
+            state.thp[...] = xp.where(same, kept, (base + state.thp) * factor - base)
+
+    return on_dry_theta
+
+
+@_on_dry_theta
 def apply_perturbations(state, seed: int, cfg: PerturbationConfig
                         ) -> dict[str, Any]:
     """Perturb ``state`` in place and return the provenance for that member.

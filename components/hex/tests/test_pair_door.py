@@ -616,3 +616,56 @@ def test_pair_stores_have_independent_leg_prefixes(tmp_path):
     for leg, argv in [('control', request.control_argv), ('treatment', request.treatment_argv)]:
         assert argv[argv.index('--icechunk-store')+1] == 's3://bucket/base/'+leg
     assert '--icechunk-store' not in request.authored_argv
+
+
+@pytest.mark.parametrize("flag", [
+    "--no-store", "--no-products-detached", "--no-monotonic",
+    "--no-sppt", "--no-skeb", "--no-coupled-ocean-sst-match",
+])
+def test_pair_keeps_negative_forecast_switches(tmp_path, flag):
+    args = _arguments(tmp_path, flag)
+    request = door.resolve_pair_request(args)
+    for leg in (request.control_argv, request.treatment_argv):
+        parsed = build_parser().parse_args(["forecast", *leg])
+        assert getattr(parsed, flag.removeprefix("--no-").replace("-", "_")) is False
+        assert flag in leg
+        assert "--no-fullstep-local-timestep" not in leg
+
+
+@pytest.mark.parametrize("flag", [
+    option.option_strings[0] for option in door._forecast_actions()
+    if isinstance(option, argparse._AppendAction)
+])
+def test_pair_keeps_ordered_forecast_values(tmp_path, flag):
+    args = _arguments(tmp_path, flag, "T", flag, "QVAPOR")
+    request = door.resolve_pair_request(args)
+    for leg in (request.control_argv, request.treatment_argv):
+        parsed = build_parser().parse_args(["forecast", *leg])
+        dest = flag[2:].replace("-", "_")
+        assert getattr(parsed, dest) == getattr(args, dest)
+        assert list(map(str, getattr(parsed, dest))) == ["T", "QVAPOR"]
+
+
+def test_pair_checks_value_order_and_refuses_duplicate_scalar_flags():
+    fields = ["--history-field", "T", "--history-field", "QVAPOR"]
+    with pytest.raises(door.PairRefusal, match="--history-field is"):
+        door.assert_pair_identity(
+            BASE + fields + LEGS["control"],
+            BASE + fields[2:] + fields[:2] + LEGS["treatment"],
+        )
+    with pytest.raises(door.PairRefusal, match="twice"):
+        door.assert_pair_identity(BASE + ["--hours", "2"], BASE + LEGS["treatment"])
+
+
+def test_pair_carries_prepared_wave_input_into_both_forecasts(tmp_path):
+    from woof.hex import wave_options
+
+    args = _arguments(tmp_path, "--waves", "on", "--wave-input", "pack",
+                      "--wave-options", '{"source_pack":"janssen"}')
+    request = door.resolve_pair_request(args)
+    for leg in (request.control_argv, request.treatment_argv):
+        parsed = build_parser().parse_args(["forecast", *leg])
+        with wave_options.environment(parsed):
+            opts = wave_options.configuration()
+        assert opts["enabled"] and opts["source_pack"] == "janssen"
+        assert opts["prepared"] == "pack"

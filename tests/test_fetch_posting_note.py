@@ -4,7 +4,7 @@ The breakage: ``woof fetch --source gdas --cycle 2026-09-01T00`` run on
 22 Nov printed "f000 posted 2026-11-22T21:26:09Z (118958.1 min after its
 scheduled time; it was already up when first asked)": the fetch's own
 clock time presented as a posting time, and an 82-day gap in minutes
-(gpuwm 3.0.5, README step 1 of woof global 0.3.0).
+(gpuwm 3.0.5, README step 1 of gpuwm-global 0.3.0).
 """
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 //! Native CF render door on the production panel and geographic overlay seams.
 use crate::{
     cf_grid::{CfGrid, ProductRow, moment, product_rows, window},
-    panel::{PanelRequest, layout_path, render_panel_bounds},
+    panel::{PanelRequest, canvas_size, layout_path, render_panel_bounds},
 };
 use chrono::{DateTime, Utc};
 use rayon::prelude::*;
@@ -32,16 +32,14 @@ struct Args {
     observation: Option<PathBuf>,
     observation_variable: Option<String>,
     overlays: Option<PathBuf>,
+    /// The panels' pixels, or `panel::PLANNED` for both: a canvas planned from the map.
     width: u32,
     height: u32,
     receipt: Option<PathBuf>,
 }
 fn parse(raw: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut args = Args {
-        width: 1200,
-        height: 900,
-        ..Args::default()
-    };
+    let mut args = Args::default();
+    let (mut width, mut height) = (None, None);
     let mut raw = raw;
     while let Some(key) = raw.next() {
         if key == "--help" || key == "-h" {
@@ -80,8 +78,8 @@ fn parse(raw: impl Iterator<Item = String>) -> Result<Args, String> {
             "--observation" => args.observation = Some(value.into()),
             "--observation-variable" => args.observation_variable = Some(value),
             "--overlays" => args.overlays = Some(value.into()),
-            "--width" => args.width = value.parse().map_err(|e| format!("width: {e}"))?,
-            "--height" => args.height = value.parse().map_err(|e| format!("height: {e}"))?,
+            "--width" => width = Some(value.parse().map_err(|e| format!("width: {e}"))?),
+            "--height" => height = Some(value.parse().map_err(|e| format!("height: {e}"))?),
             "--receipt" => args.receipt = Some(value.into()),
             _ => return Err(format!("unknown CF option {key}")),
         }
@@ -90,7 +88,8 @@ fn parse(raw: impl Iterator<Item = String>) -> Result<Args, String> {
     {
         return Err(HELP.into());
     }
-    if args.width < 400 || args.height < 300 {
+    (args.width, args.height) = canvas_size(width, height, (1200, 900));
+    if (width.is_some() || height.is_some()) && (args.width < 400 || args.height < 300) {
         return Err("panel dimensions must be at least 400x300 for map and legend".into());
     }
     Ok(args)
@@ -351,7 +350,7 @@ impl Plane {
     }
 }
 fn render(
-    plane: Plane,
+    mut plane: Plane,
     row: &ProductRow,
     scale: rustwx_render::ColorScale,
     source: &str,
@@ -361,10 +360,18 @@ fn render(
     args: &Args,
     path: PathBuf,
 ) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    row.name_classes()?;
+    if row.names_its_classes() {
+        row.settle_on_edges(&mut plane.values);
+    }
+    let subtitle = &row.class_standard.as_ref()
+        .map_or_else(|| subtitle.to_owned(), |standard| format!("{subtitle} | {standard}"));
     let (legend_mode, cbar_tick_step) = if row.is_diverging() {
         let discrete = scale.resolved_discrete();
         let step = discrete.levels.last().copied().filter(|v| v.is_finite() && *v > 0.0).map(|h| h / 5.0);
         (LegendMode::Stepped, step)
+    } else if row.names_its_classes() {
+        (LegendMode::Thresholds, None)
     } else {
         (LegendMode::SmoothRamp, None)
     };
@@ -377,7 +384,7 @@ fn render(
             ny: plane.ny,
             values: plane.values,
             product_slug: row.product.clone(),
-            title: format!("{} | {}", source, row.title),
+            title: if row.title_first { format!("{} | {source}", row.title) } else { format!("{source} | {}", row.title) },
             display_units: row.display_units.clone(),
             scale,
             cbar_tick_step,
@@ -407,7 +414,8 @@ fn run(mut args: Args) -> Result<(), String> {
     if let Some((w,e,_,_)) = args.bounds {
         if w < -180. || e > 180. { grid.recenter((w+e)*0.5); }
     }
-    let (values, row) = grid.field(&args.variable, &rows)?;
+    let (mut values, row) = grid.field(&args.variable, &rows)?;
+    let blanked = grid.blank_water(&row, &mut values)?;
     let finite = values.par_iter().filter(|v| v.is_finite()).count();
     let range = values
         .par_iter()
@@ -475,7 +483,7 @@ fn run(mut args: Args) -> Result<(), String> {
                 show_extrema: false,
                 pattern: Default::default(),
                 major_every: None,
-                major_width: None,
+                major_width: None, rules: None,
             });
         }
     }
@@ -498,7 +506,12 @@ fn run(mut args: Args) -> Result<(), String> {
         &day,
         &format!("cf_{}_{}", args.variable, stamp),
     );
-    let scale = row.scale_for_values(&plane.values)?;
+    let mut scale = row.scale_for_values(&plane.values)?;
+    if blanked && let rustwx_render::ColorScale::Discrete(classes) = &mut scale {
+        // A scale that blanks some values keeps the basemap there. Without this the renderer takes the water for the
+        // edge of the data: it cleared the coastline and drew a heavy staircase round the blank cells.
+        classes.mask_below.get_or_insert(-f64::from(f32::MAX));
+    }
     let (model, model_geo) = render(
         plane,
         &row,
@@ -516,6 +529,8 @@ fn run(mut args: Args) -> Result<(), String> {
     let mut outputs = vec![model.clone()];
     let mut observation_info = serde_json::Value::Null;
     if let Some(file) = &args.observation {
+        // One valid time and one colour ladder do not imply equal accumulation periods.
+        let mut observed_row = row.clone();
         let (obs, source) = if file.extension().is_some_and(|s| s == "nc") {
             let obs = CfGrid::open(file, Some(grid.valid))?;
             let (values, orow) = obs.field(
@@ -526,6 +541,9 @@ fn run(mut args: Args) -> Result<(), String> {
             )?;
             if orow.product != row.product || orow.display_units != row.display_units {
                 return Err("observation and diagnostic select different product ladders".into());
+            }
+            if row.accumulation {
+                observed_row.title = orow.title;
             }
             (
                 Plane::crop(&obs.lat, &obs.lon, &values, obs.nx, None)?,
@@ -550,13 +568,15 @@ fn run(mut args: Args) -> Result<(), String> {
                 Some(file),
                 true,
             )?;
-            let unit = &spec
-                .products
-                .iter()
-                .find(|p| p.product == product)
-                .unwrap()
-                .units;
-            let factor = row.factor(unit)? as f32;
+            let observed_product = spec.products.iter().find(|p| p.product == product).unwrap();
+            let factor = row.factor(&observed_product.units)? as f32;
+            if row.accumulation {
+                // The GRIB observation has its own accumulation in the observation catalogue.
+                observed_row.title = rows.iter()
+                    .find(|r| r.accumulation && r.product == row.product)
+                    .ok_or("no CF accumulation row")?.title.clone();
+                observed_row.label_window(observed_product.accumulation_seconds);
+            }
             let values: Vec<_> = field.values.par_iter().map(|v| v * factor).collect();
             observation_info = serde_json::json!({"path":file,"sha256":field.sha256,"valid":field.valid.to_rfc3339(),"nx":field.nx,"ny":field.ny,"missing_cells":field.missing_cells});
             (
@@ -572,7 +592,7 @@ fn run(mut args: Args) -> Result<(), String> {
             &format!("observed_{}_{}", row.product, stamp),
         );
         let (observed, observed_geo) =
-            render(obs, &row, scale.clone(), &source, &subtitle, Vec::new(), None, &args, path)?;
+            render(obs, &observed_row, scale.clone(), &source, &subtitle, Vec::new(), None, &args, path)?;
         if observation_info.is_null() {
             observation_info = serde_json::json!({"path":file});
         }
@@ -588,12 +608,17 @@ fn run(mut args: Args) -> Result<(), String> {
                     .map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let sheet_title = if observed_row.title == row.title {
+            row.title.clone()
+        } else {
+            format!("{} / {}", row.title, observed_row.title)
+        };
         let sheet = crate::compare::compose_sheet(
             &panels,
             &crate::compare::SheetHeader {
                 title: format!(
                     "{} ({}) | diagnostic and observation",
-                    row.title, row.display_units
+                    sheet_title, row.display_units
                 ),
                 subtitle: format!("{subtitle} | same ladder and extent; native grids"),
             },

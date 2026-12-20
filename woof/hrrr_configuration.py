@@ -205,6 +205,14 @@ def resolve_root_experiment(*, target, vertical, namelist_input, start_time,
     drop_unreached_sase_selectors(raw, [full.root.run])
     drop_unreached_grell_selectors(raw, [full.root.run])
     drop_unreached_relocation(raw, [full.root.grid_id])
+    # Rebuilding d01 must not ask the one-grid validator to place a nest.
+    # An implicit all-grid split already includes the root.
+    devices = raw.get("devices")
+    if devices is not None and "domains" in devices:
+        if full.root.grid_id in full.devices.domains:
+            devices["domains"] = [full.root.grid_id]
+        else:
+            del raw["devices"]
     raw["experiment"].update(name=target.name, feedback=0, smooth_option=0)
     if start_time is not None:
         raw["experiment"]["start_time"] = start_time

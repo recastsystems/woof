@@ -118,7 +118,8 @@ class SphericalCells:
     @classmethod
     def read(cls, path):
         from netCDF4 import Dataset
-        with Dataset(path) as ds:
+        from .netcdf_lock import NETCDF
+        with NETCDF, Dataset(path) as ds:
             def xyz(suffix):
                 a = np.stack([np.asarray(ds.variables[n + suffix][:], dtype=np.float64) for n in 'xyz'], axis=-1)
                 return a / np.linalg.norm(a, axis=-1, keepdims=True)

@@ -155,6 +155,8 @@ def plan_suite(cfg, *, members=1, registry=None):
         # clock/history bank. The original CUDA driver owns those arrays;
         # the packed Noah shared-field bank cannot alias them across members.
         "sst_update": 0, "sst_skin": 0, "tmn_update": 0,
+        # The experimental physics options run on the original member driver.
+        "pbl3d_opt": 0, "cloud_shadow_3d": 0, "p3_wet_ice_refl": 0,
     }
     for key, required in selections.items():
         value = _value(cfg, key, 0)

@@ -81,8 +81,14 @@ covers every projected target-domain corner plus a one-degree halo.
 
 Interpolation is by inverse squared chord distance over four native cell
 centres. Surface fields blend only donors of the same land/water class. Land
-fraction is nearest-neighbour. Soil takes one nearest native column for every
-depth and is explicitly missing on water; the existing TERRA-to-target-soil
+fraction is nearest-neighbour. Each wind pair (U and V on every pressure
+level, U_10M and V_10M) is remapped as one Earth-relative vector: every
+donor's (u, v) is taken into three dimensions in its own cell's east/north
+frame, averaged with the same weights and the same land/water donors as a
+scalar on that level, and stated in the target point's east/north frame. Near
+a pole the donors' frames turn by up to 180 degrees across a few cells, so
+the two components are never averaged separately. Soil takes one nearest
+native column for every depth and is explicitly missing on water; the existing TERRA-to-target-soil
 contract does the depth and unit conversion. Sea ice is nearest-neighbour on
 water and exactly zero on land. A missing donor with positive weight is an
 error, never a silently dropped contribution. This is point interpolation,
@@ -93,10 +99,14 @@ the identification, local metadata and complete product section of the object
 it came from; only the horizontal grid and the packing change. Everything
 after that is the ordinary mapped route: no new dynamics and no new physics.
 
-The longitude branch may cross the dateline. The window is refused, by name
-and with the limit stated, if it would span 180 degrees or more, reach beyond
-88 degrees latitude, or exceed two million points. A domain is never quietly
-cropped to fit.
+The longitude branch may cross the dateline. A domain whose corner points
+come within the one-degree halo of a pole, or whose footprint and halo close
+the circle of longitude, takes one full circle of columns and rows up to the
+pole: near a pole a single cell spans tens of degrees of longitude, so the
+corners' arc is no bound there. The halo stops at the pole row. The window is
+refused, by name and with the limit stated, only if it would exceed two
+million points (the 12 km Yukon domain of 18 Dec 2026, 580 x 526 points
+reaching 89.7 N, takes 2,880 x 506). A domain is never quietly cropped to fit.
 
 ## What the stage seals
 
@@ -145,7 +155,10 @@ The resolver finds `tools/grib1_bridge/target/release/` and
 `WOOF_GDT101_REMAP` or `WOOF_MAPPED_ENGINE_BIN` to the executable.
 
 Each must carry its contract marker or it is named as a rebuild rather
-than used: `arwen.gdt101-regional-remap.v1` for the remapper, and for the
+than used: `arwen.gdt101-regional-remap.v1` for the remapper (and, for a
+document that declares wind pairs, its `apply-vector` mode: a remapper built
+before 3.0.18 is refused by name instead of averaging the winds as scalars),
+and for the
 engine a line naming both the frameset it writes and the Section-5
 template set it reads. The engine's marker names the template set because
 the intermediates are IEEE-packed (template 5.4): an engine built before
@@ -162,5 +175,5 @@ exists and a real cycle prepares and runs end to end. WOOF-ArWen's separate
 stock-WRF acceptance status is not claimed for it.
 
 What this route does not do in this release: model-level SLEVE/HHL ingestion,
-direct native-cell-to-target interpolation, ICON ensemble products, polar
-domains, or any historical archive.
+direct native-cell-to-target interpolation, ICON ensemble products, or any
+historical archive. Polar and high-latitude domains run (since 3.0.18).

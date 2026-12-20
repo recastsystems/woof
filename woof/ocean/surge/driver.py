@@ -148,7 +148,7 @@ def _render(out: Path, raw: Path, identity: str, enabled: bool) -> list[str]:
                 renderer, out / "surge.nc", store_root=out / "render-store" / identity / field,
                 out_dir=out / "maps",
                 products=f"var:wrf_{field}", frames="all" if field == "water_level" else str(len(json.loads((raw / "frames.json").read_text())) - 1),
-                source_label="GPU nonlinear shallow water", width=1600, height=1250)
+                source_label="GPU nonlinear shallow water", layout_scale=1.6)
             # The generic importer reports unavailable atmospheric volumes
             # even when all requested surface planes rendered successfully.
             # They are not requested surge products and need no fake levels.

@@ -1036,6 +1036,11 @@ SM120_NVRTC_13_4_92 = KernelFrameRecording(
         # tools/vram_reserve_probe.py): 0 B for every entry point of both.
         'rrtmg_aer3': 0,
         'swint': 0,
+        # The opt-in physics options' units (docs/physics-options.md), read
+        # 2026-12-15 on a 16 GB sm_120 card at this build: 0 B on every entry.
+        'pbl3d': 0,
+        'cloud_shadow3d': 0,
+        'p3_wet_ice': 0,
         # Production loader, RTX 5090, same compiler, 2026-10-04.
         # Oracle replay covers all 2,048 columns at three radiation calls.
         'solar_albedo': 0,
@@ -2801,10 +2806,9 @@ _NOAHMP_PRE_OPTION_FRAME_RECORDINGS: tuple[ComposedUnitFrameRecording, ...] = (
 #: changed ``nvidia-cuda-nvrtc`` version is a new compile platform and
 #: needs a new row from ``measure`` on each architecture listed.
 RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
-    # (1.2.7) Each requirement carries the extras' bound below CuPy 14.3: CuPy 14.3.0 (17 Dec 2026) removed
-    # compiler._get_cupy_cache_key, which recast-woof's kernel cache keys read. Every row below was resolved before
-    # 14.3 existed, on CuPy 14.2.0, so the bounded requirement resolves to the same compilers (re-resolved 17 Dec
-    # 2026: cupy-cuda12x 14.2.0 -> nvidia-cuda-nvrtc-cu12 12.9.86; cupy-cuda13x 14.2.0 -> nvidia-cuda-nvrtc 13.4.92).
+    # Each requirement carries the extras' bound below CuPy 14.3 (pyproject.toml). Every row was resolved on CuPy
+    # 14.2.0, and on 20 Dec 2026 both extras resolve to CuPy 14.2.0 and the current rows' NVRTC builds (gpu-cu13
+    # with its own bound below NVRTC 13.5).
     # 2026-09-28, pip 26.2.1 against PyPI (`python
     # tools/measure_noahmp_frames.py resolve`): cupy-cuda13x 14.2.0 ->
     # cuda-toolkit 13.4.2 (uploaded 2026-09-16) -> nvidia-cuda-nvrtc
@@ -3934,6 +3938,51 @@ KERNEL_LOCAL_FRAME_RECORDINGS += tuple(KernelFrameRecording(
         measured="2026-11-29", complete=False,
         frames=MappingProxyType(dict(zip(_PRODUCTION_IMAGE_UNITS, strict)))))
     for (capability, build), (fast, strict) in _PRODUCTION_IMAGE_READINGS.items())
+
+# The saved-frame precipitation-type unit (woof/ensemble/precip_type.py, its own --std=c++17 --fmad=false site) and
+# the saved-frame ice unit with the frozen counters handed in, each compiled at its production site on an RTX 4090
+# (sm_89, NVRTC 13.3.33, 2026-12-08): saved_frame_precip_type and saved_frame_ice read 0 B local frame.
+# Attributes only: compile, no kernel launch.
+KERNEL_LOCAL_FRAME_RECORDINGS = tuple(
+    replace(row, complete=False) if "precip_type" not in row.frames else row
+    for row in KERNEL_LOCAL_FRAME_RECORDINGS)
+KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
+    box="measured-host", device="NVIDIA GeForce RTX 4090",
+    compute_capability="89", nvrtc_build="13.3.33", platform_family="linux",
+    measured="2026-12-08", complete=False,
+    frames=MappingProxyType({"precip_type": 0, "ice_accretion": 0}),
+),)
+# 2026-12-12, test host B (RTX 5090, sm_120, NVRTC 13.4.92, CuPy 14.2.0), the
+# full standalone frame census of tests/test_preflight.py::
+# test_the_recorded_local_frames_match_the_driver, fast and strict (GPUWM_NUMERICS)
+# identical.  Twelve modules declared unmeasured compiled alone and are recorded
+# here; snow_papers and vortex_init were read through their production loaders
+# (snow_papers.frame_module, tc.vortex.frame_module).  snow_papers' widest kernel
+# is now snow_papers_albedo_layers at 1,984 B (snow_papers_albedo still 1,136 B,
+# the Seal-4 reading kept above as history).  kf_old (Old KF, cu_physics 99)
+# differs by mode: the fast image reads 0 B, the strict image 264 B, wider than
+# the 240 B G2 row, so the strict recording carries it.
+E3_STANDALONE_FRAMES = {
+    "dycore_slow_fast": 0, "eos_fast": 0, "gfs_mp_post": 0, "gfs_photochem": 0,
+    "gfs_rrtmgp": 13760, "gfs_rrtmgp_fast": 2560, "gfs_sice_ocean": 0,
+    "gfs_surface": 0, "samf_post": 144, "samf_shal": 0, "smag2d_wfaces": 0,
+    "ugwpv1_gsldrag": 160, "snow_papers": 1984, "vortex_init": 40,
+}
+KERNEL_LOCAL_FRAME_RECORDINGS = tuple(
+    replace(row, complete=False) if not E3_STANDALONE_FRAMES.keys() <= row.frames.keys()
+    else row for row in KERNEL_LOCAL_FRAME_RECORDINGS)
+KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
+    box="test host B", device="NVIDIA GeForce RTX 5090",
+    compute_capability="120", nvrtc_build="13.4.92", platform_family="linux",
+    measured="2026-12-12", complete=False,
+    frames=MappingProxyType({**E3_STANDALONE_FRAMES, "kf_old": 0}),
+    strict_recording=KernelFrameRecording(
+        box="test host B", device="NVIDIA GeForce RTX 5090",
+        compute_capability="120", nvrtc_build="13.4.92", platform_family="linux",
+        measured="2026-12-12", complete=False,
+        frames=MappingProxyType({**E3_STANDALONE_FRAMES, "kf_old": 264})),
+),)
+
 # 2026-11-09, test host B (RTX 5090, sm_120, NVRTC 12.9.86), read with
 # `tools/measure_noahmp_frames.py measure` (fresh process, no launch).  The
 # Noah-MP snowmelt-reset correction (correct-mode SN1,

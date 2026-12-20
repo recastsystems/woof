@@ -1,0 +1,343 @@
+--- a/gfs_rrtmgp.cu
++++ b/gfs_rrtmgp.cu
+@@ -32,9 +32,8 @@
+ //       Tang et al. 2018 rescaling, sw_solver_2stream, sw_dif_and_source, adding)
+ //     rte/extensions/mo_fluxes_byband.F90 (sum_byband), mo_heating_rates.F90
+ //
+-// Real type R is double (strict: compiled with --fmad=false, reproduces the Fortran to
+-// rounding) or float (fast path). Random numbers, seeds and McICA masks are always double
+-// and integer, so both paths sample the same cloud subcolumns.
++// GPUWM_GFS_RRTMGP_W30=1 (experimental, gpuwm.core.gfs_radiation_w30): R is float or double;
++// the mesh seeds key counter-based masks.
+ //
+ // Layout: column arrays are level-major, column fastest: a[k*ncol + i]; levels bottom-first
+ // (k = 0 at the surface), as GFS orders them (top_at_1 false). Tables are prepared by
+@@ -253,7 +252,7 @@
+   R* cf; R* lwp; R* iwp; R* rwp; R* swp; R* reliq; R* reice; R* resnow; R* alpha;
+   R* qs_lay; R* relhum; R* dzc;
+   R* coszen; R* coszdg; R* tsfg; R* tsfa; R* cldfra2d; R* de_lgth;
+-  int* cloudy_lw;                                // zcf1 > eps
++  int* cloudy_lw;
+ };
+ struct PrepCfg {
+   R lw_tmin, lw_tmax, lw_pmin, lw_pmax;
+@@ -280,6 +279,29 @@
+   return C.tbpvs[jx - 1] + (xj - (R)jx) * (C.tbpvs[jx] - C.tbpvs[jx - 1]);
+ }
+ 
++
++// Same occupancy for each species entering the joint McICA mask.
++// Zero detection threshold: positive mass must have positive support.
++template<class T>
++__device__ __forceinline__ T w30_paths(T c1,T c2,T c3,T c4,T mass,
++    T rh,T qs,T alpha,T& lw,T& iw,T& rw,T& sw) {
++  // A negative tracer holds no water, as GFS_rrtmgp_pre's MAX(0, ...) on each path.
++  c1=c1>0?c1:T(0); c2=c2>0?c2:T(0); c3=c3>0?c3:T(0); c4=c4>0?c4:T(0);
++  const T mr=c1+c2+c3+c4;
++  T f=0;
++  if (mr>0) {
++    if (rh>T(.99)) f=1;
++    else {
++      const T den=rmin(rmax(sqrt((T(1)-rh)*qs),T(.0001)),T(1));
++      f=sqrt(sqrt(rh))*(-expm1(-alpha*mr/den));
++    }
++  }
++  lw=f>0 ? (c1/f)*mass : 0;
++  iw=f>0 ? (c2/f)*mass : 0;
++  rw=f>0 ? (c3/f)*mass : 0;
++  sw=f>0 ? (c4/f)*mass : 0;
++  return f;
++}
+ extern "C" __global__ void gfs_rad_prep(const ColIn* inp, const ColWork* wp, const PrepCfg* Cp) {
+   const ColIn in = *inp; const ColWork w = *wp; const PrepCfg C = *Cp;
+   const int i = blockIdx.x * blockDim.x + threadIdx.x;
+@@ -393,9 +415,7 @@
+   const R tem1 = (R)1.0e5 / C.con_g;
+   R cf2d = 0;
+   for (int k = 0; k < L; ++k) {
+-    if (k == L - 1) {   // the top layer is not touched (do iLay = 1, nLev-1)
+-      A(w.cf, k) = 0; A(w.lwp, k) = 0; A(w.iwp, k) = 0; A(w.rwp, k) = 0; A(w.swp, k) = 0;
+-    } else {
++    {
+       R c1 = A(in.qc, k), c2 = A(in.qi, k);
+       const R c3 = A(in.qr, k), c4 = A(in.qs, k);
+       if (C.smear) {
+@@ -404,27 +424,8 @@
+         c2 = c2 + A(in.cnvw, k) * t2;
+       }
+       const R dP = fabs(A(w.p_lev, k + 1) - A(w.p_lev, k)) * (R)0.01;
+-      A(w.lwp, k) = rmax((R)0, c1 * tem1 * dP);
+-      A(w.iwp, k) = rmax((R)0, c2 * tem1 * dP);
+-      A(w.rwp, k) = rmax((R)0, c3 * tem1 * dP);
+-      A(w.swp, k) = rmax((R)0, c4 * tem1 * dP);
+-      const R mr = c1 + c2 + c3 + c4;
+-      // cld_frac_XuRandall(p_lay*0.01, qs, rh, mr, alpha0, 0.5, 1.0, .true.)
+-      const R pl = A(w.p_lay, k) * (R)0.01;
+-      const R rh = A(w.relhum, k), qsl = A(w.qs_lay, k);
+-      const R clwt = (R)1.0e-6 * (pl * (R)0.001);
+-      const R clwm = clwt * (R)1.0;
+-      R f;
+-      if (mr > clwt) {
+-        if (rh > (R)0.99) f = 1;
+-        else {
+-          const R onemrh = rmax((R)1.e-10, (R)1.0 - rh);
+-          const R t1 = C.alpha0 / rmin(rmax(pow(onemrh * qsl, (R)0.5), (R)0.0001), (R)1.0);
+-          const R t2 = rmax(rmin(t1 * (mr - clwm), (R)50.0), (R)0.0);
+-          const R t3 = sqrt(sqrt(rh));
+-          f = rmax(t3 * ((R)1.0 - exp(-t2)), (R)0.0);
+-        }
+-      } else f = 0;
++      const R f=w30_paths(c1,c2,c3,c4,tem1*dP,
++          A(w.relhum, k),A(w.qs_lay, k),C.alpha0,A(w.lwp, k),A(w.iwp, k),A(w.rwp, k),A(w.swp, k));
+       A(w.cf, k) = f;
+       cf2d = rmax(cf2d, f);
+     }
+@@ -443,15 +444,7 @@
+     A(w.alpha, 0) = 0;
+     for (int k = 1; k < L; ++k) A(w.alpha, k) = exp(-(A(w.dzc, k) * (R)0.001) / dl);
+   }
+-  // clear / cloudy indicator (both mains): zcf0 = min(1 - cf), thresholds eps 1e-6, ftiny 1e-12
+-  {
+-    R z0 = 1;
+-    for (int k = 0; k < L; ++k) z0 = rmin(z0, (R)1 - A(w.cf, k));
+-    if (z0 <= (R)1.0e-12) z0 = 0;
+-    if (z0 > (R)1 - (R)1.0e-6) z0 = 1;
+-    const R z1 = (R)1 - z0;
+-    w.cloudy_lw[i] = (z1 > (R)1.0e-6) ? 1 : 0;
+-  }
++  w.cloudy_lw[i]=(cf2d>0);
+ #undef A
+ }
+ 
+@@ -560,10 +553,46 @@
+   }
+ }
+ 
+-// McICA cloud masks, sampled_mask with overlap_param and randoms2 (iovr 3). The second stream
+-// is the same seed drawn again, so randoms2 equals randoms. Bit (k, g) of a column is set
+-// when g-point g sees cloud in layer k. Cloud fraction is read in double from cf64 so the
+-// FP32 path samples the same subcolumns.
++
++// Philox4x32-10: fresh rank in x, independent retain decision in y.
++__device__ __forceinline__ uint4 w30_rng(unsigned seed,unsigned n,unsigned g,
++                                        unsigned k,unsigned digit) {
++  uint4 v=make_uint4(g,k,digit,0);
++  for (int j=0;j<10;++j) {
++    const unsigned a=0xd2511f53u, b=0xcd9e8d57u;
++    v=make_uint4(__umulhi(b,v.z)^v.w^seed,b*v.z,
++                 __umulhi(a,v.x)^v.y^n,a*v.x);
++    seed+=0x9e3779b9u; n+=0xbb67ae85u;
++  }
++  return v;
++}
++// Compare a uniform binary fraction with p exactly, including tiny p.
++template<class T>
++__device__ __forceinline__ bool w30_lt(unsigned word,T p,unsigned seed,
++                           int n,int g,int k,bool selector) {
++  if (p==1) return true;
++  for (unsigned j=1;p>0;++j) {
++    p*=T(4294967296ULL);
++    const unsigned cut=(unsigned)p;
++    if (word!=cut) return word<cut;
++    p-=T(cut);
++    if (p==0) break;
++    const uint4 v=w30_rng(seed,n,g,k,j);
++    word=selector ? v.y : v.x;
++  }
++  return false;
++}
++struct W30Rank { unsigned word; int origin; };
++template<class T>
++__device__ __forceinline__ bool w30_cloud(W30Rank& z,unsigned seed,int n,
++                                          int g,int k,T f,T rho) {
++  if (f==0) { z.origin=-1; return false; }
++  const uint4 v=w30_rng(seed,n,g,k,0);
++  if (z.origin<0 || !w30_lt(v.y,rho,seed,n,g,k,true)) {
++    z.word=v.x; z.origin=k;
++  }
++  return w30_lt(z.word,f,seed,n,g,z.origin,false);
++}
+ extern "C" __global__ void gfs_rad_mask(int nc, int nlay, int ngpt, const int* seeds,
+                                         const double* cf64, const double* alpha64,
+                                         const int* active, unsigned int* mask) {
+@@ -573,27 +602,13 @@
+   unsigned int* m = mask + (size_t)i * nlay * words;
+   for (int w = 0; w < nlay * words; ++w) m[w] = 0u;
+   if (!active[i]) return;
+-  int fst = -1, lst = -1;
+-  for (int k = 0; k < nlay; ++k) if (cf64[(size_t)k * nc + i] > 0.0) { if (fst < 0) fst = k; lst = k; }
+-  if (fst < 0) return;
+-  MT s;
+-  mt_seed(s, seeds[i]);
+-  double prev[NGPT_LW], cur[NGPT_LW];
+-  for (int k = 0; k <= lst; ++k) {
+-    for (int g = 0; g < ngpt; ++g) cur[g] = mt_next(s);
+-    if (k >= fst) {
+-      const double thr = 1.0 - cf64[(size_t)k * nc + i];
+-      for (int g = 0; g < ngpt; ++g) {
+-        bool c;
+-        if (k == fst) c = cur[g] > thr;
+-        else {
+-          const double rho = alpha64[(size_t)(k - 1) * nc + i];   // overlap_param(ilay-1)
+-          c = (cur[g] <= rho) ? (prev[g] > thr) : (cur[g] > thr);
+-        }
+-        if (c) m[k * words + (g >> 5)] |= (1u << (g & 31));
+-      }
++  for (int g=0;g<ngpt;++g) {
++    W30Rank z={0,-1};
++    for (int k=0;k<nlay;++k) {
++      const size_t ix=(size_t)k*nc+i;
++      if (w30_cloud(z,seeds[i],ngpt,g,k,cf64[ix],alpha64[ix]))
++        m[k*words+(g>>5)]|=1u<<(g&31);
+     }
+-    for (int g = 0; g < ngpt; ++g) prev[g] = cur[g];
+   }
+ }
+ 
+@@ -619,13 +634,8 @@
+   lut_one(iwp, reice, C.nice, C.ice_step, C.ice_off, C.extice + (size_t)b * C.nice,
+           C.ssaice + (size_t)b * C.nice, C.asyice + (size_t)b * C.nice, it, is, ig);
+   const R t = lt + it, ts = ls + is;
+-#ifdef GFS_FP64
+-  const R epst = (R)DEPS;
+-#else
+-  const R epst = (R)1.1920929e-07f;
+-#endif
+-  g = (lg + ig) / rmax(epst, ts);
+-  ssa = ts / rmax(epst, t);
++  g=ts>0 ? (lg+ig)/ts : 0;
++  ssa=t>0 ? ts/t : 0;
+   tau = t;
+ }
+ #ifdef GFS_FP64
+@@ -758,7 +768,7 @@
+         R ct, cs, cg;
+         cloud_band(Cl, band, A(w.lwp, k), A(w.reliq, k), A(w.iwp, k), A(w.reice, k), ct, cs, cg);
+         R ptau = 0;
+-        if (A(w.cf, k) > (R)1.0e-6) {
++        if (A(w.rwp, k)>0 || A(w.swp, k)>0) {
+           const R tau_rain = (R)0.33e-3 * A(w.rwp, k);
+           const R swp = A(w.swp, k), rs = A(w.resnow, k);
+           R tau_snow;
+@@ -805,46 +815,60 @@
+ // ------------------------------------------------------------------------------------------
+ // Shortwave: one block per column, one thread per g-point; night columns write zeros.
+ // ------------------------------------------------------------------------------------------
+-__device__ __forceinline__ double dmax(double a, double b) { return a > b ? a : b; }
+-__device__ __forceinline__ double dmin(double a, double b) { return a < b ? a : b; }
+-// The two-stream solver runs in double on both paths: in binary32 the k floor of RTE's
+-// single-precision build (1e4*epsilon, k >= 0.035) turns thick, nearly conservative cloud into
+-// an absorber (400 W/m2 errors in the 2,048-column test); in double it is the reference's.
++
++// PIFM. Beam transmittance b excludes the diffuse source t.
++template<class T>
++__device__ __forceinline__ void w30_sw(T tau,T w,T g,T mu,
++    T& R,T& Tr,T& r,T& t,T& b,T* cr=nullptr,T* ab=nullptr) {
++  if (mu<=0) mu=T(1); // no incoming beam; diffuse coefficients independent of mu
++  const T h=T(1)-w, a=T(.75)*w*(T(1)-g);
++  const T y=tau/mu;
++  b=exp(-y);
++  if (h==0) {
++    const T u=a*tau, d=T(1)+u, q=-expm1(-y);
++    if (u<=1) { R=u/d; Tr=T(1)-R; }
++    else      { Tr=T(1)/d; R=T(1)-Tr; }
++    r=(u+(T(.5)-T(.75)*mu)*q)/d;
++    t=((T(.5)+T(.75)*mu)*q-u*b)/d;
++    if (cr) *cr=Tr;
++    if (ab) *ab=0;
++    return;
++  }
++  const T k=T(2)*sqrt(h*(h+a)), x=k*tau, e=exp(-x);
++  const T H=-expm1(-T(2)*x)/(T(2)*k), c=T(.5)*(T(1)+e*e);
++  const T d=c+(a+T(2)*h)*H;
++  R=a*H/d; Tr=e/d;
++  if (cr) *cr=(c+T(2)*h*H)/d;
++  if (ab) {
++    const T z=-expm1(-x);
++    *ab=(T(.5)*z*z+T(2)*h*H)/d;
++  }
++  const T m=k*mu, delta=y*(T(1)-m), z=fabs(delta);
++  const T P=y*(delta>=0 ? e : b)*(z==0 ? T(1) : -expm1(-z)/z);
++  const T p=T(.5)-T(.75)*mu*g, l=T(1)-p;
++  const T a1=a+T(2)*h*l, a2=a+T(2)*h*p, s=w/((T(1)+m)*d);
++  r=s*((a2+k*p)*H+(p-a2*mu)*e*P);
++  t=s*((l+a1*mu)*P-(a1-k*l)*H*b);
++}
++
++// Raw GFS mixture: delta-scale once after combining all four species.
++template<class T>
++__device__ __forceinline__ void w30_raw(T tau,T w,T g,T mu,
++    T& R,T& Tr,T& r,T& t,T& b,T* cr=nullptr,T* ab=nullptr) {
++  const T s=w*((T(1)-g)*(T(1)+g)), d=(T(1)-w)+s;
++  w30_sw(tau*d,d>0 ? s/d : T(0),g/(T(1)+g),mu,R,Tr,r,t,b,cr,ab);
++}
+ typedef double D;
+ __device__ void sw_2stream(int L, const R* tau, const R* ssa, const R* g, D mu0, D toa, D adir, D adif,
+                            D* up, D* dn, D* dir, D* Rdif, D* Tdif, D* sdn, D* sup, D* alb, D* src, D* den) {
+-  const D min_k = (D)1.e4 * (D)2.220446049250313e-16;
+-  const D min_mu0 = sqrt((D)2.220446049250313e-16);
+   dir[L] = toa * mu0;
+   dn[L] = 0;
+   for (int j = 1; j <= L; ++j) {
+     const int li = L - j;                       // 0-based layer, from the top down
+     const D inc = dir[li + 1];
+     const D ts = (D)tau[li], w0 = (D)ssa[li], gs = (D)g[li];
+-    const D gamma1 = ((D)8 - w0 * ((D)5 + (D)3 * gs)) * (D).25;
+-    const D gamma2 = (D)3 * (w0 * ((D)1 - gs)) * (D).25;
+-    const D k = sqrt(dmax((gamma1 - gamma2) * (gamma1 + gamma2), min_k));
+-    const D e1 = exp(-ts * k);
+-    const D e2 = e1 * e1;
+-    D RT = (D)1 / (k * ((D)1 + e2) + gamma1 * ((D)1 - e2));
+-    Rdif[li] = RT * gamma2 * ((D)1 - e2);
+-    Tdif[li] = RT * (D)2 * k * e1;
+-    const D mu = dmax(min_mu0, mu0);
+-    const D k_mu = k * mu;
+-    const D d1 = (D)1 - k_mu * k_mu;
+-    RT = w0 * RT / ((fabs((D)1 - k_mu * k_mu) >= (D)2.220446049250313e-16) ? d1 : (D)2.220446049250313e-16);
+-    const D gamma3 = ((D)2 - (D)3 * mu * gs) * (D).25;
+-    const D gamma4 = (D)1 - gamma3;
+-    const D alpha1 = gamma1 * gamma4 + gamma2 * gamma3;
+-    const D alpha2 = gamma1 * gamma3 + gamma2 * gamma4;
+-    const D kg3 = k * gamma3, kg4 = k * gamma4;
+-    const D Tn = exp(-ts / mu);
+-    D Rdir = RT * (((D)1 - k_mu) * (alpha2 + kg3) - ((D)1 + k_mu) * (alpha2 - kg3) * e2 -
+-                   (D)2.0 * (kg3 - alpha2 * k_mu) * e1 * Tn);
+-    D Tdir = -RT * (((D)1 + k_mu) * (alpha1 + kg4) * Tn - ((D)1 - k_mu) * (alpha1 - kg4) * e2 * Tn -
+-                    (D)2.0 * (kg4 + alpha1 * k_mu) * e1);
+-    Rdir = dmax((D)0.0, dmin(Rdir, ((D)1.0 - Tn)));
+-    Tdir = dmax((D)0.0, dmin(Tdir, ((D)1.0 - Tn - Rdir)));
++    D Rdir,Tdir,Tn;
++    w30_raw(ts,w0,gs,mu0,Rdif[li],Tdif[li],Rdir,Tdir,Tn);
+     sup[li] = Rdir * inc;
+     sdn[li] = Tdir * inc;
+     dir[li] = Tn * inc;
+@@ -947,7 +971,7 @@
+       R ct, cs, cg;
+       cloud_band(Cl, band, A(w.lwp, k), A(w.reliq, k), A(w.iwp, k), A(w.reice, k), ct, cs, cg);
+       R pt = 0, ps = 0, pg = 0;
+-      if (A(w.cf, k) > (R)1.0e-12) {
++      if (A(w.rwp, k)>0 || A(w.swp, k)>0) {
+         const R rwp = A(w.rwp, k), swp = A(w.swp, k), rs = A(w.resnow, k);
+         const R tau_rain = rwp * P.a0r;
+         R tau_snow;
+@@ -957,16 +981,10 @@
+         const R asy_rain = ssa_rain * P.c0r[band];
+         const R ssa_snow = tau_snow * ((R)1 - (P.b0s[band] + P.b1s[band] * (R)1.0315 * rs));
+         const R asy_snow = ssa_snow * P.c0s[band];
+-        const R tau_prec = rmax((R)1.e-12, tau_rain + tau_snow);
+-        const R ssa_prec = rmax((R)1.e-12, ssa_rain + ssa_snow);
+-        const R asy_prec = rmax((R)1.e-12, asy_rain + asy_snow);
+-        const R asyw = asy_prec / rmax((R)1.e-12, ssa_prec);
+-        const R ssaw = rmin((R)1 - (R)0.000001, ssa_prec / tau_prec);
+-        const R za1 = asyw * asyw;
+-        const R za2 = ssaw * za1;
+-        pt = ((R)1 - za2) * tau_prec;
+-        ps = (ssaw - za2) / ((R)1 - za2);
+-        pg = asyw / ((R)1 + asyw);
++        const R scat=ssa_rain+ssa_snow;
++        pt=tau_rain+tau_snow;
++        ps=pt>0 ? scat/pt : 0;
++        pg=scat>0 ? (asy_rain+asy_snow)/scat : 0;
+       }
+       inc2(ct, cs, cg, pt, ps, pg);
+       R tc = 0, sc = 0, gc = 0;

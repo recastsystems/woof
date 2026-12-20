@@ -83,6 +83,23 @@ def enabled(*, rrtmgp: bool = False) -> bool:
     return True
 
 
+def legacy_fused(nlayers_sw: int, nlayers_lw: int) -> tuple[bool, bool]:
+    """Whether a legacy RRTMG call in this process runs the fused shortwave and longwave kernels, as
+    the memory price asks it: from the environment and the numerics mode alone, recording nothing as
+    taken and asking no card.  The shortwave counts as fused only where its two profiles fit the shared
+    memory every card grants a launch without asking (:data:`SW_DEFAULT_DYNAMIC_SMEM`); a deeper
+    column is priced at the ordinary solver, which is never the lower price.  Strict numerics,
+    ``GPUWM_WRF_EXACT=1`` and an attached adjoint keep the ordinary modules, and so their price."""
+    from woof.core import regional_speed
+    if regional_speed.requested_by(ENV) is None:
+        return False, False
+    if (regional_speed.wrf_exact_requested() or regional_speed._mode_now() == "strict"
+            or regional_speed._adjoint_attached()):
+        return False, False
+    return (sw_fused_fits(nlayers_sw, limit=SW_DEFAULT_DYNAMIC_SMEM),
+            int(nlayers_lw) <= LW_FUSED_MAXLAY)
+
+
 def sw_fused_limit_for(optin_bytes: int) -> int:
     """Dynamic shared memory the fused shortwave kernel may take on a card whose per-block
     ceiling on request is ``optin_bytes``: that ceiling less the static part, at most

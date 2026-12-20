@@ -446,6 +446,28 @@ def test_memory_gate_and_check_declared_cards(rank_api, declared_two_card_probe,
     assert "needs 2 cards" in tight["fit_advice"]
 
 
+def test_memory_gate_prices_hosts_as_each_host_runs_them(rank_api, tmp_path, monkeypatch):
+    """--hosts reaches the gate of a fresh launch: this host's one rank on its one card (the 3.0.15 across-machines
+    proof was refused before the fetch, both ranks counted on this machine's single card)."""
+    from woof import go_cli
+    from woof.core import devices, preflight as pf
+    from woof.core.devices_memory import GIB
+    monkeypatch.setattr(pf, "host_available_bytes", lambda: 512 * GIB)
+    monkeypatch.setattr(devices, "probe_devices", lambda: {
+        "visible_count": 1,
+        "cards": {0: {"free_bytes": 96 * GIB, "total_bytes": 96 * GIB, "profile": None}},
+    })
+    path = tmp_path / "split.toml"
+    path.write_text((ROOT / "tests" / "fixtures" / "devices_hrrr_grid_admission.toml").read_text()
+                    + "\n[devices]\ncount = 2\ngrid = \"1x2\"\n")
+    monkeypatch.delenv("WOOF_HOSTS", raising=False)
+    with pytest.raises(devices.DevicesRefused, match="visible card count = 1"):
+        go_cli.memory_gate({"config": path}, vram_gib=96)
+    monkeypatch.setenv("WOOF_HOSTS", "first.invalid:0,second.invalid:0")
+    gate = go_cli.memory_gate({"config": path}, vram_gib=96)
+    assert not gate["refuse"], gate["verdict"]
+
+
 def test_devices_table_relay_preserves_ids():
     from woof.stage_cli import devices_flags, StageRefusal
     import json
@@ -453,7 +475,10 @@ def test_devices_table_relay_preserves_ids():
     flags = devices_flags("single", options=options)
     assert flags[0] == "--devices-table"
     assert DeviceOptions.from_mapping(json.loads(flags[1])) == options
-    assert devices_flags("single", options=DEVICES_OFF) == []
+    assert devices_flags("single", options=None) == []
+    # A one-card table the user gave replaces the case file's split.
+    for layout in ("single", "tree"):
+        assert devices_flags(layout, options=DEVICES_OFF) == ["--devices-table", '{"count": 1}']
     # The tree runner takes the same table (and reads its domains key).
     tree = DeviceOptions(count=2, ids=(0, 0), domains=(1,))
     flags = devices_flags("tree", options=tree)
@@ -858,9 +883,8 @@ def test_tree_runner_reads_the_split_beside_the_bound_config():
     assert args.devices == 2
 
 
-def test_ranked_time_spawn_requires_explicit_grid_and_resident_parent(monkeypatch):
-    from woof.core.devices import SPLIT_BIRTH_ENV, validate_tree_devices
-    monkeypatch.setenv(SPLIT_BIRTH_ENV, "1")
+def test_ranked_time_spawn_requires_explicit_grid_and_resident_parent():
+    from woof.core.devices import validate_tree_devices
     from woof.core.nest_spawn import SpawnConfig
     from woof.experiment import active_experiment
 
@@ -1363,7 +1387,11 @@ def test_a_split_tree_that_does_not_fit_is_refused_by_name(rank_api, monkeypatch
         def __enter__(self): return self
         def __exit__(self, *args): return False
     runtime = SimpleNamespace(is_hip=False, getDeviceCount=lambda: 2,
-                              memGetInfo=lambda: (1 * GIB, 12 * GIB))
+                              memGetInfo=lambda: (1 * GIB, 12 * GIB),
+                              getDeviceProperties=lambda _: {
+                                  "name": b"test", "multiProcessorCount": 60,
+                                  "maxThreadsPerMultiProcessor": 2048},
+                              deviceGetLimit=lambda _: 1024)
     monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
         cuda=SimpleNamespace(Device=Device, runtime=runtime)))
     monkeypatch.setattr(device_probe, "cuda_device_identity", lambda dev: None)

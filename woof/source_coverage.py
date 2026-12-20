@@ -248,10 +248,11 @@ class LambertGridWindow:
 
 
 class _DeclaredProjectedWindow:
-    """Membership, envelope and wording shared by the polar and Mercator
-    windows: both are a declared mass grid walked through the WPS
-    transcription of their projection (:mod:`woof.static.projection`),
-    one-based, first point at (1, 1), exactly as :class:`LambertGridWindow`.
+    """Membership, envelope and wording shared by the polar, Mercator and
+    rotated lat-lon windows: each is a declared mass grid walked through its
+    projection's transcription (:mod:`woof.static.projection`, or
+    :mod:`woof.static.rotated_latlon`), one-based, first point at (1, 1),
+    exactly as :class:`LambertGridWindow`.
     """
 
     def _ij(self, latitude, longitude):
@@ -413,14 +414,73 @@ class MercatorWindow(_DeclaredProjectedWindow):
                 f"true at {self.lad:g}")
 
 
+@dataclass(frozen=True)
+class RotatedLatLonWindow(_DeclaredProjectedWindow):
+    """A rotated latitude/longitude product's grid (GRIB2 GDT 3.1, and NCEP's
+    local 3.32769, which grib-core restates in GDT 3.1's terms): ``lat1``/
+    ``lon1`` the first grid point in ROTATED degrees, ``dlat_deg``/
+    ``dlon_deg`` the increments, ``nx``/``ny`` the mass counts and
+    ``south_pole_lat``/``south_pole_lon`` the rotated frame's southern pole
+    in geographic degrees: the numbers the packaged mapping declares.  RAP's
+    full domain (953 x 834 at 0.121833 degree, centred 54N 106W).
+    """
+
+    nx: int
+    ny: int
+    lat1: float
+    lon1: float
+    dlat_deg: float
+    dlon_deg: float
+    south_pole_lat: float
+    south_pole_lon: float
+    rotation_angle: float = 0.0
+
+    family_words = "rotated lat-lon"
+
+    def _poles(self) -> tuple[float, ...]:
+        return (90.0, -90.0)
+
+    def __post_init__(self) -> None:
+        if self.nx < 2 or self.ny < 2:
+            raise ValueError(
+                f"a {self.family_words} coverage window needs at least a 2x2 "
+                f"mass grid; got {self.nx}x{self.ny}")
+        if not self.dlat_deg > 0.0 or not self.dlon_deg > 0.0:
+            raise ValueError(
+                f"a {self.family_words} coverage window needs positive "
+                f"increments; got {self.dlat_deg} x {self.dlon_deg} degrees")
+        if abs(self.south_pole_lat) > 90.0:
+            raise ValueError(
+                f"a {self.family_words} coverage window needs its southern "
+                f"pole on the sphere; got latitude {self.south_pole_lat}")
+
+    def grid(self):
+        from woof.static.rotated_latlon import RotatedLatLonGrid
+
+        return RotatedLatLonGrid(
+            lat1=float(self.lat1), lon1=float(self.lon1),
+            dlat_deg=float(self.dlat_deg), dlon_deg=float(self.dlon_deg),
+            nx=int(self.nx), ny=int(self.ny),
+            south_pole_lat=float(self.south_pole_lat),
+            south_pole_lon=float(self.south_pole_lon),
+            rotation_angle=float(self.rotation_angle))
+
+    def describe(self) -> str:
+        return (f"{self.nx}x{self.ny} rotated lat-lon grid at "
+                f"{self.dlon_deg:g} degree, southern pole "
+                f"{self.south_pole_lat:g}/{self.south_pole_lon:g}")
+
+
 #: Every declared coverage-window family.  A registry row may name one of
 #: these or nothing at all; the registry refuses anything else BY TYPE at
 #: import, rather than discovering it at plan time.
 COVERAGE_WINDOW_TYPES = (RegularLatLonWindow, LambertGridWindow,
-                         PolarStereographicWindow, MercatorWindow)
+                         PolarStereographicWindow, MercatorWindow,
+                         RotatedLatLonWindow)
 
 CoverageWindow = (RegularLatLonWindow | LambertGridWindow
-                  | PolarStereographicWindow | MercatorWindow)
+                  | PolarStereographicWindow | MercatorWindow
+                  | RotatedLatLonWindow)
 
 
 def window_envelope(window: CoverageWindow | None

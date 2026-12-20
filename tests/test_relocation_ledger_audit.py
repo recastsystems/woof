@@ -126,6 +126,27 @@ def test_frame_correction_makes_a_stationary_storm_read_stationary():
     assert "max 0." in step, step
 
 
+def test_a_no_overlap_reinitialisation_is_accepted_and_counted():
+    """A move that shares no cell is a new placement: the row says so,
+    kept nothing, and carries no alignment verdict -- accepted, and named
+    in the notes.  A row that claims it while keeping ground fails."""
+    payload = _clean_ledger()
+    payload["config"]["max_move_parent_cells"] = None
+    far = _move(1440.0, (12, 0), (90, 95), (126.0, 121.0))
+    far.update(new_placement=True, donor_alignment_pass=None)
+    assert far["overlap_fraction"] == 0.0
+    payload["receipts"].append(far)
+    audit, _ = _run(payload)
+    assert audit.passed, audit.failures
+    assert any("re-initialisation" in note for note in audit.notes)
+
+    lying = _clean_ledger()
+    lying["receipts"][3].update(new_placement=True, donor_alignment_pass=None)
+    audit, _ = _run(lying)
+    assert not audit.passed
+    assert any("marked new_placement" in f for f in audit.failures)
+
+
 def test_broken_placement_chain_is_caught():
     payload = _clean_ledger()
     payload["receipts"][3]["placement_from"]["i_parent_start"] = 99

@@ -511,6 +511,24 @@
         "kind": "reject"
       }
     },
+    "snow_water_equivalent": {
+      "optional": true,
+      "selectors": [
+        {"format": "grib2", "discipline": 0, "category": 1, "parameter": 254, "level_type": 1, "center": 98, "subcenter": 0, "master_table_version": 32, "local_table_version": 1, "scale": 1000.0},
+        {"format": "grib2", "discipline": 0, "category": 1, "parameter": 254, "level_type": 1, "center": 98, "subcenter": 0, "master_table_version": 34, "local_table_version": 1, "scale": 1000.0},
+        {"format": "grib2", "discipline": 0, "category": 1, "parameter": 60, "level_type": 1}
+      ],
+      "units": {"source": "kg m-2", "target": "kg m-2"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
+    "snow_density": {
+      "optional": true,
+      "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 61, "level_type": 1}],
+      "units": {"source": "kg m-3", "target": "kg m-3"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
     "sea_ice_fraction": {
       "provider": "composition_bound",
       "units": {
@@ -853,8 +871,8 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "source_publishes_only_local_table_snow_candidates_not_yet_bound",
-      "snow_depth": "source_publishes_only_local_table_snow_candidates_not_yet_bound",
+      "snow_water_equivalent": "published_or_from_companion_analysis",
+      "snow_depth": "from_snow_water_placed_by_height",
       "sea_ice_fraction": "borrowed_from_companion_analysis"
     }
   },

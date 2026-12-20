@@ -105,6 +105,20 @@ def test_every_binary32_aerosol_unit_compiles(monkeypatch, unit):
     assert module.get_function("thompson_set_graph_dt") is not None
 
 
+@pytest.mark.parametrize("fast_pow", ("0", "1"))
+def test_the_binary32_classic_unit_compiles_with_the_closed_limiter_on_this_card(monkeypatch, fast_pow):
+    # The closed limiter's compute 12.0 bound picks are inline PTX on binary64 words; the binary32 unit
+    # takes their portable branch (woof.core.thompson_f32._SM120_PICKS), so it compiles on every card.
+    _fast(monkeypatch, WOOF_THOMPSON_F32="1", WOOF_THOMPSON_FAST_POW=fast_pow)
+    from woof.core import thompson_closed, thompson_f32, thompson_fast_pow
+    assert thompson_closed.enabled()
+    if fast_pow == "1":
+        kernel = thompson_fast_pow.get_kernel("thompson_set_graph_dt", thompson_fast_pow.F32_UNIT)
+    else:
+        kernel = thompson_f32.get_kernel("thompson_set_graph_dt")
+    assert kernel is not None
+
+
 # --- WSM6 on real columns ---------------------------------------------------------------------
 
 
@@ -599,7 +613,8 @@ def test_fast_rrtmgp_mcica_bits_match_ordinary_masks(monkeypatch):
 
 def test_fast_thompson_aerosol_stays_near_ordinary_and_uses_column_fallout(monkeypatch):
     from woof.core import microphysics_aerosol as ma, thompson_aerosol_sed as sed, thompson_f32
-
+    # Both sides run the default limiter (the closed one, woof.core.thompson_closed): the binary32 units
+    # are rewritten from the closed form, so only the rounding differs.
     _fast(monkeypatch)
     s_ord, cfg_ord = _mp28_state_and_cfg()
     d_ord = ma._apply_thompson_aerosol(s_ord, cfg_ord, 18.0, refl_10cm_due=False)
@@ -614,9 +629,9 @@ def test_fast_thompson_aerosol_stays_near_ordinary_and_uses_column_fallout(monke
     seen_sed_kernels = []
     orig_ak = sed.aerosol_kernel
 
-    def spy_ak(module, name):
+    def spy_ak(module, name, *deep):
         seen_sed_kernels.append(name)
-        return orig_ak(module, name)
+        return orig_ak(module, name, *deep)
 
     monkeypatch.setattr(sed, "aerosol_kernel", spy_ak)
     s_fast, cfg_fast = _mp28_state_and_cfg()

@@ -49,7 +49,7 @@ def slot_taylor(binding, twin, pre, ctx, iteration, seed, classes=None):
     import numpy as np
     from woof.ad import gates as G
     from woof.ad.gfs_v17.check import _SENTINEL_ABS, deep_copy
-    from woof.ad.gfs_v17.pool import DerivPool, dot, forward_record, pool_shapes, snapshot
+    from woof.ad.gfs_v17.pool import DerivPool, dot, pool_shapes, record_slot
     from woof.core import gfs_v17_bind as B
     from woof.core.gfs_state import GfsState
 
@@ -59,14 +59,15 @@ def slot_taylor(binding, twin, pre, ctx, iteration, seed, classes=None):
         cp.cuda.Device().synchronize()
         return pool
 
-    post = run(deep_copy(pre))
+    post = deep_copy(pre)
+    ctx.iteration = iteration
+    snap = record_slot(binding, twin, GfsState(fields=post), ctx)
+    cp.cuda.Device().synchronize()
     shapes = pool_shapes(pre)
     lay = pool_shapes(post)
     own = shapes.pop("__own__") | lay.pop("__own__")
     shapes.update(lay)
     shapes["__own__"] = own
-    snap = snapshot(pre, twin.reads)
-    snap.update(forward_record(twin, binding))
     inputs = [n for n in twin.inputs_for(snap) if B.get(pre, n) is not None]
     outputs = [n for n in twin.outputs_for(snap) if B.get(post, n) is not None]
     out = {"slot": twin.slot, "iteration": iteration, "inputs": len(inputs), "outputs": len(outputs)}

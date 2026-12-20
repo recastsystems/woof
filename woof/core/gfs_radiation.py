@@ -31,6 +31,7 @@ import os
 from dataclasses import dataclass, field
 
 import numpy as np
+from woof.io.netcdf_serialization import netcdf4_session
 
 ACTIVE_GASES = ("h2o", "co2", "o3", "n2o", "ch4", "o2")
 GAS_SRC_CODE = {"h2o": 0, "co2": 1, "o3": 2, "n2o": 3, "ch4": 4, "o2": 5}
@@ -90,6 +91,7 @@ def _strings(var):
 # --------------------------------------------------------------------------------------------
 # k-distribution, reduced to the active gases as init_abs_coeffs reduces it
 # --------------------------------------------------------------------------------------------
+@netcdf4_session()
 def load_gas_table(path, kind):
     import netCDF4
     nc = netCDF4.Dataset(path)
@@ -203,6 +205,7 @@ def load_gas_table(path, kind):
     return T
 
 
+@netcdf4_session()
 def load_cloud_table(path, nrghice=3):
     import netCDF4
     nc = netCDF4.Dataset(path)

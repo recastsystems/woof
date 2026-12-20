@@ -161,6 +161,10 @@ extern "C" __global__ void goddard_prepare_columns(const float* raw,
   if(g_abs(pm-400.f)<p400){p400=g_abs(pm-400.f);ict=k+1;}
   if(g_abs(pm-700.f)<p700){p700=g_abs(pm-700.f);icb=k+1;}
  }
+ // A top layer nearest 400 hPa puts the high cloud border at 1: no layer is above
+ // it, cldflx starts from level 0, and the surface got no sunlight at all.
+ if(ict<2)ict=2;
+ if(icb<2)icb=2;
  int bs=base+4*n;
  for(int s=0;s<3;++s)band[bs+s*columns+col]=raw[surface+(s+1)*columns+col];
  for(int b=0;b<10;++b)band[bs+(3+b)*columns+col]=raw[surface+4*columns+col];

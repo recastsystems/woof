@@ -69,7 +69,7 @@ def store_from_reconstruction(initializer, domain, parent, *, rows_per_slab,
     from woof.core.grid import BaseState
     from woof.core.streaming import prime_lazy_carriers, streamed_store_inventory
     from woof.ingest.prepared_store import (
-        PreparedStore, _plan_slabs, _scatter_rows, _seam_disagreement)
+        PreparedStore, _hold_domain_carrier, _plan_slabs, _scatter_rows, _seam_disagreement)
 
     cfg = domain.run
     reservation = (ReconstructionReservation(device_budget_bytes)
@@ -113,10 +113,15 @@ def store_from_reconstruction(initializer, domain, parent, *, rows_per_slab,
                         for spec in entries:
                             store[spec.name] = hoststore.alloc_pinned_array(
                                 spec.shape(cfg.nz, cfg.ny, cfg.nx), spec.dtype)
-                for store, inv in zip(stores, inventories):
+                for store, inv, entries in zip(stores, inventories, manifest):
                     if set(store) != set(inv):
                         raise ReconstructionRefused("reconstruction carrier manifest changed between slabs")
-                    for name, value in inv.items():
+                    for spec in entries:
+                        name = spec.name
+                        value = inv[name]
+                        if spec.fixed_shape is not None:
+                            _hold_domain_carrier(store[name], value, name, index)
+                            continue
                         host = cp.asnumpy(value) if isinstance(value, cp.ndarray) else np.asarray(value)
                         if _seam_disagreement(store[name], host, j0, rows):
                             raise ReconstructionRefused(f"reconstruction shared-face mismatch: {name}")
@@ -174,6 +179,7 @@ def rederive_reconstructed_store(bundle, cfg, *, reservation, tile_nx, tile_ny):
     from woof.ingest.nest_init import seed_rk_time_t_copies
     from tilestream import gather, harness, spec
     from tilestream.driver import geography_inventory, geography_scalars, _pin_scheme_geography
+    from tilestream.global_inventory import global_keys
     from tilestream.physics_inventory import set_carrier_scalars
 
     if not isinstance(reservation, ReconstructionReservation):
@@ -181,6 +187,8 @@ def rederive_reconstructed_store(bundle, cfg, *, reservation, tile_nx, tile_ny):
     plans = spec.plan_tiles(nx=cfg.nx, ny=cfg.ny, tile_nx=tile_nx,
                            tile_ny=tile_ny, halo=1, periodic=False)
     take = streamed_store_inventory()
+    # Recoupling updates spatial fields only. Keep domain clocks in the store.
+    domain_keys = global_keys(bundle.store)
     factory = prepared_tile_state_factory(bundle.template, cfg, warmup=0)
     tile_cfg = harness.tile_config(cfg, plans[0].cnx, plans[0].cny)
     peak = 0
@@ -191,7 +199,8 @@ def rederive_reconstructed_store(bundle, cfg, *, reservation, tile_nx, tile_ny):
             for name, value in geography_scalars(bundle.geography).items():
                 setattr(tile, name, value)
             for window in plans:
-                gather.gather_tile(bundle.store, tile, window, inventory_fn=take, nz=cfg.nz)
+                gather.gather_tile(bundle.store, tile, window, inventory_fn=take, nz=cfg.nz,
+                                   global_keys=domain_keys)
                 gather.gather_tile(bundle.geography, tile, window,
                                    inventory_fn=geography_inventory, nz=cfg.nz)
                 set_carrier_scalars(tile, bundle.scalars)
@@ -202,7 +211,8 @@ def rederive_reconstructed_store(bundle, cfg, *, reservation, tile_nx, tile_ny):
                     driver.recouple_after_relocation(tile, tile_cfg)
                 if set(take(tile)) != set(bundle.store):
                     raise ReconstructionRefused("post-transplant recoupling changed the canonical carrier set")
-                gather.scatter_tile(tile, bundle.store, window, inventory_fn=take, nz=cfg.nz)
+                gather.scatter_tile(tile, bundle.store, window, inventory_fn=take, nz=cfg.nz,
+                                    global_keys=domain_keys)
                 cp.cuda.runtime.deviceSynchronize()
                 peak = max(peak, int(reservation.pool.used_bytes()))
             del tile

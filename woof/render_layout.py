@@ -447,6 +447,12 @@ def history_frames(root) -> list["HistoryFrame"]:
     the re-armed episode's activation frame -- and the writer's
     duplicate guard is keyed on the full path, so it does not catch that
     collision.
+
+    A run resumed from a checkpoint keeps the resumed part in its own
+    ``segment-NNN`` folder beside the earlier frames; a later segment
+    supersedes earlier frames from its first valid time on
+    (:func:`woof.stage_reuse.drop_superseded_frames`), so each valid
+    time is read once.
     """
 
     root = Path(root)
@@ -465,6 +471,9 @@ def history_frames(root) -> list["HistoryFrame"]:
             root / relative,
             grid.group("grid") if grid is not None else None,
             episode_number(path.parent.name)))
+    from woof.stage_reuse import drop_superseded_frames
+
+    found = drop_superseded_frames(root, found, path=lambda frame: frame.path)
     return sorted(found, key=lambda frame: (frame.path.name,
                                             frame.episode or 0))
 
@@ -811,9 +820,23 @@ def deliver(root, source, *, domain: str | None, product: str | None,
     if target == source:
         return source, None
     spelled = fs_path(target)
+    # The renderer's thumbnail of the picture (rustwx-render's experimental
+    # RUSTWX_THUMBS, <name>.thumb.jpg beside the PNG) is filed with it under
+    # the picture's delivered name; without one nothing here changes.
+    thumb = (source.with_name(source.name[:-len(".png")] + ".thumb.jpg")
+             if source.name.endswith(".png") and target.name.endswith(".png")
+             else None)
+    if thumb is not None and not os.path.isfile(fs_path(thumb)):
+        thumb = None
     try:
         Path(spelled).parent.mkdir(parents=True, exist_ok=True)
         os.replace(fs_path(source), spelled)
+        if thumb is not None:
+            try:
+                os.replace(fs_path(thumb), fs_path(target.with_name(
+                    target.name[:-len(".png")] + ".thumb.jpg")))
+            except OSError:
+                pass
         return target, None
     except OSError as error:
         first = error

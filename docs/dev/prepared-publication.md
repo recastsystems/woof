@@ -1,6 +1,6 @@
 # Publishing a prepared WOOF-ArWen release
 
-The [publish workflow](../../.github/workflows/publish.yml) promotes a complete,
+The [publish workflow](https://github.com/recastsystems/arwen/blob/v3.0.18/.github/workflows/publish.yml) promotes a complete,
 qualified set of files. It does not rebuild release distributions. Keep the
 prepared packet and its verification records until publication and any retries
 are complete.

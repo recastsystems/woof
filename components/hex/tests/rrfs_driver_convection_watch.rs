@@ -43,7 +43,9 @@ fn observe(executable:&Path,output:&Path)->io::Result<()>{
  let sym=|n:&str|symbols.get(n).copied().map(|v|v+bias).ok_or_else(||bad(&format!("missing symbol {n}")));
  let from=sym("__mpas_atmphys_driver_convection_MOD_convection_from_mpas.constprop.0.isra.0")?;
  let parent=sym("__mpas_atmphys_driver_convection_MOD_driver_convection")?;
- // Strict ELF 0b822cc7: to_MPAS is inlined, its common entry is driver+0x4ad.
+ // Strict ELF ee7e3f7a (clean-room Noah-MP licence stub; it replaces 0b822cc7, which compiled Noah-MP v5.0 and is
+ // retired): to_MPAS is inlined, its common entry is driver+0x4ad. driver_convection is instruction-identical in
+ // both builds once relocated and PLT addresses are set aside (3,999 instructions), so the offset is unchanged.
  let to=parent+0x4ad;
  let end=|start|symbols.values().map(|v|v+bias).filter(|&v|v>start).min().ok_or_else(||bad("routine upper bound"));
  let ranges=[(from,end(from)?),(to,end(parent)?)];

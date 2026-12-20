@@ -1,0 +1,87 @@
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index 1325421a11888e203f168467d21d1c443f3fe4b7..a604cff9208e563574429fc5e2dc369f4ba67f75 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -2496,6 +2496,40 @@ fn contour_labels_draw_on_a_grid_whose_cells_are_under_a_pixel() {
+     }
+ }
+ 
++#[test]
++fn a_line_under_a_label_does_not_show_above_its_decimal_point() {
++    // 142.5 read as 142:5: the line the label stands on showed through the halo's hole above the point.
++    for (value, size_factor) in [("142.5", 1.0_f32), ("152.25", 1.0), ("1032.5", 1.2), ("-0.5", 1.0)] {
++        let width = text::text_width_with_factor(value, 1, size_factor) as i32;
++        let height = text::regular_line_height_with_factor(1, size_factor) as i32;
++        let paint = |line: bool| {
++            let mut img = RgbaImage::from_pixel(width as u32 + 20, height as u32 + 20, Rgba::WHITE.to_image_rgba());
++            if line {
++                for y in 10..10 + height {
++                    for x in 0..img.width() {
++                        img.put_pixel(x, y as u32, Rgba::new(200, 0, 0).to_image_rgba());
++                    }
++                }
++            }
++            draw_text_halo(&mut img, value, 10, 10, Rgba::BLACK, Rgba::WHITE, 1, 1, size_factor, false);
++            img
++        };
++        let (plain, crossed) = (paint(false), paint(true));
++        let point = value.find('.').unwrap();
++        let from = text::text_width_with_factor(&value[..point], 1, size_factor) as i32 + 10;
++        let to = text::text_width_with_factor(&value[..=point], 1, size_factor) as i32 + 10;
++        // The rows the digits fill, from the ink itself.
++        let inked: Vec<u32> =
++            (0..plain.height()).filter(|&y| (0..plain.width()).any(|x| plain.get_pixel(x, y).0[0] < 128)).collect();
++        for y in inked[0]..=inked[inked.len() - 1] {
++            for x in from as u32..to as u32 {
++                let pixel = crossed.get_pixel(x, y).0;
++                assert!(pixel[0].abs_diff(pixel[1]) < 24, "{value}: the line shows at {x},{y}: {pixel:?}");
++            }
++        }
++    }
++}
++
+ #[test]
+ fn the_label_segment_floor_is_unchanged_on_coarse_grids() {
+     assert_eq!(contour_label_min_segment_px(4.0), 2.0);
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 3548f1596da90ab7681648dff1bf47ead56e2e89..71e618faad7728ae7922cee44fee39f9de4af4a9 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -1515,6 +1515,23 @@ fn label_top_left(
+     }
+ }
+ 
++/// Where a digit centred on a number's decimal point starts, from the label's left edge.
++///
++/// A halo follows the ink, so it leaves a hole above a decimal point: the contour under the label showed through it
++/// and 142.5 read as 142:5.  The halo of a digit standing on the point closes the hole.  None for other text.
++fn digit_over_the_point(text_value: &str, scale: u32, size_factor: f32, bold: bool) -> Option<i32> {
++    text_value.parse::<f64>().ok()?;
++    let point = text_value.find('.')?;
++    let width = |value: &str| {
++        if bold {
++            text::text_width_bold_with_factor(value, scale, size_factor) as i32
++        } else {
++            text::text_width_with_factor(value, scale, size_factor) as i32
++        }
++    };
++    Some((width(&text_value[..point]) + width(&text_value[..=point]) - width("1")) / 2)
++}
++
+ fn draw_text_halo(
+     img: &mut RgbaImage,
+     text_value: &str,
+@@ -1529,6 +1546,13 @@ fn draw_text_halo(
+ ) {
+     let halo_width_px = halo_width_px as i32;
+     if halo_color.a > 0 && halo_width_px > 0 {
++        if let Some(digit_x) = digit_over_the_point(text_value, scale, size_factor, bold) {
++            for dy in -halo_width_px..=halo_width_px {
++                for dx in -halo_width_px..=halo_width_px {
++                    draw_styled_text(img, "1", x + digit_x + dx, y + dy, halo_color, scale, size_factor, bold);
++                }
++            }
++        }
+         for dy in -halo_width_px..=halo_width_px {
+             for dx in -halo_width_px..=halo_width_px {
+                 if dx == 0 && dy == 0 {

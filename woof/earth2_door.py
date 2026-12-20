@@ -95,7 +95,7 @@ def _list(value):
     return [value] if isinstance(value, str) else list(value or ())
 
 
-def build_spec(*, model, cycle, hours=24, ic_source="era5", storm=None,
+def build_spec(*, model, cycle, hours=24, ic_source=None, storm=None,
                nest=None, nest_km=None, area=None, ensemble=None, mix=None,
                diagnose=None, export=None, card=None) -> dict:
     """Build a validated job; serialise with :func:`canonical_json`.
@@ -103,10 +103,18 @@ def build_spec(*, model, cycle, hours=24, ic_source="era5", storm=None,
     ``nest`` accepts the CLI's ``2.5km`` spelling. ``nest_km`` accepts the
     job form's numeric spacing. ``mix`` accepts ``a:n,b:m`` or row dicts.
     No directories, downloads or GPU contexts are created here.
+    ``ic_source`` defaults to the row's declared ``initial_condition_source``
+    (else ERA5), the source ``woof fetch`` starts the same row from. Named
+    breakage: the job started every row from ERA5, so a row trained on another
+    analysis (AIFS and WeatherNext 2 from IFS, StormCast from HRRR) ran from the
+    wrong start, and a completed fetch of that row was refused as a different
+    initial-condition source.
     """
     model, row = _forecast(model)
     hours = _positive_int(hours, "--hours")
     table = model_table()
+    if ic_source is None:
+        ic_source = row.get("initial_condition_source", "era5")
     ic_source, _ = _named_row(ic_source, table["runtime"]["initial_condition_sources"], kind="initial-condition source")
     if nest is not None and nest_km is not None:
         raise ValueError("Supply nest or nest_km once")
@@ -199,7 +207,8 @@ def register_cli(subparsers):
     parser = subparsers.add_parser("earth2", help="run an Earth-2 forecast and optional moving nest",
         description="Earth-2 model rows: " + ", ".join(sorted(table["models"])))
     parser.add_argument("--model", help="table id or alias")
-    parser.add_argument("--ic-source", default=None, help="initial conditions: " + ", ".join(table["runtime"]["initial_condition_sources"]))
+    parser.add_argument("--ic-source", default=None, help="initial conditions: " + ", ".join(table["runtime"]["initial_condition_sources"])
+                        + "; default: the row's declared initial_condition_source, else era5")
     parser.add_argument("--cycle", help="explicit initialization in UTC, YYYY-MM-DDTHH")
     parser.add_argument("--hours", type=int, default=None)
     parser.add_argument("--storm", help="auto, ATCF id or storm name; auto ranks cycle strength within --area or the configured basin")

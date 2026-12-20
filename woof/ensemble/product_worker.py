@@ -246,6 +246,21 @@ def execute_request(request):
     if source_label is not None and not isinstance(source_label, str):
         raise ValueError("product worker source_label must be text")
     spool.source_label = source_label
+    totals_since = request.get("totals_since")
+    if totals_since is not None and not isinstance(totals_since, str):
+        raise ValueError("product worker totals_since must be text")
+    # The run's totals' start, as the parent's spool holds it: the maps name their period from it.
+    spool.totals_since = totals_since
+    # Percentiles asked for and not made: the hour lists them unavailable with this reason, as the parent would.
+    percentile_unavailable = request.get("percentile_unavailable")
+    if percentile_unavailable is not None and not isinstance(percentile_unavailable, str):
+        raise ValueError("product worker percentile_unavailable must be text")
+    spool.percentile_unavailable = percentile_unavailable
+    # The members' gust stopped for this run: each hour lists it unavailable with this reason, as the parent would.
+    gust_unavailable = request.get("gust_unavailable")
+    if gust_unavailable is not None and not isinstance(gust_unavailable, str):
+        raise ValueError("product worker gust_unavailable must be text")
+    spool.gust_unavailable = gust_unavailable
     spool._lock, spool._processing = threading.RLock(), set()
     spool.frames, spool.deleted, spool.member_files = {valid: frame}, [], []
     spool.keep_member_files, spool.unavailable_products = True, ()

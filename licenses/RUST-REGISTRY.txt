@@ -1,0 +1,938 @@
+Shared Cargo source registry
+============================
+
+One row per package directory under tools/rustwx/vendor/crates-io.
+The grant column follows the manifest with the elections in NOTICE. A dash
+means no separately named text was found at the package root. See NOTICE
+and the product notices for terms, credits and binary distributions.
+
+Directory | Package | Version | Grant or licence path | Applicable root licence and notice files
+ab_glyph_rasterizer | ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | LICENSE
+accesskit-0.24.1 | accesskit | 0.24.1 | MIT OR Apache-2.0 | -
+accesskit_consumer-0.35.0 | accesskit_consumer | 0.35.0 | MIT OR Apache-2.0 | -
+adler2 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | LICENSE-0BSD, LICENSE-APACHE, LICENSE-MIT
+aead | aead | 0.5.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+aes | aes | 0.8.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+aes-gcm | aes-gcm | 0.10.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+ahash-0.8.12 | ahash | 0.8.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+aho-corasick-1.1.5 | aho-corasick | 1.1.5 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+allocator-api2 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+android-activity-0.6.1 | android-activity | 0.6.1 | MIT OR Apache-2.0 | LICENSE, LICENSE-APACHE, LICENSE-MIT
+android-properties-0.2.2 | android-properties | 0.2.2 | MIT | LICENSE
+android_system_properties | android_system_properties | 0.1.5 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+android_system_properties-0.1.6 | android_system_properties | 0.1.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anstream-1.0.0 | anstream | 1.0.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anstyle-1.0.14 | anstyle | 1.0.14 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anstyle-parse-1.0.0 | anstyle-parse | 1.0.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anstyle-query-1.1.5 | anstyle-query | 1.1.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anstyle-wincon-3.0.11 | anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+anyhow | anyhow | 1.0.104 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+approx-0.5.1 | approx | 0.5.1 | Apache-2.0 | LICENSE
+arboard-3.7.0 | arboard | 3.7.0 | MIT OR Apache-2.0 | LICENSE-APACHE.txt, LICENSE-MIT.txt
+arc-swap-1.9.3 | arc-swap | 1.9.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+arrayvec-0.7.8 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ash-0.38.0+1.3.281 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+async-compression-0.4.51 | async-compression | 0.4.51 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+async-lock-3.4.2 | async-lock | 3.4.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+async-recursion-1.2.0 | async-recursion | 1.2.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+async-stream-0.3.6 | async-stream | 0.3.6 | MIT | LICENSE
+async-stream-impl-0.3.6 | async-stream-impl | 0.3.6 | MIT | LICENSE
+async-trait-0.1.92 | async-trait | 0.1.92 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+atomic-waker-1.1.2 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT, LICENSE-THIRD-PARTY
+auto_impl-1.3.0 | auto_impl | 1.3.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+autocfg | autocfg | 1.5.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+aws-config-1.8.18 | aws-config | 1.8.18 | Apache-2.0 | LICENSE
+aws-credential-types-1.2.14 | aws-credential-types | 1.2.14 | Apache-2.0 | LICENSE
+aws-lc-rs-1.18.2 | aws-lc-rs | 1.18.2 | ISC AND (Apache-2.0 OR ISC) | LICENSE
+aws-lc-sys-0.46.0 | aws-lc-sys | 0.46.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | LICENSE
+aws-runtime-1.7.5 | aws-runtime | 1.7.5 | Apache-2.0 | LICENSE
+aws-sdk-s3-1.137.0 | aws-sdk-s3 | 1.137.0 | Apache-2.0 | LICENSE
+aws-sdk-sso-1.102.0 | aws-sdk-sso | 1.102.0 | Apache-2.0 | LICENSE
+aws-sdk-ssooidc-1.104.0 | aws-sdk-ssooidc | 1.104.0 | Apache-2.0 | LICENSE
+aws-sdk-sts-1.107.0 | aws-sdk-sts | 1.107.0 | Apache-2.0 | LICENSE
+aws-sigv4-1.4.5 | aws-sigv4 | 1.4.5 | Apache-2.0 | LICENSE
+aws-smithy-async-1.2.14 | aws-smithy-async | 1.2.14 | Apache-2.0 | LICENSE
+aws-smithy-checksums-0.64.8 | aws-smithy-checksums | 0.64.8 | Apache-2.0 | LICENSE
+aws-smithy-eventstream-0.60.21 | aws-smithy-eventstream | 0.60.21 | Apache-2.0 | LICENSE
+aws-smithy-http-0.63.6 | aws-smithy-http | 0.63.6 | Apache-2.0 | LICENSE
+aws-smithy-http-client-1.1.13 | aws-smithy-http-client | 1.1.13 | Apache-2.0 | LICENSE
+aws-smithy-json-0.62.7 | aws-smithy-json | 0.62.7 | Apache-2.0 | LICENSE
+aws-smithy-observability-0.2.6 | aws-smithy-observability | 0.2.6 | Apache-2.0 | LICENSE
+aws-smithy-query-0.60.15 | aws-smithy-query | 0.60.15 | Apache-2.0 | LICENSE
+aws-smithy-runtime-1.11.3 | aws-smithy-runtime | 1.11.3 | Apache-2.0 | LICENSE
+aws-smithy-runtime-api-1.12.3 | aws-smithy-runtime-api | 1.12.3 | Apache-2.0 | LICENSE
+aws-smithy-runtime-api-macros-1.0.0 | aws-smithy-runtime-api-macros | 1.0.0 | Apache-2.0 | LICENSE
+aws-smithy-schema-0.1.0 | aws-smithy-schema | 0.1.0 | Apache-2.0 | LICENSE
+aws-smithy-types-1.5.0 | aws-smithy-types | 1.5.0 | Apache-2.0 | LICENSE
+aws-smithy-types-convert-0.60.14 | aws-smithy-types-convert | 0.60.14 | Apache-2.0 | LICENSE
+aws-smithy-xml-0.60.15 | aws-smithy-xml | 0.60.15 | Apache-2.0 | LICENSE
+aws-types-1.3.16 | aws-types | 1.3.16 | Apache-2.0 | LICENSE
+axum-0.8.9 | axum | 0.8.9 | MIT | LICENSE
+axum-core-0.5.6 | axum-core | 0.5.6 | MIT | LICENSE
+backon-1.6.0 | backon | 1.6.0 | Apache-2.0 | LICENSE
+base16ct | base16ct | 0.2.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+base32-0.5.1 | base32 | 0.5.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+base64 | base64 | 0.22.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+base64-0.23.1 | base64 | 0.23.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+base64-simd-0.8.0 | base64-simd | 0.8.0 | MIT | -
+base64ct | base64ct | 1.8.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+bincode | bincode | 1.3.3 | MIT | LICENSE.md
+bit-set-0.9.1 | bit-set | 0.9.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+bit-vec-0.9.1 | bit-vec | 0.9.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+bitflags | bitflags | 2.13.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bitflags-1.3.2 | bitflags | 1.3.2 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bitflags-2.13.2 | bitflags | 2.13.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+block-buffer | block-buffer | 0.10.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+block-buffer-0.12.1 | block-buffer | 0.12.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+block2-0.5.1 | block2 | 0.5.1 | MIT | -
+block2-0.6.2 | block2 | 0.6.2 | MIT | -
+blosc-src-0.3.8 | blosc-src | 0.3.8 | BSD-3-Clause | -
+blusc-0.0.6 | blusc | 0.0.6 | BSD-3-Clause | LICENSE
+bs58-0.5.1 | bs58 | 0.5.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bumpalo | bumpalo | 3.20.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bytemuck | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+bytemuck_derive-1.12.0 | bytemuck_derive | 1.12.0 | Zlib OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+bytemuck_derive-1.12.1 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+byteorder | byteorder | 1.5.0 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+byteorder-lite | byteorder-lite | 0.1.0 | Unlicense OR MIT | LICENSE-MIT, UNLICENSE
+bytes | bytes | 1.12.1 | MIT | LICENSE
+bytes-utils-0.1.4 | bytes-utils | 0.1.4 | Apache-2.0/MIT | LICENSE-APACHE, LICENSE-MIT
+bzip2 | bzip2 | 0.5.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bzip2-0.6.1 | bzip2 | 0.6.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+bzip2-sys | bzip2-sys | 0.1.13+1.0.8 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+calloop-0.13.0 | calloop | 0.13.0 | MIT | LICENSE.txt
+calloop-0.14.5 | calloop | 0.14.5 | MIT | LICENSE.txt
+calloop-wayland-source-0.4.1 | calloop-wayland-source | 0.4.1 | MIT | LICENSE.txt
+cassowary-0.3.0 | cassowary | 0.3.0 | MIT / Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+castaway-0.2.4 | castaway | 0.2.4 | MIT | LICENSE
+cc | cc | 1.4.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cc-1.10.0 | cc | 1.10.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cc-1.4.3 | cc | 1.4.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cc-1.4.5 | cc | 1.4.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cc-1.8.0 | cc | 1.8.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cc-1.9.0 | cc | 1.9.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cfg-if | cfg-if | 1.0.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cfg-if-1.0.5 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cfg_aliases-0.2.2 | cfg_aliases | 0.2.2 | MIT | LICENSE, NOTICES.md
+chacha20 | chacha20 | 0.9.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+chacha20-0.10.2 | chacha20 | 0.10.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+chacha20poly1305 | chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+chrono | chrono | 0.4.45 | MIT OR Apache-2.0 | LICENSE.txt
+cipher | cipher | 0.4.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap-4.6.6 | clap | 4.6.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap-4.6.7 | clap | 4.6.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_builder-4.6.6 | clap_builder | 4.6.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_builder-4.6.7 | clap_builder | 4.6.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_derive-4.6.4 | clap_derive | 4.6.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_derive-4.6.7 | clap_derive | 4.6.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_lex-1.1.0 | clap_lex | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clap_lex-1.1.1 | clap_lex | 1.1.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+clipboard-win-5.4.1 | clipboard-win | 5.4.1 | BSL-1.0 | -
+cmake | cmake | 0.1.58 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cmov-0.5.4 | cmov | 0.5.4 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+codespan-reporting-0.13.1 | codespan-reporting | 0.13.1 | Apache-2.0 | LICENSE
+color-0.3.3 | color | 0.3.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+color_quant | color_quant | 1.1.0 | MIT | LICENSE
+colorchoice-1.0.5 | colorchoice | 1.0.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+combine-4.6.9 | combine | 4.6.9 | MIT | LICENSE
+compact_str-0.8.2 | compact_str | 0.8.2 | MIT | LICENSE
+compression-codecs-0.4.46 | compression-codecs | 0.4.46 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+compression-core-0.4.34 | compression-core | 0.4.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+concurrent-queue-2.5.0 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+const-oid | const-oid | 0.9.6 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+const-oid-0.10.2 | const-oid | 0.10.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+const-random-0.1.18 | const-random | 0.1.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+const-random-macro-0.1.16 | const-random-macro | 0.1.16 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+convert_case-0.10.0 | convert_case | 0.10.0 | MIT | LICENSE
+core-foundation-0.10.1 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+core-foundation-0.9.4 | core-foundation | 0.9.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+core-foundation-sys | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+core-graphics-0.23.2 | core-graphics | 0.23.2 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+core-graphics-types-0.1.3 | core-graphics-types | 0.1.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cpufeatures | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cpufeatures-0.3.1 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crc-3.3.0 | crc | 3.3.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crc-catalog-2.4.0 | crc-catalog | 2.4.0 | MIT OR Apache-2.0 | -
+crc-fast-1.10.0 | crc-fast | 1.10.0 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+crc32fast | crc32fast | 1.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crc32fast-1.5.1 | crc32fast | 1.5.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crc32fast-1.5.2 | crc32fast | 1.5.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crc32fast-1.5.3 | crc32fast | 1.5.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-channel-0.5.17 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT, LICENSE-THIRD-PARTY
+crossbeam-deque | crossbeam-deque | 0.8.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-deque-0.8.8 | crossbeam-deque | 0.8.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-epoch | crossbeam-epoch | 0.9.20 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-epoch-0.9.21 | crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-utils | crossbeam-utils | 0.8.22 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossbeam-utils-0.8.23 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crossterm-0.28.1 | crossterm | 0.28.1 | MIT | LICENSE
+crossterm_winapi-0.9.1 | crossterm_winapi | 0.9.1 | MIT | LICENSE
+crunchy-0.2.4 | crunchy | 0.2.4 | MIT | LICENSE
+crypto-bigint | crypto-bigint | 0.5.5 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+crypto-common | crypto-common | 0.1.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+crypto-common-0.2.2 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+csv-1.4.0 | csv | 1.4.0 | Unlicense/MIT | COPYING, LICENSE-MIT, UNLICENSE
+csv-core-0.1.13 | csv-core | 0.1.13 | Unlicense/MIT | COPYING, LICENSE-MIT, UNLICENSE
+ctr | ctr | 0.9.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ctutils-0.4.6 | ctutils | 0.4.6 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+cudarc-0.19.8 | cudarc | 0.19.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+cursor-icon-1.2.0 | cursor-icon | 1.2.0 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+curve25519-dalek | curve25519-dalek | 4.1.3 | BSD-3-Clause | LICENSE
+curve25519-dalek-derive | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+darling-0.24.1 | darling | 0.24.1 | MIT | LICENSE
+darling_core-0.24.1 | darling_core | 0.24.1 | MIT | LICENSE
+darling_macro-0.24.1 | darling_macro | 0.24.1 | MIT | LICENSE
+dbase | dbase | 0.6.1 | MIT | LICENSE.md
+defmt-1.2.0 | defmt | 1.2.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+defmt-macros-1.2.0 | defmt-macros | 1.2.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+defmt-parser-1.1.0 | defmt-parser | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+der | der | 0.7.10 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+deranged | deranged | 0.5.8 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+deranged-0.5.9 | deranged | 0.5.9 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+derive_more-2.1.1 | derive_more | 2.1.1 | MIT | LICENSE
+derive_more-impl-2.1.1 | derive_more-impl | 2.1.1 | MIT | LICENSE
+digest | digest | 0.10.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+digest-0.11.3 | digest | 0.11.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+dispatch-0.2.0 | dispatch | 0.2.0 | MIT | -
+dispatch2-0.3.1 | dispatch2 | 0.3.1 | Zlib OR Apache-2.0 OR MIT | -
+displaydoc-0.2.7 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+dlib-0.5.3 | dlib | 0.5.3 | MIT | LICENSE.txt
+document-features-0.2.12 | document-features | 0.2.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+downcast-rs-1.2.1 | downcast-rs | 1.2.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+dpi-0.1.2 | dpi | 0.1.2 | Apache-2.0 AND MIT | LICENSE, LICENSE-LIBM-MIT
+dunce-1.0.5 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | LICENSE
+dyn-clone-1.0.20 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ecape-rs | ecape-rs | 0.1.4 | MIT | LICENSE
+ecdsa | ecdsa | 0.16.9 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+ecolor-0.34.3 | ecolor | 0.34.3 | MIT OR Apache-2.0 | -
+ed25519 | ed25519 | 2.2.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+ed25519-dalek | ed25519-dalek | 2.2.0 | BSD-3-Clause | LICENSE
+eframe-0.34.3 | eframe | 0.34.3 | MIT OR Apache-2.0 | -
+egui-0.34.3 | egui | 0.34.3 | MIT OR Apache-2.0 | -
+egui-wgpu-0.34.3 | egui-wgpu | 0.34.3 | MIT OR Apache-2.0 | -
+egui-winit-0.34.3 | egui-winit | 0.34.3 | MIT OR Apache-2.0 | -
+egui_kittest-0.34.3 | egui_kittest | 0.34.3 | MIT OR Apache-2.0 | -
+either | either | 1.17.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+either-1.18.0 | either | 1.18.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+either-1.19.0 | either | 1.19.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+elliptic-curve | elliptic-curve | 0.13.8 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+emath-0.34.3 | emath | 0.34.3 | MIT OR Apache-2.0 | -
+encoding_rs-0.8.35 | encoding_rs | 0.8.35 | (Apache-2.0 OR MIT) AND BSD-3-Clause | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT, LICENSE-WHATWG
+epaint-0.34.3 | epaint | 0.34.3 | MIT OR Apache-2.0 | -
+epaint_default_fonts-0.34.3 | epaint_default_fonts | 0.34.3 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | -
+equivalent | equivalent | 1.0.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+equivalent-1.0.3 | equivalent | 1.0.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+erased-serde-0.4.11 | erased-serde | 0.4.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+errno | errno | 0.3.14 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+error-code-3.4.0 | error-code | 3.4.0 | BSL-1.0 | LICENSE
+euclid-0.22.14 | euclid | 0.22.14 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+event-listener-5.4.2 | event-listener | 5.4.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+event-listener-strategy-0.5.4 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+fastrand-2.5.0 | fastrand | 2.5.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+fax-0.2.7 | fax | 0.2.7 | MIT | LICENSE
+fdeflate | fdeflate | 0.3.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+fearless_simd-0.3.0 | fearless_simd | 0.3.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+ff | ff | 0.13.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+fiat-crypto | fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | COPYRIGHT, LICENSE-APACHE, LICENSE-BSD-1, LICENSE-MIT
+filetime | filetime | 0.2.29 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+find-msvc-tools | find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+find-msvc-tools-0.1.11 | find-msvc-tools | 0.1.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+find-msvc-tools-0.1.12 | find-msvc-tools | 0.1.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+find-msvc-tools-0.1.14 | find-msvc-tools | 0.1.14 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+find-msvc-tools-0.1.15 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+flatbuffers-25.12.19 | flatbuffers | 25.12.19 | Apache-2.0 | -
+flate2 | flate2 | 1.1.9 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+flate2-1.1.10 | flate2 | 1.1.10 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+flexbuffers-25.12.19 | flexbuffers | 25.12.19 | Apache-2.0 | -
+fnv-1.0.7 | fnv | 1.0.7 | Apache-2.0 / MIT | LICENSE-APACHE, LICENSE-MIT
+foldhash | foldhash | 0.2.0 | Zlib | LICENSE
+foldhash-0.1.5 | foldhash | 0.1.5 | Zlib | LICENSE
+font-types-0.11.3 | font-types | 0.11.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+font8x8 | font8x8 | 0.3.1 | MIT | LICENSE
+foreign-types-0.3.2 | foreign-types | 0.3.2 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+foreign-types-0.5.0 | foreign-types | 0.5.0 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+foreign-types-macros-0.2.4 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+foreign-types-shared-0.1.1 | foreign-types-shared | 0.1.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+foreign-types-shared-0.3.1 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+form_urlencoded-1.2.2 | form_urlencoded | 1.2.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+fs4 | fs4 | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+fs_extra-1.3.0 | fs_extra | 1.3.0 | MIT | LICENSE
+futures-0.3.34 | futures | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-channel-0.3.33 | futures-channel | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-channel-0.3.34 | futures-channel | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-core | futures-core | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-core-0.3.34 | futures-core | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-executor-0.3.34 | futures-executor | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-io-0.3.34 | futures-io | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-macro-0.3.33 | futures-macro | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-macro-0.3.34 | futures-macro | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-sink-0.3.34 | futures-sink | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-task | futures-task | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-task-0.3.34 | futures-task | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-util | futures-util | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+futures-util-0.3.34 | futures-util | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+generic-array | generic-array | 0.14.7 | MIT | LICENSE
+gethostname-1.1.0 | gethostname | 1.1.0 | Apache-2.0 | LICENSE
+getrandom | getrandom | 0.4.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+getrandom-0.2.17 | getrandom | 0.2.17 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+getrandom-0.3.4 | getrandom | 0.3.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ghash | ghash | 0.5.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+gif | gif | 0.14.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+gl_generator-0.14.0 | gl_generator | 0.14.0 | Apache-2.0 | -
+gloo-timers-0.3.0 | gloo-timers | 0.3.0 | MIT OR Apache-2.0 | -
+glow-0.17.0 | glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+glutin_wgl_sys-0.6.1 | glutin_wgl_sys | 0.6.1 | Apache-2.0 | LICENSE
+gpu-allocator-0.28.0 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+gpu-descriptor-0.3.2 | gpu-descriptor | 0.3.2 | MIT OR Apache-2.0 | -
+gpu-descriptor-types-0.2.0 | gpu-descriptor-types | 0.2.0 | MIT OR Apache-2.0 | -
+group | group | 0.13.0 | MIT/Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+h2-0.3.27 | h2 | 0.3.27 | MIT | LICENSE
+h2-0.4.19 | h2 | 0.4.19 | MIT | LICENSE
+h2-0.4.20 | h2 | 0.4.20 | MIT | LICENSE
+half-2.7.1 | half | 2.7.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hashbrown | hashbrown | 0.16.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hashbrown-0.12.3 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hashbrown-0.15.5 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hashbrown-0.17.1 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+heck-0.5.0 | heck | 0.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hermit-abi-0.5.3 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hex-0.4.3 | hex | 0.4.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hexf-parse-0.2.1 | hexf-parse | 0.2.1 | CC0-1.0 | -
+hkdf | hkdf | 0.12.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hmac | hmac | 0.12.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hmac-0.13.0 | hmac | 0.13.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+http | http | 1.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+http-0.2.12 | http | 0.2.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+http-body-0.4.6 | http-body | 0.4.6 | MIT | LICENSE
+http-body-1.1.0 | http-body | 1.1.0 | MIT | LICENSE
+http-body-util-0.1.5 | http-body-util | 0.1.5 | MIT | LICENSE
+http-range-header-0.4.2 | http-range-header | 0.4.2 | MIT | LICENSE
+httparse | httparse | 1.10.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+httpdate-1.0.3 | httpdate | 1.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+humantime-2.4.0 | humantime | 2.4.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hybrid-array-0.4.15 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hyper-0.14.32 | hyper | 0.14.32 | MIT | LICENSE
+hyper-1.11.0 | hyper | 1.11.0 | MIT | LICENSE
+hyper-1.11.1 | hyper | 1.11.1 | MIT | LICENSE
+hyper-1.12.0 | hyper | 1.12.0 | MIT | LICENSE
+hyper-rustls-0.24.2 | hyper-rustls | 0.24.2 | Apache-2.0 OR ISC OR MIT | LICENSE, LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+hyper-rustls-0.27.10 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+hyper-rustls-0.27.9 | hyper-rustls | 0.27.9 | Apache-2.0 OR ISC OR MIT | LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+hyper-tls-0.6.0 | hyper-tls | 0.6.0 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+hyper-util-0.1.20 | hyper-util | 0.1.20 | MIT | LICENSE
+hyper-util-0.1.21 | hyper-util | 0.1.21 | MIT | LICENSE
+iana-time-zone | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+iana-time-zone-haiku | iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+icechunk-2.2.2 | icechunk | 2.2.2 | Apache-2.0 | -
+icechunk-arrow-object-store-2.2.2 | icechunk-arrow-object-store | 2.2.2 | Apache-2.0 | -
+icechunk-format-2.2.2 | icechunk-format | 2.2.2 | Apache-2.0 | -
+icechunk-s3-2.2.2 | icechunk-s3 | 2.2.2 | Apache-2.0 | -
+icechunk-storage-2.2.2 | icechunk-storage | 2.2.2 | Apache-2.0 | -
+icechunk-types-2.2.2 | icechunk-types | 2.2.2 | Apache-2.0 | -
+icu_collections-2.3.0 | icu_collections | 2.3.0 | Unicode-3.0 | LICENSE
+icu_collections-2.4.0 | icu_collections | 2.4.0 | Unicode-3.0 | LICENSE
+icu_locale_core-2.3.0 | icu_locale_core | 2.3.0 | Unicode-3.0 | LICENSE
+icu_locale_core-2.4.0 | icu_locale_core | 2.4.0 | Unicode-3.0 | LICENSE
+icu_normalizer-2.3.0 | icu_normalizer | 2.3.0 | Unicode-3.0 | LICENSE
+icu_normalizer-2.4.0 | icu_normalizer | 2.4.0 | Unicode-3.0 | LICENSE
+icu_normalizer_data-2.3.0 | icu_normalizer_data | 2.3.0 | Unicode-3.0 | LICENSE
+icu_normalizer_data-2.4.0 | icu_normalizer_data | 2.4.0 | Unicode-3.0 | LICENSE
+icu_properties-2.3.0 | icu_properties | 2.3.0 | Unicode-3.0 | LICENSE
+icu_properties-2.4.0 | icu_properties | 2.4.0 | Unicode-3.0 | LICENSE
+icu_properties_data-2.3.0 | icu_properties_data | 2.3.0 | Unicode-3.0 | LICENSE
+icu_properties_data-2.4.0 | icu_properties_data | 2.4.0 | Unicode-3.0 | LICENSE
+icu_provider-2.3.1 | icu_provider | 2.3.1 | Unicode-3.0 | LICENSE
+icu_provider-2.4.0 | icu_provider | 2.4.0 | Unicode-3.0 | LICENSE
+ident_case-1.0.1 | ident_case | 1.0.1 | MIT/Apache-2.0 | LICENSE
+idna-1.1.0 | idna | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+idna_adapter-1.2.2 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+image | image | 0.25.10 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+indexmap-1.9.3 | indexmap | 1.9.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+indexmap-2.14.1 | indexmap | 2.14.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+indexmap-2.14.2 | indexmap | 2.14.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+indoc-2.0.7 | indoc | 2.0.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+indoc-2.0.8 | indoc | 2.0.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+inout | inout | 0.1.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+instability-0.3.13 | instability | 0.3.13 | MIT | LICENSE.md
+integer-encoding-3.0.4 | integer-encoding | 3.0.4 | MIT | LICENSE
+inventory-0.3.24 | inventory | 0.3.24 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+inventory-0.3.25 | inventory | 0.3.25 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ipnet-2.12.2 | ipnet | 2.12.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+is_terminal_polyfill-1.70.2 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+itertools | itertools | 0.14.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+itertools-0.13.0 | itertools | 0.13.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+itertools-0.15.0 | itertools | 0.15.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+itoa | itoa | 1.0.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+jiff-0.2.38 | jiff | 0.2.38 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+jiff-core-0.1.1 | jiff-core | 0.1.1 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+jiff-static-0.2.38 | jiff-static | 0.2.38 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+jiff-tzdb-0.1.9 | jiff-tzdb | 0.1.9 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+jiff-tzdb-platform-0.1.3 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+jni-0.22.4 | jni | 0.22.4 | MIT OR Apache-2.0 | -
+jni-macros-0.22.4 | jni-macros | 0.22.4 | MIT OR Apache-2.0 | -
+jni-sys-0.3.1 | jni-sys | 0.3.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+jni-sys-0.4.1 | jni-sys | 0.4.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+jni-sys-macros-0.4.1 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 | -
+jobserver | jobserver | 0.1.35 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+js-sys | js-sys | 0.3.103 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+js-sys-0.3.105 | js-sys | 0.3.105 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+js-sys-0.3.106 | js-sys | 0.3.106 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+js-sys-0.3.107 | js-sys | 0.3.107 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+khronos-egl-6.0.0 | khronos-egl | 6.0.0 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+khronos_api-3.1.0 | khronos_api | 3.1.0 | Apache-2.0 | -
+kittest-0.4.0 | kittest | 0.4.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+kurbo-0.13.1 | kurbo | 0.13.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+lazy_static | lazy_static | 1.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+lazy_static-1.5.1 | lazy_static | 1.5.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+libc | libc | 0.2.189 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+libc-0.2.191 | libc | 0.2.191 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+libdeflate-sys-1.26.1 | libdeflate-sys | 1.26.1 | Apache-2.0 | LICENSE
+libloading-0.8.9 | libloading | 0.8.9 | ISC | LICENSE
+libloading-0.9.0 | libloading | 0.9.0 | ISC | LICENSE
+libm | libm | 0.2.16 | MIT | LICENSE.txt
+libredox-0.1.25 | libredox | 0.1.25 | MIT | LICENSE
+libz-sys-1.1.29 | libz-sys | 1.1.29 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+linebender_resource_handle-0.1.1 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+link-cplusplus-1.0.12 | link-cplusplus | 1.0.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+linux-raw-sys | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+linux-raw-sys-0.4.15 | linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+litemap-0.8.3 | litemap | 0.8.3 | Unicode-3.0 | LICENSE
+litrs-1.0.1 | litrs | 1.0.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+lock_api | lock_api | 0.4.14 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+log | log | 0.4.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+log-0.4.34 | log | 0.4.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+lru | lru | 0.16.4 | MIT | LICENSE
+lru-0.12.5 | lru | 0.12.5 | MIT | LICENSE
+lru-slab-0.1.3 | lru-slab | 0.1.3 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+lz4-sys-1.11.1+lz4-1.10.0 | lz4-sys | 1.11.1+lz4-1.10.0 | MIT | LICENSE
+lz4_flex | lz4_flex | 0.11.6 | MIT | LICENSE
+lz4_flex-0.12.2 | lz4_flex | 0.12.2 | MIT | LICENSE
+lzma-rust2-0.16.1 | lzma-rust2 | 0.16.1 | Apache-2.0 | LICENSE
+matchit-0.8.4 | matchit | 0.8.4 | MIT AND BSD-3-Clause | LICENSE, LICENSE.httprouter
+matrixmultiply | matrixmultiply | 0.3.11 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+md-5-0.11.0 | md-5 | 0.11.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+memchr | memchr | 2.8.3 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+memmap2 | memmap2 | 0.9.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+memmap2-0.9.12 | memmap2 | 0.9.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+memoffset-0.9.1 | memoffset | 0.9.1 | MIT | LICENSE
+metrust | metrust | 0.3.9 | MIT | -
+mime-0.3.17 | mime | 0.3.17 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+mime_guess-2.0.5 | mime_guess | 2.0.5 | MIT | LICENSE
+miniz_oxide | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 | LICENSE, LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+miniz_oxide-0.9.1 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 | LICENSE, LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+mio-1.2.2 | mio | 1.2.2 | MIT | LICENSE
+mio-1.2.3 | mio | 1.2.3 | MIT | LICENSE
+mio-1.2.4 | mio | 1.2.4 | MIT | LICENSE
+moka-0.12.16 | moka | 0.12.16 | (MIT OR Apache-2.0) AND Apache-2.0 | LICENSE-APACHE, LICENSE-MIT, NOTICE
+monostate-1.0.3 | monostate | 1.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+monostate-impl-1.0.3 | monostate-impl | 1.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+moxcms | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | LICENSE-APACHE.md, LICENSE.md
+naga-29.0.4 | naga | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+native-tls-0.2.18 | native-tls | 0.2.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ndarray | ndarray | 0.17.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ndarray-0.16.1 | ndarray | 0.16.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ndk-0.9.0 | ndk | 0.9.0 | MIT OR Apache-2.0 | -
+ndk-context-0.1.1 | ndk-context | 0.1.1 | MIT OR Apache-2.0 | -
+ndk-sys-0.6.0+11769913 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 | -
+netcdf-reader | netcdf-reader | 0.5.0 | MIT OR Apache-2.0 | -
+netcdf-reader-0.3.0 | netcdf-reader | 0.3.0 | MIT OR Apache-2.0 | -
+nix-0.31.3 | nix | 0.31.3 | MIT | LICENSE
+nohash-hasher-0.2.0 | nohash-hasher | 0.2.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+num-0.4.3 | num | 0.4.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-bigint-0.4.8 | num-bigint | 0.4.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-bigint-dig | num-bigint-dig | 0.8.6 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-complex | num-complex | 0.4.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-conv | num-conv | 0.2.2 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+num-integer | num-integer | 0.1.46 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-integer-0.1.47 | num-integer | 0.1.47 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-iter | num-iter | 0.1.46 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-rational-0.4.2 | num-rational | 0.4.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num-traits | num-traits | 0.2.19 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+num_enum-0.5.11 | num_enum | 0.5.11 | BSD-3-Clause OR MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+num_enum-0.7.6 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+num_enum_derive-0.5.11 | num_enum_derive | 0.5.11 | BSD-3-Clause OR MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+num_enum_derive-0.7.6 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+numpy-0.23.0 | numpy | 0.23.0 | BSD-2-Clause | LICENSE
+objc-sys-0.3.5 | objc-sys | 0.3.5 | MIT | -
+objc2-0.5.3 | objc2 | 0.5.3 | MIT | -
+objc2-0.6.5 | objc2 | 0.6.5 | MIT | -
+objc2-app-kit-0.2.2 | objc2-app-kit | 0.2.2 | MIT | -
+objc2-app-kit-0.3.2 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-cloud-kit-0.2.2 | objc2-cloud-kit | 0.2.2 | MIT | -
+objc2-contacts-0.2.2 | objc2-contacts | 0.2.2 | MIT | -
+objc2-core-data-0.2.2 | objc2-core-data | 0.2.2 | MIT | -
+objc2-core-foundation-0.3.2 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-core-graphics-0.3.2 | objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-core-image-0.2.2 | objc2-core-image | 0.2.2 | MIT | -
+objc2-core-location-0.2.2 | objc2-core-location | 0.2.2 | MIT | -
+objc2-encode-4.1.0 | objc2-encode | 4.1.0 | MIT | -
+objc2-foundation-0.2.2 | objc2-foundation | 0.2.2 | MIT | -
+objc2-foundation-0.3.2 | objc2-foundation | 0.3.2 | MIT | -
+objc2-io-surface-0.3.2 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-link-presentation-0.2.2 | objc2-link-presentation | 0.2.2 | MIT | -
+objc2-metal-0.2.2 | objc2-metal | 0.2.2 | MIT | -
+objc2-metal-0.3.2 | objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-quartz-core-0.2.2 | objc2-quartz-core | 0.2.2 | MIT | -
+objc2-quartz-core-0.3.2 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-symbols-0.2.2 | objc2-symbols | 0.2.2 | MIT | -
+objc2-ui-kit-0.2.2 | objc2-ui-kit | 0.2.2 | MIT | -
+objc2-ui-kit-0.3.2 | objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | -
+objc2-uniform-type-identifiers-0.2.2 | objc2-uniform-type-identifiers | 0.2.2 | MIT | -
+objc2-user-notifications-0.2.2 | objc2-user-notifications | 0.2.2 | MIT | -
+object_store-0.14.2 | object_store | 0.14.2 | MIT/Apache-2.0 | LICENSE.txt, NOTICE.txt
+once_cell | once_cell | 1.21.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+once_cell_polyfill-1.70.2 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+opaque-debug | opaque-debug | 0.3.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+openjp2 | openjp2 | 0.6.1 | BSD-2-Clause | LICENSE
+openssl-0.10.81 | openssl | 0.10.81 | Apache-2.0 | LICENSE, LICENSE-APACHE
+openssl-macros-0.1.1 | openssl-macros | 0.1.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+openssl-probe-0.2.1 | openssl-probe | 0.2.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+openssl-probe-0.2.2 | openssl-probe | 0.2.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+openssl-src-300.6.1+3.6.3 | openssl-src | 300.6.1+3.6.3 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+openssl-sys-0.9.117 | openssl-sys | 0.9.117 | MIT | LICENSE-MIT
+orbclient-0.3.55 | orbclient | 0.3.55 | MIT | LICENSE
+ordered-float-2.10.1 | ordered-float | 2.10.1 | MIT | LICENSE-MIT
+ordered-float-5.5.0 | ordered-float | 5.5.0 | MIT | LICENSE-MIT
+outref-0.5.2 | outref | 0.5.2 | MIT | LICENSE
+owned_ttf_parser | owned_ttf_parser | 0.15.2 | Apache-2.0 | LICENSE
+p256 | p256 | 0.13.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+p384 | p384 | 0.13.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+page_size-0.6.0 | page_size | 0.6.0 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+parking-2.2.1 | parking | 2.2.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT, LICENSE-THIRD-PARTY
+parking_lot | parking_lot | 0.12.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+parking_lot_core | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+parquet-56.2.0 | parquet | 56.2.0 | Apache-2.0 | LICENSE.txt, NOTICE.txt
+paste | paste | 1.0.15 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pathdiff-0.2.3 | pathdiff | 0.2.3 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pem-rfc7468 | pem-rfc7468 | 0.7.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+peniko-0.6.1 | peniko | 0.6.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+percent-encoding | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pin-project-1.1.13 | pin-project | 1.1.13 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pin-project-internal-1.1.13 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pin-project-lite | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pin-utils-0.1.1 | pin-utils | 0.1.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pkcs1 | pkcs1 | 0.7.5 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pkcs5 | pkcs5 | 0.7.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pkcs8 | pkcs8 | 0.10.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pkg-config | pkg-config | 0.3.33 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pkg-config-0.3.34 | pkg-config | 0.3.34 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+plain-0.2.3 | plain | 0.2.3 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+png | png | 0.18.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+png-0.17.16 | png | 0.17.16 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+polling-3.11.0 | polling | 3.11.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+pollster-0.4.0 | pollster | 0.4.0 | Apache-2.0/MIT | LICENSE-APACHE, LICENSE-MIT
+poly1305 | poly1305 | 0.8.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+polycool-0.4.0 | polycool | 0.4.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+polyval | polyval | 0.6.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+portable-atomic | portable-atomic | 1.14.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+portable-atomic-1.15.0 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+portable-atomic-util | portable-atomic-util | 0.2.7 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+portable-atomic-util-0.2.8 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+positioned-io-0.3.5 | positioned-io | 0.3.5 | MIT | LICENSE-MIT
+potential_utf-0.1.6 | potential_utf | 0.1.6 | Unicode-3.0 | LICENSE
+powerfmt | powerfmt | 0.2.0 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+powerfmt-0.2.1 | powerfmt | 0.2.1 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+ppv-lite86 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+presser-0.3.1 | presser | 0.3.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+primeorder | primeorder | 0.13.6 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+proc-macro-crate-1.3.1 | proc-macro-crate | 1.3.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+proc-macro-crate-3.5.0 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+proc-macro2 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+proc-macro2-1.0.106 | proc-macro2 | 1.0.106 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+profiling-1.0.18 | profiling | 1.0.18 | MIT OR Apache-2.0 | -
+puffin | puffin | 0.20.0 | MIT OR Apache-2.0 | -
+pxfm | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 | LICENSE-APACHE.md, LICENSE.md
+pyo3-0.23.5 | pyo3 | 0.23.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pyo3-build-config-0.23.5 | pyo3-build-config | 0.23.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pyo3-ffi-0.23.5 | pyo3-ffi | 0.23.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pyo3-macros-0.23.5 | pyo3-macros | 0.23.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+pyo3-macros-backend-0.23.5 | pyo3-macros-backend | 0.23.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quick-error-2.0.1 | quick-error | 2.0.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quick-xml-0.39.4 | quick-xml | 0.39.4 | MIT | LICENSE-MIT.md
+quick-xml-0.41.0 | quick-xml | 0.41.0 | MIT | LICENSE-MIT.md
+quick_cache-0.6.24 | quick_cache | 0.6.24 | MIT | LICENCE.md
+quick_cache-0.7.0 | quick_cache | 0.7.0 | MIT | LICENCE.md
+quinn-0.11.12 | quinn | 0.11.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quinn-proto-0.11.19 | quinn-proto | 0.11.19 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quinn-udp-0.5.16 | quinn-udp | 0.5.16 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quote | quote | 1.0.47 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+quote-1.0.46 | quote | 1.0.46 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+r-efi | r-efi | 6.0.0 | MIT (elected) | -
+r-efi-5.3.0 | r-efi | 5.3.0 | MIT (elected) | -
+rand | rand | 0.8.7 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+rand-0.10.3 | rand | 0.10.3 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+rand_chacha | rand_chacha | 0.3.1 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+rand_core | rand_core | 0.6.4 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+rand_core-0.10.1 | rand_core | 0.10.1 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+rand_pcg-0.10.2 | rand_pcg | 0.10.2 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+range-alloc-0.1.5 | range-alloc | 0.1.5 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+ratatui-0.29.0 | ratatui | 0.29.0 | MIT | LICENSE
+raw-window-handle-0.6.2 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+raw-window-metal-1.1.0 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rawpointer | rawpointer | 0.2.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rayon | rayon | 1.12.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rayon-core | rayon-core | 1.13.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rayon_iter_concurrent_limit-0.2.0 | rayon_iter_concurrent_limit | 0.2.0 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+read-fonts-0.37.0 | read-fonts | 0.37.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+redox_syscall | redox_syscall | 0.5.18 | MIT | LICENSE
+redox_syscall-0.4.1 | redox_syscall | 0.4.1 | MIT | LICENSE
+redox_syscall-0.9.4 | redox_syscall | 0.9.4 | MIT | LICENSE
+ref-cast-1.0.27 | ref-cast | 1.0.27 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ref-cast-impl-1.0.27 | ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+regex-1.13.1 | regex | 1.13.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+regex-automata-0.4.18 | regex-automata | 0.4.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+regex-lite-0.1.9 | regex-lite | 0.1.9 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+regex-syntax-0.8.11 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+renderdoc-sys-1.1.0 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+reqwest-0.12.28 | reqwest | 0.12.28 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+reqwest-0.13.5 | reqwest | 0.13.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rfc6979 | rfc6979 | 0.4.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+ring | ring | 0.17.14 | Apache-2.0 AND ISC | LICENSE, LICENSE-BoringSSL, LICENSE-other-bits
+rmp-0.8.15 | rmp | 0.8.15 | MIT | LICENSE
+rmp-serde-1.3.1 | rmp-serde | 1.3.1 | MIT | LICENSE
+rsa | rsa | 0.9.10 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustc-hash-1.1.0 | rustc-hash | 1.1.0 | Apache-2.0/MIT | LICENSE-APACHE, LICENSE-MIT
+rustc-hash-2.1.3 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+rustc_version | rustc_version | 0.4.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustix | rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+rustix-0.38.44 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+rustix-1.1.5 | rustix | 1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+rustls | rustls | 0.23.43 | Apache-2.0 OR ISC OR MIT | LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+rustls-0.21.12 | rustls | 0.21.12 | Apache-2.0 OR ISC OR MIT | LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+rustls-0.23.46 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+rustls-native-certs-0.8.5 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | LICENSE, LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+rustls-pki-types | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustls-platform-verifier-0.7.1 | rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustls-platform-verifier-android-0.2.0 | rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 | -
+rustls-rustcrypto | rustls-rustcrypto | 0.0.2-alpha | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustls-webpki | rustls-webpki | 0.103.13 | ISC | LICENSE
+rustls-webpki-0.101.7 | rustls-webpki | 0.101.7 | ISC | LICENSE
+rustls-webpki-0.102.8 | rustls-webpki | 0.102.8 | ISC | LICENSE
+rustls-webpki-0.103.15 | rustls-webpki | 0.103.15 | ISC | LICENSE
+rustls-webpki-0.103.16 | rustls-webpki | 0.103.16 | ISC | LICENSE
+rusttype | rusttype | 0.9.3 | MIT / Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+rustversion | rustversion | 1.0.23 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ryu-1.0.23 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | LICENSE-APACHE, LICENSE-BOOST
+same-file-1.0.6 | same-file | 1.0.6 | Unlicense/MIT | COPYING, LICENSE-MIT, UNLICENSE
+schannel-0.1.29 | schannel | 0.1.29 | MIT | LICENSE.md
+schannel-0.1.30 | schannel | 0.1.30 | MIT | LICENSE.md
+schemars-0.9.0 | schemars | 0.9.0 | MIT | LICENSE
+schemars-1.2.3 | schemars | 1.2.3 | MIT | LICENSE
+scoped-tls-1.0.1 | scoped-tls | 1.0.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+scopeguard | scopeguard | 1.2.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+sct-0.7.1 | sct | 0.7.1 | Apache-2.0 OR ISC OR MIT | LICENSE, LICENSE-APACHE, LICENSE-ISC, LICENSE-MIT
+sec1 | sec1 | 0.7.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+security-framework-3.7.0 | security-framework | 3.7.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+security-framework-sys-2.17.0 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+self_cell-1.3.0 | self_cell | 1.3.0 | Apache-2.0 (elected) | LICENSE-APACHE
+semver | semver | 1.0.28 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+seq-macro-0.3.6 | seq-macro | 0.3.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde | serde | 1.0.229 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_bytes-0.11.19 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_core | serde_core | 1.0.229 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_derive | serde_derive | 1.0.229 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_json | serde_json | 1.0.151 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_json-1.0.154 | serde_json | 1.0.154 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_path_to_error-0.1.20 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_repr-0.1.21 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_spanned-1.1.2 | serde_spanned | 1.1.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_urlencoded-0.7.1 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_with-3.24.0 | serde_with | 3.24.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_with_macros-3.24.0 | serde_with_macros | 3.24.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+serde_yaml_ng-0.10.0 | serde_yaml_ng | 0.10.0 | MIT | LICENSE
+sha1-0.10.7 | sha1 | 0.10.7 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+sha1-0.11.0 | sha1 | 0.11.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+sha2 | sha2 | 0.10.9 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+sha2-0.11.1 | sha2 | 0.11.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+shapefile | shapefile | 0.7.0 | MIT | LICENSE.md
+sharded-slab-0.1.7 | sharded-slab | 0.1.7 | MIT | LICENSE
+shlex | shlex | 2.0.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+signal-hook-0.3.18 | signal-hook | 0.3.18 | Apache-2.0/MIT | LICENSE-APACHE, LICENSE-MIT
+signal-hook-mio-0.2.5 | signal-hook-mio | 0.2.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+signal-hook-registry-1.4.8 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+signature | signature | 2.2.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+simd-adler32 | simd-adler32 | 0.3.10 | MIT | LICENSE.md
+simd_cesu8-1.2.0 | simd_cesu8 | 1.2.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+simdutf8-0.1.5 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+skrifa-0.40.0 | skrifa | 0.40.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+slab | slab | 0.4.12 | MIT | LICENSE
+slotmap-1.1.1 | slotmap | 1.1.1 | Zlib | LICENSE
+smallvec | smallvec | 1.15.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+smallvec-1.16.0 | smallvec | 1.16.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+smallvec-1.16.3 | smallvec | 1.16.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+smallvec-1.16.4 | smallvec | 1.16.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+smithay-client-toolkit-0.20.0 | smithay-client-toolkit | 0.20.0 | MIT | LICENSE.txt
+smithay-clipboard-0.7.3 | smithay-clipboard | 0.7.3 | MIT | LICENSE
+smol_str-0.2.2 | smol_str | 0.2.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+snap-1.1.2 | snap | 1.1.2 | BSD-3-Clause | COPYING
+snappy_src-0.2.5+snappy.1.2.2 | snappy_src | 0.2.5+snappy.1.2.2 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+socket2-0.5.10 | socket2 | 0.5.10 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+socket2-0.6.5 | socket2 | 0.6.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+spin | spin | 0.9.9 | MIT | LICENSE
+spin-0.10.1 | spin | 0.10.1 | MIT | LICENSE
+spirv-0.4.0+sdk-1.4.341.0 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 | -
+spki | spki | 0.7.3 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+sprintf | sprintf | 0.1.4 | MIT | COPYING
+stable_deref_trait-1.2.1 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+static_assertions-1.1.0 | static_assertions | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+strsim-0.11.1 | strsim | 0.11.1 | MIT | LICENSE
+strum-0.26.3 | strum | 0.26.3 | MIT | LICENSE
+strum_macros-0.26.4 | strum_macros | 0.26.4 | MIT | LICENSE
+subtle | subtle | 2.6.1 | BSD-3-Clause | LICENSE
+syn | syn | 3.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-1.0.109 | syn | 1.0.109 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-2.0.118 | syn | 2.0.118 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-2.0.119 | syn | 2.0.119 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-3.0.4 | syn | 3.0.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-3.0.5 | syn | 3.0.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+syn-3.0.9 | syn | 3.0.9 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+sync_wrapper-1.0.2 | sync_wrapper | 1.0.2 | Apache-2.0 | LICENSE
+synstructure-0.13.2 | synstructure | 0.13.2 | MIT | LICENSE
+synstructure-0.14.0 | synstructure | 0.14.0 | MIT | LICENSE
+system-configuration-0.7.0 | system-configuration | 0.7.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+system-configuration-sys-0.6.0 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tagptr-0.2.0 | tagptr | 0.2.0 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tar | tar | 0.4.46 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+target-lexicon-0.12.16 | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception | LICENSE
+tempfile-3.27.0 | tempfile | 3.27.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+termcolor-1.4.1 | termcolor | 1.4.1 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+thiserror | thiserror | 2.0.19 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-1.0.69 | thiserror | 1.0.69 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-2.0.18 | thiserror | 2.0.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-2.0.20 | thiserror | 2.0.20 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-2.0.21 | thiserror | 2.0.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-impl | thiserror-impl | 2.0.19 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-impl-1.0.69 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-impl-2.0.18 | thiserror-impl | 2.0.18 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-impl-2.0.20 | thiserror-impl | 2.0.20 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thiserror-impl-2.0.21 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thread_local-1.1.10 | thread_local | 1.1.10 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+thrift-0.17.0 | thrift | 0.17.0 | Apache-2.0 | -
+tiff-0.11.3 | tiff | 0.11.3 | MIT | LICENSE
+time | time | 0.3.54 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+time-0.3.55 | time | 0.3.55 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+time-core | time-core | 0.1.9 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+time-macros-0.2.32 | time-macros | 0.2.32 | MIT OR Apache-2.0 | LICENSE-Apache, LICENSE-MIT
+tiny-keccak-2.0.2 | tiny-keccak | 2.0.2 | CC0-1.0 | LICENSE
+tinystr-0.8.4 | tinystr | 0.8.4 | Unicode-3.0 | LICENSE
+tinystr-0.8.5 | tinystr | 0.8.5 | Unicode-3.0 | LICENSE
+tinyvec-1.13.2 | tinyvec | 1.13.2 | Zlib OR Apache-2.0 OR MIT | LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+tinyvec-1.13.3 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+tinyvec_macros-0.1.1 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE.md, LICENSE-MIT.md, LICENSE-ZLIB.md
+tokio-1.53.1 | tokio | 1.53.1 | MIT | LICENSE
+tokio-1.54.1 | tokio | 1.54.1 | MIT | LICENSE
+tokio-macros-2.7.2 | tokio-macros | 2.7.2 | MIT | LICENSE
+tokio-native-tls-0.3.1 | tokio-native-tls | 0.3.1 | MIT | LICENSE
+tokio-rustls-0.24.1 | tokio-rustls | 0.24.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tokio-rustls-0.26.5 | tokio-rustls | 0.26.5 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tokio-rustls-0.26.6 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tokio-util-0.7.19 | tokio-util | 0.7.19 | MIT | LICENSE
+tokio-util-0.7.20 | tokio-util | 0.7.20 | MIT | LICENSE
+toml-1.1.8+spec-1.1.0 | toml | 1.1.8+spec-1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_datetime-0.6.11 | toml_datetime | 0.6.11 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_datetime-1.1.2+spec-1.1.0 | toml_datetime | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_edit-0.19.15 | toml_edit | 0.19.15 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_edit-0.22.27 | toml_edit | 0.22.27 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_edit-0.25.17+spec-1.1.0 | toml_edit | 0.25.17+spec-1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_parser-1.1.5+spec-1.1.0 | toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+toml_write-0.1.2 | toml_write | 0.1.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+tower-0.5.3 | tower | 0.5.3 | MIT | LICENSE
+tower-http-0.6.11 | tower-http | 0.6.11 | MIT | LICENSE
+tower-layer-0.3.3 | tower-layer | 0.3.3 | MIT | LICENSE
+tower-service-0.3.3 | tower-service | 0.3.3 | MIT | LICENSE
+tracing-0.1.44 | tracing | 0.1.44 | MIT | LICENSE
+tracing-attributes-0.1.31 | tracing-attributes | 0.1.31 | MIT | LICENSE
+tracing-core-0.1.36 | tracing-core | 0.1.36 | MIT | LICENSE
+tracing-error-0.2.1 | tracing-error | 0.2.1 | MIT | LICENSE
+tracing-subscriber-0.3.23 | tracing-subscriber | 0.3.23 | MIT | LICENSE
+try-lock-0.2.5 | try-lock | 0.2.5 | MIT | LICENSE
+ttf-parser | ttf-parser | 0.15.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+twox-hash | twox-hash | 2.1.3 | MIT | LICENSE.txt
+twox-hash-2.1.4 | twox-hash | 2.1.4 | MIT | LICENSE.txt
+twox-hash-2.1.5 | twox-hash | 2.1.5 | MIT | LICENSE.txt
+type-map-0.5.1 | type-map | 0.5.1 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+typed-path-0.12.3 | typed-path | 0.12.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+typed-path-0.12.4 | typed-path | 0.12.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+typeid-1.0.3 | typeid | 1.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+typenum | typenum | 1.20.1 | MIT OR Apache-2.0 | LICENSE, LICENSE-APACHE, LICENSE-MIT
+typetag-0.2.23 | typetag | 0.2.23 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+typetag-impl-0.2.23 | typetag-impl | 0.2.23 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+unicase-2.10.0 | unicase | 2.10.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+unicode-ident | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | LICENSE-APACHE, LICENSE-MIT, LICENSE-UNICODE
+unicode-ident-1.0.27 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | LICENSE-APACHE, LICENSE-MIT, LICENSE-UNICODE
+unicode-segmentation-1.13.3 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unicode-truncate-1.1.0 | unicode-truncate | 1.1.0 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unicode-width-0.1.14 | unicode-width | 0.1.14 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unicode-width-0.2.0 | unicode-width | 0.2.0 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unicode-width-0.2.2 | unicode-width | 0.2.2 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unicode-xid-0.2.6 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+unindent-0.2.4 | unindent | 0.2.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+universal-hash | universal-hash | 0.5.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+unsafe-libyaml-0.2.11 | unsafe-libyaml | 0.2.11 | MIT | LICENSE-MIT
+unsafe_cell_slice-0.2.2 | unsafe_cell_slice | 0.2.2 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+untrusted | untrusted | 0.9.0 | ISC | LICENSE.txt
+ureq | ureq | 3.3.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+ureq-proto | ureq-proto | 0.6.0 | MIT OR Apache-2.0 | LICENSE-MIT.txt
+url-2.5.8 | url | 2.5.8 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+urlencoding-2.1.3 | urlencoding | 2.1.3 | MIT | LICENSE
+utf8-zero | utf8-zero | 0.8.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+utf8_iter-1.0.4 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT | COPYRIGHT, LICENSE-APACHE, LICENSE-MIT
+utf8parse-0.2.2 | utf8parse | 0.2.2 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+uuid-1.26.0 | uuid | 1.26.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+uuid-1.28.0 | uuid | 1.28.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+uuid-1.29.0 | uuid | 1.29.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+vcpkg-0.2.15 | vcpkg | 0.2.15 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+vello_common-0.0.6 | vello_common | 0.0.6 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+vello_cpu-0.0.6 | vello_cpu | 0.0.6 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+version_check | version_check | 0.9.5 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+vsimd-0.8.0 | vsimd | 0.8.0 | MIT | -
+walkdir-2.5.0 | walkdir | 2.5.0 | Unlicense/MIT | COPYING, LICENSE-MIT, UNLICENSE
+want-0.3.1 | want | 0.3.1 | MIT | LICENSE
+want-0.3.2 | want | 0.3.2 | MIT | LICENSE
+wasi | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+wasip2-1.0.4+wasi-0.2.12 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+wasm-bindgen | wasm-bindgen | 0.2.126 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-0.2.128 | wasm-bindgen | 0.2.128 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-0.2.129 | wasm-bindgen | 0.2.129 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-0.2.130 | wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-futures-0.4.76 | wasm-bindgen-futures | 0.4.76 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-futures-0.4.78 | wasm-bindgen-futures | 0.4.78 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-futures-0.4.79 | wasm-bindgen-futures | 0.4.79 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro | wasm-bindgen-macro | 0.2.126 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-0.2.128 | wasm-bindgen-macro | 0.2.128 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-0.2.129 | wasm-bindgen-macro | 0.2.129 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-0.2.130 | wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-support | wasm-bindgen-macro-support | 0.2.126 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-support-0.2.128 | wasm-bindgen-macro-support | 0.2.128 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-support-0.2.129 | wasm-bindgen-macro-support | 0.2.129 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-macro-support-0.2.130 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-shared | wasm-bindgen-shared | 0.2.126 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-shared-0.2.128 | wasm-bindgen-shared | 0.2.128 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-shared-0.2.129 | wasm-bindgen-shared | 0.2.129 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-bindgen-shared-0.2.130 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-streams-0.4.2 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wasm-streams-0.5.0 | wasm-streams | 0.5.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wayland-backend-0.3.17 | wayland-backend | 0.3.17 | MIT | LICENSE.txt
+wayland-client-0.31.15 | wayland-client | 0.31.15 | MIT | LICENSE.txt
+wayland-csd-frame-0.3.0 | wayland-csd-frame | 0.3.0 | MIT | LICENSE
+wayland-cursor-0.31.14 | wayland-cursor | 0.31.14 | MIT | LICENSE.txt
+wayland-protocols-0.32.13 | wayland-protocols | 0.32.13 | MIT | LICENSE.txt
+wayland-protocols-experimental-20250721.0.1 | wayland-protocols-experimental | 20250721.0.1 | MIT | LICENSE.txt
+wayland-protocols-misc-0.3.12 | wayland-protocols-misc | 0.3.12 | MIT | LICENSE.txt
+wayland-protocols-wlr-0.3.12 | wayland-protocols-wlr | 0.3.12 | MIT | LICENSE.txt
+wayland-scanner-0.31.11 | wayland-scanner | 0.31.11 | MIT | LICENSE.txt
+wayland-sys-0.31.11 | wayland-sys | 0.31.11 | MIT | LICENSE.txt
+web-sys-0.3.103 | web-sys | 0.3.103 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+web-sys-0.3.105 | web-sys | 0.3.105 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+web-sys-0.3.106 | web-sys | 0.3.106 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+web-time-1.1.0 | web-time | 1.1.0 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+webbrowser-1.2.4 | webbrowser | 1.2.4 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+webpki-root-certs-1.0.11 | webpki-root-certs | 1.0.11 | CDLA-Permissive-2.0 | LICENSE
+webpki-roots | webpki-roots | 1.0.9 | CDLA-Permissive-2.0 | LICENSE
+webpki-roots-0.26.11 | webpki-roots | 0.26.11 | CDLA-Permissive-2.0 | LICENSE
+webpki-roots-1.0.11 | webpki-roots | 1.0.11 | CDLA-Permissive-2.0 | LICENSE
+weezl | weezl | 0.1.12 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+wgpu-29.0.4 | wgpu | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-core-29.0.4 | wgpu-core | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-core-deps-apple-29.0.4 | wgpu-core-deps-apple | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-core-deps-emscripten-29.0.4 | wgpu-core-deps-emscripten | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-core-deps-wasm-29.0.4 | wgpu-core-deps-wasm | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-core-deps-windows-linux-android-29.0.4 | wgpu-core-deps-windows-linux-android | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-hal-29.0.4 | wgpu-hal | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-naga-bridge-29.0.4 | wgpu-naga-bridge | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+wgpu-types-29.0.4 | wgpu-types | 29.0.4 | MIT OR Apache-2.0 | LICENSE.APACHE, LICENSE.MIT
+winapi-0.3.9 | winapi | 0.3.9 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+winapi-i686-pc-windows-gnu-0.4.0 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | -
+winapi-util-0.1.11 | winapi-util | 0.1.11 | Unlicense OR MIT | COPYING, LICENSE-MIT, UNLICENSE
+winapi-x86_64-pc-windows-gnu-0.4.0 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 | -
+windows-0.62.2 | windows | 0.62.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-collections-0.3.2 | windows-collections | 0.3.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-core | windows-core | 0.62.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-future-0.3.2 | windows-future | 0.3.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-implement | windows-implement | 0.60.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-interface | windows-interface | 0.59.3 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-link | windows-link | 0.2.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-numerics-0.3.1 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-registry-0.6.1 | windows-registry | 0.6.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-result | windows-result | 0.4.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-strings | windows-strings | 0.5.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-sys | windows-sys | 0.61.2 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-sys-0.52.0 | windows-sys | 0.52.0 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-sys-0.59.0 | windows-sys | 0.59.0 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-targets | windows-targets | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows-threading-0.2.1 | windows-threading | 0.2.1 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_aarch64_gnullvm | windows_aarch64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_aarch64_msvc | windows_aarch64_msvc | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_i686_gnu | windows_i686_gnu | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_i686_gnullvm | windows_i686_gnullvm | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_i686_msvc | windows_i686_msvc | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_x86_64_gnu | windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_x86_64_gnullvm | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+windows_x86_64_msvc | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | license-apache-2.0, license-mit
+winit-0.30.13 | winit | 0.30.13 | Apache-2.0 | LICENSE
+winnow-0.5.40 | winnow | 0.5.40 | MIT | LICENSE-MIT
+winnow-0.7.15 | winnow | 0.7.15 | MIT | LICENSE-MIT
+winnow-1.0.4 | winnow | 1.0.4 | MIT | LICENSE-MIT
+wit-bindgen-0.57.1 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-Apache-2.0_WITH_LLVM-exception, LICENSE-MIT
+wrf-core | wrf-core | 0.1.0 | project source (see NOTICE, Vendored Rust crates) | -
+writeable-0.6.4 | writeable | 0.6.4 | Unicode-3.0 | LICENSE
+wx-core | wx-core | 0.3.9 | MIT | -
+wx-field | wx-field | 0.3.6 | MIT | -
+wx-math | wx-math | 0.3.6 | MIT | -
+wx-radar | wx-radar | 0.3.6 | MIT | -
+x11rb-0.13.2 | x11rb | 0.13.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+x11rb-protocol-0.13.2 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+x25519-dalek | x25519-dalek | 2.0.1 | BSD-3-Clause | LICENSE
+xattr | xattr | 1.6.1 | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+xcursor-0.3.11 | xcursor | 0.3.11 | MIT | LICENSE
+xkbcommon-dl-0.4.2 | xkbcommon-dl | 0.4.2 | MIT | LICENSE
+xkeysym-0.2.1 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+xml-rs-0.8.29 | xml-rs | 0.8.29 | MIT | LICENSE
+xmlparser-0.13.6 | xmlparser | 0.13.6 | MIT/Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+yoke-0.8.3 | yoke | 0.8.3 | Unicode-3.0 | LICENSE
+yoke-0.8.4 | yoke | 0.8.4 | Unicode-3.0 | LICENSE
+yoke-derive-0.8.2 | yoke-derive | 0.8.2 | Unicode-3.0 | LICENSE
+yoke-derive-0.8.4 | yoke-derive | 0.8.4 | Unicode-3.0 | LICENSE
+zarrs-0.23.14 | zarrs | 0.23.14 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_chunk_grid-0.5.1 | zarrs_chunk_grid | 0.5.1 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_chunk_key_encoding-0.2.0 | zarrs_chunk_key_encoding | 0.2.0 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_codec-0.2.1 | zarrs_codec | 0.2.1 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_data_type-0.9.0 | zarrs_data_type | 0.9.0 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_filesystem-0.3.12 | zarrs_filesystem | 0.3.12 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_http-0.3.1 | zarrs_http | 0.3.1 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_metadata-0.7.5 | zarrs_metadata | 0.7.5 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_metadata_ext-0.4.4 | zarrs_metadata_ext | 0.4.4 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zarrs_plugin-0.4.1 | zarrs_plugin | 0.4.1 | MIT OR Apache-2.0 | -
+zarrs_storage-0.4.5 | zarrs_storage | 0.4.5 | MIT OR Apache-2.0 | LICENCE-APACHE, LICENCE-MIT
+zerocopy | zerocopy | 0.8.55 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerocopy-0.8.56 | zerocopy | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerocopy-0.8.63 | zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerocopy-derive | zerocopy-derive | 0.8.55 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerocopy-derive-0.8.56 | zerocopy-derive | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerocopy-derive-0.8.63 | zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-BSD, LICENSE-MIT
+zerofrom-0.1.8 | zerofrom | 0.1.8 | Unicode-3.0 | LICENSE
+zerofrom-derive-0.1.7 | zerofrom-derive | 0.1.7 | Unicode-3.0 | LICENSE
+zerofrom-derive-0.1.8 | zerofrom-derive | 0.1.8 | Unicode-3.0 | LICENSE
+zeroize | zeroize | 1.9.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+zeroize-1.9.1 | zeroize | 1.9.1 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+zeroize_derive | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | LICENSE-APACHE, LICENSE-MIT
+zerotrie-0.2.5 | zerotrie | 0.2.5 | Unicode-3.0 | LICENSE
+zerovec-0.11.8 | zerovec | 0.11.8 | Unicode-3.0 | LICENSE
+zerovec-0.11.9 | zerovec | 0.11.9 | Unicode-3.0 | LICENSE
+zerovec-derive-0.11.6 | zerovec-derive | 0.11.6 | Unicode-3.0 | LICENSE
+zerovec-derive-0.11.7 | zerovec-derive | 0.11.7 | Unicode-3.0 | LICENSE
+zip-8.6.0 | zip | 8.6.0 | MIT | LICENSE
+zlib-rs-0.6.7 | zlib-rs | 0.6.7 | Zlib | LICENSE
+zlib-rs-0.6.8 | zlib-rs | 0.6.8 | Zlib | LICENSE
+zmij | zmij | 1.0.23 | MIT | LICENSE-MIT
+zopfli-0.8.3 | zopfli | 0.8.3 | Apache-2.0 | COPYING
+zstd | zstd | 0.13.3 | MIT | LICENSE
+zstd-0.14.3 | zstd | 0.14.3 | BSD-3-Clause | LICENSE
+zstd-safe | zstd-safe | 7.2.4 | MIT OR Apache-2.0 | LICENSE, LICENSE.Apache-2.0, LICENSE.Mit
+zstd-safe-7.3.0 | zstd-safe | 7.3.0 | BSD-3-Clause | LICENSE
+zstd-safe-8.2.0 | zstd-safe | 8.2.0 | BSD-3-Clause | LICENSE
+zstd-sys | zstd-sys | 2.0.16+zstd.1.5.7 | MIT/Apache-2.0 | LICENSE, LICENSE.Apache-2.0, LICENSE.BSD-3-Clause, LICENSE.Mit
+zstd-sys-2.1.0+zstd.1.5.7 | zstd-sys | 2.1.0+zstd.1.5.7 | BSD-3-Clause | LICENSE, LICENSE.BSD-3-Clause
+zstd-sys-2.1.2+zstd.1.5.7 | zstd-sys | 2.1.2+zstd.1.5.7 | BSD-3-Clause | LICENSE, LICENSE.BSD-3-Clause
+zune-core-0.5.3 | zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB
+zune-jpeg-0.5.15 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB

@@ -50,6 +50,11 @@ mod run_difference;
 mod sheet;
 mod store_render;
 use rw_wrfbatch::sfire;
+// The NBM ratio planes the snowfall import reads (one module for the
+// library and this binary, so both keep their choice in one place).
+use rw_wrfbatch::nbm_slr;
+// The single run's amounts by type are the ensemble members' own (one module for the library and this binary).
+use rw_wrfbatch::ptype_series;
 mod viewer_profile;
 mod worker;
 mod keep_profile;
@@ -145,6 +150,17 @@ fn default_source_label() -> String {
 /// Changing any of those is changing this contract, so the literal
 /// changes with it and every binary predating the change fails the
 /// handshake instead of quietly answering the old grammar.
+///
+/// `difference-composite-fill`: a run difference of a map that fills the
+/// companion wind speed of its own field (MSLP / 10m Winds, the isobaric
+/// Height / Winds maps) subtracts that field, in its units
+/// (`rustwx_render::difference`), so a caller can tell from the binary
+/// itself that such a difference is of the pressure or the height.
+///
+/// `wind-arrows`: `--quivers` and `--curved-quivers` draw speed-scaled wind
+/// arrows, straight or bent along the flow, at the barb points in place of
+/// barbs, with a key; `--quiver-reference KT` fixes the key's speed.  A front
+/// door offers the choice only to a binary that names them here.
 const ABI_MARKER: &str = "gpuwm-rw-wrfbatch-catalog-v1\tPRODUCT\tslug\tkind\tstatus\tdetail\tcode\tCATALOG\t\
 gpuwm-rw-wrfbatch-requirements-v1\tNEEDS\tslug\tselector\tPLANNED\tstore_field\t\
 gpuwm-rw-wrfbatch-wrfout-lane-v1\tWRFOUT\tslug\tkind\tverdict\tminimum_hour\tdetail\t\
@@ -153,7 +169,8 @@ gpuwm-rw-wrfbatch-sections-v1\tSECTIONFILL\tslug\tlo\thi\tabsence\trule\t\
 gpuwm-rw-wrfbatch-inputs-json-v1\t\
 gpuwm-rw-wrfbatch-vocabulary-v2\tgeneric\tvar:\tvariables\txsec:\tmesh:\tmeshdiff:\tselectable_slugs\t\
 gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t--size-class\t--scale\t--pair-sheet\t\
-gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t\
+gpuwm-rw-wrfbatch-wind-arrows-v1\t--quivers\t--curved-quivers\t--quiver-reference\t\
+gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\tdifference-composite-fill\t\
 gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder\t\
 gpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\tobs_radar_lowest_tilt\tobs_radar_composite";
 
@@ -184,6 +201,10 @@ struct Args {
     /// for.  `None` leaves `RUSTWX_WIND_STREAMLINES`, and then the
     /// automatic per-grid choice, in charge.
     streamlines: Option<bool>,
+    /// `--quivers` / `--curved-quivers` and `--quiver-reference KT`:
+    /// speed-scaled wind arrows in place of barbs, straight or bent along the
+    /// flow.  `None`, the default, draws every wind layer as before.
+    quivers: Option<rustwx_products::shared_context::WindQuiverRequest>,
     source_label: String,
     /// `--overlays FILE.json`: map overlays in geographic degrees.
     overlays: Option<rustwx_products::geographic_overlays::MapOverlays>,
@@ -295,6 +316,16 @@ fn scale_override_entry(
 /// keyed by its field (`radar_reflectivity_1km_agl`), a name a user never
 /// sees.  No overrides and no theme returns `None`: the renderer's own look,
 /// byte for byte.
+/// The arrow request a theme's `wind.arrows` makes; `None` (barbs) for a theme without one, or no theme.
+fn theme_quiver_request(
+    theme: Option<&rustwx_render::RenderTheme>,
+) -> Option<rustwx_products::shared_context::WindQuiverRequest> {
+    theme.and_then(|theme| theme.wind_arrows).map(|arrows| rustwx_products::shared_context::WindQuiverRequest {
+        curved: arrows.curved,
+        reference_kt: arrows.reference_kt,
+    })
+}
+
 fn with_scale_overrides(
     theme: Option<rustwx_render::RenderTheme>,
     ranges: Vec<(String, rustwx_render::ladder::ValueRange)>,
@@ -332,7 +363,7 @@ fn with_scale_overrides(
 fn usage() -> &'static str {
     "usage: rw_wrfbatch --store-root DIR --out-dir DIR [--products all|SLUGS] \
 [--frames all|N] [--layout auto|fixed] [--size-class standard|phone|large] [--scale S] \
-[--width N] [--height N] [--heavy] [--streamlines|--barbs] \
+[--width N] [--height N] [--heavy] [--streamlines|--barbs|--quivers|--curved-quivers] [--quiver-reference KT] \
 [--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--range PRODUCT=LOW:HIGH[:STEP]]... [--ladder PRODUCT=NAME|FILE]... [--radar-volumes FILES|DIRS] [--section lat,lon,lat,lon|FILE.json] \
 [--section-across KM] [--isotherms L,L,...[@H]] [--section-top-km N] \
 [--section-size WxH] [--section-reference-km N] \
@@ -427,7 +458,8 @@ fn requested_product_count(spec: &str) -> usize {
 fn print_product_catalog() -> Result<(), CliError> {
     let slugs = rusty_weather::render_all::known_product_slugs();
     println!(
-        "group keywords: all, direct, derived, heavy, windowed, {VARIABLES_KEYWORD}"
+        "group keywords: all, direct, derived, heavy, windowed, {VARIABLES_KEYWORD}, {}",
+        rustwx_products::plot_design::EXPERIMENTAL_KEYWORD
     );
     // The generic family's vocabulary belongs to the STORE, not this
     // build, so no slug list can be printed here; the store-aware listing
@@ -437,8 +469,8 @@ fn print_product_catalog() -> Result<(), CliError> {
          stored variable no named product draws ('all' draws named products only)"
     );
     println!(
-        "mesh products: mesh:<history variable>[:colmax|:colmin|:level=K][~log] and \
-meshdiff:<...> (need --mesh-grid FILE.nc; meshdiff also --mesh-reference)"
+        "mesh products: mesh:<history variable>[:colmax|:colmin|:level=K][@LO[..HI]][~log] and \
+meshdiff:<...>[@R] (@R: the bar runs -R to R) (need --mesh-grid FILE.nc; meshdiff also --mesh-reference)"
     );
     for slug in &slugs {
         // Deliberately NOT the `PRODUCT\t...` record the store-aware listing
@@ -537,7 +569,7 @@ fn named_product_request(products: &str) -> bool {
     let known = rusty_weather::render_all::known_product_slugs();
     let terms: Vec<_> = products.split(',').map(str::trim).collect();
     !terms.is_empty() && terms.iter().all(|term| {
-        matches!(*term, "all" | "direct" | "derived" | "windowed")
+        matches!(*term, "all" | "direct" | "derived" | "windowed" | "experimental")
             || known.iter().any(|slug| slug == term)
     })
 }
@@ -546,7 +578,7 @@ fn named_product_request(products: &str) -> bool {
 /// group keywords [`named_product_request`] accepts.
 fn names_a_product(products: &str) -> bool {
     products.split(',').map(str::trim).any(|term| {
-        !term.is_empty() && !matches!(term, "all" | "direct" | "derived" | "windowed")
+        !term.is_empty() && !matches!(term, "all" | "direct" | "derived" | "windowed" | "experimental")
     })
 }
 
@@ -680,12 +712,19 @@ fn wrfout_lane_rows() -> Vec<WrfoutLaneRow> {
                         )),
                     })
                     .collect();
+                // An experimental row is its own kind here, so a door's `all` leaves it out and its
+                // `experimental` keyword counts it (gpuwm.disk_budget prices pictures from these rows).
+                let kind = if rustwx_products::plot_design::row_is_experimental(&spec.slug) {
+                    "experimental"
+                } else {
+                    "direct"
+                };
                 if missing.is_empty() {
-                    put(&spec.slug, "direct", "drawable", Some(0), spec.title.clone());
+                    put(&spec.slug, kind, "drawable", Some(0), spec.title.clone());
                 } else {
                     put(
                         &spec.slug,
-                        "direct",
+                        kind,
                         "missing",
                         None,
                         format!("a wrfout import writes no {}", missing.join(", ")),
@@ -784,8 +823,11 @@ fn expand_catalog_keywords(
                 wants(VARIABLES_KEYWORD) && (heavy || !wrf_process::is_heavy_plane_name(&product.slug))
             }
             BatchProductKind::Windowed => wants("all") || wants("windowed"),
-            // A row drawn only when named is in the catalog (so a store draws it when named) but never in `all`.
-            _ => wants("all") && !rustwx_products::direct::direct_recipe_is_named_only(&product.slug),
+            // A row drawn only when named is in the catalog (so a store draws it when named) but never in `all`;
+            // the experimental rows are drawn by the `experimental` keyword too.
+            _ => (wants("all") && !rustwx_products::direct::direct_recipe_is_named_only(&product.slug))
+                || (wants(rustwx_products::plot_design::EXPERIMENTAL_KEYWORD)
+                    && rustwx_products::plot_design::row_is_experimental(&product.slug)),
         })
         .map(|product| product.slug.as_str())
         .collect();
@@ -809,7 +851,7 @@ fn is_catalog_keyword_spec(spec: &str) -> bool {
         .collect();
     !tokens.is_empty()
         && tokens.iter().all(|token| {
-            ["all", "windowed", VARIABLES_KEYWORD]
+            ["all", "windowed", VARIABLES_KEYWORD, rustwx_products::plot_design::EXPERIMENTAL_KEYWORD]
                 .iter()
                 .any(|keyword| token.eq_ignore_ascii_case(keyword))
         })
@@ -855,6 +897,8 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
     let mut save_import: Option<PathBuf> = None;
     let mut from_import: Option<PathBuf> = None;
     let mut streamlines: Option<bool> = None;
+    let mut quivers_curved: Option<bool> = None;
+    let mut quiver_reference_kt: Option<f64> = None;
     let mut source_label = default_source_label();
     let mut overlays_path: Option<PathBuf> = None;
     let mut annotate_path: Option<PathBuf> = None;
@@ -1239,6 +1283,20 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
             // flag the environment can silently overrule is a lie.
             "--streamlines" => streamlines = Some(true),
             "--barbs" => streamlines = Some(false),
+            // Speed-scaled arrows at the barb points, straight or bent along
+            // the flow, with a key (rustwx_render::QuiverStyle).  Off unless
+            // asked.
+            "--quivers" => quivers_curved = Some(false),
+            "--curved-quivers" => quivers_curved = Some(true),
+            "--quiver-reference" => {
+                let value = raw.next().ok_or_else(|| {
+                    CliError::Usage("--quiver-reference requires the key arrow's speed in knots".to_string())
+                })?;
+                let speed = value.trim().parse::<f64>().ok().filter(|speed| speed.is_finite() && *speed > 0.0);
+                quiver_reference_kt = Some(speed.ok_or_else(|| {
+                    CliError::Usage(format!("--quiver-reference {value:?} is not a positive speed in knots"))
+                })?);
+            }
             "--list-products" => list_products = true,
             "--help" | "-h" => return Err(CliError::Help),
             // Answered before anything else is validated, and on stdout:
@@ -1292,6 +1350,22 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
         )));
     }
     let keep_profile = keep_profile.unwrap_or_default();
+    // One wind layer: arrows replace barbs, so asking for streamlines or
+    // barbs beside them asks for two answers to one question.
+    if quivers_curved.is_some() && streamlines.is_some() {
+        return Err(CliError::Usage(
+            "--quivers / --curved-quivers draw the wind layer; drop --streamlines / --barbs".to_string(),
+        ));
+    }
+    if quiver_reference_kt.is_some() && quivers_curved.is_none() {
+        return Err(CliError::Usage(
+            "--quiver-reference sets the key of --quivers or --curved-quivers; name one of them".to_string(),
+        ));
+    }
+    let quivers = quivers_curved.map(|curved| rustwx_products::shared_context::WindQuiverRequest {
+        curved,
+        reference_kt: quiver_reference_kt,
+    });
     let layout = resolve_layout(layout_spec.as_deref(), width, height, size_class, layout_scale)
         .map_err(CliError::Usage)?;
     let width = width.unwrap_or(1_200);
@@ -1331,6 +1405,9 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
     env_ranges.extend(range_specs);
     env_ladders.extend(ladder_specs);
     let theme = with_scale_overrides(theme, env_ranges, env_ladders);
+    // A theme's `wind.arrows` (a site run's maps all carry its theme, RUSTWX_THEME) draws arrows on every wind layer
+    // the command line left alone: --barbs, --streamlines, --quivers and --curved-quivers outrank it.
+    let quivers = quivers.or_else(|| if streamlines.is_none() { theme_quiver_request(theme.as_ref()) } else { None });
     let radar_colors = match radar_colors_spec {
         Some(name) => rustwx_render::RadarColorSet::parse(&name)
             .map_err(|error| CliError::Usage(format!("--radar-colors: {error}")))?,
@@ -1374,6 +1451,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
         keep_planes,
         list_products,
         streamlines,
+        quivers,
         source_label,
         overlays: overlays_path
             .as_deref()
@@ -1405,6 +1483,56 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
         from_import,
         inputs,
     })))
+}
+
+/// Whether a `--bounds` box is the run's own domain written as degrees: it holds the grid of the first and of the last
+/// input, and no side lies further past the grid than a tenth of the grid's span.
+///
+/// THE BREAKAGE THIS CLOSES (15 Dec 2026): a projected grid is not a box of degrees, so the degree box that holds it
+/// is wider than it is. Passed as `--bounds`, that box drew the CONUS 12 km domain on 45 % of its map, with empty
+/// basemap all round it, where the same domain without `--bounds` fills it.
+fn box_is_the_whole_domain(bounds: (f64, f64, f64, f64), inputs: &[PathBuf]) -> bool {
+    let ends = [inputs.first(), inputs.last()];
+    ends.iter().all(|input| {
+        input.and_then(|path| grid_degree_box(path)).is_some_and(|grid| box_names_grid(bounds, grid))
+    })
+}
+
+/// One history file's grid as `(west, east, south, north)`; `None` for a file that carries no readable grid.
+fn grid_degree_box(path: &PathBuf) -> Option<(f64, f64, f64, f64)> {
+    let file = netcrust::open(path).ok()?;
+    let plane = |name: &str| -> Option<Vec<f32>> {
+        let array = file.read_array_f64(name).ok()?;
+        let shape = array.shape();
+        let cells = shape.iter().rev().take(2).product::<usize>();
+        (shape.len() >= 2).then(|| array.values()[..cells].iter().map(|value| *value as f32).collect())
+    };
+    rusty_weather::batch_render::native_grid_domain_from_coordinates(&plane("XLAT")?, &plane("XLONG")?)
+        .ok()
+        .map(|domain| domain.bounds)
+}
+
+/// [`box_is_the_whole_domain`] for one grid. A side may lie a hundredth of the span inside the grid, so a box typed
+/// with rounded degrees still counts.
+fn box_names_grid(asked: (f64, f64, f64, f64), grid: (f64, f64, f64, f64)) -> bool {
+    let (width, height) = (grid.1 - grid.0, grid.3 - grid.2);
+    // The asked longitudes on the grid's own turn of the globe.
+    let turn = (((grid.0 + grid.1) - (asked.0 + asked.1)) / 720.0).round() * 360.0;
+    let names = |past: f64, span: f64| (-0.01 * span..=0.1 * span).contains(&past);
+    asked.0 < asked.1
+        && names(grid.0 - (asked.0 + turn), width)
+        && names(asked.1 + turn - grid.1, width)
+        && names(grid.2 - asked.2, height)
+        && names(asked.3 - grid.3, height)
+}
+
+/// The canvas of a map lane that draws its own panels (fire, unstructured meshes): the asked pixels under a fixed
+/// layout, and planned from each map (`panel::PLANNED`) under the automatic one.
+fn door_canvas(layout: rustwx_render::LayoutMode, width: u32, height: u32) -> (u32, u32) {
+    match layout {
+        rustwx_render::LayoutMode::Auto { .. } => (rw_wrfbatch::panel::PLANNED, rw_wrfbatch::panel::PLANNED),
+        rustwx_render::LayoutMode::Fixed => (width, height),
+    }
 }
 
 /// How this invocation's canvases are chosen.
@@ -1592,7 +1720,7 @@ const GRID_LABEL_ATTRIBUTE: &str = "GPUWM_GRID_LABEL";
 /// the subtitle alone (`gpuwm.runtime` writes it from `GPUWM_GRID_NAME`).
 ///
 /// THE BREAKAGE THIS PREVENTS (WOOF Hex with Regional, 2026-10-28,
-/// hexreg-nest canary run_9a0796b2e9c8e251): a nest added to a hex run is
+/// hexreg-nest a trial run): a nest added to a hex run is
 /// its own one-domain ArWen run, so its file says `GRID_ID = 1` and every
 /// nest map was headlined `d01 3 km` while the site files it as d05.  It is
 /// not `GPUWM_GRID_LABEL` because that one also renames the domain folder
@@ -1717,6 +1845,19 @@ fn with_refc_note(
     Some(annotations)
 }
 
+/// The NBM-ratio snowfall map's title names the NBM cycle and domain its
+/// ratio came from (`nbm_slr::inputs_title_note`), so it is never read as
+/// the model's own snowfall or another cycle's.
+fn with_nbm_note(
+    annotations: Option<rustwx_products::geographic_overlays::PanelAnnotations>,
+    note: Option<String>,
+) -> Option<rustwx_products::geographic_overlays::PanelAnnotations> {
+    let Some(note) = note else { return annotations };
+    let mut annotations = annotations.unwrap_or_default();
+    annotations.title_notes.entry("snow_nbm_window".to_string()).or_insert(note);
+    Some(annotations)
+}
+
 /// The headline's grid parenthetical: the caller's `--annotate` `grid_label` when it gives one (checked as a file's
 /// label is; empty drops it), else the inputs' own (domain_title_label).
 fn annotated_grid_label(
@@ -1833,6 +1974,16 @@ fn run(mut args: Args) -> Result<(), String> {
             frame.west_deg, frame.east_deg, frame.south_deg, frame.north_deg, frame.width, frame.height
         );
     }
+    if matches!(args.layout, rustwx_render::LayoutMode::Auto { .. }) {
+        if let Some(bounds) = args.render_bounds.filter(|bounds| box_is_the_whole_domain(*bounds, &args.inputs)) {
+            eprintln!(
+                "warning: --bounds {},{},{},{} is the whole domain, so each map is drawn on the domain's own frame; \
+                 a wider box, or a pixel size, keeps the box",
+                bounds.0, bounds.1, bounds.2, bounds.3
+            );
+            args.render_bounds = None;
+        }
+    }
     // A zoom: every map of this run is framed on the requested box, and an
     // auto canvas is planned from that box (rustwx-products projection.rs).
     rustwx_products::shared_context::set_zoom_frame_request(args.render_bounds.is_some());
@@ -1840,6 +1991,8 @@ fn run(mut args: Args) -> Result<(), String> {
     // `None` when neither flag was given so RUSTWX_WIND_STREAMLINES and the
     // automatic per-grid choice keep their existing meaning.
     rustwx_products::shared_context::set_wind_streamline_request(args.streamlines);
+    // Cleared to `None` when no arrow flag was given: barbs as before.
+    rustwx_products::shared_context::set_wind_quiver_request(args.quivers);
     // The theme is installed before the first presentation is built and
     // before the first glyph is drawn (its fonts load with it).  Absent, the
     // renderer's own look is installed by name so a later RUSTWX_THEME read
@@ -1940,14 +2093,15 @@ fn run(mut args: Args) -> Result<(), String> {
             geometry.description(),
             read_started.elapsed().as_millis()
         );
+        let (mesh_width, mesh_height) = door_canvas(args.layout, args.width, args.height);
         let config = mesh::MeshRenderConfig {
             inputs: &args.inputs,
             out_dir: &args.out_dir,
             grid: &geometry,
             reference: args.mesh_reference.as_deref(),
             labels: args.mesh_labels.clone(),
-            width: args.width,
-            height: args.height,
+            width: mesh_width,
+            height: mesh_height,
             source_label: args.source_label.clone(),
             theme: rustwx_render::active_theme(),
             frame: args.frames,
@@ -1998,6 +2152,8 @@ fn run(mut args: Args) -> Result<(), String> {
         }
         _ => section_dimensions(args.section_size, args.width, args.height),
     };
+    // The fire maps follow the same canvas rule as the run's other maps.
+    let (fire_width, fire_height) = door_canvas(args.layout, args.width, args.height);
     let section_args = SectionArgs {
         line: args.section.clone(),
         across_km: args.section_across_km,
@@ -2012,7 +2168,7 @@ fn run(mut args: Args) -> Result<(), String> {
     let fire_rows=sfire::catalog(&args.inputs);
     let (fire_rendered,fire_skipped,fire_failed,fire_georefs)=if args.list_products || fire_products.is_empty() {(0,0,0,Vec::new())} else {
         sfire::render(&fire_products,&sfire::RenderConfig {inputs:&args.inputs,out_dir:&args.out_dir,
-            frame:args.frames,width:args.width,height:args.height,source_label:&args.source_label,
+            frame:args.frames,width:fire_width,height:fire_height,source_label:&args.source_label,
             overlays:args.overlays.as_ref(),annotations:args.annotations.as_ref()})?
     };
     if store_products.is_empty() && section_products.is_empty() && !fire_products.is_empty() {
@@ -2056,17 +2212,35 @@ fn run(mut args: Args) -> Result<(), String> {
         grid_label: annotated_grid_label(args.annotations.as_ref(), &identity),
     };
     let refc_note = run_refc_note(&args);
+    // Read after the import below has settled any NBM choice; the inputs
+    // are cloned here because the request takes `args` apart.
+    let nbm_inputs = args.inputs.clone();
+    // A listing of the whole plan imports a column sample of its frames into
+    // a store of its own, removed when the listing is done (list_sample).
+    let list_sample = if args.list_products && args.from_import.is_none() && args.save_import.is_none() {
+        list_sample_points(&store_products, args.heavy)
+    } else {
+        None
+    };
+    let sample_store = match list_sample {
+        Some(_) => Some(ListSampleStore::create()?),
+        None => None,
+    };
+    let import_store = sample_store
+        .as_ref()
+        .map_or(args.store_root.clone(), |store| store.path().to_path_buf());
     let imported = match &args.from_import {
         Some(path) => saved_import(path)?,
         None => {
             let imported = import_run(
                 args.inputs,
-                &args.store_root,
+                &import_store,
                 &store_products,
                 args.heavy,
                 args.keep_profile,
                 &args.keep_planes,
                 args.list_products,
+                list_sample,
             )?;
             if let Some(path) = &args.save_import {
                 save_import(path, &imported, &identity, refc_note.as_deref())?;
@@ -2082,14 +2256,16 @@ fn run(mut args: Args) -> Result<(), String> {
         run_context: _,
     } = imported;
     if args.list_products {
-        return list_products(
-            &args.store_root,
+        let listed = list_products(
+            &import_store,
             &import_model,
             &import_run_slug,
             &stored_slots,
             args.heavy,
             fire_rows,
         );
+        drop(sample_store);
+        return listed;
     }
 
     // --frames N is an ordinal index into the ascending stored slots (the
@@ -2129,6 +2305,7 @@ fn run(mut args: Args) -> Result<(), String> {
     if args.from_import.is_some() && product_spec.contains("cloud") {
         refuse_old_store_cloud_masks(&args.store_root, &import_model, &import_run_slug, &drawn_slots)?;
     }
+    let nbm_note = nbm_slr::inputs_title_note(&nbm_inputs);
     println!(
         "CATALOG products={} stored_hours={:?}",
         catalog.products.len(),
@@ -2151,7 +2328,7 @@ fn run(mut args: Args) -> Result<(), String> {
         source_label: args.source_label,
         title_provenance,
         geographic_overlays: args.overlays,
-        panel_annotations: with_refc_note(args.annotations, refc_note),
+        panel_annotations: with_nbm_note(with_refc_note(args.annotations, refc_note), nbm_note),
         width: args.width,
         height: args.height,
         render_bounds: args.render_bounds,
@@ -2392,6 +2569,91 @@ fn print_keep_timing(stage: &str, started: std::time::Instant) {
 }
 
 /// Import `inputs` into `store_root` for the store products asked for.
+/// Whether an import of `store_products` takes the named plan (only what
+/// those products read) rather than the whole plan.
+fn import_is_named(store_products: &str, heavy: bool, list_products: bool) -> bool {
+    !heavy
+        && named_product_request(store_products)
+        && (!list_products || names_a_product(store_products))
+}
+
+fn incremental_import_requested() -> bool {
+    std::env::var("RUSTWX_INCREMENTAL_IMPORT").as_deref() == Ok("1")
+}
+
+/// Columns per horizontal side a whole-plan listing imports by default.
+const LIST_SAMPLE_POINTS: usize = 64;
+
+/// The column sample a `--list-products` of `store_products` imports, or
+/// `None` when it imports as before.
+///
+/// Which products a frame can draw is decided by the planes the import
+/// writes, and which planes it writes is decided by the variables,
+/// dimensions and attributes the frame carries and by the import's code,
+/// both unchanged on a column sample of the frame (`wrf_core::file::
+/// ColumnSample`): the same code runs on 64 x 64 of the frame's columns,
+/// with their real values.  A frame whose missing columns stop a plane
+/// (the cells outside a hex region's circle stop PR92 and the layer mean
+/// wind) keeps such columns in the sample, which spans both edges of
+/// both axes.
+///
+/// THE BREAKAGE THIS PREVENTS: the listing imported every plane of the
+/// whole grid.  On a 3 km hex frame of 130,072 cells (560 x 557 x 59 on
+/// the render grid) that was 25 s and 200 CPU-s for one frame and 36-44 s
+/// for two, against 1.8 s to draw the four maps the site's 4D-Var publish
+/// then asked for: 61 s of every 6 h run's 108 s of rendering.
+///
+/// Left whole: a named listing (it imports what its render reads, and the
+/// render that follows reuses that import from the store), a rainfall-only
+/// listing (already only rain), `--save-import` (a later render reads
+/// that import), the incremental kept store, and
+/// `RUSTWX_LIST_FULL_IMPORT=1`, the whole-grid referee the tests compare
+/// the sampled listing with.  `RUSTWX_LIST_SAMPLE_POINTS=N` sets the
+/// points per side.
+fn list_sample_points(store_products: &str, heavy: bool) -> Option<usize> {
+    if import_is_named(store_products, heavy, true)
+        || (!heavy && rainfall_import_options(store_products).is_some())
+        || incremental_import_requested()
+        || std::env::var("RUSTWX_LIST_FULL_IMPORT").as_deref() == Ok("1")
+    {
+        return None;
+    }
+    let points = std::env::var("RUSTWX_LIST_SAMPLE_POINTS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(LIST_SAMPLE_POINTS);
+    (points >= 2).then_some(points)
+}
+
+/// The private store a sampled listing imports into, removed with it.  A
+/// sampled run must never be found by a render: in the caller's store a
+/// later render of the same frames could take it for the whole grid.
+struct ListSampleStore(PathBuf);
+
+impl ListSampleStore {
+    fn create() -> Result<Self, String> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir()
+            .join(format!("rw-wrfbatch-list-sample-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&path)
+            .map_err(|err| format!("create the listing's sample store {}: {err}", path.display()))?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for ListSampleStore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn import_run(
     inputs: Vec<PathBuf>,
     store_root: &std::path::Path,
@@ -2400,16 +2662,15 @@ fn import_run(
     keep_profile: keep_profile::KeepProfile,
     keep_planes: &[String],
     list_products: bool,
+    column_sample: Option<usize>,
 ) -> Result<ImportedRun, String> {
     // A listing asked about NAMED products imports the frames exactly as the
     // render of those products does, so the render that follows into the
     // same store finds that run there and imports nothing
     // (`wrf_process::published_import_record`).  A listing of group keywords
-    // alone, the default, still imports in full: it answers what the frames
-    // can draw at all.
-    let named = !heavy
-        && named_product_request(store_products)
-        && (!list_products || names_a_product(store_products));
+    // alone, the default, still imports the whole plan: it answers what the
+    // frames can draw at all (of a column sample of them, list_sample_points).
+    let named = import_is_named(store_products, heavy, list_products);
     let mut options = WrfProcessOptions {
         heavy_ecape: heavy,
         snow_since: std::env::var("GPUWM_SNOW_SINCE").ok().filter(|s| !s.trim().is_empty()),
@@ -2450,7 +2711,9 @@ fn import_run(
         );
     }
     let import_started = std::time::Instant::now();
-    let task = if std::env::var("RUSTWX_INCREMENTAL_IMPORT").as_deref() == Ok("1") {
+    let task = if let Some(points) = column_sample {
+        wrf_process::spawn_process_column_sample(inputs, store_root.to_path_buf(), options, points)
+    } else if incremental_import_requested() {
         wrf_process::spawn_process_incremental_paths(inputs, store_root.to_path_buf(), options)
     } else {
         spawn_process_paths(inputs, store_root.to_path_buf(), options)
@@ -3056,6 +3319,10 @@ const NAMED_ONLY_CODE: &str = "opt-in-named-row";
 /// The one line of prose that goes with it.
 const NAMED_ONLY_REASON: &str = "a new row: never included by 'all', name the slug explicitly";
 
+/// The prose of an experimental row (`plot_design::EXPERIMENTAL_ROWS`), whose code is [`NAMED_ONLY_CODE`].
+const EXPERIMENTAL_REASON: &str =
+    "experimental (opt-in): never included by 'all'; drawn by the 'experimental' keyword or by name";
+
 fn list_products(
     store_root: &std::path::Path,
     model_slug: &str,
@@ -3145,6 +3412,8 @@ fn list_products(
                     let named_only = rustwx_products::direct::direct_recipe_is_named_only(&spec.slug);
                     let detail = if opt_in {
                         format!("{detail}; {OPT_IN_REASON}")
+                    } else if rustwx_products::plot_design::row_is_experimental(&spec.slug) {
+                        format!("{detail}; {EXPERIMENTAL_REASON}")
                     } else if named_only {
                         format!("{detail}; {NAMED_ONLY_REASON}")
                     } else {
@@ -3416,6 +3685,27 @@ fn list_products(
 }
 
 #[cfg(test)]
+mod whole_domain_box_tests {
+    use super::box_names_grid;
+
+    /// The CONUS 12 km grid's degree box, as it is, rounded, and on 0-360 longitudes, is the domain; a zoom inside
+    /// it, a box shifted off it and a deliberate wide view around it are not.
+    #[test]
+    fn a_box_round_the_whole_domain_is_the_domain_and_a_zoom_is_not() {
+        let grid = (-139.06, -56.94, 19.02, 57.39);
+        for asked in [grid, (-139.1, -56.9, 19.0, 57.4), (-139.0, -57.0, 19.3, 57.2), (220.94, 303.06, 19.02, 57.39),
+                      (-145.0, -52.0, 17.0, 60.0)] {
+            assert!(box_names_grid(asked, grid), "{asked:?} is the whole domain");
+        }
+        for asked in [(-105.0, -85.0, 30.0, 45.0), (-139.06, -56.94, 25.0, 57.39), (-120.0, -40.0, 19.02, 57.39),
+                      (-139.06, -45.0, 19.02, 57.39), (-139.06, -56.94, 19.02, 64.0),
+                      (-180.0, -20.0, 5.0, 75.0)] {
+            assert!(!box_names_grid(asked, grid), "{asked:?} is a box of its own");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -3451,6 +3741,79 @@ mod tests {
             parse_args_from(argv(&["--products", "mslp", "--keep-planes", "x", "frame.nc"])),
             Err(CliError::Usage(message)) if message.contains("--keep-planes")
         ));
+    }
+
+    /// The arrows' front door: `--quivers` / `--curved-quivers` and
+    /// `--quiver-reference KT` are read into one request, absent means none
+    /// (barbs as before), and two wind layers or a key with no arrows are
+    /// refused instead of one of them being dropped unseen.
+    #[test]
+    fn quiver_flags_are_parsed_and_refused_beside_another_wind_layer() {
+        use rustwx_products::shared_context::WindQuiverRequest;
+        let argv = |extra: &[&str]| {
+            let mut v: Vec<String> = ["--store-root", "s", "--out-dir", "o"].iter().map(|s| s.to_string()).collect();
+            v.extend(extra.iter().map(|s| s.to_string()));
+            v.push("frame.nc".to_string());
+            v
+        };
+        let quivers = |extra: &[&str]| match parse_args_from(argv(extra)) {
+            Ok(Invocation::Batch(args)) => (args.quivers, args.streamlines),
+            _ => panic!("{extra:?} was not parsed"),
+        };
+        assert_eq!(quivers(&[]), (None, None));
+        assert_eq!(quivers(&["--quivers"]), (Some(WindQuiverRequest { curved: false, reference_kt: None }), None));
+        assert_eq!(
+            quivers(&["--curved-quivers", "--quiver-reference", "30"]),
+            (Some(WindQuiverRequest { curved: true, reference_kt: Some(30.0) }), None)
+        );
+        for refused in [
+            &["--curved-quivers", "--streamlines"][..],
+            &["--barbs", "--quivers"][..],
+            &["--quiver-reference", "30"][..],
+            &["--curved-quivers", "--quiver-reference", "-5"][..],
+            &["--curved-quivers", "--quiver-reference", "fast"][..],
+        ] {
+            assert!(
+                matches!(parse_args_from(argv(refused)), Err(CliError::Usage(message)) if message.contains("quiver")),
+                "{refused:?} was not refused"
+            );
+        }
+        assert!(
+            ABI_MARKER.contains("rw-wrfbatch-wind-arrows-v1\t--quivers\t--curved-quivers\t--quiver-reference\t"),
+            "{ABI_MARKER}"
+        );
+    }
+
+    /// A theme's `wind.arrows` is the arrow request of a command that names no wind layer; a command that names one
+    /// (--barbs, --streamlines, --quivers, --curved-quivers) keeps its own.
+    #[test]
+    fn a_theme_with_wind_arrows_draws_arrows_where_the_command_names_no_wind_layer() {
+        use rustwx_products::shared_context::WindQuiverRequest;
+        let dir = std::env::temp_dir().join(format!("rw-theme-wind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let theme = dir.join("run-theme.json");
+        std::fs::write(&theme, r#"{"extends":"woof-light","wind":{"arrows":"curved-quivers","reference_kt":40}}"#)
+            .unwrap();
+        let plain = dir.join("plain-theme.json");
+        std::fs::write(&plain, r#"{"extends":"woof-light"}"#).unwrap();
+        let parsed = |theme: &std::path::Path, extra: &[&str]| {
+            let mut v: Vec<String> =
+                ["--store-root", "s", "--out-dir", "o", "--theme"].iter().map(|s| s.to_string()).collect();
+            v.push(theme.display().to_string());
+            v.extend(extra.iter().map(|s| s.to_string()));
+            v.push("frame.nc".to_string());
+            match parse_args_from(v) {
+                Ok(Invocation::Batch(args)) => (args.quivers, args.streamlines),
+                _ => panic!("{extra:?} was not parsed"),
+            }
+        };
+        let curved = Some(WindQuiverRequest { curved: true, reference_kt: Some(40.0) });
+        assert_eq!(parsed(&theme, &[]), (curved, None));
+        assert_eq!(parsed(&plain, &[]), (None, None));
+        assert_eq!(parsed(&theme, &["--barbs"]), (None, Some(false)));
+        assert_eq!(parsed(&theme, &["--streamlines"]), (None, Some(true)));
+        assert_eq!(parsed(&theme, &["--quivers"]), (Some(WindQuiverRequest { curved: false, reference_kt: None }), None));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// WHAT BREAKAGE THIS PREVENTS (gate law): `--list-products` printed ONE
@@ -3573,6 +3936,7 @@ mod tests {
             keep_planes: Vec::new(),
             list_products: false,
             streamlines: None,
+            quivers: None,
             source_label: default_source_label(),
             overlays: None,
             annotations: None,
@@ -3895,6 +4259,39 @@ mod tests {
         assert!(NAMED_ONLY_CODE.starts_with("opt-in"));
     }
 
+    /// The experimental rows (3.0.15's new winter maps): `all` draws none of them, so `--products all` draws what
+    /// 3.0.14 drew; the `experimental` keyword adds exactly them, alone or beside `all`; each is drawn when named.
+    #[test]
+    fn the_experimental_keyword_adds_exactly_the_experimental_rows() {
+        use rusty_weather::batch_render::{BatchProductKind, BatchProductOption, BatchRenderCatalog};
+        use rustwx_products::plot_design::{EXPERIMENTAL_KEYWORD, EXPERIMENTAL_ROWS};
+        let option = |slug: &str| BatchProductOption {
+            slug: slug.to_string(),
+            kind: BatchProductKind::Direct,
+            source_fields: Vec::new(),
+            units: None,
+        };
+        let mut products = vec![option("total_qpf"), option("snow_10to1_window")];
+        products.extend(EXPERIMENTAL_ROWS.iter().map(|slug| option(slug)));
+        let catalog = BatchRenderCatalog { products, stored_hours: vec![0] };
+        assert_eq!(expand_catalog_keywords("all", &catalog, false).unwrap(), "total_qpf,snow_10to1_window");
+        assert_eq!(expand_catalog_keywords(EXPERIMENTAL_KEYWORD, &catalog, false).unwrap(), EXPERIMENTAL_ROWS.join(","));
+        let both = expand_catalog_keywords("all,experimental", &catalog, false).unwrap();
+        assert_eq!(both, format!("total_qpf,snow_10to1_window,{}", EXPERIMENTAL_ROWS.join(",")));
+        assert_eq!(expand_catalog_keywords("rain_accumulation", &catalog, false).unwrap(), "rain_accumulation");
+        let all_slugs = rustwx_products::direct::store_direct_recipe_slugs_for_all();
+        let catalog_slugs = rustwx_products::direct::store_direct_recipe_slugs();
+        for slug in EXPERIMENTAL_ROWS {
+            assert!(!all_slugs.iter().any(|s| s == slug), "{slug} is not in all");
+            assert!(catalog_slugs.iter().any(|s| s == slug), "{slug} is drawable when named");
+        }
+        let lane = wrfout_lane_rows();
+        for slug in EXPERIMENTAL_ROWS {
+            let row = lane.iter().find(|row| row.slug == *slug).expect("listed");
+            assert_eq!(row.kind, "experimental", "{slug}");
+        }
+    }
+
     #[test]
     fn an_opt_in_family_is_selectable_by_name_and_still_outside_all() {
         // The families a user is TOLD to name explicitly must be
@@ -3933,6 +4330,7 @@ mod tests {
         assert!(ABI_MARKER.contains("\tdetail\tcode\t"), "{ABI_MARKER}");
         assert!(ABI_MARKER.contains("requirements-v1\tNEEDS\t"), "{ABI_MARKER}");
         assert!(ABI_MARKER.contains("\tPLANNED\tstore_field\t"), "{ABI_MARKER}");
+        assert!(ABI_MARKER.contains("\tRUSTWX_DIFFERENCE_TABLE\tdifference-composite-fill\t"), "{ABI_MARKER}");
     }
 
     #[test]
@@ -4294,7 +4692,7 @@ mod cli_contracts;
 /// The steal depth is a scheduling outcome, not a property of the data, so
 /// the pool gets room for it; the computed values do not depend on it.
 /// Pages are touched only as deep as a chain reaches.
-const RAYON_WORKER_STACK_BYTES: usize = 32 << 20;
+const RAYON_WORKER_STACK_BYTES: usize = rustwx_render::threads::WORKER_STACK_BYTES;
 
 /// Build the global rayon pool with [`RAYON_WORKER_STACK_BYTES`] (or a larger
 /// `RUST_MIN_STACK`) before anything uses it.  The thread count stays

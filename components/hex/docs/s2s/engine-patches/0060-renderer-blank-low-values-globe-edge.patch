@@ -1,0 +1,171 @@
+--- a/tools/rustwx/crates/rustwx-render/src/rasterize.rs	2026-12-18 23:10:23.972521893 +0000
++++ b/tools/rustwx/crates/rustwx-render/src/rasterize.rs	2026-12-18 23:35:03.846500463 +0000
+@@ -544,6 +544,49 @@
+     )
+ }
+ 
++/// The pixels a regular latitude-longitude grid covers on the map, whatever its values: the grid drawn with one
++/// value at every point through [`rasterize_inverse_projected_grid`] (the same projection, clip bounds, sample mode
++/// and CUDA or CPU path as the field), every covered pixel opaque white. A field whose colour scale leaves its low
++/// values blank (`mask_below`: rain, snow, reflectivity) has an alpha that shows where it rained, not where the grid
++/// is; this is the footprint the globe's edge is cut and outlined from for such a field.
++pub(crate) fn rasterize_inverse_projected_footprint(
++    ny: usize,
++    nx: usize,
++    lat_deg: &[f64],
++    lon_deg: &[f64],
++    projector: ProjectionProjector,
++    clip_bounds: Option<GeographicClipBounds>,
++    extent: &MapExtent,
++    cmap: &LeveledColormap,
++    sample_mode: RasterSampleMode,
++    img_w: u32,
++    img_h: u32,
++) -> RgbaImage {
++    // the field's colour map with one opaque band over the value drawn, and nothing left blank
++    let covered = LeveledColormap {
++        levels: vec![-1.0, 1.0],
++        colors: vec![Rgba::WHITE],
++        under_color: None,
++        over_color: None,
++        mask_below: None,
++        ..cmap.clone()
++    };
++    rasterize_inverse_projected_grid(
++        &vec![0.0; ny.saturating_mul(nx)],
++        ny,
++        nx,
++        lat_deg,
++        lon_deg,
++        projector,
++        clip_bounds,
++        extent,
++        &covered,
++        sample_mode,
++        img_w,
++        img_h,
++    )
++}
++
+ fn rasterize_inverse_projected_grid_cpu(
+     data: &[f64],
+     ny: usize,
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs	2026-12-18 23:10:23.969273545 +0000
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs	2026-12-18 23:35:03.850500660 +0000
+@@ -5455,15 +5455,31 @@
+         rasterize::keep_lone_subpixel_values(&mut map_img, data, ny, nx, projected_pixels, &opts.cmap);
+     }
+     let rasterize_ms = rasterize_start.elapsed().as_millis();
+-    let projection_clip_mask =
+-        if opts.inverse_projected_grid.is_some() && opts.cmap.mask_below.is_none()
+-            // An explicit geographic viewport includes context outside a sparse
+-            // weather footprint (for example a moving storm's wind swath).
+-            && !matches!(opts.domain_frame, Some(frame) if matches!(frame.source, DomainFrameSource::MapViewport)) {
+-            build_alpha_clip_mask(&map_img)
+-        } else {
+-            None
+-        };
++    // An explicit geographic viewport includes context outside a sparse
++    // weather footprint (for example a moving storm's wind swath).
++    let map_viewport_frame = matches!(opts.domain_frame, Some(frame) if matches!(frame.source, DomainFrameSource::MapViewport));
++    let projection_clip_mask = match (opts.inverse_projected_grid.as_ref(), opts.map_extent.as_ref()) {
++        _ if map_viewport_frame => None,
++        (Some(_), _) if opts.cmap.mask_below.is_none() => build_alpha_clip_mask(&map_img),
++        // A field that leaves its low values blank (rain, snow, reflectivity) takes the edge from where the grid
++        // is, not from where it rained. THE BREAKAGE THIS PREVENTS: the whole-globe ensemble rain maps of 15 Dec
++        // 2026 (global-120km-rain-3h-p90) had a rectangle round the canvas and no globe outline, where the wind
++        // map of the same run beside them had the globe's edge.
++        (Some(inverse), Some(extent)) => build_alpha_clip_mask(&rasterize::rasterize_inverse_projected_footprint(
++            ny,
++            nx,
++            &inverse.lat_deg,
++            &inverse.lon_deg,
++            inverse.projector,
++            inverse.clip_bounds,
++            extent,
++            &opts.cmap,
++            opts.raster_sample_mode,
++            layout.map_w,
++            layout.map_h,
++        )),
++        _ => None,
++    };
+     let raster_frame_clip_mask = if matches!(
+         opts.domain_frame,
+         Some(frame) if frame.clear_outside && matches!(frame.source, DomainFrameSource::RasterAlpha)
+--- a/tools/rustwx/crates/rustwx-render/src/tests.rs	2026-12-18 23:10:23.976024145 +0000
++++ b/tools/rustwx/crates/rustwx-render/src/tests.rs	2026-12-18 23:10:24.013806809 +0000
+@@ -329,6 +329,73 @@
+     (lat, lon, options)
+ }
+ 
++/// A whole-globe Robinson panel of a regular latitude-longitude grid drawn by inverse projection, the way the
++/// global ensemble maps are drawn, with `value` at every point and the given colour scale; written and read back.
++fn global_inverse_panel(
++    value: &dyn Fn(f32, f32) -> f32,
++    mask_below: Option<f64>,
++) -> (image::RgbaImage, RenderPngTiming) {
++    let (lat, lon, options) = global_robinson_mesh();
++    let projected = build_projected_map_with_options(&lat, &lon, &options).unwrap();
++    let resolved = resolved_projection_for_options(&lat, &lon, &options.domain).unwrap();
++    let shape = GridShape::new(36, 18).unwrap();
++    let values: Vec<f32> = lat.iter().zip(&lon).map(|(la, lo)| value(*la, *lo)).collect();
++    let grid = LatLonGrid::new(shape, lat, lon).unwrap();
++    let field = Field2D::new(ProductKey::named("rain"), "mm", grid, values).unwrap();
++    let scale = ColorScale::Discrete(DiscreteColorScale {
++        levels: vec![0.1, 1.0, 10.0],
++        colors: vec![Color::rgba(0, 160, 0, 255), Color::rgba(0, 0, 200, 255)],
++        extend: ExtendMode::Neither,
++        mask_below,
++    });
++    let mut request = MapRenderRequest::new(field, scale);
++    request.width = 800;
++    request.height = 500;
++    request.colorbar = false;
++    request.projected_domain = Some(projected.domain());
++    request.resolved_projection = Some(resolved);
++    request.geographic_bounds = Some((-180.0, 180.0, -90.0, 90.0));
++    request.inverse_raster_projection = Some(InverseRasterProjection {
++        projection: ProjectionSpec::Robinson { central_meridian_deg: 0.0 },
++        reference_latitude_deg: None,
++        reference_longitude_deg: None,
++        clip_bounds: None,
++    });
++    let path = std::env::temp_dir().join(format!(
++        "rustwx-globe-edge-{}-{}.png",
++        std::process::id(),
++        mask_below.is_some()
++    ));
++    let timing = save_png_profile(&request, &path).unwrap();
++    let image = image::open(&path).unwrap().to_rgba8();
++    let _ = std::fs::remove_file(&path);
++    (image, timing.png_timing)
++}
++
++/// A field that leaves its low values blank (rain) on a whole-globe panel is cut to the globe and outlined like a
++/// field with every point coloured: no pixel the full field leaves as canvas is drawn on (the rectangle the rain
++/// maps had), and the rain still shows. THE BREAKAGE THIS PREVENTS: the global ensemble rain maps of 15 Dec 2026
++/// (global-120km-rain-3h-p90) had a rectangle round the canvas and no globe outline; the wind map had the globe.
++#[test]
++fn a_field_with_blank_low_values_gets_the_globe_edge() {
++    let (full, full_timing) = global_inverse_panel(&|_, _| 5.0, None);
++    let (rain, rain_timing) =
++        global_inverse_panel(&|lat, lon| if lat.abs() < 20.0 && lon.abs() < 30.0 { 5.0 } else { 0.0 }, Some(0.1));
++    assert!(full_timing.image_timing.projection_clip_mask_present, "the full field lost its globe edge");
++    assert!(rain_timing.image_timing.projection_clip_mask_present, "the rain field has no globe edge");
++    assert_eq!(full.dimensions(), rain.dimensions());
++    let canvas = *full.get_pixel(0, 0);
++    let drawn_on_canvas = full
++        .pixels()
++        .zip(rain.pixels())
++        .filter(|(f, r)| **f == canvas && **r != canvas)
++        .count();
++    assert_eq!(drawn_on_canvas, 0, "the rain panel drew {drawn_on_canvas} pixels where the full panel left canvas");
++    let (dry, _) = global_inverse_panel(&|_, _| 0.0, Some(0.1));
++    let rain_pixels = rain.pixels().zip(dry.pixels()).filter(|(r, d)| r != d).count();
++    assert!(rain_pixels > 500, "the rain itself is gone ({rain_pixels} pixels differ from a dry panel)");
++}
++
+ fn global_request_with_projected_domain() -> (MapRenderRequest, ProjectedMapBuildOptions) {
+     let (lat, lon, options) = global_robinson_mesh();
+     let projected = build_projected_map_with_options(&lat, &lon, &options).unwrap();

@@ -31,11 +31,10 @@ def _library():
         cache = Path(os.environ.get("WOOF_SURGE_DEVICE_CACHE", os.environ.get(
             "CUPY_CACHE_DIR", str(Path.home() / ".woof" / "cache" / "surge"))))
         cache.mkdir(parents=True, exist_ok=True)
-        # A process lock prevents another ensemble member loading a partial library.
-        import fcntl
-        with (cache / (identity + ".lock")).open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            library = cache / ("surge-device-" + identity + ".so")
+        # The rename prevents another ensemble member loading a partial library; the lock, one build each.
+        from woof.kernel_cache_lock import held
+        library = cache / ("surge-device-" + identity + ".so")
+        with held(cache / (identity + ".lock"), "the surge library", ready=library.exists):
             if not library.exists():
                 temporary = library.with_suffix(f".{os.getpid()}.so")
                 with (cache / (identity + ".log")).open("w") as log:

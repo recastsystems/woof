@@ -81,6 +81,9 @@ FIELD_GROUPS: dict[str, tuple[str, ...]] = {
     "drag": (),  # filled from the orographic table below
 }
 ALL_GROUPS = "all"
+#: ``source_fields = ["recipe"]``: no field comes from the file; the statics
+#: build from WPS_GEOG with the datasets its row names for another cone.
+RECIPE_GROUP = "recipe"
 
 #: The global attributes that name the land-use legend; a source that
 #: replaces land use must carry the legend the build's own selection
@@ -134,6 +137,11 @@ class StaticSourceRow:
     #: WPS_GEOG at a spacing the file does not describe; empty keeps WPS's
     #: default inventory there.
     off_grid_geog_data_res: str = ""
+    #: The tokens a DEFAULTED row gives a configuration on another map cone,
+    #: where the file itself is set aside
+    #: (:func:`woof.static.source_defaults.defaulted_source_fallback`);
+    #: empty keeps WPS's default inventory there.
+    off_cone_geog_data_res: str = ""
     #: The file's class field (a land mask) that ``bilinear-masked``
     #: fields are sampled by; empty when no field is masked.
     sampling_mask: str = ""
@@ -156,11 +164,24 @@ class StaticSourceRow:
         return dict(self.field_sampling)
 
 
+def _known_tokens(recipe: str, *, where: str) -> None:
+    """Refuse a ``geog_data_res`` string the static builder cannot build."""
+    from .build import _SUPPORTED_GEOG_TOKENS
+    tokens = [part.strip().lower() for part in recipe.split("+")]
+    unknown = sorted({tok for tok in tokens if tok not in _SUPPORTED_GEOG_TOKENS})
+    if not all(tokens) or unknown:
+        raise StaticSourceError(
+            f"{where} names {unknown or 'an empty token'}; "
+            f"the static builder knows {sorted(_SUPPORTED_GEOG_TOKENS)}, so "
+            "a domain would build datasets nothing named")
+
+
 def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceRow:
     required = ("id", "describes", "format", "filename", "url", "mirrors",
                 "sha256", "bytes", "grid", "attrs", "fields")
     known = set(required) | {"rename", "drag_semantics", "provenance", "field_sampling",
-                             "off_grid_geog_data_res", "sampling_mask"}
+                             "off_grid_geog_data_res", "off_cone_geog_data_res",
+                             "sampling_mask"}
     missing = [key for key in required if key not in entry]
     unknown = sorted(set(entry) - known)
     if missing or unknown:
@@ -203,19 +224,14 @@ def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceR
             f"{where}: bilinear-masked fields need sampling_mask, a field of the "
             "row sampled nearest (and sampling_mask needs a masked field); "
             "without it a land-only field's water fill blends into coast cells")
-    off_grid = entry.get("off_grid_geog_data_res", "")
-    if not isinstance(off_grid, str):
-        raise StaticSourceError(f"{where}: off_grid_geog_data_res must be a "
-                                "'+'-joined geog_data_res string")
-    if off_grid:
-        from .build import _SUPPORTED_GEOG_TOKENS
-        tokens = [part.strip().lower() for part in off_grid.split("+")]
-        unknown = sorted({tok for tok in tokens if tok not in _SUPPORTED_GEOG_TOKENS})
-        if not all(tokens) or unknown:
-            raise StaticSourceError(
-                f"{where}: off_grid_geog_data_res names {unknown or 'an empty token'}; "
-                f"the static builder knows {sorted(_SUPPORTED_GEOG_TOKENS)}, so "
-                "an off-grid domain would build datasets the row never named")
+    recipes = {}
+    for key in ("off_grid_geog_data_res", "off_cone_geog_data_res"):
+        recipe = recipes[key] = entry.get(key, "")
+        if not isinstance(recipe, str):
+            raise StaticSourceError(f"{where}: {key} must be a "
+                                    "'+'-joined geog_data_res string")
+        if recipe:
+            _known_tokens(recipe, where=f"{where}: {key}")
     return StaticSourceRow(
         id=str(entry["id"]), describes=str(entry["describes"]),
         format=str(entry["format"]), filename=str(entry["filename"]),
@@ -228,7 +244,9 @@ def _row_from_table(entry: Mapping[str, object], *, where: str) -> StaticSourceR
         drag_semantics=str(entry.get("drag_semantics", "")),
         provenance=str(entry.get("provenance", "")),
         field_sampling=tuple(sorted(sampling.items())),
-        off_grid_geog_data_res=off_grid, sampling_mask=sampling_mask)
+        off_grid_geog_data_res=recipes["off_grid_geog_data_res"],
+        off_cone_geog_data_res=recipes["off_cone_geog_data_res"],
+        sampling_mask=sampling_mask)
 
 
 @lru_cache(maxsize=None)
@@ -272,21 +290,33 @@ class StaticSourceSetting:
     #: The row's pin when the setting was made; a table whose row now pins
     #: other bytes refuses the setting rather than reading those bytes.
     sha256: str = ""
+    #: ``[static] geog_data_res`` of a recipe-only setting: the WPS_GEOG
+    #: datasets to build with instead of the row's own recipe.
+    geog_data_res: str = ""
 
     def __post_init__(self) -> None:
-        known = {ALL_GROUPS, *FIELD_GROUPS}
+        known = {ALL_GROUPS, RECIPE_GROUP, *FIELD_GROUPS}
         if (not isinstance(self.groups, (tuple, list)) or not self.groups
                 or any(not isinstance(group, str) for group in self.groups)):
             raise StaticSourceError("static source groups must be a non-empty "
                                     "list of field-group names; an empty or "
                                     "malformed selection would omit its declared fields")
         unknown = sorted(set(self.groups) - known)
-        if unknown or (ALL_GROUPS in self.groups and len(self.groups) != 1):
+        if unknown or (len(self.groups) != 1
+                       and {ALL_GROUPS, RECIPE_GROUP} & set(self.groups)):
             raise StaticSourceError(f"static source groups {list(self.groups)!r} "
                                     f"are invalid; known: {sorted(known)}, with "
-                                    "'all' used alone. Otherwise the selection "
+                                    "'all' and 'recipe' each used alone. "
+                                    "Otherwise the selection "
                                     "would claim a field set it does not take")
         object.__setattr__(self, "groups", tuple(self.groups))
+        if self.geog_data_res:
+            if not self.recipe_only:
+                raise StaticSourceError(
+                    "geog_data_res needs source_fields = [\"recipe\"]; a setting "
+                    "that takes fields from the file keeps the row's own "
+                    "datasets elsewhere, so the named ones would not be read")
+            _known_tokens(self.geog_data_res, where="geog_data_res of [static]")
         row = static_source_row(self.id)
         if not self.sha256:
             object.__setattr__(self, "sha256", row.sha256)
@@ -301,8 +331,23 @@ class StaticSourceSetting:
     def row(self) -> StaticSourceRow:
         return static_source_row(self.id)
 
+    @property
+    def recipe_only(self) -> bool:
+        """The file serves no field; its row names the WPS_GEOG datasets."""
+        return self.groups == (RECIPE_GROUP,)
+
+    @property
+    def recipe_yields(self) -> bool:
+        """The table chose the recipe's datasets, not the user, so a
+        geography tree that lacks them builds on the default ones and says
+        so (:func:`woof.static.build.unstaged_recipe`).  Datasets named in
+        ``[static] geog_data_res`` are refused when they are missing."""
+        return self.recipe_only and not self.geog_data_res
+
     def engine_names(self) -> tuple[str, ...]:
         """The engine fields this setting takes from the row, in table order."""
+        if self.recipe_only:
+            return ()
         served = self.row.served()
         if ALL_GROUPS in self.groups:
             return tuple(served)
@@ -312,17 +357,20 @@ class StaticSourceSetting:
 
     def echo(self) -> dict[str, object]:
         return {"id": self.id, "sha256": self.sha256,
-                "fields": list(self.groups)}
+                "fields": list(self.groups),
+                **({"geog_data_res": self.geog_data_res}
+                   if self.geog_data_res else {})}
 
 
 def parse_static_source(table: Mapping[str, object], *, source: str
                         ) -> StaticSourceSetting | None:
     """``[static] source`` / ``source_fields`` as a setting, or ``None``."""
     if "source" not in table:
-        if "source_fields" in table:
+        stray = [key for key in ("source_fields", "geog_data_res") if key in table]
+        if stray:
             raise StaticSourceError(
-                f"[static] of {source} declares source_fields without a "
-                "source; name the static source the fields come from")
+                f"[static] of {source} declares {stray[0]} without a "
+                "source; name the static source it belongs to")
         return None
     source_id = table["source"]
     if not isinstance(source_id, str) or not source_id:
@@ -337,7 +385,7 @@ def parse_static_source(table: Mapping[str, object], *, source: str
         raise StaticSourceError(
             f"source_fields in [static] of {source} must be a non-empty "
             f"list of group names, got {groups!r}")
-    known = (ALL_GROUPS, *FIELD_GROUPS)
+    known = (ALL_GROUPS, *FIELD_GROUPS, RECIPE_GROUP)
     unknown = sorted(set(groups) - set(known))
     if unknown:
         raise StaticSourceError(
@@ -347,17 +395,28 @@ def parse_static_source(table: Mapping[str, object], *, source: str
         raise StaticSourceError(
             f"source_fields in [static] of {source}: 'all' already takes "
             "every group; list groups or 'all', not both")
-    ordered = (ALL_GROUPS,) if ALL_GROUPS in groups else tuple(
+    if RECIPE_GROUP in groups and len(groups) > 1:
+        raise StaticSourceError(
+            f"source_fields in [static] of {source}: 'recipe' takes no field "
+            "from the file, only the datasets its row names; use it alone")
+    ordered = tuple(groups) if groups[0] in (ALL_GROUPS, RECIPE_GROUP) else tuple(
         g for g in FIELD_GROUPS if g in groups)
+    tokens = table.get("geog_data_res", "")
+    if not isinstance(tokens, str) or ("geog_data_res" in table and not tokens):
+        raise StaticSourceError(
+            f"geog_data_res in [static] of {source} must be a '+'-joined "
+            f"WPS geog_data_res string, got {tokens!r}")
     try:
-        return StaticSourceSetting(id=source_id, groups=ordered)
+        return StaticSourceSetting(id=source_id, groups=ordered,
+                                   geog_data_res=tokens)
     except StaticSourceError as error:
         raise StaticSourceError(f"[static] of {source}: {error}") from None
 
 
 def setting_from_echo(echo, *, source: str) -> StaticSourceSetting:
     """The setting a sealed identity recorded (:meth:`StaticSourceSetting.echo`)."""
-    if (not isinstance(echo, Mapping) or set(echo) != {"id", "sha256", "fields"}
+    if (not isinstance(echo, Mapping)
+            or set(echo) - {"geog_data_res"} != {"id", "sha256", "fields"}
             or not isinstance(echo["fields"], list)):
         raise StaticSourceError(
             f"static_source of {source} must be {{id, sha256, fields}}, got "
@@ -365,7 +424,8 @@ def setting_from_echo(echo, *, source: str) -> StaticSourceSetting:
             "does not record")
     return StaticSourceSetting(id=str(echo["id"]),
                                groups=tuple(str(g) for g in echo["fields"]),
-                               sha256=str(echo["sha256"]))
+                               sha256=str(echo["sha256"]),
+                               geog_data_res=str(echo.get("geog_data_res", "")))
 
 
 def static_source_for(carrier) -> StaticSourceSetting | None:
@@ -391,7 +451,8 @@ def require_root_static_source(carrier, domain_id: int, receipt, *, grid=None) -
     setting = static_source_for(carrier)
     if setting is None or int(domain_id) != 1:
         return
-    if grid is not None and sampling_window(setting.row, grid) is None:
+    if setting.recipe_only or (
+            grid is not None and sampling_window(setting.row, grid) is None):
         return
     want = setting.echo()
     while isinstance(receipt, Mapping):
@@ -671,6 +732,15 @@ def sampling_window(row: StaticSourceRow, grid) -> tuple[float, float] | None:
     return i0, j0
 
 
+def source_window(setting: StaticSourceSetting, grid) -> tuple[float, float] | None:
+    """:func:`sampling_window` of what ``setting`` takes from its file.
+
+    ``None`` for a recipe-only setting on any grid: it takes no field, so
+    the file's own cone and spacing do not bind the domain.
+    """
+    return None if setting.recipe_only else sampling_window(setting.row, grid)
+
+
 def crop_window(row: StaticSourceRow, grid) -> tuple[int, int] | None:
     """``(i0, j0)``: the 0-based mass-grid offset of ``grid`` in the row's
     grid, or ``None`` when ``grid`` is at another spacing (the row does not
@@ -939,6 +1009,10 @@ def off_grid_tokens(setting: StaticSourceSetting | None, grid) -> str | None:
     if setting is None:
         return None
     row = setting.row
+    if setting.recipe_only:
+        # The defaulted row set aside for its cone (woof.static.
+        # source_defaults): the soil moisture is the source's on every cone.
+        return setting.geog_data_res or row.off_cone_geog_data_res or None
     if not row.off_grid_geog_data_res:
         return None
     # The recipe exists to carry the source's soil texture; a setting that
@@ -952,10 +1026,10 @@ def off_grid_tokens(setting: StaticSourceSetting | None, grid) -> str | None:
 
 
 __all__ = [
-    "ALL_GROUPS", "CACHE_ENV", "CACHE_SUBDIR", "FIELD_GROUPS",
+    "ALL_GROUPS", "RECIPE_GROUP", "CACHE_ENV", "CACHE_SUBDIR", "FIELD_GROUPS",
     "StaticSourceError", "StaticSourceRow", "StaticSourceSetting",
     "PROJECTION_KEYS", "TABLE_PATH", "crop_window", "projection_mismatch",
-    "sampling_window", "fetch_command", "fetch_static_source",
+    "sampling_window", "source_window", "fetch_command", "fetch_static_source",
     "field_groups", "overlay_static_source", "parse_static_source",
     "require_root_static_source", "required_static_rows",
     "off_grid_tokens", "resolve_local_file", "served_names", "stage_required_static_sources",

@@ -39,6 +39,8 @@ class RuntimeRanks(ExitStack):
                     f"[devices] cannot restore an already-born split nest ({named}); "
                     "resume before its birth or run that nest resident")
         self.spawn_preparer = None
+        #: ``grid_id -> (options -> admission row)``, set by admit_tree.
+        self.birth_row_at = lambda grid_id: None
         #: The run's progress callback, set before the leg walk: a split
         #: birth publishes a work-sized beat through it (see materialize).
         self.progress_callback = None
@@ -109,11 +111,17 @@ class RuntimeRanks(ExitStack):
         return stepper
 
     def admit_tree(self, exp, forcing_times, lbc_interval_s):
-        from woof.prepared_domain_tree_forecast import _admit_devices_tree
+        from woof.prepared_domain_tree_forecast import (
+            _admit_devices_tree, _admitted_devices, _birth_repricer)
 
-        self.admission = _admit_devices_tree(
-            exp, self.split_ids, forcing_intervals=len(forcing_times) - 1,
-            forcing_interval_seconds=lbc_interval_s, source=None)
+        pricing = dict(forcing_intervals=len(forcing_times) - 1,
+                       forcing_interval_seconds=lbc_interval_s, source=None)
+        self.admission = _admit_devices_tree(exp, self.split_ids, **pricing)
+        # The split grids run at the cut the admission priced: a fitted cut
+        # when [devices] names no shares and the even cut did not fit.
+        self.options = _admitted_devices(self.options, self.admission)
+        self.birth_row_at = lambda grid_id: _birth_repricer(
+            exp, self.split_ids, grid_id, **pricing)
 
     def case_request(self, path, *, single_domain_pbl_cadence=False):
         from woof.core.streaming import OFF
@@ -188,7 +196,8 @@ class RuntimeRanks(ExitStack):
                     options=self.options, preparer=kwargs["on_child_built"],
                     blend_width=kwargs["blend_width"],
                     trigger_receipt=kwargs["trigger_receipt"],
-                    vertical=kwargs["vertical"], admission=row)
+                    vertical=kwargs["vertical"], admission=row,
+                    reprice=self.birth_row_at(gid))
         return materialize
 
     def newborn_stepper(self, grid_id, node):
@@ -200,8 +209,10 @@ class RuntimeRanks(ExitStack):
             return None
         bundle, decision, ready = self.spawn_preparer.ranked_births.pop(grid_id)
         bundle.scalars["elapsed_seconds"] = float(node.clock.elapsed_seconds)
+        from woof.prepared_domain_tree_forecast import _birth_devices
+        options = _birth_devices(bundle, grid_id, self.options, self.admission)
         stream = streaming.ranked_domain_builder(
-            bundle, clock=node.clock, options=self.options, node=node,
+            bundle, clock=node.clock, options=options, node=node,
             ready_ranks=ready)(node.state, node.cfg.run, decision)
         stream._state = node.state
         node.state._streamed_domain = stream

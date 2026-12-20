@@ -396,6 +396,43 @@ def _variant_jobs(experiment, modules):
                     # Neither of them is a shaped function (kernel_shape.FUNCTIONS).
                     from woof.core.mynn_pbl_gpu import MYNN_BOULAC_DOWN_SIGN_DEFINE
                     tiers.append(defines + MYNN_BOULAC_DOWN_SIGN_DEFINE)
+                if (name == "mynn_pbl"
+                        and int(getattr(run, "bl_pbl_physics", 0) or 0) == 5
+                        and getattr(run, "mynn_column_mass", False) is True
+                        and getattr(run, "bl_mynn_version", "wrf_461") == "gsd_41"):
+                    # Correct-mode MY2 compiles the three gsd_41 transport
+                    # kernels with its define, under the launcher's own
+                    # defines (woof/core/mynn_pbl_gpu.py mynn_pbl_kernel);
+                    # two of them are shaped functions.
+                    from woof.core import regional_speed
+                    from woof.core.mynn_pbl_gpu import MYNN_COLUMN_MASS_DEFINE
+                    mass = (defines
+                            + ((("MYNN_FAST_MATH", 1),) if regional_speed.fast_libm_enabled() else ())
+                            + MYNN_COLUMN_MASS_DEFINE)
+                    tiers.extend([mass, *(mass + shape_defines(name, FUNCTIONS[name][0], shape)
+                                          for shape in shapes)])
+                if (name == "mynn_pbl"
+                        and int(getattr(run, "bl_pbl_physics", 0) or 0) == 5
+                        and getattr(run, "mynn_fill_heat_once", False) is True
+                        and (getattr(run, "bl_mynn_version", "wrf_461") == "gsd_41"
+                             or (getattr(run, "bl_mynn_version", "wrf_461") == "wrf_461"
+                                 and getattr(run, "mynn_fixes_v61", False) is not True))):
+                    # Correct-mode MY3 compiles the tendency kernel (a shaped
+                    # function) with its define, after the launcher's own
+                    # (woof/core/mynn_pbl_gpu.py mynn_pbl_kernel).  A wrf_461
+                    # run with the v6.1 fixes loads it from mynn_pbl_v61,
+                    # which is not pre-warmed.
+                    from woof.core import regional_speed
+                    from woof.core.mynn_pbl_gpu import (MYNN_COLUMN_MASS_DEFINE,
+                                                         MYNN_FILL_HEAT_ONCE_DEFINE)
+                    gsd41 = getattr(run, "bl_mynn_version", "wrf_461") == "gsd_41"
+                    fill = (defines
+                            + ((("MYNN_FAST_MATH", 1),) if regional_speed.fast_libm_enabled() else ())
+                            + (MYNN_COLUMN_MASS_DEFINE
+                               if gsd41 and getattr(run, "mynn_column_mass", False) is True else ())
+                            + MYNN_FILL_HEAT_ONCE_DEFINE)
+                    tiers.extend(fill + shape_defines(name, FUNCTIONS[name][0], shape)
+                                 for shape in shapes)
             for tier in tiers:
                 if (name, tier) in seen:
                     continue
@@ -921,11 +958,34 @@ def main(argv=None) -> int:
         print(f"kernel pre-warm skipped: {gap}; the forecast compiles or loads its kernels when it starts",
               flush=True)
         return 0
+    _report_pack()
     experiment = load_experiment(args.config)
     receipt = warm_static(experiment, say=lambda line: print(line, flush=True),
                           preparation=True, forecast=True, hydro=hydro_wanted())
     print(json.dumps(receipt, sort_keys=True, default=str))
     return 1 if receipt["errors"] else 0
+
+
+def _report_pack() -> None:
+    """Say which prebuilt pack serves this compiler, in the log and the run's timeline, before compiling.
+
+    The pre-warm is the first process of a run that loads the compiler; its status line is where a box's
+    kernel-pack mismatch shows before the first step (woof.kernel_aot.pack_status).
+    """
+    import json
+
+    try:
+        from woof.kernel_aot import pack_status
+        from woof.timeline.ledger import emit
+
+        status = pack_status()
+        print("kernel-prewarm: pack " + json.dumps(status, sort_keys=True), flush=True)
+        if status.get("status") == "mismatched":
+            print(f"kernel-prewarm: {status['reason']}. Next: {status['remedy']}", flush=True)
+        emit("boot.kernel_pack", "mark", attrs={key: status.get(key) for key in (
+            "status", "reason", "remedy", "compiler", "served_by") if key in status})
+    except Exception as error:  # noqa: BLE001 - a report never fails the warm-up
+        print(f"kernel-prewarm: pack status unavailable ({type(error).__name__}: {error})", flush=True)
 
 
 def start_plan(experiment) -> dict | None:

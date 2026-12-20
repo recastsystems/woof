@@ -98,7 +98,16 @@ rearm  = { max_firings = 2, cooldown_s = 300.0 }
 `retire`'s `at_s` is EPISODE AGE in seconds, not model time: the slot
 above is born 300 s in, retires 900 s later at t = 1200, re-arms after
 its cooldown at t = 1500 and retires again at t = 2400. `spawn`'s `at_s`
-is model time and must land on a whole number of parent steps. The walk asks at its leg boundaries, which are the root's history interval unless a `[relocation]` cadence or a dormant slot's `cadence_s` sets them, and an instant between two boundaries is taken at the next one: with the root writing every 3600 s, `at_s = 300.0` births the nest at 3600 s, and in a run shorter than that never (the spawn receipt lists the slot under `never_fired`). Set the root's `history_interval_s` to a divisor of `at_s` for the birth to land on it. A `time`
+is model time and must land on a whole number of parent steps.
+
+Each of those times is taken where it is declared, whatever the root's
+history interval is: `at_s = 300.0` births the nest at 300 s under hourly
+history. The walk ends a leg there, writes no extra parent frame, and goes
+back to its ordinary boundaries. A leg ends on a whole ROOT step, so a time
+inside one (a nest below d02, whose parent's step is finer) is taken at the
+end of that step, and `at_s = 0` one root step in. With the adaptive clock
+the root's step is shortened to end on the birth, as it is for a history
+frame, and goes on from the step it had reached. A `time`
 trigger refuses `threshold` (it reads no field) and a field trigger
 refuses `at_s` (the field chooses its own instant); every key is honored
 or refused, never ignored.
@@ -107,6 +116,13 @@ Prefer the time form for any test, gate or proof. A field trigger's
 instant moves with the physics, so what lands on disk cannot be checked
 against a timetable -- which is what makes it right in production and
 useless as evidence.
+
+A FIELD trigger is read at the leg boundaries: the root's history interval
+unless a `[relocation]` cadence or a dormant slot's `cadence_s` sets them. A
+boundary taken between two of those for a `time` trigger asks the `time`
+triggers only. It evaluates no field watch and spends no watch's "strongest
+since I last looked" window, so a timed slot does not change when its field
+siblings fire.
 
 Retirement is evaluated only at completed spawn-leg boundaries. It therefore
 changes the domain set used to build the next schedule; it never skips an op in
@@ -185,14 +201,21 @@ same fold an unbroken run would have read.
 The resume rebuilds the tree the checkpoint describes -- spawned children
 materialized at their FIRED placement through the same seams a leg boundary
 uses, then moved in one hop to their persisted CURRENT placement -- before a
-single array lands. A checkpoint taken exactly on the leg lattice was taken
-before that boundary was evaluated, so the resume replays that one boundary
-pass; a resumed episode-2 domain writes `dNN/episode-002/` from its first frame.
+single array lands. A checkpoint taken exactly on the leg lattice, or on the
+instant of a `time` trigger, was taken before that boundary was evaluated, so
+the resume replays that one boundary pass; a resumed episode-2 domain writes `dNN/episode-002/` from its first frame.
 
 The contract is bit-identity: a run split at a checkpoint and resumed produces
 the same wrfout frames and the same final state as the unbroken run, for any
 number of segments. Receipts (`spawn_receipts.jsonl`, relocation receipts) are
 outside it -- each segment owns its own ledger.
+
+A prepared tree (`woof go`, then `woof sim --restart`) resumes from a
+checkpoint taken before a nest is born or on the instant of its birth. A
+checkpoint written after a birth holds a domain the prepared tree does not start
+with, and the resume refuses it by name (`tree restart refuses a
+partial/mismatched domain set`); resume such a run from a checkpoint taken at or
+before the birth.
 
 ## Cost over a long forecast
 
@@ -212,7 +235,8 @@ Each one costs a full schedule rebuild, and a re-armable slot used to keep
 asking for them for the whole run -- ~4,600 rebuilds at 384 h to re-read one
 cooldown clock. A cooldown that has not elapsed, a window that has not opened,
 a manual trigger's `at_s` and a minimum lifetime that has not run out are all
-known instants, so the walk runs straight to the earliest of them. Anything
+known instants, so the walk runs straight to the earliest of them (a `time`
+trigger's on its own root step, the others on the next leg boundary). Anything
 that reads the live field (a field retirement past its `min_lifetime_s`, a
 field spawn inside its window) keeps every boundary, and so does a run with a
 mounted relocation runner, which stays on its follower's cadence.

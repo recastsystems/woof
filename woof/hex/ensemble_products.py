@@ -10,7 +10,8 @@ product path, with no new diagnostic or reduction code here:
 2. each converted frame is handed, member by member and hour by hour, to the engine's
    ``HeadlineDiagnosticCollector`` -- the ordinary writer callback WOOF-ArWen ensembles use -- which diagnoses the
    headline fields on the GPU (10 m wind, rain since the start and the 1/3/6 h windows, 2 m dewpoint and humidity,
-   composite reflectivity, gust and updraft helicity where the frame carries them) and spools them through
+   composite reflectivity, gust and updraft helicity where the frame carries them; with ``--ensemble-gust`` the
+   gust is made from the frame's columns) and spools them through
    ``NativeDiagnosticSpool``;
 3. a complete hour is reduced on the GPU and drawn by the Rust ensemble renderer (``rw_ensbatch``): mean, spread,
    min, max, exceedance probability over ``batch_products.DEFAULT_THRESHOLDS``, paintball, spaghetti, postage
@@ -43,10 +44,14 @@ import subprocess
 import time
 
 from .products_door import ProductDoorError
+from .start_credit import for_maps, joined, on_source
 
 #: The two ensemble records this stage reads.
 REGIONAL_SCHEMA = "gpuwm-hex.regional-ensemble/v1"
 GLOBAL_SCHEMA = "gpuwm-hex.global-ensemble/v1"
+#: The zoom-globe ensemble's record (``mesh-plan --global-mesh --members``, global_ensemble.ZoomEnsemble): region-door
+#: member rows (``key``, ``outcome``) and ``missing``; its maps are drawn once per view (--ensemble-window).
+ZOOM_SCHEMA = "gpuwm-hex.zoom-ensemble/v1"
 #: This stage's own receipt, beside the spool's manifest.
 RECEIPT_SCHEMA = "gpuwm-hex.ensemble-products/v1"
 RECEIPT_NAME = "ensemble-products.json"
@@ -60,14 +65,23 @@ LABEL_SLOT = 33
 #: What every complete hour draws.  The engine's own default list, in its order.
 RENDER_PRODUCTS = ("mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti")
 #: Product slugs drawn when the installed ensemble renderer advertises them in its ``--ensemble-products-abi``
-#: line (a table of products, not code paths): neighbourhood ensemble probability and localized PMM.
-OPTIONAL_RENDER_PRODUCTS = {"nmep": "nmep", "lpmm": "lpmm"}
+#: line (a table of products, not code paths): neighbourhood ensemble probability, localized PMM, and the
+#: percentiles across members (10th, 25th, median, 75th, 90th of precipitation, 10 m wind and gust).
+OPTIONAL_RENDER_PRODUCTS = {"nmep": "nmep", "lpmm": "lpmm", "percentile": "percentile"}
+#: Optional rows drawn only when the door is asked (``--ensemble-percentiles``; experimental, off by default).
+#: WHAT BREAKAGE THIS PREVENTS: a new capability on by default; with the row unconditional, every hex ensemble
+#: drawn with a renderer that has percentiles would draw 30 more maps an hour and change its manifest.
+ASKED_RENDER_PRODUCTS = frozenset({"percentile"})
 #: Converted-frame variables the engine's headline collector reads (``HeadlineDiagnosticCollector._submit`` and
 #: ``woof.ensemble.visibility.diagnose``).  Only these are read from a frame; an absent one makes its field
 #: unavailable in the manifest, never invented.
 FRAME_FIELDS = ("U10", "V10", "T2", "Q2", "PSFC", "RAINNC", "RAINC", "RAINSH", "REFD_MAX", "REFL_10CM",
                 "GUST", "WIND_GUST", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03",
                 "P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP")
+#: The rows the engine's opt-in member gust (``HeadlineDiagnosticCollector(gust=True)``, ``woof.ensemble.gust``) reads
+#: beside U10 and V10: the single-run ``10m_wind_gusts`` formula on the same converted frame (the surface field set
+#: carries U and V restaggered, PH zero, PHB g * zgrid, HGT and PBLH). Read only with ``--ensemble-gust``.
+GUST_FRAME_FIELDS = ("U", "V", "PH", "PHB", "HGT", "PBLH")
 #: The 2-D planes a kept member frame holds (``woof.ensemble.family_products._read_history`` reads the
 #: reflectivity, helicity and rain ones; the rest are the other headline inputs).
 MEMBER_FRAME_FIELDS = ("REFD_MAX", "REFC", "RAINNC", "RAINC", "RAINSH", "UP_HELI_MAX", "UP_HELI_MAX01",
@@ -75,6 +89,17 @@ MEMBER_FRAME_FIELDS = ("REFD_MAX", "REFC", "RAINNC", "RAINC", "RAINSH", "UP_HELI
 #: The converter field set: ``surface`` carries the 2-D headline fields and the reflectivity the maps need.
 FIELD_SET = "surface"
 TIME_FORMAT = "%Y-%m-%d_%H:%M:%S"
+#: Where the members' frames come from (``--ensemble-frames``): ``convert`` (the default) converts every member's
+#: history again; ``export`` reads the frames the global door's own export step already converted for each member
+#: (``members/<run_id>/export``), converting only the frames no export holds. See :func:`member_export_frames`.
+#: ``export-only`` is ``export`` that converts nothing: a member frame no export holds stops the stage before any
+#: conversion (the site's percentile pass, whose cost and told time rest on the export route; a refusal there is the
+#: pass skipped, never the old conversion cost behind the run's maps).
+FRAME_SOURCES = ("convert", "export", "export-only")
+#: The export a frame is taken from must be the converter call this stage makes itself (FIELD_SET, cdf5) with the
+#: export's remap, on one grid.
+EXPORT_REMAP = "product"
+EXPORT_FORMAT = "cdf5"
 
 
 class EnsembleProductsError(ProductDoorError):
@@ -267,9 +292,10 @@ def read_ensemble(run: Path) -> tuple[dict, list[dict], list[dict]]:
     except (OSError, ValueError) as error:
         raise EnsembleProductsError(f"{path} is unreadable ({error}); rerun the ensemble door's last stage") from None
     schema = record.get("schema") if isinstance(record, dict) else None
-    if schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA):
-        raise EnsembleProductsError(f"{path} is schema {schema!r}, not {REGIONAL_SCHEMA} or {GLOBAL_SCHEMA}; "
-                                    "give the run folder of woof hex regional --members or woof hex global --members")
+    if schema not in (REGIONAL_SCHEMA, GLOBAL_SCHEMA, ZOOM_SCHEMA):
+        raise EnsembleProductsError(f"{path} is schema {schema!r}, not {REGIONAL_SCHEMA}, {GLOBAL_SCHEMA} or "
+                                    f"{ZOOM_SCHEMA}; give the run folder of woof hex regional --members, "
+                                    "woof hex global --members or woof hex mesh-plan --global-mesh --members")
     ran, missing = _member_rows(record)
     if not ran:
         named = ", ".join(member_key(row) for row in missing[:6]) or "none listed"
@@ -310,6 +336,72 @@ def member_inputs(row: dict) -> dict:
             frames[stamp] = Path(path)
     return {"key": key, "forecast": forecast, "mesh": Path(mesh_text), "init": None if init is None else Path(init),
             "start": start, "frames": frames}
+
+
+def member_export_frames(item: dict, root: Path, start: str) -> tuple[dict, dict | None]:
+    """``({stamp: frame}, call)``: the frames the global door's export step converted for this member
+    (``ROOT/members/<run_id>/export``, its ``export-receipt.json`` and ``export-ready.jsonl``) that are the frames
+    this stage would convert itself, and the converter call that made them (``window``, ``remap``, ``nc_format``) so
+    a frame no export holds is converted onto the same lattice. ``({}, None)`` when the member has no such export.
+
+    A frame is taken only when the export is this member's (its forecast folder, mesh, init and start), it is the
+    converter call this stage makes (field set FIELD_SET, cdf5, the product remap, one grid), and the history it was
+    converted from is the member's frame of that time, unchanged since (size and modification time, as the export
+    door itself keeps them). THE BREAKAGE THIS PREVENTS: percentile maps drawn from an export that is not of the
+    member's history as it stands (another forecast, a member forecast again after its export, another field set
+    or grid), beside enprod's maps of the same export."""
+
+    folder = Path(root) / "members" / item["key"] / "export"
+    try:
+        receipt = json.loads((folder / "export-receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, None
+    if not isinstance(receipt, dict):
+        return {}, None
+
+    def same(a, b) -> bool:
+        try:
+            return a is not None and b is not None and Path(a).resolve() == Path(b).resolve()
+        except OSError:
+            return False
+
+    stack = receipt.get("stack") or []
+    if (receipt.get("field_set") != FIELD_SET or receipt.get("remap") != EXPORT_REMAP
+            or receipt.get("nc_format") != EXPORT_FORMAT or len(stack) != 1
+            or not same(receipt.get("forecast"), item["forecast"]) or not same(receipt.get("mesh"), item["mesh"])
+            or not (item["init"] is None and receipt.get("init") is None or same(receipt.get("init"), item["init"]))
+            or str(receipt.get("simulation_start") or "")[:19] != start[:19] or not receipt.get("window")):
+        return {}, None
+    by_history = {}
+    try:
+        lines = (folder / "export-ready.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("frame") and row.get("history"):
+            by_history[str(Path(row["history"]).resolve())] = row
+    listed = {str(Path(row.get("frame", "")).resolve()) for row in receipt.get("frames") or () if isinstance(row, dict)}
+    frames = {}
+    for stamp, history in item["frames"].items():
+        row = by_history.get(str(Path(history).resolve()))
+        if row is None or (row.get("field_set"), row.get("remap"), row.get("nc_format")) != (
+                FIELD_SET, EXPORT_REMAP, EXPORT_FORMAT):
+            continue
+        frame = Path(row["frame"])
+        try:
+            st = Path(history).stat()
+            ok = (list(row.get("history_identity") or ()) == [st.st_size, st.st_mtime_ns]
+                  and str(frame.resolve()) in listed and frame.stat().st_size == int(row.get("bytes") or -1)
+                  and frame_time(frame) == stamp)
+        except (OSError, TypeError, ValueError):
+            ok = False
+        if ok:
+            frames[stamp] = frame
+    return frames, {"window": str(receipt["window"]), "remap": EXPORT_REMAP, "nc_format": EXPORT_FORMAT}
 
 
 def _sha256(path: Path) -> str:
@@ -385,13 +477,93 @@ def init_words(source: str | None, start: str, members: int) -> str:
 # ------------------------------------------------------------------------------------------------- engine plumbing
 
 
-def _optional_render_products(renderer: Path) -> tuple[str, ...]:
+def _engine_percentiles_asked() -> bool:
+    """Whether the host asked the engine for ensemble percentiles (WOOF_ENSEMBLE_PERCENTILES=on), as the engine
+    itself reads it; False with an engine that has no percentiles."""
+
+    try:
+        from woof.ensemble.production import products_percentile
+    except ImportError:
+        return False
+    return bool(products_percentile())
+
+
+def _needs_newer_gpuwm(what: str) -> str:
+    """``what`` needs the woof the support file names for the percentile and gust maps, and which one is installed."""
+    from .engine_pin import feature_needs, installed_version
+
+    return (f"{what} woof {feature_needs('ensemble-percentiles')} or later, and this install has woof "
+            f"{installed_version() or 'of unknown version'}; install it with pip install -U recast-woof")
+
+
+def _too_few_for_percentiles(members: int) -> str | None:
+    """Why an ensemble of ``members`` gets no percentile maps from the installed woof, or None when it has enough
+    (``woof.ensemble.batch_products.PERCENTILE_MIN_MEMBERS``: with fewer, a 10th percentile lies between two or three
+    members, and woof makes none).
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): woof left the percentiles of a four-member
+    ensemble out hour by hour, while the door's receipt said they were drawn."""
+    from woof.ensemble import batch_products
+
+    least = int(getattr(batch_products, "PERCENTILE_MIN_MEMBERS", 0))
+    return None if members >= least else (f"percentile maps need at least {least} members, and this ensemble has "
+                                          f"{members}")
+
+
+def percentiles_not_drawn(members: int) -> str | None:
+    """Why an ensemble of ``members`` will have no percentile maps on this install, as far as the woof installed and
+    the member count tell, so a door can say it before a member runs; None when neither stands in the way."""
+    from woof.ensemble import batch_products
+
+    if not hasattr(batch_products, "with_percentiles"):
+        return _percentiles_absent()
+    return _too_few_for_percentiles(members)
+
+
+def _percentiles_absent(engine_has_levels: bool = False) -> str:
+    """Why this install draws no percentile maps, and what to install.
+
+    ``engine_has_levels``: the installed woof takes percentile levels, so it is the renderer that cannot draw them.
+    THE BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): with a renderer that had no percentiles beside
+    gpuwm 3.0.16, the sentence read "percentile maps need gpuwm 3.0.16 or later, and this install has gpuwm 3.0.16"."""
+
+    if engine_has_levels:
+        return ("the ensemble renderer in use draws no percentile maps (its --ensemble-products-abi line does not name "
+                "percentile); reinstall the woof hex wheel, or leave out --renderer-exe")
+    return _needs_newer_gpuwm("percentile maps need")
+
+
+def _engine_percentile_levels() -> tuple:
+    """The percentile levels the host asked for, as the engine reads them (WOOF_ENSEMBLE_PERCENTILES=10,50,90: those;
+    on, or the door's flag alone: every level of the engine's table)."""
+
+    from woof.ensemble import batch_products
+    try:
+        from woof.ensemble.production import percentile_levels
+    except ImportError:
+        return tuple(batch_products.PERCENTILE_LEVELS)
+    return percentile_levels() or tuple(batch_products.PERCENTILE_LEVELS)
+
+
+def _optional_render_products(renderer: Path, asked: tuple[str, ...] = ()) -> tuple[str, ...]:
     try:
         line = subprocess.run([str(renderer), "--ensemble-products-abi"], capture_output=True, text=True,
                               timeout=60).stdout.strip().split("\t")
     except (OSError, subprocess.SubprocessError):
         return ()
-    return tuple(slug for token, slug in OPTIONAL_RENDER_PRODUCTS.items() if token in line[1:])
+    return tuple(slug for token, slug in OPTIONAL_RENDER_PRODUCTS.items()
+                 if token in line[1:] and (token not in ASKED_RENDER_PRODUCTS or token in asked))
+
+
+def credited_label(label: str, inputs: list[dict]) -> tuple[str, str]:
+    """The words in the maps' source slot, and the credit they end with: what the licences of the members' own starts
+    ask for, each once. The renderer draws the whole line on the region and the globe canvas.
+
+    THE BREAKAGE THIS PREVENTS (19 Dec 2026): ensemble maps from ECMWF open data or CC BY 4.0 weights named the start
+    and no licence holder; only the members' own maps did."""
+
+    credit = joined(for_maps(item["init"], list(item["frames"].values())[:1], item["forecast"]) for item in inputs)
+    return on_source(label, credit), credit
 
 
 @contextlib.contextmanager
@@ -456,7 +628,8 @@ POSTAGE_DUPLICATES = ("temperature2_below_freezing",)
 
 def product_requests(products: tuple, spacing_m: float | None) -> tuple:
     """The collector's requests: the engine's headline table (with its neighbourhood table when the renderer draws
-    ``nmep``/``lpmm``), with no postage page for a field in ``POSTAGE_DUPLICATES``."""
+    ``nmep``/``lpmm``, and its percentile levels when it draws ``percentile``), with no postage page for a field in
+    ``POSTAGE_DUPLICATES``."""
 
     import dataclasses
     from woof.ensemble import batch_products
@@ -464,8 +637,17 @@ def product_requests(products: tuple, spacing_m: float | None) -> tuple:
     requests = neighbourhood_requests(products, spacing_m)
     if requests is None:
         requests = batch_products.default_product_requests(batch_products.DEFAULT_THRESHOLDS)[0]
+    if "percentile" in products:
+        requests = batch_products.with_percentiles(requests, levels=_engine_percentile_levels())
     return tuple(dataclasses.replace(r, postage_stamp=False) if r.field in POSTAGE_DUPLICATES and r.postage_stamp
                  else r for r in requests)
+
+
+def percentile_only_requests(requests: tuple) -> tuple:
+    """The requests that carry percentile levels, alone (``--ensemble-percentiles-only``): the other fields are
+    neither reduced nor drawn."""
+
+    return tuple(r for r in requests if getattr(r, "percentiles", ()))
 
 
 def neighbourhood_requests(products: tuple, spacing_m: float | None):
@@ -486,8 +668,9 @@ def neighbourhood_requests(products: tuple, spacing_m: float | None):
     return tuple(attach(requests, grid_spacing_m=spacing_m))
 
 
-def read_frame(path: Path):
-    """(fields, latitude, longitude) of one converted frame, read by the engine's Rust NetCDF reader."""
+def read_frame(path: Path, extra: tuple = ()):
+    """(fields, latitude, longitude) of one converted frame, read by the engine's Rust NetCDF reader: the
+    :data:`FRAME_FIELDS`, and the ``extra`` rows (:data:`GUST_FRAME_FIELDS` with ``--ensemble-gust``)."""
 
     import numpy as np
     from woof.netcdf_bridge import open_dataset
@@ -499,8 +682,45 @@ def read_frame(path: Path):
         if latitude.ndim == 3:
             latitude, longitude = latitude[0], longitude[0]
         fields = {}
-        for name in FRAME_FIELDS:
+        for name in FRAME_FIELDS + tuple(extra):
             if name in names:
+                values = np.asarray(names[name][:], np.float32)
+                if values.ndim >= 3 and values.shape[0] == 1:
+                    values = values[0]
+                fields[name] = np.ascontiguousarray(values)
+    return fields, latitude, longitude
+
+
+#: The 3-D rows of a converted frame the engine collector reads only for products a percentile pass never asks:
+#: visibility (the cloud and humidity columns), ice accretion and precipitation type (the rain and snow columns, beside
+#: SNOWNC, which a hex frame does not carry) and composite reflectivity from REFL_10CM (the surface frame carries
+#: REFD_MAX). ``--ensemble-percentiles-only --ensemble-frames export`` does not read them; every other pass does.
+PERCENTILE_UNUSED_FIELDS = ("P", "PB", "T", "QVAPOR", "QCLOUD", "QRAIN", "QICE", "QSNOW", "QGRAUP", "REFL_10CM")
+
+
+def read_frame_once(path: Path, extra: tuple = (), skip: tuple = ()):
+    """:func:`read_frame` with every row decoded in one run of the engine's reader (``Dataset.prefetch``: the same
+    decoder under the same policy, so the same values), leaving out the rows in ``skip``.
+
+    THE COST THIS REMOVES (31 GEFS members x global-60km, the site's percentile pass, 14 Dec 2026): ``read_frame``
+    started one ``rw_netcdf`` run per row, 23 a surface frame with ten 3-D columns, 2.2 s a member frame, 97% of the
+    pass once the frames came from the door's export."""
+
+    import numpy as np
+    from woof.netcdf_bridge import open_dataset
+
+    with open_dataset(path) as dataset:
+        names = dataset.variables
+        wanted = [name for name in dict.fromkeys(("XLAT", "XLONG") + FRAME_FIELDS + tuple(extra))
+                  if name in names and name not in skip]
+        dataset.prefetch(wanted)
+        latitude = np.asarray(names["XLAT"][:], np.float32)
+        longitude = np.asarray(names["XLONG"][:], np.float32)
+        if latitude.ndim == 3:
+            latitude, longitude = latitude[0], longitude[0]
+        fields = {}
+        for name in FRAME_FIELDS + tuple(extra):
+            if name in names and name not in skip:
                 values = np.asarray(names[name][:], np.float32)
                 if values.ndim >= 3 and values.shape[0] == 1:
                     values = values[0]
@@ -563,6 +783,19 @@ def masked_rain_options(batch_product_output) -> dict:
     if "masked_rain_counters" not in inspect.signature(collector).parameters:
         return {}
     return {"masked_rain_counters": True}
+
+
+def gust_options(batch_product_output, gust: bool) -> dict:
+    """The collector keyword for the opt-in member gust (``--ensemble-gust``): ``{}`` when it is not asked; refused in
+    one line when asked of an engine whose collector makes none, instead of drawing the maps without the gust the
+    run asked for."""
+
+    if not gust:
+        return {}
+    collector = getattr(batch_product_output, "HeadlineDiagnosticCollector", None)
+    if collector is None or "gust" not in inspect.signature(collector).parameters:
+        raise EnsembleProductsError(_needs_newer_gpuwm("--ensemble-gust needs"))
+    return {"gust": True}
 
 
 def off_mesh_rain(fields: dict, masked_counters: bool) -> int:
@@ -636,18 +869,52 @@ def _cores() -> int:
 def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: str | None = None,
                           window: str = "mesh", jobs: int | None = None, keep_member_frames: bool = True,
                           convert_exe: str | None = None, renderer_exe: str | None = None,
-                          valid_times: list[str] | None = None, block_hours: int = 6) -> dict:
-    """Draw the ensemble maps of ``run`` and write its manifest; returns this stage's receipt."""
+                          valid_times: list[str] | None = None, block_hours: int = 6,
+                          percentiles: bool = False, gust: bool = False, percentiles_only: bool = False,
+                          frames: str = "convert") -> dict:
+    """Draw the ensemble maps of ``run`` and write its manifest; returns this stage's receipt.
+
+    ``percentiles`` (experimental, off by default) also draws the percentiles across members (10th, 25th, median,
+    75th, 90th) of precipitation, 10 m wind and gust, when the installed renderer advertises them; a renderer
+    without them draws the rest and the receipt says why the percentiles are absent. With percentiles the members'
+    gust is made too (as with ``gust``) where the engine collector makes it.
+
+    ``gust`` (EXPERIMENTAL, opt-in, ``--ensemble-gust``): each member's 10 m gust made by the engine collector on the
+    GPU from its converted frame, with the single-run ``10m_wind_gusts`` formula, so the gust rows are drawn. Off,
+    nothing more is read from a frame and every map and manifest is the one drawn without it.
+
+    ``percentiles_only`` (``--ensemble-percentiles-only``): the percentile maps and nothing else, over the fields that
+    have them, for a host that draws the ensemble's other maps by another route (the site's ``woof enprod`` maps of a
+    global ensemble); refused in one line when the installed engine draws no percentiles.
+
+    ``frames`` (``--ensemble-frames``): ``convert`` (default) converts every member frame from its history;
+    ``export`` takes each member frame the global door's export step already converted (:func:`member_export_frames`)
+    and converts only the rest, with the export's own converter call, so every frame is on the export's lattice; the
+    frames are read in one run of the engine's reader each, several at once (:func:`read_frame_once`).
+    The maps are the ones ``convert`` draws when the export's window is the stage's lattice (a uniform global mesh:
+    the converter's ``mesh`` and ``global-mesh`` windows are one lattice)."""
 
     from . import render_door
 
     started = time.monotonic()
+    if frames not in FRAME_SOURCES:
+        raise EnsembleProductsError(f"--ensemble-frames {frames!r}: choose {' or '.join(FRAME_SOURCES)}")
+    strict = frames == "export-only"
+    source = "export" if strict else frames
     run = Path(run)
     root = run if run.is_dir() else run.parent
     record, rows, missing = read_ensemble(run)
     out = Path(out) if out else root / "ensemble-products"
     inputs = [member_inputs(row) for row in rows]
     mesh = check_one_mesh(inputs)
+    roster_cycle = (record.get("roster") or {}).get("cycle") if record.get("schema") == ZOOM_SCHEMA else None
+    if roster_cycle:
+        # A roster's members (zoom_roster) may start before its cycle (an older analysis: its hours 6-54 are the
+        # product's 0-48); the product clock is the roster's cycle, and each member's frames from it are read.
+        window = _dt.datetime.strptime(str(roster_cycle), "%Y-%m-%dT%H").strftime(TIME_FORMAT)
+        for item in inputs:
+            item["frames"] = {stamp: path for stamp, path in item["frames"].items() if stamp >= window}
+            item["start"] = window
     start = check_one_start(inputs)
     times = sorted(set().union(*(item["frames"] for item in inputs)))
     if valid_times:
@@ -679,7 +946,21 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     require_one_renderer_build(ensbatch)
     cupy = _cuda()
     label = source_label or init_words(record.get("source") or record.get("row"), start, len(inputs))
-    products = RENDER_PRODUCTS + _optional_render_products(ensbatch)
+    words_on_maps, credit = credited_label(label, inputs)
+    from woof.ensemble import batch_products as _engine_table
+    # The host's switch counts as the door's: the engine's WOOF_ENSEMBLE_PERCENTILES=on, read by the engine's own
+    # woof.ensemble.production.products_percentile (an engine without it has no percentiles to draw).
+    percentiles = bool(percentiles or percentiles_only or _engine_percentiles_asked())
+    # The percentile row needs the engine's percentile levels (woof.ensemble.batch_products.with_percentiles) as well
+    # as a renderer that draws them; an engine without them draws the rest, and the receipt says why.
+    asked = ("percentile",) if percentiles and hasattr(_engine_table, "with_percentiles") else ()
+    too_few = _too_few_for_percentiles(len(inputs)) if asked else None
+    percentiles_why = too_few or _percentiles_absent(bool(asked))
+    products = RENDER_PRODUCTS + _optional_render_products(ensbatch, () if too_few else asked)
+    if percentiles_only:
+        if "percentile" not in products:
+            raise EnsembleProductsError(f"--ensemble-percentiles-only: {percentiles_why}")
+        products = ("percentile",)
     order = list(range(len(inputs)))
     metadata = build_member_metadata(rows, inputs, record)
     out.mkdir(parents=True, exist_ok=True)
@@ -697,17 +978,45 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     convert_seconds = 0.0
     counts = {item["key"]: 0 for item in inputs}
 
+    # --ensemble-frames export: the frames the door's export step converted, per member, and the converter call that
+    # made them (a frame no export holds is converted with it, onto the same lattice).
+    exported: dict[str, dict] = {}
+    calls: dict[str, dict] = {}
+    if source == "export":
+        for item in inputs:
+            exported[item["key"]], call = member_export_frames(item, root, start)
+            if call is not None:
+                calls[item["key"]] = call
+    first_call = next(iter(calls.values()), None)
+    taken_frames = {item["key"]: 0 for item in inputs}
+    # export: each frame in one run of the engine's reader, several frames read ahead on the host's cores while the
+    # card diagnoses the ones before (the collector still takes them one by one, in the same order); a percentile pass
+    # leaves out the 3-D rows nothing it draws reads.
+    skip = PERCENTILE_UNUSED_FIELDS if source == "export" and percentiles_only else ()
+    read_jobs = max(1, min(8, _cores() // 2)) if source == "export" else 0
+
+    def read(path, extra):
+        if source == "export":
+            return read_frame_once(path, extra, skip)
+        return read_frame(path, extra)
+
     def convert_member(item, stamps):
-        wanted = [item["frames"][t] for t in stamps if t in item["frames"]]
+        own = exported.get(item["key"]) or {}
+        converted = {t: own[t] for t in stamps if t in own}
+        wanted = [item["frames"][t] for t in stamps if t in item["frames"] and t not in own]
         if not wanted:
-            return item["key"], {}
+            return item["key"], converted
+        if strict:
+            raise EnsembleProductsError(
+                f"member {item['key']}: {len(wanted)} of its frames are not in its export; --ensemble-frames "
+                "export-only converts none")
+        call = calls.get(item["key"]) or first_call or {"window": window, "remap": "product", "nc_format": "cdf5"}
         work = scratch / item["key"]
         shutil.rmtree(work, ignore_errors=True)
         render_door.convert_frames(
-            convert, histories=wanted, mesh=item["mesh"], scratch=work, window=window, field_set=FIELD_SET,
-            simulation_start=start, nc_format="cdf5", init=item["init"], remap="product", jobs=frame_jobs,
-            explicit_jobs=True)
-        converted = {}
+            convert, histories=wanted, mesh=item["mesh"], scratch=work, window=call["window"], field_set=FIELD_SET,
+            simulation_start=start, nc_format=call["nc_format"], init=item["init"], remap=call["remap"],
+            jobs=frame_jobs, explicit_jobs=True)
         for path in sorted((work / "frames").glob("wrfout*")):
             stamp = frame_time(path)
             if stamp is None:
@@ -722,6 +1031,14 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     from woof.ensemble import batch_product_output
     masked_options = masked_rain_options(batch_product_output)
     masked_counters = bool(masked_options)
+    # The percentiles of gust need the members' gust: asked with percentiles, it is made where the engine collector
+    # makes it (an engine without it draws the gust maps it can, as before), and an ensemble too small for percentiles
+    # keeps its gust mean, spread, extremes and chance maps; asked on its own (--ensemble-gust), an engine without it
+    # is refused.
+    member_gust = gust_options(batch_product_output, gust or (
+        (bool(too_few) or "percentile" in products)
+        and "gust" in inspect.signature(batch_product_output.HeadlineDiagnosticCollector).parameters))
+    frame_extra = GUST_FRAME_FIELDS if member_gust else ()
     zeroed = 0
     collector = None
     summary = None
@@ -731,11 +1048,13 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
         return HeadlineDiagnosticCollector(
             out, members=len(inputs), renderer=ensbatch, start_time=when, keep_member_files=keep_member_frames,
             member_order=order, member_metadata=metadata, gpu_replay=True, array_module=cupy,
-            render_products=products, requests=product_requests(products, dx), **spool_label,
-            **masked_options)
+            render_products=products, requests=percentile_only_requests(product_requests(products, dx))
+            if percentiles_only else product_requests(products, dx), **spool_label,
+            **masked_options, **member_gust)
 
-    with (labelled_maps(label) as spool_label, _environment({"WOOF_COLUMNS": "off"}),
-          ThreadPoolExecutor(max_workers=workers) as pool):
+    with (labelled_maps(words_on_maps) as spool_label, _environment({"WOOF_COLUMNS": "off"}),
+          ThreadPoolExecutor(max_workers=workers) as pool,
+          ThreadPoolExecutor(max_workers=max(1, read_jobs)) as readers):
         label_on_maps = bool(spool_label)
         try:
             for at in range(0, len(times), block):
@@ -743,13 +1062,27 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                 began = time.monotonic()
                 converted = dict(pool.map(lambda item: convert_member(item, stamps), inputs))
                 convert_seconds += time.monotonic() - began
+                # the block's frames in the order the collector takes them, read up to 2 x read_jobs ahead
+                queue = [(stamp, item["key"], converted[item["key"]][stamp]) for stamp in stamps for item in inputs
+                         if converted[item["key"]].get(stamp) is not None]
+                ahead: dict = {}
+
+                def take(stamp, key, path):
+                    if not read_jobs:
+                        return read(path, frame_extra)
+                    while queue and len(ahead) < 2 * read_jobs:
+                        s_, k_, p_ = queue.pop(0)
+                        ahead[(s_, k_)] = readers.submit(read, p_, frame_extra)
+                    future = ahead.pop((stamp, key), None)
+                    return future.result() if future is not None else read(path, frame_extra)
+
                 for stamp in stamps:
                     valid = _dt.datetime.strptime(stamp, TIME_FORMAT)
                     for index, item in enumerate(inputs):
                         path = converted[item["key"]].get(stamp)
                         if path is None:
                             continue
-                        fields, latitude, longitude = read_frame(path)
+                        fields, latitude, longitude = take(stamp, item["key"], path)
                         if collector is None:
                             spacing = frame_spacing(path)
                             collector = open_collector(spool_label, spacing)
@@ -770,7 +1103,10 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
                         collector.submit(state=None, streamed=_Frame(fields), metadata={"XLAT": latitude,
                                          "XLONG": longitude}, refl_field=None, valid_time=valid, grid_id=1,
                                          episode=0, member_id=index)
-                        path.unlink()
+                        if path == (exported.get(item["key"]) or {}).get(stamp):
+                            taken_frames[item["key"]] += 1   # the door's export: read, never removed
+                        else:
+                            path.unlink()
                         counts[item["key"]] += 1
                 shutil.rmtree(scratch, ignore_errors=True)
         finally:
@@ -788,8 +1124,10 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
     maps = sum(len(f.get("maps") or ()) for f in complete)
     receipt = {
         "schema": RECEIPT_SCHEMA, "ensemble": str((root / "ensemble.json").resolve()),
-        "ensemble_schema": record["schema"], "label": label, "source": record.get("source") or record.get("row"),
-        "start_time": start, "mesh": str(mesh), "window": window, "field_set": FIELD_SET,
+        "ensemble_schema": record["schema"], "label": label, "source_credit": credit or None,
+        "source": record.get("source") or record.get("row"),
+        "start_time": start, "mesh": str(mesh),
+        "window": (first_call or {}).get("window", window) if source == "export" else window, "field_set": FIELD_SET,
         "members": [{"member_id": i, **{k: m[k] for k in ("key", "family", "row", "member_tag", "lag_hours")},
                      "forecast": str(item["forecast"]), "frames": counts[item["key"]]}
                     for i, (m, item) in enumerate(zip(metadata, inputs))],
@@ -800,6 +1138,8 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
         # postage stamps and panels), each with its sha256 to set beside engine-bridges.json's source_prebuilts
         **renderer_record(ensbatch),
         "render_products": list(products),
+        **({"percentiles": ("drawn" if "percentile" in products else
+                            f"asked, but not drawn: {percentiles_why}")} if percentiles else {}),
         "frames": [{"valid_time": f.get("valid_time"), "status": f.get("status"), "maps": len(f.get("maps") or ()),
                     "unavailable_fields": f.get("unavailable_fields"), "reason": f.get("reason")} for f in frames],
         "maps": maps, "member_frames_kept": keep_member_frames,
@@ -811,7 +1151,13 @@ def run_ensemble_products(run: Path, *, out: Path | None = None, source_label: s
         "seconds": {"convert": round(convert_seconds, 1),
                     "diagnose_reduce_render": round(reduce_seconds - convert_seconds, 1),
                     "total": round(time.monotonic() - started, 1)},
+        **({"member_frames_source": {"source": "export-only" if strict else "export",
+                                     "taken_from_export": sum(taken_frames.values()),
+                       "converted": sum(counts.values()) - sum(taken_frames.values()),
+                       "members_without_export": sorted(k for k, v in taken_frames.items() if not v)}}
+           if source == "export" else {}),
         "parallelism": {"convert_members": workers, "convert_frame_jobs": frame_jobs, "hours_per_block": block,
+                        **({"frames_read_at_once": read_jobs} if source == "export" else {}),
                         "diagnostics_and_reduction": f"GPU {int(cupy.cuda.Device().id)}", "render": "Rust"},
         "collector": {k: summary.get(k) for k in ("pending_rosters", "unavailable_products", "aggregate_only")},
     }
@@ -850,12 +1196,17 @@ def run_from_args(args) -> int:
         window=getattr(args, "ensemble_window", "mesh") or "mesh", jobs=getattr(args, "ensemble_jobs", None),
         keep_member_frames=not getattr(args, "no_member_frames", False),
         convert_exe=getattr(args, "convert_exe", None), renderer_exe=getattr(args, "renderer_exe", None),
-        valid_times=getattr(args, "ensemble_valid_time", None))
+        valid_times=getattr(args, "ensemble_valid_time", None),
+        percentiles=bool(getattr(args, "ensemble_percentiles", False)),
+        gust=bool(getattr(args, "ensemble_gust", False)),
+        percentiles_only=bool(getattr(args, "ensemble_percentiles_only", False)),
+        frames=getattr(args, "ensemble_frames", None) or "convert")
     incomplete = [f["valid_time"] for f in receipt["frames"] if f["status"] != "complete"]
     print(f"ENSEMBLE {receipt['label']}: {receipt['maps']} maps over {len(receipt['frames'])} hours, "
           f"{len(receipt['members'])} members"
           + (f"; missing members: {', '.join(m['key'] for m in receipt['missing'])}" if receipt["missing"] else "")
           + (f"; hours without every member: {', '.join(incomplete)}" if incomplete else "")
+          + (f"; percentiles {receipt['percentiles']}" if receipt.get("percentiles", "drawn") != "drawn" else "")
           + f"; manifest {Path(args.ensemble_out or Path(args.ensemble) / 'ensemble-products') / receipt['manifest']}",
           flush=True)
     return 0
@@ -882,3 +1233,18 @@ def add_ensemble_arguments(parser) -> None:
                              "(woof ensemble-products needs them to score against MRMS)")
     parser.add_argument("--ensemble-valid-time", action="append", default=None, metavar="YYYY-MM-DD_HH:MM:SS",
                         help="with --ensemble: only these valid times (repeatable)")
+    parser.add_argument("--ensemble-percentiles", action="store_true", default=False,
+                        help="experimental, off by default: with --ensemble, also draw the 10th, 25th, 50th "
+                             "(median), 75th and 90th percentiles across the members of 1, 3 and 6 h and total "
+                             "precipitation, 10 m wind and gust. Needs woof 3.0.16 and at least five members; "
+                             "otherwise the other maps are drawn and the receipt says why")
+    parser.add_argument("--ensemble-percentiles-only", action="store_true", default=False,
+                        help="experimental: with --ensemble, draw only the percentile maps (as --ensemble-percentiles "
+                             "draws them), for a host that draws the other ensemble maps by another route")
+    parser.add_argument("--ensemble-frames", default="convert", choices=FRAME_SOURCES,
+                        help="experimental, with --ensemble on a global ensemble: export takes each member frame the "
+                             "door's export step already converted (members/<run_id>/export) instead of converting "
+                             "its history again, and converts only the frames no export holds (default convert)")
+    parser.add_argument("--ensemble-gust", action="store_true",
+                        help="experimental, with --ensemble: make each member's 10 m gust from its converted frame "
+                             "(the single-run 10m_wind_gusts formula) so the ensemble gust maps are drawn")

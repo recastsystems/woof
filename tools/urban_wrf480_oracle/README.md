@@ -43,8 +43,10 @@ source selectors, moisture bounds and temperature regimes. `plant_full.py`
 plants a one-bit error in the new FLXHUMVG term and grades the resulting full
 column against unchanged recorded reference words.
 
-`build_wrappers.py` compiles the pristine release Noah wrapper and the exact
-pinned Noah-MP urban wrapper with recorded providers, flags and hashes.
+`build_wrappers.py` compiles the pristine release Noah wrapper with recorded
+providers, flags and hashes. It does not fetch the Noah-MP urban wrapper: WRF
+v4.8.0's phys/noahmp gitlink is UCAR-licensed Noah-MP v5 (licences.md), and
+`--noahmp-wrapper` is refused by name.
 `make_noah_driver.py` extends the existing WRF-facing driver for the eight new
 state arguments. A successful wrapper compile or recording is not a coupling
 parity claim; the report states which comparisons were completed.

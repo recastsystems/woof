@@ -1,8 +1,9 @@
 """RUC fork choices belong to the requested model configuration.
 
 An operational-fork namelist and the shipped full HRRR recipes select
-the fork snow, irrigation, humidity and diagnostic forms. A filename or a meteorological data
-source alone does not select them.
+the fork snow, irrigation, humidity and diagnostic forms. A filename does not select them, and
+a meteorological data source alone selects one: an HRRR start is HRRR's snow, so its file runs
+HRRR's snow scheme when it names none (woof.physics_source_defaults, 3.0.16).
 """
 
 from pathlib import Path
@@ -220,7 +221,7 @@ def test_go_front_door_reads_the_shipped_hrrr_configuration_recipe(recipe, tmp_p
     assert recipe.read_bytes() == before
 
 
-def test_a_custom_hrrr_data_configuration_keeps_generic_ruc_lineages(tmp_path):
+def test_a_custom_hrrr_data_configuration_takes_hrrrs_snow_and_keeps_the_other_generic_forms(tmp_path):
     raw = RECIPES[0].read_text(encoding='utf-8')
     for key, value in (('ruc_soilprop', 'wrf_45'), ('ruc_irrigation', 'wrf_45'), ('ruc_snow', 'wrf_45'),
                        ('ruc_qvg_cold_start', 'air'), ('ruc_2m_diagnostic', 'log_profile')):
@@ -228,7 +229,8 @@ def test_a_custom_hrrr_data_configuration_keeps_generic_ruc_lineages(tmp_path):
     path = tmp_path / 'custom.toml'
     path.write_text(raw, encoding='utf-8')
     cfg = load_experiment(path).root.run
-    assert cfg.ruc_irrigation == cfg.ruc_snow == 'wrf_461'
+    assert cfg.ruc_snow == 'wrf_45'
+    assert cfg.ruc_irrigation == 'wrf_461'
     assert cfg.ruc_soilprop == 'wrf_45'
     assert cfg.ruc_qvg_cold_start == 'wrf'
     assert cfg.ruc_2m_diagnostic == 'flux'

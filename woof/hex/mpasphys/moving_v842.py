@@ -131,18 +131,160 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carrier"):
+#: The block the seal digests on its own besides the whole file (receipt ``block_bytes`` / ``block_sha256``).
+SEAL_BLOCK_BYTES = 64 << 20
+
+
+def parallel_read_on() -> bool:
+    """``WOOF_HEX_CARRIER_PARALLEL_READ=0``: read a sealed carrier front to back on one thread, as before."""
+    return os.environ.get("WOOF_HEX_CARRIER_PARALLEL_READ", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _read_workers(blocks: int) -> int:
+    return max(1, min(8, (os.cpu_count() or 1) - 1, blocks))
+
+
+def _pread_into(fd: int, chunk, offset: int, mismatch: str) -> None:
+    """Fill ``chunk`` from ``fd`` at ``offset``; a file that ends first does not match its receipt."""
+    filled = 0
+    while filled < len(chunk):
+        got = os.preadv(fd, [chunk[filled:]], offset + filled)
+        if not got:
+            raise ValueError(mismatch)
+        filled += got
+
+
+def _read_parallel(path: Path, size: int, block_bytes: int, mismatch: str, on_block):
+    """The file's ``size`` bytes, each ``block_bytes`` block read by its own pool task (``os.preadv``).
+
+    ``on_block(start, chunk)`` runs on the pool thread that read the block and returns that block's result; the
+    results come back in block order.  The file must end at ``size``.  THE COST THIS REMOVES (3 h hrrrv5 warm
+    restart carrier, 4.57 GB, a shared home node, its NVMe disk busy and the file not in the page cache, 17 Dec 2026): read front to back
+    the carrier took 44-56 s; eight block reads in flight took 6.6-7.9 s (hexfwd/tools/read_bench.py).
+    """
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    data = np.empty(size, dtype=np.uint8)
+    view = memoryview(data)
+    starts = list(range(0, size, block_bytes))
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        def one(start):
+            chunk = view[start:start + block_bytes]
+            _pread_into(fd, chunk, start, mismatch)
+            return on_block(start, chunk)
+
+        with ThreadPoolExecutor(max_workers=_read_workers(len(starts))) as pool:
+            futures = [pool.submit(one, start) for start in starts]
+            results = [future.result() for future in futures]
+        if os.pread(fd, 1, size):
+            raise ValueError(mismatch)
+    finally:
+        os.close(fd)
+    return data, results
+
+
+def out_of_band_on() -> bool:
+    """``WOOF_HEX_CARRIER_OUT_OF_BAND=0``: seal checkpoint carriers with every array inside the pickle stream, as
+    before.  A reader follows the receipt either way."""
+    return os.environ.get("WOOF_HEX_CARRIER_OUT_OF_BAND", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+#: Arrays at least this large go out of band; each starts on a page boundary of the file (and so of the read buffer).
+OUT_OF_BAND_MIN_BYTES = 1 << 16
+OUT_OF_BAND_ALIGN = 4096
+
+
+def block_digests_on() -> bool:
+    """``WOOF_HEX_CARRIER_BLOCK_DIGESTS=0``: seal without block digests and verify by the whole-file SHA256 only."""
+    return os.environ.get("WOOF_HEX_CARRIER_BLOCK_DIGESTS", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+class _BlockDigests:
+    """SHA256 of each ``block_bytes`` block of a byte stream, in order (the last block may be short)."""
+
+    def __init__(self, block_bytes: int = SEAL_BLOCK_BYTES):
+        self.block_bytes = int(block_bytes)
+        self.digests: list[str] = []
+        self._current = hashlib.sha256()
+        self._filled = 0
+
+    def update(self, data) -> None:
+        view = memoryview(data).cast("B")
+        while len(view):
+            take = min(len(view), self.block_bytes - self._filled)
+            self._current.update(view[:take])
+            self._filled += take
+            view = view[take:]
+            if self._filled == self.block_bytes:
+                self.digests.append(self._current.hexdigest())
+                self._current, self._filled = hashlib.sha256(), 0
+
+    def finish(self) -> list[str]:
+        if self._filled:
+            self.digests.append(self._current.hexdigest())
+            self._current, self._filled = hashlib.sha256(), 0
+        return self.digests
+
+
+def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carrier", *,
+                   block_bytes: int | None = None, block_sha256: list[str] | None = None):
     """The file's bytes in memory after their SHA256 matches ``sha256`` (one read; the hash on a second thread).
 
     Returns the uint8 buffer; the caller unpickles from it.  THE COST THIS REMOVES: a full hash pass and then a full
     pickle read of the ~3 GB carrier, one after the other, on one core at the start of every resumed segment
     (a two-card cloud machine, 2026-10-24).
+
+    A receipt that also seals each block (``block_bytes``, ``block_sha256``: :func:`_write_sealed`) is verified block
+    by block on a thread pool as the blocks arrive, every byte against the receipt before the caller unpickles.
+    THE COST THIS REMOVES (3 h hrrrv5 warm restart, 4.57 GB carrier, a rented 96 GB card's host, 17 Dec 2026): one
+    SHA256 stream runs at 1.86 GB/s there, so the read waited about 2.5 s on its single hashing thread.
     """
     import numpy as np
     from concurrent.futures import ThreadPoolExecutor
     mismatch = f"{what} does not match its sealed receipt"
     if path.stat().st_size != size:
         raise ValueError(mismatch)
+    if block_sha256 is not None and block_digests_on():
+        return _read_verified_blocks(path, size, int(block_bytes), list(block_sha256), mismatch)
+    if parallel_read_on() and size:
+        # Blocks read in parallel; the one SHA256 stream takes each block in file order as soon as it has arrived.
+        from concurrent.futures import ThreadPoolExecutor as _Hasher
+        digest = hashlib.sha256()
+        block = 64 << 20
+        hashed = [0]
+        import threading
+        arrived: dict[int, Any] = {}
+        ready = threading.Condition()
+
+        def keep(start, chunk):
+            with ready:
+                arrived[start] = chunk
+                ready.notify_all()
+
+        def hash_in_order():
+            for start in range(0, size, block):
+                with ready:
+                    while start not in arrived:
+                        ready.wait()
+                    chunk = arrived.pop(start)
+                digest.update(chunk)
+                hashed[0] += len(chunk)
+
+        with _Hasher(max_workers=1) as hasher:
+            pending = hasher.submit(hash_in_order)
+            try:
+                data, _ = _read_parallel(path, size, block, mismatch, keep)
+            except BaseException:
+                with ready:
+                    for start in range(0, size, block):
+                        arrived.setdefault(start, memoryview(b""))
+                    ready.notify_all()
+                raise
+            pending.result()
+        if hashed[0] != size or digest.hexdigest() != sha256:
+            raise ValueError(mismatch)
+        return data
     data = np.empty(size, dtype=np.uint8)
     view = memoryview(data)
     digest = hashlib.sha256()
@@ -169,6 +311,44 @@ def _read_verified(path: Path, size: int, sha256: str, what: str = "moving carri
     return data
 
 
+def _read_verified_blocks(path: Path, size: int, block_bytes: int, expected: list[str], mismatch: str):
+    """One sequential read; each block's SHA256 on a pool thread, compared with the receipt's list in order."""
+    import numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    if block_bytes <= 0 or len(expected) != -(-size // block_bytes):
+        raise ValueError(mismatch)
+    if parallel_read_on() and size:
+        # Each pool task reads its block and hashes it.
+        data, got = _read_parallel(path, size, block_bytes, mismatch,
+                                   lambda start, chunk: hashlib.sha256(chunk).hexdigest())
+        if got != expected:
+            raise ValueError(mismatch)
+        return data
+    data = np.empty(size, dtype=np.uint8)
+    view = memoryview(data)
+    workers = max(1, min(8, (os.cpu_count() or 1) - 1, len(expected)))
+
+    def digest(start: int) -> str:
+        return hashlib.sha256(view[start:start + block_bytes]).hexdigest()
+
+    with path.open("rb", buffering=0) as stream, ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = []
+        for start in range(0, size, block_bytes):
+            chunk = view[start:start + block_bytes]
+            filled = 0
+            while filled < len(chunk):
+                got = stream.readinto(chunk[filled:])
+                if not got:
+                    raise ValueError(mismatch)
+                filled += got
+            pending.append(pool.submit(digest, start))
+        if stream.read(1):
+            raise ValueError(mismatch)
+        if [future.result() for future in pending] != expected:
+            raise ValueError(mismatch)
+    return data
+
+
 def load_carrier(path) -> dict[str, Any]:
     """Read this route's own carrier after its sealed receipt matches (never an untrusted download).
 
@@ -186,8 +366,15 @@ def load_carrier(path) -> dict[str, Any]:
     if receipt.get('resident') and (receipt.get('bytes') is None or not path.is_file()):
         raise RuntimeError('resident move carrier belongs to an exited forecast process; '
                            'resume from a durable recovery seal')
-    data = _read_verified(path, int(receipt["bytes"]), receipt["sha256"])
-    payload = pickle.loads(memoryview(data))
+    data = _read_verified(path, int(receipt["bytes"]), receipt["sha256"],
+                          block_bytes=receipt.get("block_bytes"), block_sha256=receipt.get("block_sha256"))
+    if receipt.get("out_of_band") is None:
+        payload = pickle.loads(memoryview(data))
+    else:
+        # The sealed arrays are views of the verified read buffer itself: no unpickle copy of their bytes.
+        stream, buffers = _out_of_band_views(data, receipt["out_of_band"], path)
+        payload = pickle.loads(stream, buffers=buffers)
+        del stream, buffers
     del data
     from . import checkpoint_shards_v842 as shards
     if payload.get("schema") == shards.SCHEMA:
@@ -200,13 +387,42 @@ def load_carrier(path) -> dict[str, Any]:
     return payload
 
 
+def _out_of_band_views(data, sealed: dict[str, Any], path: Path):
+    """``(stream, buffers)`` for ``pickle.loads`` from a verified carrier read whose receipt sealed its arrays
+    out of band: the pickle stream, then each array's bytes at its sealed offset."""
+    view = memoryview(data)
+    size = len(view)
+    stream = int(sealed["stream_bytes"])
+    buffers = []
+    end = stream
+    for offset, nbytes in sealed["buffers"]:
+        offset, nbytes = int(offset), int(nbytes)
+        if offset < end or nbytes < 0 or offset + nbytes > size:
+            raise ValueError(f"the carrier {path} seals out-of-band arrays outside its bytes")
+        buffers.append(view[offset:offset + nbytes])
+        end = offset + nbytes
+    if not 0 < stream <= size:
+        raise ValueError(f"the carrier {path} seals out-of-band arrays outside its bytes")
+    return view[:stream], buffers
+
+
 def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any], *,
-                  publish_receipt: bool = True) -> dict[str, Any]:
+                  publish_receipt: bool = True, out_of_band: bool = False) -> dict[str, Any]:
+    """Seal ``payload`` at ``path`` (pickle protocol 5) with its SHA256 (and block digests) in the receipt.
+
+    ``out_of_band``: arrays of at least OUT_OF_BAND_MIN_BYTES are written after the pickle stream, each on a
+    page boundary, and the receipt says where (``load_carrier`` hands them to the unpickler as views of the read
+    buffer).  For carriers only ``load_carrier`` reads.  THE COST THIS REMOVES (3 h hrrrv5 warm restart, 4.57 GB
+    carrier, 640 arrays, 17 Dec 2026): the in-band unpickle copied 4.19 GB of array bytes on the forecast thread,
+    1.45-1.8 s on a shared home node (hexfwd/tools/carrier_proto.py), with the read buffer and the copies both held.
+    """
     began = time.perf_counter()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".partial")
     digest = hashlib.sha256()
+    # The same bytes sealed block by block as well (the reader verifies those on a pool: _read_verified).
+    blocks = _BlockDigests() if block_digests_on() else None
 
     class HashingWriter:
         # The receipt hash comes from the bytes as pickle writes them, in order: no second full read of
@@ -216,11 +432,44 @@ def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any], 
 
         def write(self, data):
             digest.update(data)
+            if blocks is not None:
+                blocks.update(data)
             return self.stream.write(data)
+    sealed_out_of_band = {}
     with temporary.open("wb") as stream:
-        pickle.dump(payload, HashingWriter(stream), protocol=5)
+        writer = HashingWriter(stream)
+        if not out_of_band:
+            pickle.dump(payload, writer, protocol=5)
+        else:
+            kept = []
+
+            def keep(buffer):
+                raw = buffer.raw()
+                if raw.nbytes < OUT_OF_BAND_MIN_BYTES:
+                    return True  # small arrays stay in the stream
+                kept.append(raw)
+                return False
+
+            pickle.dump(payload, writer, protocol=5, buffer_callback=keep)
+            stream_bytes = stream.tell()
+            where, at = [], stream_bytes
+            for raw in kept:
+                pad = -at % OUT_OF_BAND_ALIGN
+                if pad:
+                    writer.write(bytes(pad))
+                    at += pad
+                writer.write(raw)
+                where.append([at, raw.nbytes])
+                at += raw.nbytes
+            sealed_out_of_band = dict(out_of_band=dict(stream_bytes=stream_bytes, align=OUT_OF_BAND_ALIGN,
+                                                       buffers=where))
+            if payload.get("origin_time") is not None:
+                # A reader that unpickles the file alone cannot (WOOF-RDA's runner's origin probe): it is here.
+                sealed_out_of_band["origin_time"] = payload["origin_time"]
     temporary.replace(path)
+    sealed_blocks = {} if blocks is None else dict(block_bytes=blocks.block_bytes, block_sha256=blocks.finish())
     receipt = dict(schema=SCHEMA, path=str(path), bytes=path.stat().st_size, sha256=digest.hexdigest(),
+                   **sealed_blocks, **sealed_out_of_band,
                    time_seconds=payload["time_seconds"], valid_time=payload["valid_time"], registers_empty=True,
                    **summary, wall_seconds=time.perf_counter() - began)
     # The receipt is written last: its presence means the carrier is complete (moving_control.wait_for_carrier).
@@ -795,7 +1044,7 @@ class MovingRoute:
             # A move whose next segment runs in this resident process: the carrier stays in memory.
             from . import moving_resident_v842 as resident
             return resident.store_carrier(Path(path), payload, summary, handoff)
-        return _write_sealed(Path(path), payload, summary)
+        return _write_sealed(Path(path), payload, summary, out_of_band=out_of_band_on())
 
     def carrier_payload(self, *, session, dycore, mesh, vertical, names, layout, step, dt):
         """The carrier ``export`` seals, and its receipt summary.
@@ -1016,7 +1265,12 @@ def write_tracker_frame(path, *, mesh, native, layout, columns, vertical, cp) ->
     zeros = np.zeros(n, np.float32)
     path = Path(path)
     temporary = path.with_suffix(".partial.nc")
-    with netCDF4.Dataset(temporary, "w") as d:
+    from ..netcdf_lock import NETCDF
+    # netCDF-C and HDF5 are not thread-safe, and a resident process prepares the next member (its grid, init and
+    # operator files) on its own thread while this frame is written: both hold the process-wide netCDF lock.
+    # THE BREAKAGE THIS PREVENTS (E4 6 h moving case, 17 Dec 2026): segment 0 died with "segfault ... in
+    # libhdf5" 3 s after the resident preparation of a move began, at the 0.5 h frame (moving_resident_v842.prepare).
+    with NETCDF, netCDF4.Dataset(temporary, "w") as d:
         d.createDimension("Time", 1)
         d.createDimension("nCells", n)
         d.createDimension("nVertLevels", levels)
@@ -1032,7 +1286,7 @@ def write_tracker_frame(path, *, mesh, native, layout, columns, vertical, cp) ->
             value = column("diag_physics", target)
             d.createVariable(target, "f4", ("Time", "nCells"))[0] = zeros if value is None else value
         # The setup targets' fields (moving_run.history_fields): cape_shear reads qv columns and its storms
-        # (refl10cm), boundary the 2 m fields. THE BREAKAGE THIS PREVENTS (owner run run_51882d2a2a758db6, CAPE x
+        # (refl10cm), boundary the 2 m fields. THE BREAKAGE THIS PREVENTS (a recorded run, CAPE x
         # shear 3 km on MPAS convection-permitting, 2026-10-24): the frame carried only the cyclone fields and the
         # controller stopped at the first frame with "IndexError: qv not found".
         qv = scalar_column(native, layout, "qv", n, levels)

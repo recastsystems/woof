@@ -1,0 +1,265 @@
+{
+  "schema": "gpuwm-hex.hillclimb-scorer/1",
+  "version": "hex-hillclimb-scorer/1",
+  "about": "The fixed rules of the hillclimb scorer, version 1. Every number a receipt posts is computed by these rules; a change to any of them is a new version. Composite = sum over terms of weight x skill, where skill is measured against the frozen reference value of the same term (references below): 0 means as good as the reference, 1 is a perfect forecast, negative is worse than the reference. Higher is better.",
+  "grid": {
+    "fields": "1.5 degree global, latitudes -90 to 90 (121), longitudes 0 to 358.5 (240): every field taken at those points from a 0.5 degree global grid",
+    "work": "0.5 degree global, latitudes -90 to 90 (361), longitudes 0 to 359.5 (720); hex history is remapped onto it by the Rust converter rw_mpas_convert (linear state, conservative accumulations)",
+    "rain": "1 degree, latitudes -89.5 to 89.5, longitudes 0.5 to 359.5 (the GPCP 1DD grid); hex accumulations remapped conservatively by rw_mpas_convert"
+  },
+  "pressure_levels_hpa": [
+    1000,
+    975,
+    950,
+    925,
+    900,
+    850,
+    800,
+    750,
+    700,
+    650,
+    600,
+    550,
+    500,
+    450,
+    400,
+    350,
+    300,
+    250,
+    200,
+    150,
+    100
+  ],
+  "regions": {
+    "nh": [
+      20.0,
+      90.0
+    ],
+    "sh": [
+      -90.0,
+      -20.0
+    ],
+    "tropics": [
+      -20.0,
+      20.0
+    ],
+    "globe": [
+      -90.0,
+      90.0
+    ]
+  },
+  "area_weight": "cos(latitude), the poles weighted 0",
+  "acc": "centred anomaly correlation over a region, anomalies from the WeatherBench 2 ERA5 1990-2019 6-hourly climatology at the valid time's day of year and hour",
+  "masks": {
+    "t850": "points where the GFS analysis surface pressure at the case's start is below 850 hPa are left out at every lead",
+    "mslp": "points where the GFS analysis surface height is above 1000 m are left out",
+    "rain": "latitudes -60 to 60"
+  },
+  "obs": {
+    "source": "GDAS prepBUFR (NCAR GDEX ds337.0), decoded by WOOF-RDA's global ingest (obs_ingest.py), quality marks 0-3 kept",
+    "stations": "only the 25 % withheld stations of WOOF-RDA's station-disjoint split (sha256 of family:station id, mod 100 < 25)",
+    "window_minutes": [
+      -60,
+      60
+    ],
+    "upper_air_hpa": [
+      100.0,
+      1000.0
+    ],
+    "surface_height_tolerance_m": 300.0,
+    "surface_lapse_rate_k_per_m": 0.0065,
+    "families": {
+      "raob": [
+        "t",
+        "wind"
+      ],
+      "aircraft": [
+        "t",
+        "wind"
+      ],
+      "surface": [
+        "t (2 m, lapse-adjusted to the station height)",
+        "wind (10 m)"
+      ]
+    },
+    "wind": "vector wind RMSE: sqrt(mean((u_f-u_o)^2 + (v_f-v_o)^2))",
+    "gross_check": {
+      "about": "an observation is left out where it departs from the GFS analysis at its valid time (the same operator, the full-level analysis) by more than these; it removes gross report errors, such as AIREP winds reported with their direction mirrored south of the equator, from every row alike",
+      "t_k": 10.0,
+      "wind_m_s": 25.0,
+      "surface_t_k": 15.0,
+      "surface_wind_m_s": 20.0
+    }
+  },
+  "rain": {
+    "truth": "GPCP 1DD v1.3 daily (NOAA CDR on AWS), mm/day",
+    "days": "every whole UTC day inside the 120 h forecast",
+    "thresholds_mm_per_day": [
+      1.0,
+      5.0,
+      20.0
+    ],
+    "score": "equitable threat score from area-weighted contingency counts summed over cases, days and the masked points"
+  },
+  "bootstrap": {
+    "draws": 2000,
+    "seed": 20261218,
+    "interval": [
+      5.0,
+      95.0
+    ],
+    "unit": "case"
+  },
+  "terms": {
+    "z500_acc_d3": {
+      "weight": 0.15,
+      "metric": "acc",
+      "var": "z500",
+      "truth": "gfs-analysis",
+      "lead_h": [
+        72
+      ],
+      "regions": [
+        "nh",
+        "sh"
+      ]
+    },
+    "z500_acc_d5": {
+      "weight": 0.15,
+      "metric": "acc",
+      "var": "z500",
+      "truth": "gfs-analysis",
+      "lead_h": [
+        120
+      ],
+      "regions": [
+        "nh",
+        "sh"
+      ]
+    },
+    "mslp_rmse": {
+      "weight": 0.1,
+      "metric": "rmse",
+      "var": "mslp",
+      "truth": "gfs-analysis",
+      "lead_h": "all",
+      "regions": [
+        "globe"
+      ]
+    },
+    "t850_rmse": {
+      "weight": 0.1,
+      "metric": "rmse",
+      "var": "t850",
+      "truth": "gfs-analysis",
+      "lead_h": "all",
+      "regions": [
+        "globe"
+      ]
+    },
+    "raob_rmse": {
+      "weight": 0.15,
+      "metric": "rmse",
+      "family": "raob",
+      "vars": [
+        "t",
+        "wind"
+      ],
+      "lead_h": "all",
+      "regions": [
+        "globe"
+      ]
+    },
+    "aircraft_rmse": {
+      "weight": 0.1,
+      "metric": "rmse",
+      "family": "aircraft",
+      "vars": [
+        "t",
+        "wind"
+      ],
+      "lead_h": "all",
+      "regions": [
+        "globe"
+      ]
+    },
+    "surface_rmse": {
+      "weight": 0.15,
+      "metric": "rmse",
+      "family": "surface",
+      "vars": [
+        "t",
+        "wind"
+      ],
+      "lead_h": "all",
+      "regions": [
+        "globe"
+      ]
+    },
+    "rain_ets": {
+      "weight": 0.1,
+      "metric": "ets",
+      "var": "rain24",
+      "truth": "gpcp",
+      "thresholds_mm_per_day": [
+        1.0,
+        5.0,
+        20.0
+      ],
+      "regions": [
+        "rain"
+      ]
+    }
+  },
+  "skill": {
+    "acc": "(ACC - ref) / (1 - ref)",
+    "ets": "(ETS - ref) / (1 - ref)",
+    "rmse": "1 - RMSE / ref; a two-variable term is the mean of its variables' skills"
+  },
+  "references": {
+    "about": "Frozen reference values: NOAA's operational GFS forecasts (0.5 degree pgrb2 from AWS) of the 20 dev cases, scored by this scorer's own rules on 18 Dec 2026 (truth packs version 2). Skill 0 means as good as GFS on these terms; it is a fixed yardstick, the same for every recipe and split.",
+    "status": "frozen",
+    "measured_utc": "2026-12-18T11:51:47Z",
+    "cases": [
+      "c-2024120412",
+      "c-2024121200",
+      "c-2025010600",
+      "c-2025011912",
+      "c-2025020812",
+      "c-2025022400",
+      "c-2025031400",
+      "c-2025032712",
+      "c-2025041812",
+      "c-2025050500",
+      "c-2025060600",
+      "c-2025062412",
+      "c-2025071600",
+      "c-2025072812",
+      "c-2025082512",
+      "c-2025090700",
+      "c-2025100100",
+      "c-2025101712",
+      "c-2025110312",
+      "c-2025111500"
+    ],
+    "values": {
+      "z500_acc_d3": 0.973377,
+      "z500_acc_d5": 0.889325,
+      "mslp_rmse": 213.976074,
+      "t850_rmse": 1.389454,
+      "raob_rmse": {
+        "t": 1.620116,
+        "wind": 6.725051
+      },
+      "aircraft_rmse": {
+        "t": 1.82176,
+        "wind": 7.317928
+      },
+      "surface_rmse": {
+        "t": 2.178811,
+        "wind": 4.024156
+      },
+      "rain_ets": 0.242767
+    }
+  }
+}

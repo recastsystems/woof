@@ -13,8 +13,8 @@ Optional words: ``GPUWM_HEX_LEARNED_CORRECTION_ARCH`` (PhysConvNetV2, the defaul
 The networks and the 17 input features are the project's research code (November 2026), moved onto the slot from
 a wrapper around driver_rrfs.resident_get_tend. Two differences from that wrapper, both on purpose: the cell winds are the step-start
 reconstructed winds the slot gives (``u_zonal``, ``u_meridional``) instead of its own reconstruction from the edge
-wind, and rho_zz is read at the same time level as theta_m (the wrapper read rho_zz at time level 2). One card only:
-the slot's wind adds on several cards are not yet proven to match one card, so more than one rank refuses.
+wind, and rho_zz is read at the same time level as theta_m (the wrapper read rho_zz at time level 2). For the MPAS suite,
+each rank evaluates only owned columns. Child processes receive the resolved configuration, never a live network.
 """
 from __future__ import annotations
 
@@ -118,22 +118,52 @@ def _models():
     return {"ColumnNet": ColumnNet, "PhysConvNetV2": PhysConvNetV2}
 
 
-class LearnedCorrection:
-    """The slot callback: callback(k, state) -> {theta, qv, u, v} as (nz, ncol) float32 CUDA tensors."""
+def load_network(checkpoint, arch, *, n_lev=None, device="cpu"):
+    """Load a tensor state dict. Derive the vertical size from its learned level embedding."""
+    import torch
+    if arch not in ("ColumnNet", "PhysConvNetV2"):
+        raise ValueError(f"unknown stepwise correction {arch}")
+    sd = torch.load(str(checkpoint), map_location=device, weights_only=True)
+    if isinstance(sd, dict):
+        sd = sd.get("model", sd)
+    if not isinstance(sd, dict):
+        raise ValueError(f"{arch} checkpoint needs a tensor state dictionary")
+    for expected, key in (("ColumnNet", "col_proj.weight"), ("PhysConvNetV2", "stem1.weight")):
+        if key in sd and arch != expected:
+            raise ValueError(f"{arch} requested but checkpoint contains {expected} parameters")
+    embedding = sd.get("lev_emb")
+    if (not torch.is_tensor(embedding) or embedding.ndim != 3 or embedding.shape[0] != 1
+            or embedding.shape[2 if arch == "ColumnNet" else 1] != 8):
+        raise ValueError(f"{arch} checkpoint needs a compatible level embedding")
+    levels = embedding.shape[1 if arch == "ColumnNet" else 2]
+    if n_lev is not None and n_lev != levels:
+        raise ValueError(f"{arch} has {levels} levels but this grid has {n_lev}")
+    model = _models()[arch](c_in=17, n_lev=levels).to(device)
+    model.load_state_dict(sd)
+    return model.eval()
 
-    def __init__(self, checkpoint: str | Path, init_path: str | Path, *, arch: str = "PhysConvNetV2",
-                 scale: float = 1.0, dt_seconds: float | None = None):
-        # Absolute now: the MPAS-physics route enters the run's native working folder (session_v842) before the
-        # first step reads them. THE BREAKAGE THIS FIXES (0.6.2, 21 Nov 2026): a door given a
-        # relative --init, as the manual's commands are, stopped at the first step with "No such file or directory".
-        self.checkpoint = Path(checkpoint).expanduser().resolve()
+
+class ColumnInputs:
+    """The same physical columns and clock for slot inference and differentiable updates."""
+
+    def __init__(self, init_path, dt_seconds):
         self.init_path = Path(init_path).expanduser().resolve()
         self.dt_seconds = None if dt_seconds is None else float(dt_seconds)
-        self.arch, self.scale = arch, float(scale)
-        self.ready = False
-        self.calls = 0
+        self.owned = None
 
-    def _build(self, state: Any) -> None:
+    def _columns(self, n_cells, ncol):
+        import numpy as np
+        if self.owned is None:
+            if ncol != n_cells:
+                raise RuntimeError(f"{WORD}: {ncol} solve columns for {n_cells} init cells without an owned cell map")
+            return slice(None)
+        ids = np.asarray(self.owned)
+        if (ids.shape != (ncol,) or ids.dtype.kind not in "iu" or
+                np.any(ids < 0) or np.any(ids >= n_cells) or np.unique(ids).size != ncol):
+            raise RuntimeError(f"{WORD}: expected {ncol} distinct owned cell indices inside [0, {n_cells})")
+        return ids
+
+    def prepare(self, ncol, device, dt) -> None:
         # torch is imported here, at the first step, after the engine has loaded its own kernel pack (an
         # import-order finding: torch first changes the NVRTC the engine compiles with).
         import numpy as np
@@ -141,24 +171,33 @@ class LearnedCorrection:
         from netCDF4 import Dataset
 
         self.torch = torch
-        with Dataset(str(self.init_path), "r") as ds:
-            get = lambda name: np.asarray(ds.variables[name][:])
-            lat, lon = get("latCell").astype(np.float64), get("lonCell").astype(np.float64)
-            zgrid, zz = get("zgrid").astype(np.float32), get("zz").astype(np.float32)
-            ter, landmask = get("ter").astype(np.float32), get("landmask").astype(np.float32)
-            area = get("areaCell").astype(np.float64)
+        from ..netcdf_lock import NETCDF
+
+        with NETCDF, Dataset(str(self.init_path), "r") as ds:
+            ds.set_auto_maskandscale(False)
+            ids = self._columns(len(ds.dimensions["nCells"]), int(ncol))
+
+            def get(name, dtype=np.float32):
+                var = ds.variables[name]
+                if var.dimensions[0] == "Time":
+                    data = var[0]
+                else:
+                    data = var[:]
+                if var.dimensions[-data.ndim] != "nCells":
+                    raise ValueError(f"{WORD}: expected {name} indexed by nCells, got {var.dimensions}")
+                return np.asarray(data[ids], dtype=dtype)
+
+            lat, lon = get("latCell", np.float64), get("lonCell", np.float64)
+            zgrid, zz = get("zgrid"), get("zz")
+            ter, landmask, area = get("ter"), get("landmask"), get("areaCell", np.float64)
             xtime = b"".join(ds.variables["xtime"][0]).decode().strip() if "xtime" in ds.variables else None
-        n_cells = lat.shape[0]
-        if int(state.ncol) != n_cells:
-            raise RuntimeError(f"{WORD}: the slot has {state.ncol} columns and the init {n_cells}: the learned "
-                               "correction runs on one card only: its wind adds on several cards are not yet proven to match one card")
         if xtime is None:
             raise RuntimeError(f"{WORD}: {self.init_path} has no xtime, so the correction has no clock")
         self.start = datetime.strptime(xtime[:19], "%Y-%m-%d_%H:%M:%S")
-        self.dt = float(state.dt) if state.dt else self.dt_seconds
+        self.dt = float(dt) if dt else self.dt_seconds
         if not self.dt:
             raise RuntimeError(f"{WORD}: the step length is unknown (pass --dt): the correction needs its clock")
-        dev = torch.device("cuda", torch.cuda.current_device())
+        dev = device
         t = lambda a: torch.tensor(np.ascontiguousarray(a), dtype=torch.float32, device=dev)
         z_mid = 0.5 * (zgrid[:, :-1] + zgrid[:, 1:])
         self.zz, self.dz = t(zz.T), t((zgrid[:, 1:] - zgrid[:, :-1]).T)
@@ -166,25 +205,19 @@ class LearnedCorrection:
         self.lat, self.lon = t(lat), t(lon)
         self.ter, self.landmask = t(ter), t(landmask)
         self.log_dx = torch.log(torch.clamp(t(np.sqrt(area)) / 10000.0, min=1e-3))
-        nz = zz.shape[1]
-        model = _models()[self.arch](c_in=17, n_lev=nz).to(dev)
-        sd = torch.load(str(self.checkpoint), map_location=dev, weights_only=True)
-        model.load_state_dict(sd.get("model", sd) if isinstance(sd, dict) else sd)
-        self.model = model.eval()
-        self.ready = True
 
-    def _features(self, theta_m, qv, rho_zz, u_cell, v_cell, utc):
+    def _features(self, theta_m, qv, rho_zz, u_cell, v_cell, utc, cols=slice(None)):
         torch = self.torch
         nz, nc = theta_m.shape
         qv = torch.clamp(qv, min=0.0)
         theta = theta_m / (1.0 + RV_OVER_RD * qv)
-        rho_dry = torch.clamp(rho_zz * self.zz, min=1e-6)
+        rho_dry = torch.clamp(rho_zz * self.zz[:, cols], min=1e-6)
         p = P0 * torch.pow(torch.clamp(RD * rho_dry * theta_m / P0, min=1e-6), GAMMA)
         temp = theta * torch.pow(torch.clamp(p / P0, min=1e-6), RD / CP)
         tc = torch.clamp(temp - 273.15, -90.0, 60.0)
         es = 611.2 * torch.exp(17.67 * tc / (tc + 243.5))
         rh = torch.clamp(qv / torch.clamp(0.622 * es / torch.clamp(p - es, min=100.0), min=1e-7), 0.0, 1.5)
-        dz_mid = torch.clamp(0.5 * (self.dz[:-1] + self.dz[1:]), min=1.0)
+        dz_mid = torch.clamp(0.5 * (self.dz[:-1, cols] + self.dz[1:, cols]), min=1.0)
 
         def ddz(f):
             g = (f[1:] - f[:-1]) / dz_mid
@@ -197,8 +230,8 @@ class LearnedCorrection:
         doy = utc.timetuple().tm_yday
         hour = utc.hour + utc.minute / 60.0 + utc.second / 3600.0
         decl = 0.4091 * math.sin(2.0 * math.pi * (doy - 81) / 365.0)
-        csza = torch.clamp(torch.sin(self.lat) * math.sin(decl)
-                           + torch.cos(self.lat) * math.cos(decl) * torch.cos((hour - 12.0) * math.pi / 12.0 + self.lon),
+        csza = torch.clamp(torch.sin(self.lat[cols]) * math.sin(decl)
+                           + torch.cos(self.lat[cols]) * math.cos(decl) * torch.cos((hour - 12.0) * math.pi / 12.0 + self.lon[cols]),
                            -1.0, 1.0)
         b = lambda x: x.unsqueeze(0).expand(nz, nc)
         feats = torch.stack([
@@ -207,12 +240,42 @@ class LearnedCorrection:
             torch.clamp(torch.log(torch.clamp(p / P0, 1e-4, 2.0)), -5.0, 1.0),
             torch.clamp(u_cell / 25.0, -5.0, 5.0), torch.clamp(v_cell / 25.0, -5.0, 5.0),
             torch.clamp(dth * 100.0, -5.0, 5.0), torch.clamp(du * 100.0, -5.0, 5.0), torch.clamp(dv * 100.0, -5.0, 5.0),
-            torch.clamp(torch.log10(gm + 1e-8) / 4.0 + 1.0, -2.0, 2.0), torch.clamp(self.z_agl / 15000.0, 0.0, 3.0),
-            b(csza), b(self.lat / (math.pi * 0.5)), b(torch.clamp(self.ter / 2000.0, 0.0, 4.0)), b(self.landmask),
-            b(torch.clamp(self.log_dx / 3.0, -2.0, 2.0)),
+            torch.clamp(torch.log10(gm + 1e-8) / 4.0 + 1.0, -2.0, 2.0), torch.clamp(self.z_agl[:, cols] / 15000.0, 0.0, 3.0),
+            b(csza), b(self.lat[cols] / (math.pi * 0.5)), b(torch.clamp(self.ter[cols] / 2000.0, 0.0, 4.0)), b(self.landmask[cols]),
+            b(torch.clamp(self.log_dx[cols] / 3.0, -2.0, 2.0)),
         ], dim=0).permute(2, 0, 1).contiguous()                      # (ncol, 17, nz)
         trop = torch.clamp((p - 10000.0) / 5000.0, 0.0, 1.0)          # 1 below 150 hPa, 0 above 100 hPa
         return feats, {"trop_mask": trop}
+
+
+class LearnedCorrection(ColumnInputs):
+    """The slot callback: callback(k, state) -> {theta, qv, u, v} as (nz, ncol) float32 CUDA tensors."""
+
+    def __init__(self, checkpoint: str | Path, init_path: str | Path, *, arch: str = "PhysConvNetV2",
+                 scale: float = 1.0, dt_seconds: float | None = None):
+        # Absolute now: the MPAS-physics route enters the run's native working folder (session_v842) before the
+        # first step reads them. THE BREAKAGE THIS FIXES (0.6.2, 21 Nov 2026): a door given a
+        # relative --init, as the manual's commands are, stopped at the first step with "No such file or directory".
+        self.checkpoint = Path(checkpoint).expanduser().resolve()
+        super().__init__(init_path, dt_seconds)
+        self.arch, self.scale = arch, float(scale)
+        self.ready = False
+        self.calls = 0
+
+    def bind_partition(self, info):
+        """The installation is process-wide. A slot belongs to exactly one rank on one device."""
+        local = type(self)(self.checkpoint, self.init_path, arch=self.arch, scale=self.scale,
+                           dt_seconds=self.dt_seconds)
+        if info is not None:
+            local.owned = info["owned_l2g"]
+        return local
+
+    def _build(self, state: Any) -> None:
+        import torch
+        device = torch.from_dlpack(state["theta_m"]).device
+        self.prepare(state.ncol, device, state.dt)
+        self.model = load_network(self.checkpoint, self.arch, n_lev=self.zz.shape[0], device=device)
+        self.ready = True
 
     def __call__(self, k: int, state: Any) -> dict[str, Any]:
         if not self.ready:
@@ -221,15 +284,31 @@ class LearnedCorrection:
         view = lambda name: torch.from_dlpack(state[name])
         utc = self.start + timedelta(seconds=k * self.dt)
         with torch.no_grad():
-            feats, aux = self._features(view("theta_m"), view("qv"), view("rho_zz"),
-                                        view("u_zonal"), view("u_meridional"), utc)
-            out = self.model(feats, aux)                              # (ncol, 4, nz)
-            mask = aux["trop_mask"]
-            if "bdy_mask" in state:
-                mask = mask * (view("bdy_mask") == 0).to(mask.dtype).unsqueeze(0)
-            if self.scale != 1.0:
-                out = out * self.scale
-            rates = [(out[:, i, :].T * mask).contiguous().to(torch.float32) for i in range(4)]
+            # No cross-column operation in either architecture. Bound hidden activations
+            # independently of the size of the grid, and exclude halo/padding columns.
+            inputs = [view(n) for n in ("theta_m", "qv", "rho_zz", "u_zonal", "u_meridional")]
+            rates = [torch.empty((state.nz, state.ncol), device=inputs[0].device, dtype=torch.float32)
+                     for _ in CAPS]
+            bdy = view("bdy_mask") if "bdy_mask" in state else None
+            for start in range(0, state.ncol, 4096):
+                cols = slice(start, min(start + 4096, state.ncol))
+                feats, aux = self._features(*(x[:, cols] for x in inputs), utc, cols)
+                # A short last batch can select a different convolution algorithm
+                # on each rank. Give every launch the same shape, including the
+                # last one. Neither network mixes examples across the batch.
+                mask = aux["trop_mask"]
+                tail = 4096 - feats.shape[0]
+                if tail:
+                    pad = torch.nn.functional.pad
+                    feats = pad(feats, (0, 0, 0, 0, 0, tail))
+                    aux = {"trop_mask": pad(mask, (0, tail))}
+                out = self.model(feats, aux)[:mask.shape[1]]
+                if bdy is not None:
+                    mask = mask * (bdy[cols] == 0).unsqueeze(0)
+                if self.scale != 1.0:
+                    out = out * self.scale
+                for i, rate in enumerate(rates):
+                    rate[:, cols] = out[:, i, :].T * mask
         self.calls += 1
         if k in (0, 1) or k % 36 == 0:
             print(f"LEARNED_CORRECTION step {k}: max |rate| theta {float(rates[0].abs().max()):.3e} K/s, "
@@ -280,4 +359,27 @@ def install_from_env(init_path: str | Path, dt_seconds: float | None = None) -> 
                                  dt_seconds=step_seconds(dt_seconds))
     external_tendency.install(callback)
     print(f"LEARNED_CORRECTION installed: {arch} {checkpoint} scale {callback.scale}", flush=True)
+    return callback
+
+
+def rank_settings():
+    """Describe an installed correction without serializing Python objects or CUDA state."""
+    from . import external_tendency
+    callback = getattr(external_tendency.installed(), "callback", None)
+    if not isinstance(callback, LearnedCorrection):
+        raise RuntimeError(f"{WORD}: expected the learned correction on the parent process")
+    return dict(checkpoint=str(callback.checkpoint), init_path=str(callback.init_path),
+                dt_seconds=callback.dt_seconds, arch=callback.arch, scale=callback.scale)
+
+
+def install_on_rank(settings):
+    """Called once in a fresh MPAS worker. First use still selects the device."""
+    from . import external_tendency
+    if external_tendency.installed() is not None:
+        raise RuntimeError(f"{WORD}: a different callback is already installed in this worker")
+    callback = LearnedCorrection(**settings)
+    for path in (callback.init_path, callback.checkpoint):
+        if not path.is_file():
+            raise FileNotFoundError(f"{WORD}: this rank cannot read {path}")
+    external_tendency.install(callback)
     return callback

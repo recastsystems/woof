@@ -304,7 +304,7 @@ def _subkm_child_toml(tmp_path, static=""):
 
 
 def test_a_subkm_child_takes_land_cover_and_soil_not_the_30s_baseline(tmp_path):
-    """WOOF run_373d64f91dce7cdb: a 333 m nest-down built its land use, soil,
+    """a recorded run: a 333 m nest-down built its land use, soil,
     albedo and emissivity from 30-arc-second data (2-3 child cells per source
     cell), so its 2 m temperature was made of ~1 km squares."""
     from woof.offline_child import resolve_child_run_config

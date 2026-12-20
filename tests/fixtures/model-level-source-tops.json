@@ -89,6 +89,23 @@
       "declared_model_top_pressure_pa": 1000.0,
       "coverage_rule": "measured top-level pressure of a pressure-based hybrid coordinate",
       "basis": "The coordinate is pure pressure at its top, so the top level's pressure is the same constant at every column and in every season measured (January, July, August, September, October); no height-to-pressure climatology enters the bound."
+    },
+    "rap-wrfnat-grib2-v1": {
+      "source_cycles": [
+        "2021-12-10T18:00:00Z",
+        "2024-05-21T18:00:00Z",
+        "2026-12-14T18:00:00Z"
+      ],
+      "forecast_hours": [
+        0
+      ],
+      "measurement": "Minimum and maximum of PRES on hybrid level 50 (the top mass level the mapping reads) over the 953 x 834 grid in the real f000 file of each cycle, read with grib2_dump; the two agree to 0.003 Pa in every cycle.",
+      "measurement_source": "test-machine-2, 2026-12-15, whole-file reads",
+      "record_url_template": "https://noaa-rap-pds.s3.amazonaws.com/rap.{YYYYMMDD}/rap.t{HH}z.wrfnatf00.grib2",
+      "measured_maximum_pa": 1232.66,
+      "declared_model_top_pressure_pa": 1000.0,
+      "coverage_rule": "measured top-level pressure of a pressure-based hybrid coordinate",
+      "basis": "The coordinate is pure pressure at its top, so the top level's pressure is the same constant at every column; it is the value the rap-native row's CONUS file of the same model carries."
     }
   }
 }

@@ -188,7 +188,32 @@ pub fn render_panel_grid(
         panels.push(render_image(request)?);
     }
 
+    // A panel whose header its rows would cut is drawn with the header laid out whole, on a canvas taller than its
+    // cell by the rows that takes (render_image); its width is the cell's. Every cell is then as tall as the tallest
+    // panel, and each shorter panel takes the rows it lacks above it, in its own background, so the maps of a row
+    // stand at one height and the grid's own padding keeps its place.
+    //
+    // THE BREAKAGE THIS PREVENTS (3.0.16 fold, 15 Dec 2026): compose_panel_images refused the taller panel ("panel 0
+    // had size 126x270, expected 126x128"), and a multi-panel product (cloud cover levels, precipitation type) of a
+    // run drawn at a fixed size failed outright.
+    let tallest = panels.iter().map(RgbaImage::height).max().unwrap_or(layout.panel_height);
+    if tallest > layout.panel_height {
+        let grown = PanelGridLayout { panel_height: tallest, ..*layout };
+        let panels: Vec<RgbaImage> = panels.iter().map(|panel| on_canvas_height(panel, tallest)).collect();
+        return compose_panel_images(&grown, &panels);
+    }
     compose_panel_images(layout, &panels)
+}
+
+/// `panel` on a canvas `height` rows tall, the rows it lacks added above it in its own background (its top-left
+/// pixel); a panel as tall or taller is returned as it is.
+fn on_canvas_height(panel: &RgbaImage, height: u32) -> RgbaImage {
+    if panel.height() >= height {
+        return panel.clone();
+    }
+    let mut tall = RgbaImage::from_pixel(panel.width(), height, *panel.get_pixel(0, 0));
+    image::imageops::replace(&mut tall, panel, 0, i64::from(height - panel.height()));
+    tall
 }
 
 fn validate_panel_size(

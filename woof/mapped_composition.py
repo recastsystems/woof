@@ -563,7 +563,11 @@ def _validate_field_sources(
             declared = mapping["fields"].get(name)
             if declared is None:
                 raise ValueError(f"{label} binds unknown field {name!r}")
-            if name not in declared_bound and name not in (merge or {}).get("fields", {}):
+            # A field the primary marks ``optional`` may have a lender too:
+            # the primary's own record is used wherever its files carry one
+            # (_yield_to_primary), so it still has one provider per start.
+            if (name not in declared_bound and name not in (merge or {}).get("fields", {})
+                    and not declared.get("optional", False)):
                 raise ValueError(
                     f"field {name!r} has two providers: the primary mapping "
                     f"and contributing source binding {binding_name!r}"
@@ -1923,9 +1927,11 @@ class _RegularSnapshots(_ABCSequence):
     """
 
     def __init__(self, bundle: "MappedSourceBundle",
-                 order: tuple[int, ...] | None = None, *, target_grids=()):
+                 order: tuple[int, ...] | None = None, *, target_grids=(),
+                 gfs_snow_convention: str = "wps"):
         self._bundle = bundle
         self._target_grids = tuple(target_grids)
+        self._gfs_snow_convention = gfs_snow_convention
         self._order = (
             tuple(range(len(bundle.frames))) if order is None else tuple(order))
         land_policy = bundle.soil_layer_contract["missing"]["land"]
@@ -1979,17 +1985,50 @@ class _RegularSnapshots(_ABCSequence):
         order = sorted(range(len(self._order)), key=lambda index: times[index])
         return _RegularSnapshots(
             self._bundle, tuple(self._order[index] for index in order),
-            target_grids=self._target_grids)
+            target_grids=self._target_grids,
+            gfs_snow_convention=self._gfs_snow_convention)
 
     def for_grids(self, grids):
         """Keep full donor fields and pack only exact atmospheric support."""
-        return _RegularSnapshots(self._bundle, self._order, target_grids=grids)
+        return _RegularSnapshots(self._bundle, self._order, target_grids=grids,
+                                 gfs_snow_convention=self._gfs_snow_convention)
+
+    def with_gfs_snow_convention(self, convention):
+        """The same snapshots under the config's ``gfs_snow_convention``."""
+        return _RegularSnapshots(self._bundle, self._order,
+                                 target_grids=self._target_grids,
+                                 gfs_snow_convention=str(convention))
+
+    def _source_id(self, index: int):
+        header = getattr(self._bundle.frames, "header", None)
+        found = header(index) if callable(header) else self._bundle.frames[index].header
+        return found.source_id
+
+    def gfs_snow_binding(self) -> dict[str, str]:
+        """The convention as a preparation binds it: only where the start's snow is GFS's field.
+
+        Every other source's identity, and so its prepared caches, stay as
+        they were.
+        """
+        from woof.ingest.snow_placement import has_gfs_snow_water
+        if not self._order or not has_gfs_snow_water(
+                self._source_id(self._order[0]),
+                getattr(self._bundle, "contributing_sources", ())):
+            return {}
+        return {"gfs_snow_convention": self._gfs_snow_convention}
+
+    def _snow_water_factor(self, source_id) -> float:
+        from woof.ingest.snow_placement import gfs_snow_factor
+        return gfs_snow_factor(
+            source_id, getattr(self._bundle, "contributing_sources", ()),
+            convention=self._gfs_snow_convention)
 
     def select(self, positions):
         """The snapshots at ``positions`` of this sequence, in that order."""
         return _RegularSnapshots(
             self._bundle, tuple(self._order[int(position)] for position in positions),
-            target_grids=self._target_grids)
+            target_grids=self._target_grids,
+            gfs_snow_convention=self._gfs_snow_convention)
 
     def snapshot_metadata(self, position: int):
         """Describe the fixed snapshot ABI without copying its field arrays."""
@@ -2110,7 +2149,10 @@ class _RegularSnapshots(_ABCSequence):
             values = field(index, canonical).values
         except KeyError:
             return None
-        return np.asarray(values, dtype=np.float64)
+        values = np.asarray(values, dtype=np.float64)
+        if canonical == "snow_water_equivalent":
+            values = values * self._snow_water_factor(header(index).source_id)
+        return values
 
     def _pack(self, index: int, *, full=False):
         fieldwise = getattr(self._bundle.frames, "fieldwise_frame", None)
@@ -2133,12 +2175,15 @@ class _RegularSnapshots(_ABCSequence):
                 # The fallback retains the source, not this sequence's
                 # one-snapshot cache. Capturing self would create a cycle
                 # that kept the last atmosphere alive until cyclic GC.
-                fallback = _RegularSnapshots(self._bundle)
+                fallback = _RegularSnapshots(
+                    self._bundle, gfs_snow_convention=self._gfs_snow_convention)
                 options = {"atmospheric_window": window,
                            "full_snapshot_factory": lambda: fallback._pack(index, full=True)}
         snapshot = mapped_frames_to_regular_snapshots(
             (frame,), soil_land_repair=self._soil_land_repair,
-            initialize_absent_hydrometeors=True, **options)[0]
+            initialize_absent_hydrometeors=True,
+            snow_water_factor=self._snow_water_factor(
+                getattr(frame.header, "source_id", None)), **options)[0]
         if "SOURCE_OROGRAPHY" not in snapshot.fields:
             raise ValueError(
                 "canonical terrain did not reach the regular-source ABI")
@@ -2178,7 +2223,8 @@ class _RegularSnapshots(_ABCSequence):
                 self._bundle,
                 tuple(self._order[index]
                       for index in range(*position.indices(len(self._order)))),
-                target_grids=self._target_grids)
+                target_grids=self._target_grids,
+                gfs_snow_convention=self._gfs_snow_convention)
         value = int(position)
         if value < 0:
             value += len(self._order)
@@ -2428,6 +2474,28 @@ def _compose_scratch_base(destination: Path | None) -> Path | None:
             "output's disk-backed filesystem; choose an output root whose "
             "parent is writable") from error
     return base
+
+
+def _yield_to_primary(mapping, bindings, decoded):
+    """The bindings without the optional fields the primary published itself.
+
+    Twin of the engine's ``compose.rs yield_to_primary``.  ``decoded`` names
+    the fields the primary's own files carried.  Returns the bindings to
+    borrow from and, per binding, the names the primary kept.  Named
+    breakage: ECMWF open data publishes snow water from 2025-11-20 12Z only;
+    one table has to start older cycles from a lender and newer ones from
+    the source itself.
+    """
+
+    left, kept = {}, {}
+    for binding_name, binding in bindings.items():
+        own = sorted(str(name) for name in binding["fields"]
+                     if name in decoded and mapping["fields"][name].get("optional", False))
+        left[binding_name] = (binding if not own else dict(
+            binding, fields=[name for name in binding["fields"] if name not in own]))
+        if own:
+            kept[binding_name] = own
+    return left, kept
 
 
 def _unpublished_binding_record(binding_name, binding, fallbacks, *,
@@ -2724,8 +2792,10 @@ def _composed_bundle_from_frames(
         terrain_provenance_path = provenance[
             str(terrain_binding["provenance_role"])]
     warn_completed_fields(completed_field_summary(frames), subject="the source")
+    from woof.ingest.snow_placement import announce_borrowed_snow
     from woof.mapped_source import warn_unpublished_bindings
     warn_unpublished_bindings(contributing_records, subject="the source")
+    announce_borrowed_snow(contributing_records)
     return MappedSourceBundle(
         frames=frames,
         mapping_path=mapping_path,
@@ -2933,6 +3003,9 @@ def decode_composed_source(
             ):
                 if aspect == "missing.kind" and name in binding.get("vertical_merge", {}).get("fields", {}):
                     continue
+                if (aspect == "missing.kind" and declared.get("optional") is True
+                        and (ours, theirs) == ("reject", "landmask_zero_water")):
+                    continue  # the lender's records end finite everywhere, which is what ``reject`` promises
                 if ours != theirs:
                     raise ValueError(
                         f"field {name!r} {aspect} disagrees between the "
@@ -3100,6 +3173,8 @@ def decode_composed_source(
     terrain_binding_receipt: dict[str, object] | None = None
     soil_donor_mapping: Mapping[str, object] | None = None
     unpublished: set[str] = set()
+    bindings, primary_published = _yield_to_primary(
+        mapping, bindings, {key[2] for key in combined.direct})
     for binding_name in sorted(bindings):
         binding = bindings[binding_name]
         bound_names = [str(name) for name in binding["fields"]]
@@ -3108,6 +3183,33 @@ def decode_composed_source(
             for name in (binding.get("companion") or {}).get("fields", ())
         ]
         donor_files = supplements[str(binding["data_role"])]
+        own = ({"primary_published": primary_published[binding_name]}
+               if binding_name in primary_published else {})
+        if own and not bound_names and not extended_names:
+            provenance_path = provenance[str(binding["provenance_role"])]
+            contributing_records.append({
+                "binding": binding_name,
+                "source_id": str(binding["source_id"]),
+                "mapping": {
+                    "path": str(donor_paths[binding_name]),
+                    "sha256": before[str(donor_paths[binding_name])],
+                },
+                "data": [
+                    {"path": str(path), "sha256": before[str(path)]}
+                    for path in donor_files
+                ],
+                "provenance": {
+                    "path": str(provenance_path),
+                    "sha256": before[str(provenance_path)],
+                },
+                "fields": [],
+                **own,
+                "alignment": {
+                    "status": "PRIMARY_PUBLISHES",
+                    "reason": "the primary's own files carry every field this binding lends",
+                },
+            })
+            continue
         try:
             donor_collection = _decode_partition(
                 _partition_contributing(
@@ -3158,6 +3260,7 @@ def decode_composed_source(
                 "sha256": before[str(provenance_path)],
             },
             "fields": sorted(bound_names),
+            **own,
             "alignment": receipt,
         })
         if _EXTERNAL_FIELD in bound_names:
@@ -3240,8 +3343,10 @@ def decode_composed_source(
             "member_identity": declared_member_identity,
         }
     warn_completed_fields(completed_field_summary(frames), subject="the source")
+    from woof.ingest.snow_placement import announce_borrowed_snow
     from woof.mapped_source import warn_unpublished_bindings
     warn_unpublished_bindings(contributing_records, subject="the source")
+    announce_borrowed_snow(contributing_records)
     return MappedSourceBundle(
         frames=frames,
         mapping_path=mapping_path,
@@ -3707,6 +3812,17 @@ _BATCH_TIME_LIST_KEYS = frozenset({
 #: Alignment receipt keys the whole decode takes from its first valid time
 #: (``plan_bound_fields`` hashes the first valid time's subset only).
 _FIRST_TIME_KEYS = frozenset({"field_subset_sha256"})
+#: Keys of a companion binding's ``companion`` receipt that the engine hashes
+#: at the first valid time alone (tools/rw_wps/crates/mapped-engine/src/join.rs
+#: takes each stacked slab's and lent column's digest once, at the first
+#: primary time; woof.mapped_composition's Python join does the same), so the
+#: whole decode's value is the first batch's.
+_COMPANION_FIRST_TIME_KEYS = frozenset({"companion_slab_sha256", "lent_column_sha256"})
+
+
+def _without_first_time_companion_keys(value):
+    return {key: item for key, item in value.items()
+            if key not in _COMPANION_FIRST_TIME_KEYS}
 
 
 def merge_batch_alignment(receipts: Sequence[Mapping[str, object]], *,
@@ -3733,6 +3849,12 @@ def merge_batch_alignment(receipts: Sequence[Mapping[str, object]], *,
         if all(value == values[0] for value in values):
             merged[key] = values[0]
         elif key in _FIRST_TIME_KEYS:
+            merged[key] = values[0]
+        elif key == "companion" and all(
+                isinstance(value, Mapping) for value in values) and all(
+                _without_first_time_companion_keys(value)
+                == _without_first_time_companion_keys(values[0])
+                for value in values):
             merged[key] = values[0]
         elif key in _BATCH_TIME_LIST_KEYS and all(
                 isinstance(value, list) for value in values):

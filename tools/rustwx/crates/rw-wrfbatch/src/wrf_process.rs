@@ -1572,14 +1572,30 @@ pub fn spawn_process_paths(
     store_root: PathBuf,
     options: WrfProcessOptions,
 ) -> WrfProcessTask {
-    spawn_process_paths_inner(paths, store_root, options, None, false)
+    spawn_process_paths_inner(paths, store_root, options, None, false, None)
+}
+
+/// [`spawn_process_paths`] over a column sample of raw wrfouts
+/// (`wrf_core::file::ColumnSample`, `points_per_side` columns on each
+/// horizontal axis): the same plan, the same code and the same planes, on
+/// the sampled columns.  For a caller that asks which planes an import
+/// writes (`rw_wrfbatch --list-products`), never for one that draws them,
+/// so `store_root` should be a store no render reads.  A source the raw
+/// reader does not own (a post-processed archive) is imported whole.
+pub fn spawn_process_column_sample(
+    paths: Vec<PathBuf>,
+    store_root: PathBuf,
+    options: WrfProcessOptions,
+    points_per_side: usize,
+) -> WrfProcessTask {
+    spawn_process_paths_inner(paths, store_root, options, None, false, Some(points_per_side))
 }
 
 /// Append immutable single-frame sources to a persistent store. Source
 /// revisions and this executable are checked before any hour is reused.
 pub fn spawn_process_incremental_paths(paths: Vec<PathBuf>, store_root: PathBuf,
     options: WrfProcessOptions) -> WrfProcessTask {
-    spawn_process_paths_inner(paths, store_root, options, None, true)
+    spawn_process_paths_inner(paths, store_root, options, None, true, None)
 }
 
 pub fn spawn_process_live_path(
@@ -1588,7 +1604,7 @@ pub fn spawn_process_live_path(
     options: WrfProcessOptions,
     target: LiveWrfTarget,
 ) -> WrfProcessTask {
-    spawn_process_paths_inner(vec![path], store_root, options, Some(target), false)
+    spawn_process_paths_inner(vec![path], store_root, options, Some(target), false, None)
 }
 
 fn spawn_process_paths_inner(
@@ -1597,6 +1613,7 @@ fn spawn_process_paths_inner(
     options: WrfProcessOptions,
     live_target: Option<LiveWrfTarget>,
     incremental: bool,
+    column_sample: Option<usize>,
 ) -> WrfProcessTask {
     let options = options.normalized();
     let label = if paths.len() == 1 {
@@ -1606,7 +1623,7 @@ fn spawn_process_paths_inner(
     };
     let (tx, rx) = channel();
     let worker_tx = tx.clone();
-    let spawn_result = std::thread::Builder::new()
+    let spawn_result = rustwx_render::threads::builder()
         .name("rw-ui-wrf-process".to_string())
         .spawn({
             let label = label.clone();
@@ -1620,6 +1637,7 @@ fn spawn_process_paths_inner(
                         &worker_tx,
                         live_target.as_ref(),
                         incremental,
+                        column_sample,
                     )
                     .map_err(|err| {
                         if err.trim().is_empty() {
@@ -1759,7 +1777,7 @@ fn plan_nest_moves(plans: &[WrfSourcePlan]) -> Result<Option<NestMoves>, String>
     // whole-cell move their coordinates give ([`move_hour_fields`]).
     // Planned by recorded place alone, every hour in which the parent
     // moved had no earlier frame on its grid and drew no 1 h rain
-    // (run_c12e1e07306546b4: 10 of 12 hours).
+    // (the recorded run: 10 of 12 hours).
     let target_ground = plans[target_index].ground;
     let rode = |plan: &WrfSourcePlan| {
         crate::nest_move::ground_differs(plan.ground, target_ground, plan.dx_m)
@@ -2122,7 +2140,24 @@ fn process_paths(
     options: &WrfProcessOptions,
     tx: &Sender<WrfProcessMessage>,
 ) -> Result<WrfProcessSummary, String> {
-    process_paths_with_target(paths, store_root, options, tx, None, false)
+    process_paths_with_target(paths, store_root, options, tx, None, false, None)
+}
+
+/// The column sample of every file opened while it lives
+/// ([`spawn_process_column_sample`]); dropped, files open whole again.
+struct ColumnSampleGuard;
+
+impl ColumnSampleGuard {
+    fn engage(points_per_side: usize) -> Self {
+        wrf_core::file::set_column_sample(points_per_side);
+        Self
+    }
+}
+
+impl Drop for ColumnSampleGuard {
+    fn drop(&mut self) {
+        wrf_core::file::set_column_sample(0);
+    }
 }
 
 fn process_paths_with_target(
@@ -2132,6 +2167,7 @@ fn process_paths_with_target(
     tx: &Sender<WrfProcessMessage>,
     live_target: Option<&LiveWrfTarget>,
     incremental: bool,
+    column_sample: Option<usize>,
 ) -> Result<WrfProcessSummary, String> {
     if paths.is_empty() {
         return Err("No WRF files selected".to_string());
@@ -2196,6 +2232,31 @@ fn process_paths_with_target(
     let model = "wrf".to_string();
     let (mut plans, discovered_run, run_context) =
         preflight_wrf_sources(&files, source_identity, &processing_profile, tx)?;
+    // Engaged after the preflight, which reads each frame's whole
+    // dimensions, and before any frame is opened for its fields.  Only
+    // where every source is a raw wrfout: the post-processed reader reads
+    // through netcrust, which the sample does not cover.
+    let _column_sample = match column_sample {
+        Some(points)
+            if live_target.is_none()
+                && !incremental
+                && plans.iter().all(|plan| plan.kind == WrfSourceKind::Raw) =>
+        {
+            let _ = tx.send(WrfProcessMessage::Progress(format!(
+                "LIST_SAMPLE importing a column sample of at most {points} columns per horizontal axis \
+                 of each frame (which planes this plan writes, not the maps a render draws)"
+            )));
+            Some(ColumnSampleGuard::engage(points))
+        }
+        Some(_) => {
+            let _ = tx.send(WrfProcessMessage::Progress(
+                "LIST_SAMPLE not engaged: a source is not a raw wrfout, so the whole grid is imported"
+                    .to_string(),
+            ));
+            None
+        }
+        None => None,
+    };
     let run = if let Some(target) = live_target {
         if plans.len() != 1 || plans[0].records.len() != 1 {
             return Err(
@@ -2341,6 +2402,9 @@ fn process_paths_with_target(
             continue;
         }
         let lane_records = &plan.records[lo - first..hi - first];
+        // Where this frame's own variables and notes start in the lane's lists: its incremental record names those
+        // alone (`write_incremental_record` below).
+        let (own_vars, own_notes) = (all_vars.len(), all_notes.len());
         if let Some(key) = &source_keys[plan_index] {
             if let Some(record) = incremental_record(store_root, &model, &run, plan, key) {
                 let _ = tx.send(WrfProcessMessage::Progress(format!(
@@ -2683,8 +2747,14 @@ fn process_paths_with_target(
             all_notes.extend(fields.notes);
             written.push(result);
         }
+        // The record names this frame's variables and notes, never the lane's.  THE BREAKAGE THIS PREVENTS
+        // (gpuwm-hex 0.7.8 zoom globe, 18 Dec 2026): the record took the whole lane's lists,
+        // which held every earlier frame of the lane read back from ITS record, so once a lane held several frames
+        // each new record was about the sum of the records before it.  The windowed catalog of each live hour
+        // (every frame so far, one new) read them all back: its peak held at 0.2-0.7 GiB to F044, then doubled
+        // every hour to 116 GiB at F068 and the host ran out of memory.
         if let Some(key) = &source_keys[plan_index] {
-            write_incremental_record(store_root, &model, &run, plan, key, &all_vars, &all_notes)?;
+            write_incremental_record(store_root, &model, &run, plan, key, &all_vars[own_vars..], &all_notes[own_notes..])?;
         }
     }
         Ok(LaneOutcome { written, all_vars, all_notes })
@@ -2703,7 +2773,7 @@ fn process_paths_with_target(
             let handles = (0..lanes)
                 .map(|lane| {
                     let (start, end) = (jobs * lane / lanes, jobs * (lane + 1) / lanes);
-                    scope.spawn(move || {
+                    rustwx_render::threads::spawn_scoped(scope, move || {
                         isolate_panics("WRF processing worker", || run_lane(start, end))
                     })
                 })
@@ -2942,7 +3012,10 @@ fn incremental_hour(store: &Path, model: &str, run: &str, plan: &WrfSourcePlan)
     let reader = rw_store::reader::HourReader::open(&path).ok()?;
     manifest.validate_hour_meta(slot, reader.meta()).ok()?;
     let stat = std::fs::metadata(path).ok()?;
-    Some((dir.join(format!("source-{slot:05}.json")), stat.len(),
+    // `frame-source-NNNNN.json`, not the `source-NNNNN.json` earlier builds wrote: theirs named every
+    // earlier frame of its lane (see `write_incremental_record`'s caller), grew to gigabytes, and are not read, so a
+    // store such a build kept imports each frame again, once.
+    Some((dir.join(format!("frame-source-{slot:05}.json")), stat.len(),
         stat.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
 }
 fn incremental_record(store: &Path, model: &str, run: &str, plan: &WrfSourcePlan, source: &str)
@@ -3625,7 +3698,11 @@ fn read_wrf_products(
         // process layer explicitly chooses the 2-D-only degradation before the
         // first volume getvar. The builder repeats the check to protect every
         // other caller.
-        let volumes_result = match preflight_iso_volume_shape(file.nz, shape.len()) {
+        // Asked of the whole grid on a column sample, so a frame too large
+        // for this host's memory is refused its volumes exactly as an
+        // import of the whole frame is.
+        let volume_cells = file.column_sample().map_or(shape.len(), |sample| sample.full_cells());
+        let volumes_result = match preflight_iso_volume_shape(file.nz, volume_cells) {
             Ok(_) => isolate_panics("isobaric volumes", || {
                 build_iso_volumes(file, timeidx, shape.len(), progress)
             }),
@@ -4152,7 +4229,7 @@ const REFC_NOTE_ATTRIBUTE: &str = "GPUWM_REFC_NOTE";
 /// says its `REFC` holds more than the volume does.
 ///
 /// THE BREAKAGE THIS PREVENTS (hrrrv5 + Grell-Freitas-Li zoom globe, f006 over
-/// 2,700 km, 2026-10-31; production run_c9412ffb836c65e3): rw_mpas_convert
+/// 2,700 km, 2026-10-31; a recorded run): rw_mpas_convert
 /// adds the cumulus scheme's rain to `REFC` and says so, but a frame that also
 /// has a `REFL_10CM` volume was drawn from the volume, which holds only the
 /// microphysics. The map read "incl. parameterised convection" and showed
@@ -5171,6 +5248,11 @@ pub(crate) fn isolate_panics<T>(
 /// The run's total precipitation (`apcp`): RAINC + RAINNC + RAINSH, each plane that exists, by the shared sum
 /// ([`rustwx_calc::surface::total_precip`]) the any-point column store also writes, so a point forecast's
 /// precipitation is the map's.
+///
+/// A parent frame whose two-way child has moved carries [`RAIN_RELOCATION_CARRY`]: what each move's first feedback
+/// replaced in its totals there (the parent's own minus the nest's, WRF's "avg" rule), summed per cell. It is added
+/// back, so the run total and every window differenced from it are the rain that fell rather than the replacement.
+/// The counters in the file stay as WRF writes them.
 fn total_precip(file: &WrfFile, timeidx: usize, cells: usize) -> Option<Vec<f32>> {
     let planes: Vec<Vec<f64>> = ["RAINC", "RAINNC", "RAINSH"]
         .iter()
@@ -5180,7 +5262,75 @@ fn total_precip(file: &WrfFile, timeidx: usize, cells: usize) -> Option<Vec<f32>
         })
         .collect();
     let refs: Vec<&[f64]> = planes.iter().map(Vec::as_slice).collect();
-    rustwx_calc::surface::total_precip(&refs, cells)
+    let mut values = rustwx_calc::surface::total_precip(&refs, cells)?;
+    if let Ok(head) = file.global_attr_str(RAIN_RELOCATION_CARRY) {
+        // A carry this frame cannot apply is a defect in the writer: the map would show the replacement as rain
+        // lost, so no total is drawn from this frame and the reason is printed.
+        let chunk = |number: usize| file.global_attr_str(&format!("{RAIN_RELOCATION_CARRY}_{number:04}")).ok();
+        if let Err(error) = add_rain_relocation_carry(&head, chunk, &mut values) {
+            eprintln!("apcp: {RAIN_RELOCATION_CARRY} refused, no precipitation total from this frame: {error}");
+            return None;
+        }
+    }
+    Some(values)
+}
+
+/// The global attribute of a parent frame whose two-way child moved (gpuwm.core.nest_rain_relocation): a JSON head;
+/// the cells follow in `GPUWM_RAIN_RELOCATION_CARRY_0001`, `_0002`, ... as hex of little-endian (u32 flat cell, f32
+/// mm) records, so no attribute passes HDF5's 65,535-byte compact-message limit however many moves a run makes.
+pub const RAIN_RELOCATION_CARRY: &str = "GPUWM_RAIN_RELOCATION_CARRY";
+const RAIN_RELOCATION_CARRY_SCHEMA: &str = "gpuwm.rain-relocation-carry.v2";
+
+#[derive(Deserialize)]
+struct RainRelocationCarry {
+    schema: String,
+    ny: usize,
+    nx: usize,
+    cells: usize,
+    chunks: usize,
+}
+
+fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
+    if text.len() % 2 != 0 {
+        return Err("odd-length hex".to_string());
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).map_err(|error| error.to_string()))
+        .collect()
+}
+
+/// Add a frame's carry to its precipitation total (row-major cells of the mass grid, mm). `chunk(n)` reads the
+/// frame's `GPUWM_RAIN_RELOCATION_CARRY_000n` attribute.
+fn add_rain_relocation_carry(
+    head: &str,
+    chunk: impl Fn(usize) -> Option<String>,
+    values: &mut [f32],
+) -> Result<(), String> {
+    let carry: RainRelocationCarry = serde_json::from_str(head).map_err(|error| error.to_string())?;
+    if carry.schema != RAIN_RELOCATION_CARRY_SCHEMA {
+        return Err(format!("schema {} is not {RAIN_RELOCATION_CARRY_SCHEMA}", carry.schema));
+    }
+    if carry.ny * carry.nx != values.len() {
+        return Err(format!("{}x{} grid against a {}-cell plane", carry.ny, carry.nx, values.len()));
+    }
+    let mut raw = Vec::with_capacity(carry.cells * 8);
+    for number in 1..=carry.chunks {
+        let text = chunk(number).ok_or_else(|| format!("{RAIN_RELOCATION_CARRY}_{number:04} is missing"))?;
+        raw.extend(hex_bytes(&text)?);
+    }
+    if raw.len() != carry.cells * 8 {
+        return Err(format!("{} cells named, {} bytes carried", carry.cells, raw.len()));
+    }
+    for record in raw.chunks_exact(8) {
+        let cell = u32::from_le_bytes(record[..4].try_into().unwrap()) as usize;
+        let mm = f32::from_le_bytes(record[4..].try_into().unwrap());
+        let value = values.get_mut(cell).ok_or_else(|| format!("cell {cell} is off the plane"))?;
+        if value.is_finite() {
+            *value = (f64::from(*value) + f64::from(mm)) as f32;
+        }
+    }
+    Ok(())
 }
 
 fn clean_values(values: &[f64]) -> Vec<f32> {
@@ -7032,6 +7182,22 @@ fn push_precip_type(
     if !wanted.iter().any(|w| *w) {
         return;
     }
+    // The run's own categorical type where the frame carries it (ptype_series::ROUTE_TYPE_CARRIERS), so the type
+    // map is the one the amounts by type are made from, and a frame without graupel can still say sleet.
+    if crate::ptype_series::has_route_type(file) {
+        match crate::ptype_series::route_type_cells(file, timeidx) {
+            Ok((out, _)) => {
+                for ((field, values), want) in flags.iter().zip(out).zip(wanted) {
+                    if want {
+                        let selector = FieldSelector::surface(*field);
+                        push_canonical_values(fields, grid, projection.clone(), &selector.key(), selector, "0/1", values);
+                    }
+                }
+            }
+            Err(e) => fields.notes.push(format!("precipitation type skipped: {e}")),
+        }
+        return;
+    }
     let get = |var: &str| compute_var(file, var, timeidx, None).ok();
     let (Some(qr), Some(qs), Some(t2), Some(psfc), Some(temp), Some(hagl)) =
         (get("QRAIN"), get("QSNOW"), get("T2"), get("PSFC"), get("temp"), get("height_agl"))
@@ -7047,36 +7213,10 @@ fn push_precip_type(
         return;
     }
     let nz = temp.shape[0];
-    let mut out: [Vec<f32>; 4] = [vec![0.0; cells], vec![0.0; cells], vec![0.0; cells], vec![0.0; cells]];
-    for i in 0..cells {
-        let (t, p) = (t2.data[i], psfc.data[i]);
-        if !t.is_finite() || !p.is_finite() || t <= 0.0 {
-            for o in out.iter_mut() { o[i] = f32::NAN; }
-            continue;
-        }
-        let rho = p / (287.04 * t);
-        let r = qr.data[i].max(0.0) * 5.0;
-        let s = qs.data[i].max(0.0) * 1.0;
-        let g = qg.as_ref().map_or(0.0, |q| q.data[i].max(0.0)) * 3.0;
-        let rate_mm_h = rho * (r + s + g) * 3600.0;
-        if !rate_mm_h.is_finite() || rate_mm_h < 0.1 {
-            continue;
-        }
-        let frozen = (s + g) / (r + s + g);
-        if frozen >= 0.7 {
-            let warm_aloft = t <= 273.15
-                && (0..nz).any(|k| {
-                    let z = hagl.data[k * cells + i];
-                    z <= 3000.0 && temp.data[k * cells + i] > 273.15
-                });
-            if g > s && warm_aloft { out[2][i] = 1.0 } else { out[3][i] = 1.0 }
-        } else if frozen <= 0.3 {
-            if t <= 273.15 { out[1][i] = 1.0 } else { out[0][i] = 1.0 }
-        } else {
-            out[0][i] = 1.0;
-            out[3][i] = 1.0;
-        }
-    }
+    // The classifier lives in rustwx-calc, so the any-point column store's ptype planes are this map's.
+    let warm = rustwx_calc::ptype::warm_layer_aloft(&temp.data, &hagl.data, &t2.data, nz, cells);
+    let out = rustwx_calc::ptype::classify(
+        &qr.data, &qs.data, qg.as_ref().map(|q| q.data.as_slice()), &t2.data, &psfc.data, &warm, cells);
     for ((field, values), want) in flags.iter().zip(out).zip(wanted) {
         if want {
             let selector = FieldSelector::surface(*field);
@@ -7457,7 +7597,9 @@ mod globe_open_products_tests {
         assert!(!windows.contains(&"snow_depth_total"), "{windows:?}");
         assert_eq!(
             windows,
-            ["snowfall_window", "snow_10to1_window", "snow_kuchera_window", "snowfall_liquid_equivalent", "snow_depth_change"]
+            ["snowfall_window", "snow_10to1_window", "snow_kuchera_window", "snow_nbm_window", "snowfall_liquid_equivalent",
+             "snow_depth_change", "snowfall_10to1_24h", "snowfall_kuchera_24h", "snowfall_explicit_24h", "snowfall_nbm_24h",
+             "snow_liquid_accumulation", "ice_pellets_accumulation", "freezing_rain_accumulation", "rain_accumulation"]
         );
     }
 }
@@ -7669,5 +7811,45 @@ mod cartesian_plane_tests {
         let mut as_degrees = bump.clone();
         display_mslp_on_grid(&mut as_degrees, &terrain, &grid, None);
         assert_ne!(on_plane, as_degrees, "the plane's km must not be read as degrees");
+    }
+}
+
+#[cfg(test)]
+mod rain_relocation_carry_tests {
+    use super::*;
+
+    fn records(cells: &[(u32, f32)]) -> String {
+        cells
+            .iter()
+            .flat_map(|(cell, mm)| cell.to_le_bytes().into_iter().chain(mm.to_le_bytes()))
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A parent frame after a two-way nest move: the cells the move's feedback replaced get the parent-minus-nest
+    /// amount back across chunk attributes, every other cell is untouched, and a carry for another grid, a missing
+    /// chunk or a cell off the plane is refused rather than misplaced.
+    #[test]
+    fn a_moves_replaced_totals_are_added_back_on_their_cells_only() {
+        let mut values = vec![1.0_f32, 2.0, 0.0, 4.0, f32::NAN, 6.0];
+        let head = r#"{"schema":"gpuwm.rain-relocation-carry.v2","ny":2,"nx":3,"cells":3,"chunks":2}"#;
+        let first = records(&[(2, 5.5646e-05), (4, 1.0)]);
+        let second = records(&[(5, -0.25)]);
+        let chunk = |n: usize| match n {
+            1 => Some(first.clone()),
+            2 => Some(second.clone()),
+            _ => None,
+        };
+        add_rain_relocation_carry(head, chunk, &mut values).unwrap();
+        assert_eq!(&values[..2], &[1.0, 2.0]);
+        assert_eq!(values[2], 5.5646e-05_f32);
+        assert_eq!(values[3], 4.0);
+        assert!(values[4].is_nan(), "an off-domain cell stays off the map");
+        assert_eq!(values[5], 5.75);
+        let other_grid = r#"{"schema":"gpuwm.rain-relocation-carry.v2","ny":3,"nx":3,"cells":1,"chunks":1}"#;
+        assert!(add_rain_relocation_carry(other_grid, |_| Some(records(&[(2, 1.0)])), &mut values.clone()).is_err());
+        assert!(add_rain_relocation_carry(head, |n| (n == 1).then(|| first.clone()), &mut values.clone()).is_err());
+        let off = r#"{"schema":"gpuwm.rain-relocation-carry.v2","ny":2,"nx":3,"cells":1,"chunks":1}"#;
+        assert!(add_rain_relocation_carry(off, |_| Some(records(&[(6, 1.0)])), &mut values.clone()).is_err());
     }
 }

@@ -282,9 +282,14 @@ def capture_due_counter(node, collector, member_id, *, calendar, start_time, met
         calendar.mark_unavailable(ticks, reason, member_id=member_id, episode=episode)
         return CounterCaptureResult("unavailable", ticks, missed, reason)
     valid_time = start_time + timedelta(seconds=clock.elapsed_seconds)
+    # A parent whose two-way child moved carries what the move's feedback
+    # replaced in its totals (woof.core.nest_rain_relocation); every other
+    # grid passes nothing more than before.
+    from woof.core.nest_rain_relocation import ledger as rain_moves
+    moves = rain_moves(getattr(node, "state", None))
     capture(fields, valid_time=valid_time, grid_id=calendar.grid_id, episode=index(episode),
         member_id=index(member_id), latitude=metadata["XLAT"], longitude=metadata["XLONG"],
-        absent_zero_fields=tuple(sorted(zeros - fields.keys())))
+        absent_zero_fields=tuple(sorted(zeros - fields.keys())), **({"relocations": moves} if moves else {}))
     calendar.mark_captured(ticks, member_id=member_id, episode=episode)
     return CounterCaptureResult("captured", ticks, missed, fields=tuple(sorted(fields)))
 

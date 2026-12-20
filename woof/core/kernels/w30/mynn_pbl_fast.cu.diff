@@ -1,0 +1,117 @@
+--- a/mynn_pbl.cu
++++ b/mynn_pbl.cu
+@@ -41,6 +41,16 @@
+ // wrong way when it folds.  A `const real` built from literals is exactly
+ // that expression, so it belongs in these helpers too, wherever the value
+ // feeds arithmetic that has to match the oracle bit for bit.
++#if defined(MYNN_FAST_MATH)
++__device__ __forceinline__ real mynn_add(real a, real b) { return a + b; }
++__device__ __forceinline__ real mynn_sub(real a, real b) { return a - b; }
++__device__ __forceinline__ real mynn_mul(real a, real b) { return a * b; }
++__device__ __forceinline__ real mynn_div(real a, real b) { return a / b; }
++#define MYNN_ADD(x, y) ((x) + (y))
++#define MYNN_SUB(x, y) ((x) - (y))
++#define MYNN_MUL(x, y) ((x) * (y))
++#define MYNN_DIV(x, y) ((x) / (y))
++#else
+ __device__ __forceinline__ real mynn_add(real a, real b)
+ {
+     real r;
+@@ -73,6 +83,7 @@
+ #define MYNN_SUB(x, y) mynn_sub((x), (y))
+ #define MYNN_MUL(x, y) mynn_mul((x), (y))
+ #define MYNN_DIV(x, y) mynn_div((x), (y))
++#endif
+ 
+ // FP64 has no `.ftz` form, so the intrinsics are enough there; they are still
+ // spelled out because their only job is to make NVRTC's contraction pass a
+@@ -90,6 +101,11 @@
+ // would return 0 where gfortran returns tiny.  `fminf`/`fmaxf` have the same
+ // defect -- ptxas emits their `.ftz` form -- so they must not be used for a
+ // Fortran MIN/MAX whose result feeds oracle-gated arithmetic.
++#if defined(MYNN_FAST_MATH)
++__device__ __forceinline__ bool mynn_gt(real a, real b) { return a > b; }
++__device__ __forceinline__ real mynn_max2(real a, real b) { return fmaxf(a, b); }
++__device__ __forceinline__ real mynn_min2(real a, real b) { return fminf(a, b); }
++#else
+ __device__ __forceinline__ bool mynn_gt(real a, real b)
+ {
+     unsigned int p;
+@@ -107,6 +123,7 @@
+ {
+     return mynn_gt(a, b) ? b : a;
+ }
++#endif
+ 
+ // ===========================================================================
+ // glibc 2.39 FP32 elementary functions, on the device.
+@@ -256,6 +273,9 @@
+ // glibc 2.39 logf -- sysdeps/ieee754/flt-32/e_logf.c, FMA variant
+ __device__ real mynn_glibc_logf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return logf(x);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     if (ix == 0x3F800000u) return 0.0f;              // log(1) is +0 exactly
+     if ((ix - 0x00800000u) >= (0x7F800000u - 0x00800000u)) {
+@@ -350,6 +370,9 @@
+ 
+ __device__ real mynn_glibc_expf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return expf(x);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     unsigned int abstop = (ix >> 20) & 0x7FFu;
+     if (abstop >= 0x42Bu) {                       // |x| >= 88 or NaN/inf
+@@ -400,6 +423,9 @@
+ // cases are transcribed rather than refused.
+ __device__ real mynn_glibc_powf(real x, real y)
+ {
++#if defined(MYNN_FAST_MATH)
++    return powf(x, y);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     unsigned int iy = __float_as_uint(y);
+     unsigned long long bias = 0ULL;
+@@ -455,6 +481,9 @@
+ // every operation is a plain FP32 multiply or add and none may be contracted.
+ __device__ real mynn_glibc_atanf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return atanf(x);
++#endif
+     unsigned int hx = __float_as_uint(x);
+     unsigned int ix = hx & 0x7FFFFFFFu;
+     int signed_hx = (int) hx;
+@@ -522,6 +551,9 @@
+ // function (up to 2 ULP), and mym_condensation's rh_hack reads it.
+ __device__ real mynn_glibc_log10f(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return log10f(x);
++#endif
+     const real ivln10 = __int_as_float(0x3ede5bd9);
+     const real log10_2hi = __int_as_float(0x3e9a2080);
+     const real log10_2lo = __int_as_float(0x355427db);
+@@ -1969,6 +2001,9 @@
+ 
+ __device__ real mynn_expm1f(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return expm1f(x);
++#endif
+     const real ln2_hi = __uint_as_float(0x3F317180u);
+     const real ln2_lo = __uint_as_float(0x3717F7D1u);
+     const real invln2 = __uint_as_float(0x3FB8AA3Bu);
+@@ -2053,6 +2088,9 @@
+ // saturated at 22.
+ __device__ real mynn_tanhf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return tanhf(x);
++#endif
+     const real tiny = 1.0e-30f;
+     unsigned word = __float_as_uint(x);
+     unsigned magnitude = word & 0x7FFFFFFFu;

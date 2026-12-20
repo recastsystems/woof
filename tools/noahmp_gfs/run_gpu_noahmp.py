@@ -14,7 +14,9 @@ import cupy as cp
 GFS_V17_OPTIONS = {"DVEG": 4, "CRS": 2, "BTR": 1, "RUN": 1, "SFC": 3, "FRZ": 1, "INF": 1, "RAD": 3, "ALB": 1,
                    "SNF": 4, "TBOT": 2, "STC": 3, "TRS": 2, "DIAG": 2,
                    # noahmpdrv_run's own hard-coded words
-                   "RSF": 4, "SOIL": 1, "PEDO": 1, "CROP": 0, "GLA": 2, "Z0M": 1}
+                   "RSF": 4, "SOIL": 1, "PEDO": 1, "CROP": 0, "GLA": 2, "Z0M": 1,
+                   # the pinned source as written, which is what the Fortran reference runs (--land-heat: corrected)
+                   "HEAT": 0}
 
 
 def parse_meta(path, table="noahmpdrv_run"):
@@ -61,6 +63,7 @@ def main():
     ap.add_argument("--fp32", action="store_true")
     ap.add_argument("--glibc", default="glibc_flt64.cuh", help="engine glibc-equal binary64 libm (strict path)")
     ap.add_argument("--fmad", action="store_true", help="allow FMA contraction (fast path)")
+    ap.add_argument("--land-heat", action="store_true", help="with the engine's land heat correction")
     ap.add_argument("--steps", type=int, default=1)
     ap.add_argument("--dump-steps", default="", help="comma list of steps whose state is written as OUT.<step>.nc")
     a = ap.parse_args()
@@ -150,7 +153,7 @@ def main():
     if strict and a.glibc:
         src = open(a.glibc).read() + "\n#define NMP_GLIBC64 1\n" + src
     opts = ["-std=c++17", "-diag-suppress=177,550,549", "--fmad=true" if a.fmad else "--fmad=false"]
-    opts += [f"-DNMP_OPT_{k}={v}" for k, v in GFS_V17_OPTIONS.items()]
+    opts += [f"-DNMP_OPT_{k}={v}" for k, v in {**GFS_V17_OPTIONS, "HEAT": int(a.land_heat)}.items()]
     if fp32:
         opts.append("-DNMP_FP32")
     if a.fmad:

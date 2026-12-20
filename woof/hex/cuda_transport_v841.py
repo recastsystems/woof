@@ -2028,7 +2028,7 @@ def advance_scalars_monotonic_cuda_v841(
             dv=dv, element_fct=element_fct, halo_exchange=halo_exchange,
             config_apply_lbcs=config_apply_lbcs, bdy_mask_cell=bdy_mask_cell,
             bdy_mask_edge=bdy_mask_edge, kernel_cache=kernel_cache,
-            part=part, parts=parts,
+            part=part, parts=parts, first=first,
         )
     _copy_zero_species(output, copies)
     return CudaScalarTransportResult(output[0] if squeezed else output, target)
@@ -2203,7 +2203,7 @@ def _monotonic_species_pass(
     fnp: Any, rdnw: Any, rho0: Any, target: Any, counts: Any, edges: Any,
     neighbors: Any, cells_on_edge: Any, signs: Any, dv: Any, element_fct: bool,
     halo_exchange: Any | None, config_apply_lbcs: bool, bdy_mask_cell: Any | None,
-    bdy_mask_edge: Any | None, kernel_cache: Any | None, part: int = 0, parts: int = 1,
+    bdy_mask_edge: Any | None, kernel_cache: Any | None, part: int = 0, parts: int = 1, first: int = 0,
 ) -> None:
     """Flux-corrected transport of ``ntracers`` contiguous species.
 
@@ -2281,6 +2281,12 @@ def _monotonic_species_pass(
     # its reader ran; no launch, argument or arithmetic line moves.
     # Merged with the per-element launches (2026-10-11): the launch input
     # tuples also hold these arrays, so each tuple is released with them.
+    budget = None
+    if os.getenv("WOOF_HEX_EXPERIMENTAL_BUDGET"):
+        from .mpasphys.budget_v842 import _transport
+        budget = _transport.get()
+        if budget is not None:
+            budget.fct_source(first, source, dt)
     del source, minmax_inputs
     mass = cp.empty_like(old)
     vertical_residual = cp.empty_like(high_vertical)
@@ -2358,6 +2364,8 @@ def _monotonic_species_pass(
     else:
         _launch("fct_horizontal_low_order_v841", ncells, (*low_inputs, mass, scale_in, scale_out), kernel_cache)
         _launch("fct_scale", ncells, (*scale_inputs, scale_in, scale_out), kernel_cache)
+    if budget is not None:
+        budget.fct_faces(first, upwind)
     del upwind, low_inputs, minimum, maximum, scale_inputs
     if halo_exchange is not None:
         # Round E (two-rank executor): fct_limit_horizontal reads BOTH endpoint
@@ -2387,6 +2395,8 @@ def _monotonic_species_pass(
     else:
         _launch("fct_limit_horizontal", nedges, (*limit_h_inputs, horizontal_residual), kernel_cache)
         _launch("fct_limit_vertical", ncells, (*limit_v_inputs, vertical_residual), kernel_cache)
+    if budget is not None:
+        budget.fct_faces(first, horizontal_residual)
     del scale_in, scale_out, limit_h_inputs, limit_v_inputs
     finish_inputs = (
         np.int32(ntracers), np.int32(nlev), np.int32(ncells),
@@ -2401,6 +2411,8 @@ def _monotonic_species_pass(
                         (output,), kernel_cache)
     else:
         _launch("fct_finish_v841", ncells, (*finish_inputs, output), kernel_cache)
+    if budget is not None:
+        budget.fct_stock(first, old, rho0, output, target)
     if config_apply_lbcs:
         _launch("fct_copy_back_v841", ntracers * nlev * ncells,
             (np.int32(ntracers), np.int32(nlev), np.int32(ncells),

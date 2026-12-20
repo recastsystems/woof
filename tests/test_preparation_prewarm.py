@@ -50,7 +50,7 @@ with ThreadPoolExecutor(4) as pool:
 def test_preparation_prewarm_needs_no_wif_dataset_for_an_mp28_hrrr_run(tmp_path, monkeypatch):
     """The pre-warm runs before fetch stages the WIF climatology.
 
-    woof-1.1:r11 run_62bd631d2ba8284c: every preparation job of an mp28
+    woof-1.1:r11 the recorded run: every preparation job of an mp28
     HRRR run (aer_init_opt=1, wif_input_opt=1, specified) refused with the
     mp28 lateral-forcing precondition on a fresh container.
     """
@@ -137,3 +137,33 @@ def test_probe_aerosol_profile_is_thompson_init_climatology():
     assert np.allclose(profile["QNIFA"][0], NA_IN1 * 0.01 + NA_IN0)
     assert (np.diff(profile["QNWFA"], axis=0) < 0).all()
     assert (np.diff(profile["QNIFA"], axis=0) < 0).all()
+
+
+def test_the_probe_holds_the_boundary_rows_of_a_wide_boundary():
+    """THE BREAKAGE THIS PREVENTS (3.0.18 fold check, an RRFS v1 profile, spec_bdy_width = 21): the 33 x 32 probe
+    was narrower than the 2 x 21 rows a boundary frame takes, so every preparation pre-warm job refused with "domain
+    is too small for the requested boundary width" and the preparation compiled its kernels cold. The probe grows to
+    hold the run's boundary rows; a run with the default width keeps the 33 x 32 probe it always had."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from woof.config import RunConfig
+    from woof.ingest.lateral_bc import _field_boundary
+    from woof.ingest.preparation_prewarm import synthetic_preparation
+
+    base = RunConfig(nx=33, ny=32, nz=7, dx=12000.0, dy=12000.0, ztop=20000.0, dt=30.0, run_seconds=60.0,
+                     mp_physics=10, hybrid_opt=2, base_temp=290.0)
+    source, _grid, cfg = synthetic_preparation(base)
+    assert (cfg.nx, cfg.ny) == (33, 32)
+    assert (source.latitude[0], source.latitude[-1], source.longitude[0], source.longitude[-1]) == (37.0, 43.0, -3.0, 3.0)
+    for width, spec, relax in ((10, 1, 9), (21, 1, 20)):
+        run = replace(base, spec_bdy_width=width, spec_zone=spec, relax_zone=relax)
+        source, grid, cfg = synthetic_preparation(run)
+        assert cfg.spec_bdy_width == width
+        plane = np.zeros((cfg.ny, cfg.nx))
+        _field_boundary(plane, plane, 60.0, width)  # refused before: the probe was narrower than the rows
+        # the source still covers the whole grid: its four corners lie inside the source's span
+        lat, lon = grid.ij_to_latlon(np.array([0.0, cfg.nx, 0.0, cfg.nx]), np.array([0.0, 0.0, cfg.ny, cfg.ny]))
+        assert source.latitude.min() <= np.min(lat) and np.max(lat) <= source.latitude.max(), (width, lat)
+        assert source.longitude.min() <= np.min(lon) and np.max(lon) <= source.longitude.max(), (width, lon)

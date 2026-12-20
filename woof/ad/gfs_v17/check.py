@@ -14,7 +14,7 @@ import numpy as np
 
 from woof.core import gfs_v17_bind as B
 
-from .pool import DerivPool, dot, forward_record, pool_shapes, snapshot
+from .pool import DerivPool, dot, pool_shapes, record_slot
 
 EPS = np.finfo(np.float64).eps
 
@@ -508,14 +508,15 @@ def slot_gates(binding, twin, pre: dict, ctx, *, sizes=(1e-2, 1e-3, 1e-4, 1e-5, 
         cp.cuda.Device().synchronize()
         return pool
 
-    post = run(deep_copy(pre))
+    post = deep_copy(pre)
+    ctx.iteration = iteration
+    snap = record_slot(binding, twin, GfsState(fields=post), ctx)
+    cp.cuda.Device().synchronize()
     shapes = pool_shapes(pre)
     lay = pool_shapes(post)
     own = shapes.pop("__own__") | lay.pop("__own__")
     shapes.update(lay)
     shapes["__own__"] = own
-    snap = snapshot(pre, twin.reads)
-    snap.update(forward_record(twin, binding))
     inputs = [n for n in twin.inputs_for(snap) if B.get(pre, n) is not None]
     outputs = [n for n in twin.outputs_for(snap) if B.get(post, n) is not None]
     rng = cp.random.default_rng(seed)

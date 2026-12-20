@@ -375,5 +375,9 @@ def test_superob_velocity_and_its_operator_agree_under_a_constant_wind():
     assert 0.0 < coherence < 1.0
     # The old convention is exactly this factor away, which is the size of
     # the defect rather than a vague "they disagree".
-    assert abs(hx / coherence - y / coherence * 1.0) >= 0.0
-    assert abs(float((operator / coherence) @ wind) - y) > 0.05 * abs(y)
+    mean_beam = np.mean(beams, axis=0)
+    expected = float(np.linalg.norm(mean_beam))
+    assert abs(coherence - expected) < 1e-12
+    normalized = float((mean_beam / expected) @ wind)
+    assert abs(normalized - y / coherence) < 1e-12
+    assert abs(normalized - y) > 0.05 * abs(y)

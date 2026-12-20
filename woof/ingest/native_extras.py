@@ -13,6 +13,9 @@ EXTRA_GATES = {
     "QNC": "PASS discipline=0 category=6 parameter=28 level_type=105",
     "QNI": "PASS discipline=0 category=6 parameter=29 level_type=105",
     "QNR": "PASS discipline=0 category=1 parameter=100 level_type=105",
+    # HRRR's own vertical velocity (the index's VVEL, Pa s-1), which initialize_real carries as W
+    # (CARRIED_VERTICAL_VELOCITY_POLICY); the HRRR start requests it with the numbers above.
+    "OMEGA": "PASS discipline=0 category=2 parameter=8 level_type=105",
 }
 
 #: Request-only single-level records (one record, not fifty levels): the decoder's RH2 (EXTRA_SURFACE_SPECS) is

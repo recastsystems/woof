@@ -76,11 +76,12 @@ the measurement is one idealized dry convective boundary layer, six seeds, one c
 one day; agreement with a published similarity curve, not skill against
 observations, and it moved no maturity rung [docs/public/PHYSICS.md:883-891].
 
-MYNN's option identity is pinned: eleven knobs (`bl_mynn_closure` 2.6, cloudpdf 2,
+MYNN's option identity is pinned: ten knobs (`bl_mynn_closure` 2.6, cloudpdf 2,
 mixlength 1, edmf 1, edmf_mom 1, edmf_tke 0, cloudmix 1, mixqt 0,
-output 0, tkeadvect false, `icloud_bl` 1; mixscalars is separately admitted
-at 0/1 with 1 pinned to bl_pbl_physics=5 + mp_physics=28 + bldt=0)
-have exactly one implemented value each,
+output 0, `icloud_bl` 1; mixscalars is separately admitted
+at 0/1 with 1 pinned to bl_pbl_physics=5 + mp_physics=28 + bldt=0, and
+`bl_mynn_tkeadvect` takes false, the default, or true, which advects QKE
+as the `qke_adv` scalar) have exactly one implemented value each,
 refused before the run starts rather than three hours into a forecast
 [docs/public/PHYSICS.md:920-933; woof/config.py MYNN_PBL_OPTION_IDENTITY]. One
 genuine WRF-inherited pairing rule: the MYNN surface layer requires the PBL slot to
@@ -132,6 +133,34 @@ the microphysics. Through the column-suite seam it is the generation
 selector `tempo_precision` (in woof hex, `--physics tempo_precision=mixed` on
 `tempo_edmf`); the developer word `WOOF_TEMPO_MIXED_PRECISION=1`
 selects `"mixed"` for a run that names nothing.
+
+### Mass and ice number (3.0.16)
+
+Two fixes are on by default in fast numerics at WOOF-ArWen's own doors. Strict numerics and `GPUWM_WRF_EXACT=1` run the
+schemes as WRF and NCAR wrote them. The regional adjoint records the closed Thompson limiter a forecast runs and
+differentiates it (docs/adjoint.md); TEMPO's ice-number fix has no derivative and stays off under its tape.
+
+- **Closed mass limiting in Thompson** (`mp_physics` 8, 28 and 38; `woof/core/thompson_closed.py`). WRF bounds each
+  collection rate on its own, so a call can put more graupel into a cell than it took from rain and snow. Each source
+  network now bounds all of its sinks together, and the new mixing ratios are the old ones plus exactly what the scaled
+  processes moved. On a 3 km convective case (19 May 2025 18Z, 192 x 160 x 49, 2 h) the most water one call
+  created in a column fell from 0.87 to 0.00006 kg m-2 with scheme 28 and from 0.72 to 0.00003 with 8.
+  It also books one heat WRF leaves out: at or above 0 C, cloud water collected by snow or graupel joins the frozen
+  mass, and its heat of fusion (334,000 J per kg) now goes to the air.
+  `WOOF_THOMPSON_CLOSED=0` keeps WRF's limiter. TEMPO has had a closed limiter since 3.0.6
+  (`tempo_rain_snow_limiter`).
+- **A number for ice the transport left without one** (TEMPO, `mp_physics = 900`;
+  `woof.core.microphysics.renumber_transported_ice`). The positive-definite transport can cut the ice number of a cell
+  to zero and leave its mass, and TEMPO sizes such ice at 5 microns. It takes `make_IceNumber` instead, WRF's own
+  cold-start relation, before TEMPO runs. On a 3 km winter stratus case (10 Dec 2025 14Z, 4 h) the domain's
+  cloud-ice path after 30 minutes was 0.220 kg m-2 without it and 0.0029 with it, from 0.0024 at the start; on the
+  convective case the cloud ice warmer than -15 C after 2 h fell from 0.0032 to 0.00006 kg m-2. It is the in-run half
+  of correct-mode finding HN1 and follows `hydrometeor_handover_numbers`.
+
+`WOOF_MICRO_W30=1` (experimental, opt-in, off by default; `woof/core/micro_w30.py`) runs TEMPO v3.2.5 and classic
+Thompson with a rewritten sedimentation and, in TEMPO, coupled limiting of every process's mass and number and one
+density for the whole call. It changes the forecast's values and has not been compared against observations; strict
+numerics and `tempo_profile = "gfs_v17"` refuse it, and schemes 28 and 38 do not read it.
 
 ## 3.4 Surface layer (`sf_sfclay_physics`)
 
@@ -311,7 +340,7 @@ transfer varies on cloud timescales, not grid scales, so nothing about halving d
 makes a shorter radiation interval more correct; WRF's own namelist guidance says to
 set `radt` once for the coarsest domain and use the same value for every nest. The
 wizard's `radt_ladder_minutes` returns the root's `radt` for every domain
-[woof/domain_wizard.py:2467-2499]. The rule it replaced, `radt = max(1.0, dx_km)`
+[woof/domain_wizard.py:2567-2599]. The rule it replaced, `radt = max(1.0, dx_km)`
 per nest (shipped in v2.4.1), was wrong in both directions: under the 12-minute
 suites a 12-3-1-0.5 ladder emitted 12/3/1/1, radiation once a simulated minute on
 both sub-km rungs, and the floor flattened the bottom of the ladder (1 km and 500 m

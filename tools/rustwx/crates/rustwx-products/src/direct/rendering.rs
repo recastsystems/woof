@@ -57,7 +57,11 @@ pub(crate) fn direct_recipe_render_controls(
     } else if matches!(recipe.style, RenderStyle::WeatherHail) {
         // Every hail step labelled: the inch steps (25.4, 38.1, 50.8, 76.2 ...) must be read off the bar.
         (Some(LegendMode::Thresholds), None)
-    } else if matches!(recipe.style, RenderStyle::AirQualityPm25 | RenderStyle::AirQualityOzone | RenderStyle::WeatherSnowfall | RenderStyle::WeatherSnowDepthChange) || filled_selector.field == CanonicalField::SnowfallLiquidEquivalent {
+    } else if matches!(recipe.style, RenderStyle::AirQualityPm25 | RenderStyle::AirQualityOzone | RenderStyle::WeatherSnowfall | RenderStyle::WeatherIceLiquid | RenderStyle::WeatherSnowDepthChange)
+        || matches!(filled_selector.field, CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowLiquidAccumulation | CanonicalField::RainAccumulation)
+    {
+        // Amounts read by class: each class one flat colour, the bar labelled at the class breaks (a blended fill
+        // under a linear bar read one class high against its flat swatches).
         (Some(LegendMode::Thresholds), None)
     } else if matches!(recipe.style, RenderStyle::WeatherHaines) {
         (Some(LegendMode::Categories), None)
@@ -105,9 +109,12 @@ pub(crate) fn empty_note_for_recipe(recipe: &PlotRecipe, selector: FieldSelector
         CanonicalField::HainesHigh => {
             return Some("Haines high undefined: 700 hPa is below ground here".into());
         }
-        CanonicalField::SnowfallLiquidEquivalent => {
+        CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowLiquidAccumulation => {
             return Some("No snowfall accumulated in this window".into());
         }
+        CanonicalField::IcePelletsAccumulation => return Some("No sleet since the start".into()),
+        CanonicalField::FreezingRainAccumulation => return Some("No freezing rain since the start".into()),
+        CanonicalField::RainAccumulation => return Some("No rain (above freezing) since the start".into()),
         _ => {}
     }
     match recipe.style {
@@ -140,6 +147,8 @@ pub(super) fn build_render_request(
     bounds: (f64, f64, f64, f64),
     output_width: u32,
     output_height: u32,
+    // The cell this map is drawn in, when it is a member of a sheet.
+    member_plan: Option<rustwx_render::CanvasPlan>,
     contour_layer_cache: &SharedContourLayerCache,
     barb_layer_cache: &SharedBarbLayerCache,
     streamline_layer_cache: &SharedStreamlineLayerCache,
@@ -149,7 +158,7 @@ pub(super) fn build_render_request(
 ) -> Result<(MapRenderRequest, DirectRequestBuildTiming), Box<dyn std::error::Error>> {
     let mut timing = DirectRequestBuildTiming::default();
     let field_prepare_start = Instant::now();
-    let filled_field = render_filled_field(recipe, filled, extracted)?;
+    let (filled_field, companion_fill) = render_filled_field_marked(recipe, filled, extracted)?;
     timing.field_prepare_ms = field_prepare_start.elapsed().as_millis();
     let overlay_only = should_render_overlay_only(filled.selector, recipe.contours.is_some());
     let visual_mode = visual_mode_for_direct_recipe(recipe, filled.selector, overlay_only);
@@ -225,6 +234,18 @@ pub(super) fn build_render_request(
     apply_direct_recipe_render_controls(recipe, filled.selector, &mut request);
     request.empty_note = empty_note_for_recipe(recipe, filled.selector);
     request.title = Some(static_title_with_suffix(recipe.title));
+    request.fill_title = fill_title(recipe, companion_wind(recipe, filled, extracted).is_some());
+    // A run difference of a product that fills the companion wind speed
+    // (MSLP / 10m Winds, the isobaric Height / Winds and Heights / Wind
+    // Speed maps) subtracts the product's own field, the pressure or the
+    // height, in the units its own fill would draw
+    // (rustwx_render::difference).  THE BREAKAGE THIS PREVENTS: the
+    // difference took the drawn fill, so a run with its pressure raised drew
+    // no differing cell, in kt.  Only while a difference is in progress:
+    // every other render is unchanged.
+    if rustwx_render::difference::stage().is_some() {
+        carry_own_field(recipe, filled, companion_fill, &mut request);
+    }
     // A cloud-cover plane stored yes/no (a run that wrote no cloud fraction) is drawn as one; any other on the fixed
     // cloud-cover table, whatever this frame's values (plot_design::present_cloud_plane).
     if recipe.style == RenderStyle::WeatherCloudCover {
@@ -232,6 +253,7 @@ pub(super) fn build_render_request(
     }
     request.width = output_width;
     request.height = output_height;
+    request.member_plan = member_plan;
     request.chrome_scale = static_chrome_scale();
     request.supersample_factor = static_supersample_factor();
     request.supersample_sharpen = static_supersample_sharpen();
@@ -269,7 +291,15 @@ pub(super) fn build_render_request(
         barb_layer_cache,
         barb_stride_cache,
     );
-    apply_planned_wind_layers(&mut request, output_width, output_height, filled.grid.shape);
+    // A zoom (`--bounds`) draws a box of a larger grid: its barbs are spaced
+    // by the cells inside the box, not by the whole grid's.
+    let cells_across = if crate::shared_context::zoom_frame_requested() && !request.wind_barbs.is_empty() {
+        let (visible_nx, visible_ny) = visible_grid_span(&filled.grid, bounds);
+        Some((visible_nx, visible_ny))
+    } else {
+        None
+    };
+    apply_planned_wind_layers(&mut request, filled.grid.shape, cells_across);
     timing.barb_prepare_ms = barb_prepare_start.elapsed().as_millis();
     if !overlay_only {
         let contour_fill_start = Instant::now();
@@ -295,17 +325,23 @@ pub(super) fn build_render_request(
 /// Streamlines left on automatic are dropped when the product draws
 /// barbs: every WRF grid turned them on, and under barbs they read as
 /// hatching.  `--streamlines` still draws them.
+///
+/// `visible`: the grid points across and down the map when it shows only
+/// part of the grid (a `--bounds` zoom).  THE BREAKAGE THIS PREVENTS: a zoom
+/// of a 60 km global grid onto a 50 x 26 degree box spaced its barbs by the
+/// whole globe's 664 columns across the map, about 300 px apart, so eight
+/// barbs (or arrows) drew over a deep low.  `None` keeps the whole grid.
 fn apply_planned_wind_layers(
     request: &mut MapRenderRequest,
-    output_width: u32,
-    output_height: u32,
     shape: rustwx_core::GridShape,
+    visible: Option<(usize, usize)>,
 ) {
-    let Some(plan) = rustwx_render::canvas_plan_for(output_width, output_height) else {
+    let Some(plan) = request.canvas_plan() else {
         return;
     };
-    let cells_x = shape.nx.saturating_sub(1).max(1) as f64;
-    let cells_y = shape.ny.saturating_sub(1).max(1) as f64;
+    let (nx, ny) = visible.unwrap_or((shape.nx, shape.ny));
+    let cells_x = nx.saturating_sub(1).max(1) as f64;
+    let cells_y = ny.saturating_sub(1).max(1) as f64;
     let px_per_cell_x = plan.map.w as f64 / cells_x;
     let px_per_cell_y = plan.map.h as f64 / cells_y;
     // The glyph grows with the size class the way its spacing does: a
@@ -477,7 +513,10 @@ fn maybe_apply_experimental_projected_contours(
         | NativeContourRenderMode::Signature => false,
         NativeContourRenderMode::ExperimentalAllProjected => true,
     };
-    if !enabled {
+    // A run difference subtracts the field cell by cell, and this fill moves
+    // it into polygons and leaves the field NaN, so a difference keeps the
+    // raster fill.
+    if !enabled || rustwx_render::difference::stage().is_some() {
         return Ok(());
     }
     let Some(projected_domain) = request.projected_domain.as_ref() else {
@@ -569,8 +608,18 @@ pub(super) fn render_filled_field(
     field: &SelectedField2D,
     extracted: &HashMap<FieldSelector, SelectedField2D>,
 ) -> Result<rustwx_core::Field2D, Box<dyn std::error::Error>> {
+    Ok(render_filled_field_marked(recipe, field, extracted)?.0)
+}
+
+/// The field a product fills, and whether that fill is the companion wind
+/// speed of the product's own field rather than the field itself.
+fn render_filled_field_marked(
+    recipe: &PlotRecipe,
+    field: &SelectedField2D,
+    extracted: &HashMap<FieldSelector, SelectedField2D>,
+) -> Result<(rustwx_core::Field2D, bool), Box<dyn std::error::Error>> {
     if let Some(wind_speed) = derived_companion_wind_speed_fill(recipe, field, extracted)? {
-        return Ok(wind_speed);
+        return Ok((wind_speed, true));
     }
     let mut converted = convert_filled_field(recipe, field);
     if crate::plot_design::smooth_fill_row(recipe.slug)
@@ -578,7 +627,21 @@ pub(super) fn render_filled_field(
     {
         cyclonic_signed(&mut converted.values, &field.grid.lat_deg);
     }
-    Ok(converted)
+    Ok((converted, false))
+}
+
+/// The product's own field beside a companion fill, for a run difference to subtract
+/// (`rustwx_render::MapRenderRequest::difference_field`): converted as a fill of it would be (MSLP in hPa). Nothing
+/// for a map that fills its own field.
+pub(super) fn carry_own_field(
+    recipe: &PlotRecipe,
+    filled: &SelectedField2D,
+    companion_fill: bool,
+    request: &mut MapRenderRequest,
+) {
+    if companion_fill {
+        request.difference_field = Some(convert_filled_field(recipe, filled).into());
+    }
 }
 
 /// A field times the sign of the latitude, in place: cyclonic positive in both hemispheres
@@ -592,11 +655,44 @@ pub(crate) fn cyclonic_signed(values: &mut [f32], lat_deg: &[f32]) {
     }
 }
 
-fn derived_companion_wind_speed_fill(
+/// What a map of several fields fills, for a title that names the fill alone
+/// (`rustwx_render::MapRenderRequest::fill_title`); None for a map of one
+/// field.  `wind` is true when the fill is the speed of the barb wind.
+///
+/// THE BREAKAGE THIS PREVENTS (a WRF benchmark pair in the site's compare
+/// view, 15 Dec 2026): a run difference took the title up to ` / ` for the
+/// fill, and the pressure and height maps contour what they name first, so
+/// the 10 m wind speed difference was titled `MSLP difference (kt)` and the
+/// isobaric ones `500mb Height difference (kt)`.
+pub(super) fn fill_title(recipe: &PlotRecipe, wind: bool) -> Option<String> {
+    if !wind {
+        return (recipe.contours.is_some() || recipe.barbs_u.is_some())
+            .then(|| {
+                recipe.title.split_once(" / ").or_else(|| {
+                    // `10m AGL Wind Speed and Direction`: the barbs are the direction.
+                    recipe.title.split_once(" and ").filter(|(_, rest)| rest.ends_with("Direction"))
+                })
+            })
+            .flatten()
+            .map(|(filled, _)| filled.trim().to_string());
+    }
+    let level = match recipe.barbs_u.as_ref()?.selector?.vertical {
+        VerticalSelector::HeightAboveGroundMeters(height) => format!("{height}m AGL "),
+        VerticalSelector::IsobaricHpa(level) => format!("{level}mb "),
+        _ => String::new(),
+    };
+    let model = if recipe.title.starts_with("GEFS ") { "GEFS " } else { "" };
+    let mean = if recipe.title.ends_with(" Mean") { " Mean" } else { "" };
+    Some(format!("{model}{level}Wind Speed{mean}"))
+}
+
+/// The wind whose speed a pressure or height map fills: its barbs' own
+/// components.  None for a map that fills its own field.
+pub(super) fn companion_wind<'a>(
     recipe: &PlotRecipe,
     field: &SelectedField2D,
-    extracted: &HashMap<FieldSelector, SelectedField2D>,
-) -> Result<Option<rustwx_core::Field2D>, Box<dyn std::error::Error>> {
+    extracted: &'a HashMap<FieldSelector, SelectedField2D>,
+) -> Option<(&'a SelectedField2D, &'a SelectedField2D)> {
     let should_fill_with_companion_wind = (recipe.slug == "mslp_10m_winds"
         || recipe.slug == "gefs_avg_mslp_10m_winds")
         || (recipe.style == RenderStyle::WeatherHeight
@@ -604,16 +700,19 @@ fn derived_companion_wind_speed_fill(
         || crate::plot_design::smooth_fill_row(recipe.slug)
             .is_some_and(|row| row.fill == crate::plot_design::SmoothFill::CompanionWindSpeed);
     if !should_fill_with_companion_wind {
-        return Ok(None);
+        return None;
     }
+    let u_selector = recipe.barbs_u.as_ref()?.selector?;
+    let v_selector = recipe.barbs_v.as_ref()?.selector?;
+    Some((extracted.get(&u_selector)?, extracted.get(&v_selector)?))
+}
 
-    let (Some(u_spec), Some(v_spec)) = (&recipe.barbs_u, &recipe.barbs_v) else {
-        return Ok(None);
-    };
-    let (Some(u_selector), Some(v_selector)) = (u_spec.selector, v_spec.selector) else {
-        return Ok(None);
-    };
-    let (Some(u), Some(v)) = (extracted.get(&u_selector), extracted.get(&v_selector)) else {
+fn derived_companion_wind_speed_fill(
+    recipe: &PlotRecipe,
+    field: &SelectedField2D,
+    extracted: &HashMap<FieldSelector, SelectedField2D>,
+) -> Result<Option<rustwx_core::Field2D>, Box<dyn std::error::Error>> {
+    let Some((u, v)) = companion_wind(recipe, field, extracted) else {
         return Ok(None);
     };
 
@@ -701,7 +800,10 @@ pub(crate) fn direct_fill_unit_conversion(
         } else {
             (UnitConvert::None, Some("mm"))
         }
-    } else if matches!(selector.field, CanonicalField::ModelSnowfall | CanonicalField::Snowfall10to1 | CanonicalField::SnowfallKuchera | CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowDepth | CanonicalField::SnowDepthChange) {
+    } else if matches!(selector.field, CanonicalField::ModelSnowfall | CanonicalField::Snowfall10to1 | CanonicalField::SnowfallKuchera | CanonicalField::SnowfallLiquidEquivalent | CanonicalField::SnowfallNbmRatio | CanonicalField::SnowDepth | CanonicalField::SnowDepthChange) {
+        (UnitConvert::MmToInches, Some("in"))
+    } else if winter_single_mm(selector.field) {
+        // Stored in mm (of snow for the 24 h snowfalls, of liquid for the amounts by type), drawn in inches (/25.4).
         (UnitConvert::MmToInches, Some("in"))
     } else if matches!(recipe.style, RenderStyle::WeatherHail) {
         // Hail size in mm on the scale's inch steps (25.4, 38.1, 50.8, 76.2, 101.6 mm = 1, 1.5, 2, 3, 4 in), every
@@ -711,6 +813,50 @@ pub(crate) fn direct_fill_unit_conversion(
     } else {
         (UnitConvert::None, None)
     }
+}
+
+/// How a single run's amount recipe (a snowfall, a snow depth, a liquid amount by type) is drawn: its colour classes,
+/// its legend (flat classes, the bar labelled at the class breaks) and its display conversion and units.  The single
+/// run's direct lane draws the recipe with exactly these (scale_for_filled_selector_in, direct_recipe_render_controls,
+/// direct_fill_unit_conversion); the ensemble's maps of the same quantity (rw-wrfbatch ensemble_products, rw_ensbatch)
+/// take them from here, so a member's map and the single run's map share one colour table, one fill and one bar.
+///
+/// WHAT BREAKAGE THIS PREVENTS (amount check, 23 Nov 2026): the ensemble snowfall maps took the snowfall levels
+/// through a stepped legend, which densifies the classes and samples the rain palette by value: a cell part way through
+/// a class was painted toward the next class's colour, under a bar ticked linearly 0, 5, 10 ... 60, and 89 % of the
+/// cells whose 2-member mean 10:1 was 8-10 in were painted in the 10-12 in class.
+#[derive(Debug, Clone)]
+pub struct AmountPresentation {
+    pub scale: ColorScale,
+    pub legend: rustwx_render::LegendControls,
+    pub convert: crate::viewer::UnitConvert,
+    pub display_units: String,
+}
+
+/// [`AmountPresentation`] of the amount recipe `slug`; None for a slug that is not an amount drawn by class.
+pub fn amount_presentation(slug: &str) -> Option<AmountPresentation> {
+    let recipe = rustwx_models::plot_recipe(slug)?;
+    let selector = recipe.filled.selector?;
+    let (mode, _) = direct_recipe_render_controls(recipe, selector);
+    if mode != Some(LegendMode::Thresholds) {
+        return None;
+    }
+    let (convert, units) = direct_fill_unit_conversion(recipe, selector);
+    Some(AmountPresentation {
+        scale: scale_for_filled_selector_in(recipe, selector, &[], Hemisphere::Northern),
+        legend: rustwx_render::LegendControls { density: LevelDensity::default(), mode: LegendMode::Thresholds },
+        convert,
+        display_units: units.unwrap_or("").to_string(),
+    })
+}
+
+/// The single run's winter fields stored in mm and drawn in inches: the 24 h snowfalls and the liquid since the start
+/// by precipitation type.
+pub fn winter_single_mm(field: CanonicalField) -> bool {
+    matches!(field, CanonicalField::Snowfall10to1Day | CanonicalField::SnowfallKucheraDay
+        | CanonicalField::ModelSnowfallDay | CanonicalField::SnowfallNbmRatioDay
+        | CanonicalField::SnowLiquidAccumulation | CanonicalField::IcePelletsAccumulation
+        | CanonicalField::FreezingRainAccumulation | CanonicalField::RainAccumulation)
 }
 
 pub(super) fn convert_filled_field(
@@ -806,8 +952,9 @@ pub(super) fn scale_for_filled_selector_fitted(
 /// `hold`: the run's held scales and this product's key on this grid
 /// (plot_design::hold_key).  With it a fitted scale is chosen once, by the
 /// first frame drawn, and held for every later frame of the run
-/// (plot_design::held_fill_scale, held_surface_wind_scale); without it the
-/// scale is fitted to this frame alone.  A product the user gave a scale
+/// (plot_design::held_fill_scale); without it the scale is fitted to this
+/// frame alone.  The 10 m wind is never fitted: its fixed ladder on every
+/// frame, view and run (the breakage is named below).  A product the user gave a scale
 /// (`--scale product=...`) is not fitted here: `standard` keeps the ladder
 /// as it is, and a range is applied where every door saves
 /// (plot_design::apply_user_scale).
@@ -844,20 +991,22 @@ pub(super) fn scale_for_filled_selector_on_fitted(
             (_, scale) => scale,
         };
     }
-    // These pressure recipes fill the companion 10-m wind magnitude in
-    // knots, while retaining pressure as the selector for contour overlays.
+    // The 10 m wind (its own map, and the companion wind magnitude these
+    // pressure recipes fill in knots) keeps the product's fixed ladder on
+    // every frame, view and run: an amount above its top takes the top
+    // colour under the bar's arrow.  THE BREAKAGE THIS PREVENTS (WOOF,
+    // 14 Dec 2026): the ladder was stretched past the first frame's strongest
+    // wind and its colours resampled, so the whole-globe 10 m wind of one hex
+    // run drew 0-60 kt and the same wind on another run 0-100 kt, every
+    // colour moved; a regional map with a wind over 60 kt moved the same way.
     if recipe.slug == "mslp_10m_winds" || recipe.slug == "gefs_avg_mslp_10m_winds" {
-        return match scale {
-            ColorScale::Discrete(discrete) => ColorScale::Discrete(surface_wind(discrete, values, hold)),
-            other => other,
-        };
+        return scale;
     }
     // Isobaric temperature: the fixed mid-latitude ladder moves onto a
     // field it would otherwise saturate (a tropical 300 hPa map drew one
     // colour); unchanged where the field already fits.
     match (&recipe.style, filled_selector.field, filled_selector.vertical, scale) {
-        (_, CanonicalField::WindSpeed, VerticalSelector::HeightAboveGroundMeters(10),
-         ColorScale::Discrete(discrete)) => ColorScale::Discrete(surface_wind(discrete, values, hold)),
+        (_, CanonicalField::WindSpeed, VerticalSelector::HeightAboveGroundMeters(10), scale) => scale,
         // A temperature fill's fixed ladder is fitted to its field by the
         // fitted-scale table (data/fitted-scales.json): isobaric levels move
         // onto a field outside the ladder; 2 m temperature on a small grid
@@ -876,18 +1025,6 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     }
 }
 
-/// The surface wind's scale: held for the run when a hold is given, else
-/// fitted to this frame (plot_design::held_surface_wind_scale).
-fn surface_wind(
-    discrete: rustwx_render::DiscreteColorScale,
-    values: &[f32],
-    hold: Option<(&crate::plot_design::ScaleHold, &str)>,
-) -> rustwx_render::DiscreteColorScale {
-    match hold {
-        Some((hold, key)) => crate::plot_design::held_surface_wind_scale(hold, key, discrete, values),
-        None => crate::plot_design::fit_surface_wind_scale(discrete, values),
-    }
-}
 
 fn ensemble_spread_scale(values: &[f32]) -> ColorScale {
     let mut finite = values
@@ -1224,6 +1361,13 @@ fn build_barb_layers(
         halo_width: static_barb_halo_width(),
         width: static_barb_width(),
         length_px: static_barb_length_px(),
+        // Speed-scaled arrows only when a caller asked (`--quivers`,
+        // `--curved-quivers`); a transport layer keeps its direction arrows.
+        quiver: if is_transport {
+            None
+        } else {
+            crate::shared_context::wind_quiver_style_kt(crate::plot_design::wind_arrow_key_kt(u_selector.vertical))
+        },
     }];
     let mut cache = barb_layer_cache
         .lock()
@@ -1367,6 +1511,10 @@ pub(super) fn static_streamline_setting() -> StreamlineSetting {
         } else {
             StreamlineSetting::Disabled
         };
+    }
+    // Arrows asked for are the wind layer: no automatic streamlines under them.
+    if crate::shared_context::wind_quiver_request().is_some() {
+        return StreamlineSetting::Disabled;
     }
     std::env::var("RUSTWX_WIND_STREAMLINES")
         .ok()

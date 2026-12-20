@@ -59,6 +59,57 @@ def test_actual_configuration_reaches_published_root_without_preset_reconstructi
         assert receipt["resolved"][key] == value
 
 
+@pytest.mark.parametrize("by_file", [False, True])
+def test_a_parameter_set_rides_the_published_root_authority(tmp_path, by_file):
+    """THE BREAKAGE: the root preparation publishes the configuration the
+    forecast binds, and its renderer refused the [physics_params] table
+    ("unsupported experiment table(s) ['physics_params']"), so every HRRR
+    run with a parameter set stopped after the fetch (3 km HRRR, BouLac
+    boulac.ck_b = 0.2, 18 Dec 2026).  A set file named relative to the
+    configuration is published as the set it names."""
+    import tomllib
+    from woof import physics_params as pp
+    from woof.experiment import build_experiment_from_config_tables
+
+    raw, target = _native_tables()
+    raw["shared"].update({"bl_pbl_physics": 8, "sf_sfclay_physics": 1})
+    values = {"boulac.ceps_b": 1.0, "boulac.ck_b": 0.2}
+    if by_file:
+        (tmp_path / "member.toml").write_text(
+            '[physics_params]\nname = "member"\n'
+            'values = { "boulac.ck_b" = 0.2, "boulac.ceps_b" = 1.0 }\n',
+            encoding="utf-8")
+        raw["physics_params"] = {"set": "member.toml"}
+    else:
+        raw["physics_params"] = {"name": "member", "values": dict(values)}
+    config = tmp_path / "experiment.toml"
+    config.write_text(render_experiment_document(raw), encoding="utf-8")
+    pp.reset_for_tests()
+    try:
+        exp = build_experiment_from_config_tables(
+            tomllib.loads(config.read_text(encoding="utf-8")),
+            source=str(config), base_dir=tmp_path)
+        namelist = tmp_path / "namelist.input"
+        namelist.write_text(render_namelist_input(exp), encoding="utf-8")
+        wps = tmp_path / "namelist.wps"
+        wps.write_text(render_wps_namelist(exp), encoding="utf-8")
+        actual, tables = resolve_root_experiment(
+            target=target, vertical=exp.vertical, namelist_input=namelist,
+            start_time=exp.start_time, run_seconds=exp.run_seconds,
+            experiment_config=config, wps_namelist=wps)
+        published = tmp_path / "published" / "experiment.toml"
+        publish_experiment_document(published, tables, actual)
+        document = tomllib.loads(published.read_text(encoding="utf-8"))
+        assert document["physics_params"]["name"] == "member"
+        assert ({key: np.float32(value) for key, value
+                 in document["physics_params"]["values"].items()}
+                == {key: np.float32(value) for key, value in values.items()})
+        assert pp.active().sha256() == actual.physics_params.sha256()
+        assert pp.active().changed() == tuple(sorted(values))
+    finally:
+        pp.reset_for_tests()
+
+
 @pytest.mark.parametrize("supplied_wps", [False, True])
 def test_namelist_only_uses_common_importer_and_keeps_selected_surface(tmp_path, supplied_wps):
     exp, target, config, namelist, wps = _case(tmp_path, {"sf_sfclay_physics": 1})
@@ -496,6 +547,32 @@ def test_full_native_emission_and_prepared_guard_keep_configured_physics(tmp_pat
         benchmark._validate_resolved_hrrr_profile(actual, receipt)
 
 
+def test_the_route_namelists_carry_mynn_tke_advection(tmp_path):
+    # The rrfs-v1 suites advect TKE.  The route's namelists did not write
+    # bl_mynn_tkeadvect, so the round trip read it back false and woof go
+    # refused the configuration ("config True vs namelist False").
+    from woof.hrrr_route_inputs import write_hrrr_route_inputs
+    from woof.namelist_import import parse_namelist
+
+    changes = {"bl_pbl_physics": 5, "sf_surface_physics": 3,
+               "num_soil_layers": 6, "bldt": 0., "bl_mynn_tkeadvect": True}
+    exp, target, config, namelist, wps = _case(tmp_path, changes)
+    paths = write_hrrr_route_inputs(config, exp, wps_text=render_wps_namelist(exp),
+        writer=lambda path, text: path.write_text(text, encoding="utf-8"))
+    for path in (paths[2], paths[3]):
+        assert parse_namelist(path)["physics"]["bl_mynn_tkeadvect"] == [True]
+    actual, _ = resolve_root_experiment(target=target, vertical=exp.vertical,
+        namelist_input=namelist, start_time=exp.start_time, run_seconds=exp.run_seconds,
+        experiment_config=config, wps_namelist=wps)
+    assert actual.root.run.bl_mynn_tkeadvect is True
+    # Off, the emission keeps its bytes: the key is not written.
+    (tmp_path / "off").mkdir()
+    off = _case(tmp_path / "off", {k: v for k, v in changes.items()
+                                   if k != "bl_mynn_tkeadvect"})[0]
+    for stock in (False, True):
+        assert "bl_mynn_tkeadvect" not in render_namelist_input(off, stock=stock)
+
+
 @pytest.mark.parametrize("changes,match", [
     ({"mp_physics": 16, "wdm6_ccn_conc": 1.e7}, "outside the WDM family"),
     ({"mp_physics": 16, "wdm6_hail_opt": 2}, "wdm6_hail_opt"),
@@ -788,3 +865,24 @@ def test_the_root_preparation_keeps_a_written_generation_and_the_generic_default
         namelist_input=namelist, start_time=exp.start_time, run_seconds=exp.run_seconds,
         experiment_config=config, wps_namelist=wps)
     assert asdict(actual.root.run) == asdict(exp.root.run)
+
+
+@pytest.mark.parametrize("domains,kept", [([2], None), ([1, 2], [1]), (None, None)])
+def test_root_preparation_projects_split_domains(tmp_path, domains, kept):
+    raw, target = _grell_tree_tables(root_cu=0, child_cu=0)
+    devices = {"count": 2, "ids": [0, 0]}
+    if domains is not None:
+        devices["domains"] = domains
+    raw["devices"] = devices
+    tree = build_experiment(copy.deepcopy(raw), source="split tree")
+    config = tmp_path / "experiment.toml"
+    config.write_text(render_experiment_document(raw), encoding="utf-8")
+    actual, tables = resolve_root_experiment(
+        target=target, vertical=tree.vertical, namelist_input=tmp_path / "namelist.input",
+        start_time=tree.start_time, run_seconds=tree.run_seconds, experiment_config=config)
+    if domains == [2]:
+        assert "devices" not in tables
+        assert not actual.devices.enabled
+    else:
+        assert tables["devices"] == (dict(devices, domains=kept) if kept else devices)
+        assert actual.devices.enabled

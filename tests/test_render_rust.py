@@ -313,6 +313,48 @@ def _png_size(path) -> tuple[int, int]:
     return width, height
 
 
+def _panel(path) -> dict:
+    """The renderer's own record of one picture it drew: its canvas
+    (``image_width_px``, ``image_height_px``) and its map frame
+    (``plot_rect_px``), from the ``render-georef.json`` of the nearest
+    folder above it, where the picture is keyed by its path under that
+    folder."""
+    import json
+
+    path = Path(path)
+    for folder in path.parents:
+        record = folder / "render-georef.json"
+        if record.is_file():
+            panels = json.loads(Path(render_layout.fs_path(record)).read_text(
+                encoding="utf-8"))["panels"]
+            return panels[path.relative_to(folder).as_posix()]
+    raise AssertionError(f"no render-georef.json above {path}")
+
+
+def _on_requested_canvas(path, width: int, height: int):
+    """``(rows added, map frame)`` of a picture drawn on a ``width`` x
+    ``height`` canvas (``--size WxH``).
+
+    The canvas is ``width`` wide, always. It is ``height`` tall unless the
+    header would be cut there. Since 3.0.16 such a header is laid out
+    whole on more rows, and the canvas grows by exactly what those rows
+    need. The map frame is returned as ``(x, y, width, height)`` on the
+    canvas that was asked for, that is, moved up by the rows added. Two
+    pictures of one domain and one size must have the same frame:
+    everything under the header keeps its size and its place, and the
+    header is the only part that grows.
+    """
+
+    size = _png_size(path)
+    panel = _panel(path)
+    assert (panel["image_width_px"], panel["image_height_px"]) == size, (
+        path, panel)
+    assert size[0] == width and size[1] >= height, (path, size)
+    added = size[1] - height
+    rect = panel["plot_rect_px"]
+    return added, (rect["x"], rect["y"] - added, rect["width"], rect["height"])
+
+
 def _delivered(out: Path) -> list[str]:
     """Every delivered PNG under ``out``, as a relative posix path.
 
@@ -364,7 +406,8 @@ def test_rust_engine_renders_every_frame_including_half_hourly(
         width, height = _png_size(png)
         # The default is the fixture's projected domain shape, with one
         # canvas shared by its products. The old landscape size fitted
-        # the map into padding; an explicit --size still pins fixed pixels.
+        # the map into padding; an explicit --size pins the canvas a whole
+        # header is laid out on (test_a_fixed_canvas_grows_only_by_...).
         assert (width, height) == (954, 806), png.name
 
 
@@ -394,8 +437,54 @@ def test_rust_engine_maps_shared_product_names(wrfout, tmp_path):
     assert len(produced) == 2, produced
     assert any("composite_reflectivity" in name for name in produced)
     assert any("2m_temperature" in name for name in produced)
-    for png in out.rglob("*.png"):
-        assert _png_size(png) == (800, 600)
+    # Both are on the 800 x 600 canvas asked for, with one map frame for
+    # both. A header that canvas would cut adds rows above the frame (see
+    # the next test).
+    frames = {_on_requested_canvas(png, 800, 600)[1]
+              for png in out.rglob("*.png")}
+    assert len(frames) == 1, frames
+
+
+@needs_renderer
+def test_a_fixed_canvas_grows_only_by_the_rows_a_whole_header_needs(
+        wrfout, tmp_path, capsys):
+    """``--size WxH`` draws a header that fits on exactly W x H. A header
+    the canvas would cut is laid out whole on more rows, the canvas taller
+    by exactly those rows, and everything from two rows into the map frame
+    down (the map, the colour bar, the margins) is drawn pixel for pixel as
+    on the canvas asked for, moved down by those rows.
+
+    At 800 x 600 the fixture's metadata line and a source line as long as
+    "source: WOOF-ArWen" do not share the subtitle row over the frame (with the
+    default source line, 3.0.15 cut the metadata line there to "Init 04/03
+    18Z | F000:00 | Valid 04/03 18:00Z | W..." and warned). A one-letter
+    source line leaves the row room.
+    """
+
+    def draw(label):
+        out = tmp_path / f"label-{len(label)}"
+        rc = cli.main(["render", str(wrfout), "--engine", "rust",
+                       "--products", "t2", "--timeidx", "0",
+                       "--size", "800x600", "--source-label", label,
+                       "--run-stamp", "off", "--out", str(out)])
+        assert rc == 0
+        (png,) = out.rglob("*.png")
+        return png
+
+    fits, whole = draw("X"), draw("WOOF-ArWen")
+    assert "does not fit" not in capsys.readouterr().err
+    assert _png_size(fits) == (800, 600)
+    nothing_added, frame = _on_requested_canvas(fits, 800, 600)
+    assert nothing_added == 0
+    added, whole_frame = _on_requested_canvas(whole, 800, 600)
+    assert added > 0 and whole_frame == frame, (added, whole_frame, frame)
+    width, _, fit_pixels = _png_rgb(fits)
+    _, _, whole_pixels = _png_rgb(whole)
+    # On the canvas asked for, the metadata line's "|" separators reach two
+    # rows below its baseline, into the frame's top rows; from there down
+    # the two pictures are one, moved down by the rows added.
+    below = frame[1] + 2
+    assert whole_pixels[(below + added) * width:] == fit_pixels[below * width:]
 
 
 @needs_renderer
@@ -854,21 +943,61 @@ def test_engine_outputs_are_rebranded_to_the_product_prefix(monkeypatch,
 @needs_renderer
 def test_a_picture_warning_from_the_engine_reaches_the_reader(
         wrfout, tmp_path, capsys):
-    """The engine says when it cut a subtitle; the render says it too.
+    """The engine says when it cut a word of the header; the render says
+    it too.
 
-    At the smallest size the door allows, the provenance line does not
-    fit the header row and the engine cuts it, warning once on its
-    stderr.  The picture still renders and the render still succeeds.
+    Since 3.0.16 a header the canvas would cut is laid out whole on more
+    rows (see the next test), so the engine still cuts only a word wider
+    than the whole header row. At the smallest size the door allows, a
+    source label written as one long token is such a word: the engine
+    cuts it and warns once on its stderr, naming the whole token. The
+    picture still renders and the render still succeeds.
     """
 
+    word = "arwen-wrf-d02-1km-member-007-of-016-cycle-1974-04-03T18Z"
     out = tmp_path / "png"
     rc = cli.main(["render", str(wrfout), "--engine", "rust",
                    "--products", "t2", "--timeidx", "0",
-                   "--size", "320x240", "--out", str(out)])
+                   "--size", "320x240", "--source-label", word,
+                   "--out", str(out)])
     assert rc == 0
     assert len(_delivered(out)) == 1
     err = capsys.readouterr().err
-    assert err.count("warning: the left subtitle does not fit") == 1, err
+    assert err.count("warning: the header subtitle does not fit") == 1, err
+    assert err.count("does not fit") == 1, err
+    assert f'the full text is "{word}"' in err, err
+
+
+@needs_renderer
+def test_a_header_laid_out_whole_says_nothing_about_a_cut(
+        wrfout, tmp_path, capsys):
+    """A header laid out whole has nothing cut, and the render says nothing
+    about a cut.
+
+    At 320 x 240 the fixture's header is laid out on more rows: 3.0.15 cut
+    its metadata and source line there and warned about both. At 800 x 600
+    a source line in " · " parts, whose first parts the title row would
+    cut, is laid out whole. The first 3.0.16 candidate still warned "the
+    right subtitle does not fit the plot width", because the measurement
+    that chose the whole layout raised the warning itself.
+    """
+
+    credit = ("Init GFS 1974-04-03 18Z · Public domain model data, "
+              "modified · regridded for this map")
+    for size, label in (((320, 240), None), ((800, 600), credit)):
+        out = tmp_path / f"{size[0]}x{size[1]}"
+        command = ["render", str(wrfout), "--engine", "rust",
+                   "--products", "t2", "--timeidx", "0",
+                   "--size", f"{size[0]}x{size[1]}", "--run-stamp", "off",
+                   "--out", str(out)]
+        if label is not None:
+            command += ["--source-label", label]
+        assert cli.main(command) == 0
+        (png,) = out.rglob("*.png")
+        added, _ = _on_requested_canvas(png, *size)
+        assert added > 0, (size, "laid out on more rows")
+        err = capsys.readouterr().err
+        assert "does not fit" not in err, (size, err)
 
 
 @needs_renderer
@@ -1262,7 +1391,9 @@ def test_list_products_reports_the_full_catalog(wrfout, tmp_path, capsys):
     # The 600 hPa temperature, height and winds map every woof hex global
     # products view asks for (7bcb652ee8, 600mb_temperature_height_winds):
     # 442 + 1 = 443.
-    assert "total=443" in out
+    # The 9 winter-type entries the 3.0.15 renderer adds (freezing rain, ice pellets and rain
+    # accumulation among them): 443 + 9 = 452.
+    assert "total=452" in out
     for slug in ("uh_0to1km", "uh_0to2km", "uh_0to3km",
                  "composite_reflectivity_uh0to1km",
                  "composite_reflectivity_uh0to2km",
@@ -1843,6 +1974,81 @@ def test_the_first_hour_after_a_move_draws_its_1h_rain(tmp_path, capsys):
     assert "different ground" in captured.out + captured.err, captured.out + captured.err
 
 
+def _map_extents(out):
+    """``{(product, lead token): projected plot extent}`` of every picture
+    the render filed in ``out``'s ``render-georef.json``."""
+    import json
+
+    (manifest,) = out.rglob("render-georef.json")
+    panels = json.loads(manifest.read_text(encoding="utf-8"))["panels"]
+    extents = {}
+    for name, panel in panels.items():
+        parts = Path(name).parts
+        lead = re.search(r"_(f\d{3})", parts[-1]).group(1)
+        extent = panel["extent"]
+        extents[(parts[-3], lead)] = (extent["x_min"], extent["x_max"],
+                                      extent["y_min"], extent["y_max"])
+    return extents
+
+
+@needs_renderer
+def test_a_moving_nests_maps_follow_the_nest_frame_by_frame(tmp_path, capsys):
+    """THE DEFECT (3.0.15 E2, a 2 h 1 km nest moved four times): a moving
+    nest's frames are stored on the union of the places it has visited, and
+    every map was framed on that store grid.  A frame after a move was drawn
+    on the union, with a blank strip on the ground the nest had left, and
+    the map jumped between the frames before the move (one place) and those
+    after it (the union).  Each frame's map now follows the nest's place at
+    that frame, as the frame drawn alone is; a run-total swath keeps the
+    whole track it covers."""
+
+    stamps = ("1974-04-03_18:00:00", "1974-04-03_19:00:00")
+    first = _write_wrfout(tmp_path / "wrfout_d02_1974-04-03_18:00:00", stamps[:1])
+    # Three parent cells east: nine of the sixteen nest columns.
+    moved = _write_moved_wrfout(tmp_path / "wrfout_d02_1974-04-03_19:00:00",
+                                stamps[1:], i_parent_start=8, seed_offset=1)
+    series_out, alone_out = tmp_path / "series", tmp_path / "alone"
+    rc = cli.main(["render", str(first), str(moved), "--engine", "rust", "--series",
+                   "--products", "2m_temperature,qpf_1h,qpf_total", "--size", "400x300",
+                   "--run-stamp", "off", "--out", str(series_out)])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    alone = tmp_path / "alone-history"
+    alone.mkdir()
+    rc = cli.main(["render", str(_write_moved_wrfout(
+                       alone / "wrfout_d02_1974-04-03_19:00:00", stamps[1:],
+                       i_parent_start=8, seed_offset=1)),
+                   "--engine", "rust", "--products", "2m_temperature",
+                   "--size", "400x300", "--run-stamp", "off", "--out", str(alone_out)])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    # The same nest never moved, at the place it moved to.
+    still = tmp_path / "still-history"
+    still.mkdir()
+    still_out = tmp_path / "still"
+    rc = cli.main(["render", *(str(_write_moved_wrfout(
+                       still / f"wrfout_d02_{stamp}", (stamp,), i_parent_start=8,
+                       seed_offset=index)) for index, stamp in enumerate(stamps)),
+                   "--engine", "rust", "--series", "--products", "2m_temperature,qpf_1h",
+                   "--size", "400x300", "--run-stamp", "off", "--out", str(still_out)])
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    series, own = _map_extents(series_out), _map_extents(alone_out)
+    unmoved = _map_extents(still_out)
+    after_move = series[("2m_temperature", "f001")]
+    assert after_move == pytest.approx(own[("2m_temperature", "f001")], abs=1.0), (
+        "the frame after the move is not framed on the nest's place", series, own)
+    before_move = series[("2m_temperature", "f000")]
+    assert after_move[0] > before_move[0] + 1000.0 and after_move[1] > before_move[1] + 1000.0, (
+        "the map did not move east with the nest", series)
+    assert after_move == pytest.approx(unmoved[("2m_temperature", "f001")], abs=1.0), unmoved
+    assert series[("qpf_1h", "f001")] == pytest.approx(unmoved[("qpf_1h", "f001")], abs=1.0), (
+        series, unmoved)
+    # The run total covers both places: framed on the whole track, not on one place.
+    track = series[("qpf_total", "f001")]
+    assert track[0] < after_move[0] - 1000.0 and track[1] > before_move[1] + 1000.0, series
+
+
 def _write_ridden_wrfout(path, stamps, *, cells, seed_offset=0):
     """A frame of the nest of :func:`_write_wrfout` at the SAME recorded
     place, on ground ``cells`` nest cells east: a nest fixed in a parent
@@ -1861,7 +2067,7 @@ def _write_ridden_wrfout(path, stamps, *, cells, seed_offset=0):
 @needs_renderer
 def test_a_nest_fixed_in_a_moving_parent_draws_its_1h_rain_after_the_parent_moves(
         tmp_path, capsys):
-    """THE DEFECT (run_c12e1e07306546b4, run_57345a967992018e): a cyclone
+    """THE DEFECT (two recorded runs): a cyclone
     run's 1 km d03 sits fixed in its following 3 km d02, so every frame
     records one place while its ground moves with d02.  Keyed on the
     recorded place, the frames on either side of a d02 move were unrelated
@@ -2067,7 +2273,10 @@ def test_research_long_windows_require_complete_native_writer_history(tmp_path, 
     assert any("qpf_6h" in str(path) for path in written), (written, skipped)
     if missing_hour is None:
         assert len(written) == 3 and not skipped, (written, skipped)
-        assert all(_png_size(path) == (400, 300) for path in written)
+        # The three maps share the 400 x 300 canvas's map frame, whatever
+        # rows each header is laid out on.
+        frames = {_on_requested_canvas(path, 400, 300)[1] for path in written}
+        assert len(frames) == 1, frames
     else:
         assert len(written) == 1
         assert {slug for slug, _ in skipped} == {"2m_temp_0_24h_min", "2m_temp_0_24h_max"}
@@ -2137,12 +2346,15 @@ def test_native_run_difference_reaches_the_cli_and_publishes_its_pictures(
     pictures = sorted(out.rglob("*.png"))
     assert len(pictures) == (2 if sheet else 1), pictures
     difference = next(path for path in pictures if "sheet" not in str(path.relative_to(out)))
-    assert _png_size(difference) == (954, 806)
+    width, height = _png_size(difference)
+    # 806 with the source's name beside the line under the title; 24 more when the two do not fit on one line,
+    # as with Recast WOOF's longer name and version.
+    assert width == 954 and height in (806, 830)
     if sheet:
         comparison = next(path for path in pictures if "sheet" in str(path.relative_to(out)))
-        # Three intact 954x806 panels, two 12-pixel gutters and 16-pixel
+        # Three intact 954-pixel panels, two 12-pixel gutters and 16-pixel
         # side margins. The 120-pixel band adds only the header and labels.
-        assert _png_size(comparison) == (2918, 926)
+        assert _png_size(comparison) == (2918, height + 120)
     summary = read_summary(out)
     assert summary and summary["rendered_png_count"] == len(pictures)
     assert summary["failure_count"] == 0

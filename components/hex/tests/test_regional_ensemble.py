@@ -614,3 +614,263 @@ def test_stochastic_that_is_not_a_json_object_is_refused_before_any_mesh(tmp_pat
     with pytest.raises(re_.RegionalEnsembleRefusal, match="--stochastic .* is not a JSON object") as caught:
         re_.plan_members(args)
     assert not (tmp_path / "RUN").exists() and '"member"' not in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# every member's maps are drawn hour by hour while the forecast runs
+# ---------------------------------------------------------------------------
+CULL_ROW = "q3.96.30120.n41.50w75.00"
+
+
+def _live_case(tmp_path, monkeypatch, *, products=True, ahead=False, drawn=("m003",), fail_once=()):
+    """A two-member REFS region (m003, and m002 lagged 6 h with its own brand) run through the door's real stage
+    loop, forecast stage, record and products pass; only the card (run_forecasts, ForecastsBeside), the first look's
+    thread and the products binary are stand-ins.  The stand-in run_forecasts starts the looks as the real one does
+    (global_ensemble.member_looks on the group value), so what each look would draw is what the door handed it.
+    ``drawn``: members whose look rendered a frame (its receipt() names the file); ``fail_once``: members whose first
+    forecast try fails."""
+    import threading
+    import time
+
+    from woof.hex import first_look, forecast_door, mesh_rows, regional_door
+
+    run = tmp_path / "RUN"
+    args, _ = _args(*CASE, "--source", "rrfs-ens", "--work-dir", str(run), "--members", "3,2", "--lagged", "0,6",
+                    "--skip", "ensemble-products")
+    args.prepare_ahead = ahead
+    args.no_products = not products
+    grid = run / "mesh" / "q.grid.nc"
+    base = {"start_time": "2026-12-07_00:00:00", "hours": 6, "point_deg": [41.5, -75.0], "radius_km": 220.0,
+            "fine_dx_m": 3000.0, "background_km": 96.0, "forecast_args": ["--physics-suite=hrrrv5"],
+            "source": {"id": "rrfs-ens"}}
+    requests = []
+    for key, number, cycle, lag in (("m003", 3, "2026-12-07T00", 0), ("m002-l06", 2, "2026-12-06T18", 6)):
+        work = run / "members" / key
+        (work / "mesh" / "q-cull.lbc").mkdir(parents=True)
+        (work / "mesh" / "q.point-generate.json").write_text(json.dumps(
+            {"cull": {"grid": str(grid), "row": CULL_ROW, "lbc_dir": str(work / "mesh" / "q-cull.lbc")}}))
+        (work / "init").mkdir()
+        (work / "init" / "init.nc").write_bytes(b"x")
+        requests.append({"key": key, "row": "rrfs-ens", "member": number, "member_tag": f"m00{number}",
+                         "source_cycle": cycle, "lead_hours": lag, "lag_hours": lag,
+                         "valid_time": "2026-12-07_00:00:00", "boundary_source": None, "work_dir": str(work),
+                         "argv": ["regional", key],
+                         "plan": dict(base, member=number, cycle=cycle, lead_hours=lag,
+                                      paths={"init": str(work / "init" / "init.nc")})})
+    planned = {"run": str(run), "start_row": "rrfs-ens", "label": "REFS", "members": requests, "shape": {}}
+    seen = {"run_forecasts": [], "beside": [], "looks": {}, "labels": {}, "products": {}}
+    failing = set(fail_once)
+
+    def mesh(args, planned, record, status):
+        record.data["region"]["mesh"] = CULL_ROW
+        return {"returncode": 0}
+
+    def prep(args, planned, record, stages, status, env, ready=None, reserve_bytes=0):
+        for request in planned["members"]:
+            member = record.member(request["key"])
+            member.update(init=request["plan"]["paths"]["init"],
+                          lbc_dir=str(Path(request["work_dir"]) / "mesh" / "q-cull.lbc"))
+            record.keep(request["key"])
+            if ready is not None:
+                ready(request)
+        return {"seconds": 0.0, "members": {}}
+
+    def forecast_argv(args, record, request, member, wanted, recentred):
+        recentred[member["key"]] = None
+        return ["forecast", "--mesh", CULL_ROW, "--grid", str(grid), "--init", member["init"], "--lbc-dir",
+                member["lbc_dir"], "--init-source", f"REFS {member['key']}", "--start-time", member["valid_time"],
+                "--hours", "6", "--out", "o", "--scratch", "s"]
+
+    class Look:
+        def __init__(self, forecast, *, grid, init, start_time, out, case, extra=(), log=None, receipt=None,
+                     gate=None, **_):
+            self.key = Path(forecast).name
+            self.path = Path(receipt)
+            seen["looks"][self.key] = {"out": Path(out), "case": case, "extra": list(extra), "receipt": self.path,
+                                       "start_time": start_time, "grid": str(grid), "init": str(init)}
+
+        def start(self):
+            # The real look writes its receipt before the first frame (first_look.FirstLook.run).
+            self.path.write_text(json.dumps({"schema": "gpuwm-hex.live-frames/v1", "drawn": []}))
+
+        def finish(self):
+            return {"status": "drawing"}
+
+        def receipt(self):
+            return self.path if self.key in drawn else None
+
+    def run_forecasts(value, members, args, status, env, live=False, ensemble=None, group_size=None, prefix="",
+                      mesh_kind="global", closed=None):
+        seen["run_forecasts"].append(live)
+        out = Path(value["paths"]["work"]) / "ensemble" / f"{prefix}g01"
+        out.mkdir(parents=True, exist_ok=True)
+        looks = ge.member_looks(value, members, out, len(ensemble or members), args,
+                                threading.Semaphore(1)) if live else {}
+        for m in members:
+            (out / m["run_id"]).mkdir(exist_ok=True)
+            rc = 1 if m["run_id"] in failing else 0
+            failing.discard(m["run_id"])
+            (out.parent / f"{prefix}g01.log").write_text("RuntimeError: the test's failed try\n" if rc else "")
+            m.update(group=f"{prefix}g01", card="0", forecast=str(out / m["run_id"]), forecast_returncode=rc,
+                     forecast_log=str(out.parent / f"{prefix}g01.log"))
+            look = looks.get(m["run_id"])
+            if look is not None:
+                m["first_look"] = look.finish()
+                m["live_frames"] = str(look.receipt()) if look.receipt() else None
+        return {"members_per_group": 2, "cards": ["0"], "cards_per_member": 1,
+                "groups": [{"group": f"{prefix}g01", "seconds": 1.0}]}
+
+    class Beside:
+        def __init__(self, value, args, status, env, ensemble, live=False, mesh_kind="global", prefix=""):
+            seen["beside"].append(live)
+            self.value, self.args, self.status, self.ensemble, self.live, self.prefix = (
+                value, args, status, ensemble, live, prefix)
+            self.members, self.began = [], time.monotonic()
+
+        def put(self, member):
+            self.members.append(member)
+
+        def close(self):
+            pass
+
+        def join(self):
+            return dict(run_forecasts(self.value, self.members, self.args, self.status, {}, live=self.live,
+                                      ensemble=self.ensemble, prefix=self.prefix, mesh_kind="point-cull"),
+                        prepared_ahead=True)
+
+    def products_command(request, history, labels=()):
+        seen["labels"][Path(request.out).name] = list(labels)
+        return ["woof hex", "products", "--forecast", str(request.out), "--mesh", str(request.grid), "--init",
+                str(request.init), "--out", str(request.out / "products"), "--simulation-start", request.start_time,
+                *labels]
+
+    def cli(argv, log, env):
+        if argv[0] == "products":
+            out = Path(argv[argv.index("--out") + 1])
+            seen["products"][out.parent.name] = list(argv)
+            (out / argv[argv.index("--case") + 1]).mkdir(parents=True, exist_ok=True)
+            (out / argv[argv.index("--case") + 1] / "products-manifest.json").write_text("{}")
+        return 0
+
+    monkeypatch.setattr(re_, "plan_members", lambda args: planned)
+    monkeypatch.setattr(re_, "_stage_mesh", mesh)
+    monkeypatch.setattr(re_, "_stage_prep", prep)
+    monkeypatch.setattr(re_, "_forecast_host_reserve", lambda args, planned: 0)
+    monkeypatch.setattr(re_, "_member_forecast_argv", forecast_argv)
+    monkeypatch.setattr(regional_door, "_sync_mesh_rows_to_init", lambda rows, init, **_: {"n_levels": 59})
+    monkeypatch.setattr(regional_door, "_init_levels", lambda init: 59)
+    monkeypatch.setattr(mesh_rows, "_dimensions", lambda path: {"nCells": 30_120})
+    monkeypatch.setattr(ge, "run_forecasts", run_forecasts)
+    monkeypatch.setattr(ge, "ForecastsBeside", Beside)
+    monkeypatch.setattr(first_look, "FirstLook", Look)
+    monkeypatch.setattr(forecast_door, "products_command_for_this_install", products_command)
+    monkeypatch.setattr(forecast_door, "history_files", lambda forecast: [])
+    monkeypatch.setattr(ge, "_cli", cli)
+    assert re_.run_regional_ensemble(args) == 0
+    return run, args, planned, seen
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+@pytest.mark.parametrize("products", [True, False])
+def test_members_draw_their_maps_while_the_forecast_runs_when_the_products_stage_follows(tmp_path, monkeypatch,
+                                                                                        products, ahead):
+    """THE BREAKAGE (production run_cc942b74c69d0da5, woof hex 0.7.8, REFS 17 Dec 06Z m001-m003, 220 km region,
+    6 h): every member's forecast ran with live=False, so the first of 2,006 maps came only after the forecast's last
+    output time (705 s run, a 330 s first-map stage).  The global ensemble door asks for live draws whenever the
+    products stage follows (live="products" in stages), --prepare-ahead included; so does this door now."""
+    run, _args_, _planned, seen = _live_case(tmp_path, monkeypatch, products=products, ahead=ahead)
+    asked = seen["beside"] if ahead else seen["run_forecasts"]
+    assert asked == [products]
+    assert sorted(seen["looks"]) == (["m002-l06", "m003"] if products else [])
+    for key in seen["looks"]:
+        # The receipt the worker waits for, written before the first frame.
+        assert seen["looks"][key]["receipt"] == run / "members" / key / "live-frames.json"
+        assert (run / "members" / key / "live-frames.json").is_file()
+
+
+def test_a_member_tried_again_alone_draws_live_too(tmp_path, monkeypatch):
+    run, _args_, _planned, seen = _live_case(tmp_path, monkeypatch, fail_once=("m002-l06",))
+    assert seen["run_forecasts"] == [True, True]
+    record = json.loads((run / "ensemble.json").read_text())
+    member = next(m for m in record["members"] if m["key"] == "m002-l06")
+    assert member["outcome"] == "ran" and member["group"] == "r1-g01" and member["live_frames"] is None
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_each_live_look_writes_the_tree_case_and_labels_of_its_member_s_full_pass(tmp_path, monkeypatch, ahead):
+    """The look and the full pass write one tree: RUN/members/<key>/products/<case>, with the same words.  A look
+    drawn with the global words ("Hex forecast, member m003 of 2") would title the live hours unlike the rest, and a
+    case the pass does not name would make the pass ignore the receipt and draw every hour again."""
+    run, _args_, _planned, seen = _live_case(tmp_path, monkeypatch, ahead=ahead)
+    for key in ("m003", "m002-l06"):
+        look, command = seen["looks"][key], seen["products"][key]
+        # The group value's paths.work is RUN and the roster's run_id the member key: the look's tree is the pass's.
+        assert look["out"] == Path(command[command.index("--out") + 1]) == run / "members" / key / "products"
+        assert look["case"] == command[command.index("--case") + 1] == f"{CULL_ROW}-2026120700"
+        assert look["extra"] == seen["labels"][key]
+        assert look["start_time"] == command[command.index("--simulation-start") + 1]
+        assert not any("Hex forecast, member" in word for word in look["extra"])
+    brand = seen["looks"]["m002-l06"]["extra"]
+    assert "Init REFS m002 6 Dec 2026 18Z +6h" in brand[brand.index("--brand") + 1]
+    brand = seen["looks"]["m003"]["extra"]
+    assert "Init REFS m003 7 Dec 2026 00Z" in brand[brand.index("--brand") + 1]
+
+
+def test_the_full_pass_keeps_the_hours_the_look_made_and_the_record_carries_the_receipt(tmp_path, monkeypatch):
+    """members[].live_frames in RUN/ensemble.json names the look's receipt when the look rendered a frame (else
+    null); the products command takes it (--live-frames) only then, in this invocation and in a later --stage
+    products that reopens the record."""
+    run, args, planned, seen = _live_case(tmp_path, monkeypatch, drawn=("m003",))
+    receipt = str(run / "members" / "m003" / "live-frames.json")
+    command = seen["products"]["m003"]
+    assert command[command.index("--live-frames") + 1] == receipt
+    assert "--live-frames" not in seen["products"]["m002-l06"]
+    record = {m["key"]: m for m in json.loads((run / "ensemble.json").read_text())["members"]}
+    assert record["m003"]["live_frames"] == receipt and record["m002-l06"]["live_frames"] is None
+    # A later invocation reopens the record and keeps the receipt for its products stage.
+    assert re_.Record(run, planned, args).member("m003")["live_frames"] == receipt
+    seen["products"].clear()
+    args.stage = "products"
+    assert re_.run_regional_ensemble(args) == 0
+    command = seen["products"]["m003"]
+    assert command[command.index("--live-frames") + 1] == receipt
+    assert "--live-frames" not in seen["products"]["m002-l06"]
+    # A receipt that is no longer on disk is not handed on.
+    Path(receipt).unlink()
+    seen["products"].clear()
+    assert re_.run_regional_ensemble(args) == 0
+    assert "--live-frames" not in seen["products"]["m003"]
+
+
+def test_the_global_door_s_member_looks_keep_their_words_and_a_member_may_name_its_own(tmp_path, monkeypatch):
+    import threading
+
+    from woof.hex import first_look
+
+    looks = {}
+
+    class Look:
+        def __init__(self, forecast, **kwargs):
+            looks[Path(forecast).name] = kwargs
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(first_look, "FirstLook", Look)
+    value = {"paths": {"work": str(tmp_path), "grid": str(tmp_path / "x1.40962.grid.nc")},
+             "mesh": {"id": "global-120km"}}
+    member = {"run_id": "m001", "init": "/i.nc", "start_time": "2026-12-07_00:00:00"}
+    args = argparse.Namespace(model_label=None, brand="WOOF Hex", view_label=None)
+    ge.member_looks(value, [member], tmp_path / "g01", 2, args, threading.Semaphore(1))
+    look = looks["m001"]
+    # The global words, byte for byte.
+    assert look["extra"] == ["--source-label", "Hex forecast, member m001 of 2", "--brand", "WOOF Hex"]
+    assert look["case"] == ge.member_case(value, member) and look["case"].startswith("hex-global-120km-native-")
+    assert look["out"] == tmp_path / "members" / "m001" / "products"
+    assert look["receipt"] == tmp_path / "members" / "m001" / "live-frames.json"
+    # A door whose full pass names other words hands them to the look.
+    named = dict(member, look_case="q-2026120700", look_labels=["--brand", "WOOF Hex · Region 3 km"])
+    ge.member_looks(dict(value, look_args=["--region", "r"]), [named], tmp_path / "g01", 2, args,
+                    threading.Semaphore(1))
+    assert looks["m001"]["case"] == "q-2026120700"
+    assert looks["m001"]["extra"] == ["--brand", "WOOF Hex · Region 3 km", "--region", "r"]

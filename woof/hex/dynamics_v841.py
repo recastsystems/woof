@@ -99,7 +99,8 @@ def load_v841_reference_wind_profiles(
     """Load required v8.4.1 reference winds, refusing missing native fields."""
 
     source = Path(path).expanduser().resolve(strict=True)
-    with Dataset(source, "r") as dataset:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(source, "r") as dataset:
         missing = [name for name in ("u_init", "v_init") if name not in dataset.variables]
         if missing:
             name = missing[0]

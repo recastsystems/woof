@@ -64,6 +64,8 @@ FIELD_KINDS: dict[str, str] = {
     "qv": "water", "qc": "water", "qr": "water", "qi": "water", "qs": "water", "qg": "water", "qh": "water",
     "nc": "count", "ni": "count", "nr": "count", "ns": "count", "ng": "count", "nh": "count",
     "nifa": "count", "nwfa": "count", "volg": "count", "volh": "count", "tke": "count",
+    # P3's rime mass and volume scale with the ice they are part of, so the rime density is kept.
+    "qir": "count", "qib": "count",
     "skintemp": "positive", "tslb": "positive", "smois": "fraction", "sh2o": "fraction",
     "snow": "water", "snowh": "water",
     # Diagnostics a cold start recomputes, moved too so the start file (and its first maps) is the recentred state:

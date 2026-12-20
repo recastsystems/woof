@@ -132,6 +132,8 @@ from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
 
+import math
+
 import numpy as np
 
 from woof.core.mynn_radiation import (
@@ -139,7 +141,9 @@ from woof.core.mynn_radiation import (
     MERGE_QC_BELOW,
     MERGE_QI_BELOW,
     mynn_bl_cloud_active,
+    preserve_resolved_cloud,
     wrf_itimestep,
+    phase_elapsed,
 )
 
 from woof.core import rrtmg_legacy_prep as _prep
@@ -220,7 +224,11 @@ def radconst(julian):
         sxlong = _DPD * (j + F(285.0))
     sxlong = sxlong * _DEGRAD
     arg = sinob * np.sin(sxlong)
-    declin = np.arcsin(arg)
+    # One correctly rounded binary32 arcsine on every host: the C library's binary64 asin, rounded once.
+    # NumPy's float32 np.arcsin is host-dependent: SVML on an AVX-512 host, else the C library's asinf,
+    # which is correctly rounded only from glibc 2.41.  One word of DECLIN parted two otherwise identical
+    # forecasts on two hosts at the first radiation call it fell on (tests/test_radconst_declin.py).
+    declin = np.float32(math.asin(float(arg)))
     djul = (j * F(360.0)) / F(365.0)
     rjul = djul * _DEGRAD
     two = F(2.0) * rjul
@@ -793,7 +801,7 @@ def legacy_radiation_vram_bytes(*, ncol, nz, p_top, column_chunk=None,
                                 ncol_day=None, lw_coefficients=None,
                                 longwave=True, shortwave=True,
                                 resident_threads=None, o3input=2,
-                                aer_opt=0, chem_optics_rows=0):
+                                aer_opt=0, chem_optics_rows=0, fast=False):
     """Peak transient device bytes of ONE adapter call.
 
     Composes the engines' own accurate pricing functions
@@ -823,6 +831,14 @@ def legacy_radiation_vram_bytes(*, ncol, nz, p_top, column_chunk=None,
     device and prices the unchanged workspace ceilings; None retains the
     engines' live-device behavior for existing direct callers.
 
+    ``fast`` prices GPUWM_RRTMG_FAST's fused kernels, which hold none of
+    the ordinary solvers' per-g-point slots.  False (the default) prices
+    the ordinary modules; None asks this process which the call will run
+    (:func:`woof.core.rrtmg_fast.legacy_fused`), which is what woof's own
+    estimator does; True prices the fused kernels wherever their layer
+    ceilings allow.  The chunk width is not the question here: the call
+    and :func:`legacy_wide_chunk_width` choose it on the ordinary price.
+
     ``aer_opt = 3`` adds what the SW span holds for the aerosol: the
     three (14 x nlay) optics slabs alive through the engine windows, the
     layer AOD and the two gathered Thompson number blocks (an upper bound:
@@ -834,6 +850,14 @@ def legacy_radiation_vram_bytes(*, ncol, nz, p_top, column_chunk=None,
     nlay_lw = _prep.compute_lw_nlayers(nz + 1, p_top)
     nlay_sw = nz + 1
     nday = ncol if ncol_day is None else int(ncol_day)
+    from woof.core import rrtmg_fast as _fast
+    if fast is None:
+        sw_fused, lw_fused = _fast.legacy_fused(nlay_sw, nlay_lw)
+    elif fast:
+        sw_fused = _fast.sw_fused_fits(nlay_sw, limit=_fast.SW_DEFAULT_DYNAMIC_SMEM)
+        lw_fused = nlay_lw <= _fast.LW_FUSED_MAXLAY
+    else:
+        sw_fused = lw_fused = False
     chunk = None if column_chunk is None else int(column_chunk)
     chunk_lw = chunk or _lw.batch_column_chunk(
         _lw.NGPTLW, _lw.LW_BATCH_COLUMN_CHUNK_CEILING,
@@ -874,7 +898,7 @@ def legacy_radiation_vram_bytes(*, ncol, nz, p_top, column_chunk=None,
                       min(nc_lw, _mcica.MCICA_DEVICE_COLUMN_CHUNK),
                       nlay_lw, _lw.NGPTLW, layout="column"))
         lw_eng = span_held_lw + window_lw + _lw.lw_batched_vram_bytes(
-            nc_lw, nlay_lw, mcica_layout="column")
+            nc_lw, nlay_lw, mcica_layout="column", fused=lw_fused)
         if chem_optics_rows:
             # Selected rows/met, Mie LW tau and padded LW tau coexist.
             extra = _r512(nc_lw * nz * (chem_optics_rows + 20) * f)
@@ -912,7 +936,7 @@ def legacy_radiation_vram_bytes(*, ncol, nz, p_top, column_chunk=None,
                       min(nc_sw, _mcica.MCICA_DEVICE_COLUMN_CHUNK),
                       nlay_sw, _sw.NGPTSW, layout="column"))
         sw_eng = span_held_sw + window_sw + _sw.sw_batched_vram_bytes(
-            nc_sw, nlay_sw, mcica_layout="column")
+            nc_sw, nlay_sw, mcica_layout="column", fused=sw_fused)
         if chem_optics_rows:
             # Four Mie wavelengths, converted bands and padded SW optics.
             extra = _r512(nc_sw * nz * (chem_optics_rows + 58) * f)
@@ -2346,7 +2370,7 @@ class RRTMGLegacyRadiation:
                         "MYNN radiation coupling requires QC_BL, QI_BL, "
                         "and CLDFRA_BL")
                 g_bl[name] = _device_grid(fields[name], nz)
-            itimestep = wrf_itimestep(state.elapsed_seconds, cfg.dt)
+            itimestep = wrf_itimestep(phase_elapsed(state), cfg.dt)
             if type(itimestep) is not int or itimestep < 1:
                 raise ValueError(
                     "MYNN radiation itimestep must be a positive int")
@@ -2635,7 +2659,20 @@ class RRTMGLegacyRadiation:
                 # The ordinary arm retains its unsized-cloud policy.
                 keep_source_radii = ENABLED or source_bl or getattr(
                     cfg, "rrtmg_cloud_optics_form", "wrf_461") == "noaa_wrf39"
-                if source_bl:
+                if preserve_resolved_cloud():
+                    # EXPERIMENTAL, opt-in (GPUWM_MYNN_RADIATION_CLOUD=
+                    # preserve): the merge keeps the resolved cloud.
+                    _adapter_kernel("rla_mynn_preserve")(
+                        *blk(n),
+                        (np.int64(n), moist["qc"], moist["qi"], bl["qc_bl"],
+                         bl["qi_bl"], bl["cldfra_bl"], t3d,
+                         np.int32(1 if source_bl else 0), cldfra,
+                         null if keep_source_radii or radii["re_cloud"] is None
+                         else radii["re_cloud"],
+                         null if keep_source_radii or radii["re_ice"] is None
+                         else radii["re_ice"],
+                         np.int32(1 if ice_rule else 0)))
+                elif source_bl:
                     # GSD MYNN v4.1 hands radiation in-cloud QC_BL; its
                     # merge multiplies by CLDFRA_BL and splits the phase
                     # at radiation time (rla_mynn_gsd41).
@@ -2672,7 +2709,7 @@ class RRTMGLegacyRadiation:
                     fields=blocks, cfg=cfg, columns=lambda value: value)
 
             if mp_physics == 11:
-                cam_step = wrf_itimestep(state.elapsed_seconds, cfg.dt)
+                cam_step = wrf_itimestep(phase_elapsed(state), cfg.dt)
                 if cam_step != 1:
                     cldfra = cp.where(blocks["cam_cldfra_mp_all"] < F(.01),
                                      F(0), blocks["cam_cldfra_mp_all"])

@@ -57,23 +57,29 @@ def tables(root, device):
 @lru_cache(None)
 def module(device, capacity):
     from woof.core.kernels import load_module, load_module_int_defines
+    from woof.core import column_workspace
     return (load_module("rcon") if capacity == 64 else
-            load_module_int_defines("rcon", (("RCON_COLUMN_KMAX",capacity),)))
+            load_module_int_defines("rcon", column_workspace.unit_defines("rcon", capacity)))
 
 
 def launch_driver(fields,dt,*,aer=1,wif=1,do_refl=False,do_radii=True,ke_diag=None,root=None):
     """Complete native driver boundary; arrays are C-order (k,j,i), radii m."""
     import cupy as cp
     nz=int(fields["qv"].shape[0]);columns=int(fields["qv"].size//nz)
-    if not 1 <= nz <= 256:
-        raise ValueError("RCON column workspace supports 1..256 levels")
-    capacity=next(n for n in (64,128,256) if nz<=n)
+    from woof.core import column_workspace
+    if not 1 <= nz <= column_workspace.MAX_LEVELS:
+        raise ValueError(f"RCON column arrays support 1..{column_workspace.MAX_LEVELS} levels")
+    capacity=column_workspace.capacity(nz)
     device=cp.cuda.Device().id
     owner,pointers=tables(str(root or table_root()),device)
     args=[fields.get(n) if fields.get(n) is not None else np.uint64(0) for n in VOLUME+SURFACE+DIAGNOSTIC]
     args.extend((np.int32(nz),np.int32(columns),np.float32(dt),np.int32(aer),np.int32(wif),
                  np.int32(do_refl),np.int32(do_radii),np.int32(ke_diag or nz),pointers))
-    module(device,capacity).get_function("rcon_step")(((columns+31)//32,),(32,),tuple(args))
+    kernel=module(device,capacity).get_function("rcon_step")
+    if column_workspace.uses_workspace(nz):
+        column_workspace.launch(kernel,"rcon",nz,columns,args)
+    else:
+        kernel(((columns+31)//32,),(32,),tuple(args))
 
 
 def apply(state, cfg, dt, *, refl_10cm_due=False):

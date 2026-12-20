@@ -17,8 +17,22 @@ changes and Penman potential evaporation.  Arguments keep noahmpdrv_run's names,
 (``(im)`` and column-fastest ``(im, k)`` arrays; snow arrays ``(im, -2:0)``, snow+soil ``(im, -2:4)``).
 
 OPTIONS.  The GFS v17 option set (the lsm 2 block of the CCPP SCM namelist input_GFS_v17_p8_ugwpv1_tempo.nml, NCAR/ccpp-scm 23afadd4) is compiled in as macros, so
-the compiler drops every branch GFS does not take.  Only this verified set is accepted unless
-``allow_unverified_options`` is given.
+the compiler drops every branch GFS does not take.  Another option set (experimental, opt-in) runs the forward: the
+process word ``WOOF_GFS_V17_NOAHMP_OPTIONS`` (``"CRS=1,RUN=3"``; from Python :func:`use_options`) changes the
+words for every build of the forward (binary64, binary32, the fast compact kernel) and for GFS's 2 m diagnostic
+(``DIAG``), and ``NoahmpGFS(options=...)`` changes them for one instance.  Each value must be one the kernel has a
+branch for (:data:`OPTION_VALUES`); the words the GFS driver cannot run are refused by name
+(:data:`NOT_RUN_BY_THE_DRIVER`).  The tangent-linear and adjoint are generated and checked for the GFS v17 set only
+and refuse any other (:func:`derivative_options`).  The words are NOAA's; only the GFS v17 set is compared with
+NOAA's Fortran below.
+
+LAND HEAT.  With GFS v17's words the pinned source closes the canopy of short vegetation in full sun: 60 to 85 C
+skin on dry afternoon land.  NOAA's own compiled Fortran does the same on the same columns, so this is the scheme,
+not the port.  The kernel carries one correction under the option word HEAT, in the form NOAA's source uses for the
+same quantity elsewhere (LAND_HEAT in tools/noahmp_gfs/f2cu_noahmp.py names the lines): the Jarvis canopy resistance
+takes the lowest-level air temperature, as the same form in Noah's sflx.f does, not the leaf's.  The thermal
+roughness is NOAA's as written.  On in every fast-numerics run.  Strict numerics and ``WOOF_GFS_V17_LAND_HEAT=0`` run the source as
+written, which is what the word-for-word figures below are of.
 
 PRECISION.  ``"f64"`` (strict): binary64, no contraction, the engine's glibc-equal exp/log/pow
 (glibc_flt64.cuh) and fdlibm log10 on it, so a call reproduces gfortran -O2 -fdefault-real-8 word for word on
@@ -33,6 +47,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -47,7 +62,159 @@ GFS_V17_OPTIONS = {
     "DVEG": 4, "CRS": 2, "BTR": 1, "RUN": 1, "SFC": 3, "FRZ": 1, "INF": 1, "RAD": 3, "ALB": 1, "SNF": 4,
     "TBOT": 2, "STC": 3, "TRS": 2, "DIAG": 2,
     "RSF": 4, "SOIL": 1, "PEDO": 1, "CROP": 0, "GLA": 2, "Z0M": 1,
+    # not a GFS word: the engine's land heat correction (LAND HEAT above)
+    "HEAT": 1,
 }
+
+#: The same words on the pinned source as NOAA wrote it: what the Fortran reference ran.
+SOURCE_OPTIONS = dict(GFS_V17_OPTIONS, HEAT=0)
+
+#: ``0`` runs the pinned source as written; unset, a fast-numerics run takes the land heat correction.
+LAND_HEAT_ENV = "WOOF_GFS_V17_LAND_HEAT"
+
+
+def land_heat() -> bool:
+    """Whether this process runs Noah-MP with the land heat correction.  The forward, its binary32 forms and the
+    tangent-linear and adjoint all ask here, so a run's derivative is of the land its forecast ran."""
+    from woof.core import regional_speed
+    raw = os.environ.get(LAND_HEAT_ENV, "").strip()
+    if raw not in ("", "0", "1"):
+        raise ValueError(f"{LAND_HEAT_ENV} takes 1 or 0, got {raw!r}")
+    strict = regional_speed.strict_requested()
+    if raw == "1" and strict:
+        raise ValueError(f"{LAND_HEAT_ENV}=1 is refused under strict numerics: those runs are NOAA's GFS v17 "
+                         "land model as written")
+    return raw == "1" if raw else not strict
+
+
+#: The process word for another Noah-MP option set (experimental, opt-in): ``WORD=value`` pairs over the GFS v17 set,
+#: separated by commas or spaces, e.g. ``"CRS=1,RUN=3"``.  Unset or empty, the set is GFS v17's.
+OPTIONS_ENV = "WOOF_GFS_V17_NOAHMP_OPTIONS"
+
+#: The values of each option word the kernel has a branch for: the branches of noahmp_gfs_gen.cuh, which are the
+#: pinned module_sf_noahmplsm's, module_sf_noahmp_glacier's and noahmpdrv_run's.  Any other value takes no branch,
+#: so it would run as no option at all; it is refused by name.
+OPTION_VALUES = {
+    "DVEG": (1, 2, 3, 4, 5, 6, 7, 8, 9), "CRS": (1, 2), "BTR": (1, 2, 3), "RUN": (1, 2, 3, 4), "SFC": (1, 2, 3, 4),
+    "FRZ": (1, 2), "INF": (1, 2), "RAD": (1, 2, 3), "ALB": (1, 2), "SNF": (1, 2, 3, 4, 5), "TBOT": (1, 2),
+    "STC": (1, 2, 3), "TRS": (1, 2, 3, 4), "DIAG": (1, 2, 3), "RSF": (1, 2, 3, 4), "SOIL": (1,), "PEDO": (1,),
+    "CROP": (0,), "GLA": (1, 2), "Z0M": (1, 2), "HEAT": (0, 1),
+}
+
+#: ``(word, value)`` -> why the GFS driver cannot run it.  Each is a Noah-MP option whose code is in the land model
+#: but whose inputs or companion step noahmpdrv_run does not have, so the run would silently be another option.
+NOT_RUN_BY_THE_DRIVER = {
+    ("RUN", 5): "MMF groundwater needs the lateral groundwater flow between cells and its maps (equilibrium water "
+                "table, river bed, fdepth), which noahmpdrv_run does not carry",
+    ("SOIL", 2): "noahmpdrv_run reads soil parameters from the table by soil type only; it has no soil composition",
+    ("SOIL", 3): "noahmpdrv_run reads soil parameters from the table by soil type only; it has no soil composition",
+    ("SOIL", 4): "noahmpdrv_run reads soil parameters from the table by soil type only; it has no soil composition",
+    ("PEDO", 2): "noahmpdrv_run has no soil composition for a pedotransfer function",
+    ("CROP", 1): "noahmpdrv_run sets the crop type to 0 in every column, so the crop model never runs",
+    ("CROP", 2): "noahmpdrv_run sets the crop type to 0 in every column, so the crop model never runs",
+}
+
+
+def check_options(opts: dict) -> dict:
+    """``opts`` when every word is a Noah-MP option word with a value the forward runs; else ValueError naming it."""
+    for word, value in opts.items():
+        if word not in OPTION_VALUES:
+            raise ValueError(f"GFS Noah-MP has no option word {word!r}; the words are {', '.join(OPTION_VALUES)}")
+        why = NOT_RUN_BY_THE_DRIVER.get((word, value))
+        if why:
+            raise ValueError(f"GFS Noah-MP {word}={value} is refused: {why}")
+        if value not in OPTION_VALUES[word]:
+            raise ValueError(f"GFS Noah-MP {word}={value}: the land model has no branch for that value "
+                             f"({word} takes {', '.join(str(v) for v in OPTION_VALUES[word])})")
+    return opts
+
+
+def parse_options(text: str) -> dict:
+    """``"CRS=1, run=3"`` -> ``{"CRS": 1, "RUN": 3}`` (words upper-cased, values integers), checked."""
+    out = {}
+    for item in text.replace(",", " ").split():
+        word, sep, value = item.partition("=")
+        try:
+            out[word.strip().upper()] = int(value)
+        except ValueError:
+            raise ValueError(f"{OPTIONS_ENV}: {item!r} is not WORD=integer (e.g. CRS=1)") from None
+        if not sep or not word.strip():
+            raise ValueError(f"{OPTIONS_ENV}: {item!r} is not WORD=integer (e.g. CRS=1)")
+    return check_options(out)
+
+
+def requested_options() -> dict:
+    """The words :data:`OPTIONS_ENV` sets ({} when it is unset or empty)."""
+    raw = os.environ.get(OPTIONS_ENV, "").strip()
+    if not raw:
+        return {}
+    asked = parse_options(raw)
+    if "HEAT" in asked:
+        raise ValueError(f"{OPTIONS_ENV} does not set HEAT: the land heat correction is {LAND_HEAT_ENV}'s word")
+    return asked
+
+
+def use_options(options: dict | None) -> dict:
+    """The Python door: run Noah-MP with ``options`` (word -> value over the GFS v17 set; None or {} for GFS v17's)
+    in this process and in every process it starts.  Checked here; sets :data:`OPTIONS_ENV`, which every build of
+    the forward and the derivative read.  Returns the option set the forecast will run."""
+    words = check_options({str(k).upper(): int(v) for k, v in (options or {}).items()})
+    if "HEAT" in words:
+        raise ValueError(f"use_options does not set HEAT: the land heat correction is {LAND_HEAT_ENV}'s word")
+    if words:
+        os.environ[OPTIONS_ENV] = ",".join(f"{k}={v}" for k, v in words.items())
+    else:
+        os.environ.pop(OPTIONS_ENV, None)
+    return suite_options()
+
+
+def suite_options() -> dict:
+    """The option words this process runs Noah-MP with: GFS v17's (the land heat word as :func:`land_heat` says)
+    with the words of :data:`OPTIONS_ENV` over them."""
+    opts = dict(GFS_V17_OPTIONS if land_heat() else SOURCE_OPTIONS)
+    opts.update(requested_options())
+    return opts
+
+
+def is_gfs_v17_set(opts: dict) -> bool:
+    """True for the GFS v17 set, with the land heat correction or without it."""
+    return opts in (GFS_V17_OPTIONS, SOURCE_OPTIONS)
+
+
+def _changed_words(opts: dict) -> str:
+    return " ".join(f"{k}={v}" for k, v in opts.items() if k != "HEAT" and GFS_V17_OPTIONS.get(k) != v)
+
+
+class OptionSetNotDifferentiated(ValueError):
+    """A tangent-linear or adjoint of Noah-MP asked for in a process that runs another option set."""
+
+
+def derivative_options() -> dict:
+    """The words the tangent-linear and adjoint build with: :func:`suite_options`, refused by name unless it is the
+    GFS v17 set, because the twins were generated and checked against that set's forward only."""
+    opts = suite_options()
+    if not is_gfs_v17_set(opts):
+        raise OptionSetNotDifferentiated(
+            "the GFS Noah-MP tangent-linear and adjoint are built and checked for the GFS v17 option set only; this "
+            f"process runs Noah-MP with {_changed_words(opts)} ({OPTIONS_ENV}), so its derivative would not be of "
+            f"the land its forecast ran: unset {OPTIONS_ENV} for a derivative")
+    return opts
+
+
+_ANNOUNCED: set = set()
+
+
+def announce(opts: dict) -> None:
+    """Say once a process, on standard error, that Noah-MP runs another option set than GFS v17's."""
+    if is_gfs_v17_set(opts):
+        return
+    words = _changed_words(opts)
+    if words in _ANNOUNCED:
+        return
+    _ANNOUNCED.add(words)
+    import sys
+    print(f"woof: GFS Noah-MP runs with {words} over the GFS v17 option set (experimental; its tangent-linear "
+          "and adjoint refuse this set)", file=sys.stderr, flush=True)
 
 #: Layer set-up GFS v17 runs (noahmpdrv_run: zsoil -0.1,-0.4,-1.0,-2.0 m; 3 snow layers; lsnowl -2).
 NSOIL, NSNOW, LSNOWL = 4, 3, -2
@@ -76,12 +243,14 @@ class NoahmpGFS:
         if precision not in ("f64", "f64-fast", "f32"):
             raise ValueError(f"GFS Noah-MP precision {precision!r}: use 'f64', 'f64-fast' or 'f32'")
         self.rt = np.float32 if precision == "f32" else np.float64
-        opts = dict(GFS_V17_OPTIONS)
+        opts = suite_options()
         if options:
             opts.update({k.upper(): int(v) for k, v in options.items()})
-        if opts != GFS_V17_OPTIONS and not allow_unverified_options:
-            raise ValueError("only the GFS v17 Noah-MP option set is verified against the Fortran reference; "
-                             f"asked {opts}")
+            check_options(opts)
+        # allow_unverified_options: accepted as before; any option set the forward runs is checked above, and the
+        # tangent-linear and adjoint refuse a set that is not GFS v17's (derivative_options)
+        del allow_unverified_options
+        announce(opts)
         self.options = opts
         self.precision = precision
         self.layout = json.loads((KDIR / "noahmp_gfs_layout.json").read_text())

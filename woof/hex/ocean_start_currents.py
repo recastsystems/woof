@@ -1,6 +1,6 @@
 """Geostrophic start currents for the coupled ocean (``--coupled-ocean-start-currents geostrophic``).
 
-Experimental, off by default. woof global 0.5.2's ``ocean build-init`` writes ``u = v = 0`` (its RTOFS start says
+Experimental, off by default. gpuwm-global 0.5.2's ``ocean build-init`` writes ``u = v = 0`` (its RTOFS start says
 "at rest (RTOFS's currents are not yet rotated onto the bipolar cap)"; its GODAS start carries none either), while the
 start's sea level spans metres. A coupled run then spends its first day spinning the currents up. With this option the
 coupler balances the start instead: where the start's ``u`` and ``v`` are all zero and its sea level is not flat, it

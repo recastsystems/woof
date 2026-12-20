@@ -52,6 +52,7 @@ class NoahmpAdFastTwin:
         if not forward_source_matches():
             raise ForwardChanged("woof/core/kernels/noahmp_gfs/noahmp_gfs_gen.cuh changed after generation")
         from woof.core import noahmp_gfs as fwd
+        fwd.derivative_options()  # refuses, by name, a process whose forecast runs another option set
         self.fwd = fwd
         self.held_phase_change = bool(held_phase_change)
         self.nthr_max = int(nthr_max)
@@ -79,7 +80,7 @@ class NoahmpAdFastTwin:
             opts.append("-DAD_NOINLINE_PUSH")
         if fast_store and tape_mode != "soa":
             opts.append("-DAD_FAST_STORE_TABLE=1")
-        opts += [f"-DNMP_OPT_{k}={v}" for k, v in sorted(fwd.GFS_V17_OPTIONS.items())]
+        opts += [f"-DNMP_OPT_{k}={v}" for k, v in sorted(fwd.suite_options().items())]
         if self.held_phase_change:
             opts.append("-DNOAHMP_HELD_PHASE_CHANGE=1")
         self.options = tuple(opts)

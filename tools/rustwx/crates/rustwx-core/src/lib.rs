@@ -430,6 +430,25 @@ pub enum CanonicalField {
     Snowfall10to1,
     SnowfallKuchera,
     SnowfallLiquidEquivalent,
+    /// Model snow liquid (SNOWNC, no graupel) per saved interval times the
+    /// National Blend of Models snow-to-liquid ratio valid for it.
+    SnowfallNbmRatio,
+    /// The last 24 h of a since-start snowfall: the since-start total at
+    /// the frame minus the one 24 h earlier (10:1, Kuchera, the land
+    /// model's own snow, the NBM ratio).
+    Snowfall10to1Day,
+    SnowfallKucheraDay,
+    ModelSnowfallDay,
+    SnowfallNbmRatioDay,
+    /// Liquid since the run start by precipitation type, the ensemble's
+    /// definitions (rw-wrfbatch `ptype_series`): each saved interval's
+    /// precipitation takes the type at its end.  Snow is the SNOWNC
+    /// counter alone (no graupel); sleet, freezing rain and rain (not
+    /// freezing) split the precipitation counters by the type flags.
+    SnowLiquidAccumulation,
+    IcePelletsAccumulation,
+    FreezingRainAccumulation,
+    RainAccumulation,
     SnowDepth,
     SnowDepthChange,
     ProbabilityOfPrecipitation,
@@ -536,6 +555,15 @@ impl CanonicalField {
             Self::Snowfall10to1 => "snowfall_10to1",
             Self::SnowfallKuchera => "snowfall_kuchera",
             Self::SnowfallLiquidEquivalent => "snowfall_liquid_equivalent",
+            Self::SnowfallNbmRatio => "snowfall_nbm_ratio",
+            Self::Snowfall10to1Day => "snowfall_10to1_24h",
+            Self::SnowfallKucheraDay => "snowfall_kuchera_24h",
+            Self::ModelSnowfallDay => "model_snowfall_24h",
+            Self::SnowfallNbmRatioDay => "snowfall_nbm_ratio_24h",
+            Self::SnowLiquidAccumulation => "snow_liquid_accumulation",
+            Self::IcePelletsAccumulation => "ice_pellets_accumulation",
+            Self::FreezingRainAccumulation => "freezing_rain_accumulation",
+            Self::RainAccumulation => "rain_accumulation",
             Self::SnowDepth => "snow_depth_total",
             Self::SnowDepthChange => "snow_depth_change",
             Self::ProbabilityOfPrecipitation => "probability_of_precipitation",
@@ -631,6 +659,15 @@ impl CanonicalField {
             Self::Snowfall10to1 => "10:1 Snowfall",
             Self::SnowfallKuchera => "Kuchera Snowfall",
             Self::SnowfallLiquidEquivalent => "Snowfall Liquid Equivalent",
+            Self::SnowfallNbmRatio => "NBM-ratio Snowfall",
+            Self::Snowfall10to1Day => "24 h Snowfall, 10:1",
+            Self::SnowfallKucheraDay => "24 h Snowfall, Kuchera Ratio",
+            Self::ModelSnowfallDay => "24 h Snowfall, Model Snow",
+            Self::SnowfallNbmRatioDay => "24 h Snowfall, NBM Snow Ratio",
+            Self::SnowLiquidAccumulation => "Snow Since the Start (Liquid)",
+            Self::IcePelletsAccumulation => "Sleet Since the Start (Liquid)",
+            Self::FreezingRainAccumulation => "Freezing Rain Since the Start (Liquid)",
+            Self::RainAccumulation => "Rain Since the Start (Not Freezing)",
             Self::SnowDepth => "LSM Snow Depth",
             Self::SnowDepthChange => "LSM Snow Depth Change",
             Self::ProbabilityOfPrecipitation => "Probability of Precipitation",
@@ -717,7 +754,9 @@ impl CanonicalField {
             Self::IntegratedVaporTransportV => "kg m-1 s-1",
 
             Self::TotalPrecipitation => "kg/m^2",
-            Self::ModelSnowfall | Self::Snowfall10to1 | Self::SnowfallKuchera | Self::SnowfallLiquidEquivalent | Self::SnowDepth | Self::SnowDepthChange => "mm",
+            Self::ModelSnowfall | Self::Snowfall10to1 | Self::SnowfallKuchera | Self::SnowfallLiquidEquivalent | Self::SnowfallNbmRatio | Self::SnowDepth | Self::SnowDepthChange => "mm",
+            Self::Snowfall10to1Day | Self::SnowfallKucheraDay | Self::ModelSnowfallDay | Self::SnowfallNbmRatioDay => "mm",
+            Self::SnowLiquidAccumulation | Self::IcePelletsAccumulation | Self::FreezingRainAccumulation | Self::RainAccumulation => "mm",
             Self::ProbabilityOfPrecipitation => "%",
             Self::Visibility => "m",
             Self::FogFlag => "1",

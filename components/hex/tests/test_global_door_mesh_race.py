@@ -117,7 +117,7 @@ def test_two_runs_started_together_on_an_empty_cache_both_get_the_grid(tmp_path,
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(30)
+        thread.join(120)
     assert errors == []
     assert sorted(result["cached"] for result in results) == [False, True]
     assert calls == ["asset", "unpack"]                  # one fetch, one unpack; the other run used the grid

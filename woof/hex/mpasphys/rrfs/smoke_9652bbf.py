@@ -6301,11 +6301,12 @@ def cuda_options(*, columns=False):
         return CUDA_OPTIONS + NO_CUPY_COLUMN_INCLUDES
     from pathlib import Path
     import cupy
-    from cupy._core import core
+    from woof.hex.cuda_backend.cupy_compat import cupy_include_options
     site = Path(cupy.__file__).resolve().parent.parent
     # Raw NVRTC does not add CuPy's header paths. Keep only paths supplied by
     # the installed environment, so a system toolkit cannot become required.
-    includes = tuple(str(option) for option in core.assemble_cupy_compiler_options(())
+    # CuPy 14.3 no longer returns them from assemble_cupy_compiler_options (cupy_compat.cupy_include_options).
+    includes = tuple(str(option) for option in cupy_include_options()
                      if str(option).startswith('-I')
                      and Path(str(option)[2:]).resolve().is_relative_to(site))
     if not any((Path(option[2:]) / 'cuda/barrier').is_file() for option in includes):

@@ -77,3 +77,14 @@ def test_reject_incompatible_or_uncommitted_checkpoint(change, match):
     change(checkpoint)
     with pytest.raises(ValueError, match=match):
         restart.validate(checkpoint, expected=expected, schedule=schedule, rank_count=2)
+
+
+def test_rank_checkpoint_clock_between_frames(tmp_path):
+    expected, schedule, checkpoint = example()
+    schedule.update(start_time="2026-11-18_06:00:00", dt_seconds=30, capture_steps=[0, 2])
+    del schedule["valid_times"][1]
+    path = tmp_path / "between.pkl"
+    restart.write(path, entries=checkpoint["ranks"], expected=expected, step=1, schedule=schedule, dt=30)
+    restored = pickle.loads(path.read_bytes())
+    assert restored["valid_time"] == "2026-11-18_06:00:30"
+    assert restart.validate(restored, expected=expected, schedule=schedule, rank_count=2) == 1

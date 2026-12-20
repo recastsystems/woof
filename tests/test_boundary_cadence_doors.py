@@ -100,7 +100,7 @@ def test_the_door_writes_a_cadence_the_gdas_preparation_takes(tmp_path):
 
     out = tmp_path / "coarse.toml"
     rc = cli_main([
-        "domain", "--point=35.5,-97.5", "--root-dx", "3", "--card", "5gb",
+        "domain", "--point=35.5,-97.5", "--root-dx", "3", "--card", "8gb",
         "--hours", "3", "--cadence", "3", "--source", "gdas",
         "--cycle", "2023-03-31T18", "--out", str(out)])
     assert rc == 0
@@ -355,7 +355,12 @@ ROUTES_AFTER_280 = ("ecmwf-ens", "hrrr-native", "rap-native", "rrfs-ens",
                     "gefs-v11-flat", "gefs-reforecast", "gefs-reforecast-weekly",
                     "gefs-reforecast-land", "ncep-r1-seaice",
                     # REFS on the Alaska, Hawaii and Puerto Rico domains.
-                    "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr")
+                    "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr",
+                    # 3.0.11: the retired NAM (forecasts and analyses), NARR,
+                    # HRRR Alaska and the public RRFS v1 retrospectives.
+                    "nam", "nam218", "narr", "hrrr-ak", "rrfs-public",
+                    # 3.0.16: RAP on its own 13 km rotated grid.
+                    "rap13", "rap-native-na")
 
 #: The per-route cadences lists 2.8.0 shipped, kept only to show that a
 #: window which names no cadence resolves exactly as it did then.

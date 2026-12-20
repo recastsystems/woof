@@ -252,6 +252,15 @@ def test_normal_cli(arguments,code):
     if '--json' in arguments: assert isinstance(json.loads(result.stdout),dict)
     else: assert 'woof run-plan' in result.stdout and 'woof hex forecast' in result.stdout
 
+def test_every_door_command_is_one_this_installation_has():
+    """THE BREAKAGE THIS PREVENTS (WOOF 1.2.9): the shape table's commands kept the engines' own names, so a suite
+    planned in WOOF launched `gpuwm` and `gpuwm-hex`, which a WOOF installation does not have."""
+    shapes=json.loads((DATA/'shapes.v1.json').read_text(encoding='utf-8'))['shapes']
+    templates={(name,key):shape[key] for name,shape in shapes.items() for key in ('argv_template','alternate_argv_template') if key in shape}
+    assert templates and {argv[0] for argv in templates.values()}=={'woof'}
+    for (name,key),argv in templates.items():
+        if shapes[name]['engine']=='gpuwm-hex' and argv[1]!='preset': assert argv[1]=='hex',(name,key,argv[:3])
+
 def test_bare_box_check_does_not_open_cuda():
     result=subprocess.run([sys.executable,'-m','woof','check','--json'],cwd=ROOT,text=True,capture_output=True)
     assert result.returncode==0,result.stderr

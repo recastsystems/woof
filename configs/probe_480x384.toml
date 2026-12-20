@@ -103,7 +103,7 @@ diff_6th_factor = 0.12
 
 [case_data]
 forcing = ["${GPUWM_CASE_DATA_ROOT}/era5-2011apr27/era5-combined.grib"]
-vtable = "${GPUWM_PACKAGE_ROOT}/woof/data/vtables/Vtable.ERA5_CDO"
+vtable = "${WOOF_PACKAGE_ROOT}/woof/data/vtables/Vtable.ERA5_CDO"
 forcing_interval_s = 10800.0
 wps_namelist = "probe_480x384.namelist.wps"
 geog_root = "${GPUWM_CASE_DATA_ROOT}/WPS_GEOG"

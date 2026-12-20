@@ -165,6 +165,34 @@ def recipe_physics_defaults(source: str | None) -> dict:
     return _request_defaults("recipe_sources", get_source_adapter(source).source_id)
 
 
+def suite_physics_defaults(profile: str | None) -> dict:
+    """The settings an authoring door writes for a named suite from any
+    source (``physics_profiles`` in the request table), else nothing.
+
+    The suite's template keeps its own switches: a file that omits these
+    still loads as the suite, and one that states another value keeps it.
+    """
+    if profile is None:
+        return {}
+    from woof.physics_registry import canonical_template_id
+    return _request_defaults("physics_profiles", str(canonical_template_id(profile)))
+
+
+def suite_snow_note(profile: str | None, source: str | None, *, ruc_snow,
+                    sf_surface_physics) -> str:
+    """What ``woof domain`` says where the suite, not the source's recipe,
+    chose RUC's snow scheme; empty where it did not.  It names no table in
+    brackets: the note goes into the file's header, and an edit that looks
+    for the shared table's line must not find it there."""
+    chosen = suite_physics_defaults(profile).get("ruc_snow")
+    if (chosen is None or ruc_snow != chosen or int(sf_surface_physics or 0) != 3
+            or recipe_physics_defaults(source).get("ruc_snow") == chosen):
+        return ""
+    return (f'snow on land runs HRRR\'s scheme (ruc_snow = "{chosen}"), this '
+            "suite's default from every start since WOOF 1.2.10; "
+            'ruc_snow = "wrf_461" in the file brings back WRF 4.6.1\'s')
+
+
 #: Recipe settings only some land-surface schemes read, with those schemes.
 #: The prescribed-monthly request is read by Noah (2) and RUC (3) alone,
 #: and woof.config refuses it under any other scheme, so filling it
@@ -243,16 +271,18 @@ def gsd41_admitted(settings) -> bool:
     ``[shared]``); a missing key reads its RunConfig default.  The answer
     is no unless the domain runs the MYNN boundary layer
     (``bl_pbl_physics = 5``, the only reader of the key), and no wherever
-    :func:`woof.config.validate_run_config` refuses the generation, each
-    for the breakage that refusal names: ``spp_pbl = 1`` (the stochastic kernels are specialised
-    from the v4.6.1 source) and an active ``bl_mynn_mixscalars = 1`` (the
-    scalar plume transport carries the v4.6.1 cloud).  Filling the generation there
-    would make the domain refuse its own load, so it keeps the v4.6.1 MYNN
-    it ran before.  tests/test_mynn_generation_door.py binds this rule to
+    :func:`woof.config.validate_run_config` refuses the generation.
+    The stochastic kernels require the WRF source. The fork also lacks
+    the full and partial number mixing solves. A key that mixes no
+    species on this microphysics scheme remains a no-op. The loader
+    leaves the generation unset when filling it would prevent the run.
+    tests/test_mynn_generation_door.py binds this rule to
     the validator.
     """
     from types import SimpleNamespace
-    from woof.config import RunConfig, mynn_mixscalars_active
+    from woof.config import (
+        MYNN_QN_MIX_KEYS, RunConfig, mynn_mixscalars_active,
+        mynn_mixscalars_unported_species)
 
     def value(name):
         found = settings.get(name)
@@ -260,9 +290,12 @@ def gsd41_admitted(settings) -> bool:
 
     if int(value("bl_pbl_physics")) != 5 or int(value("spp_pbl")) == 1:
         return False
-    if mynn_mixscalars_active(SimpleNamespace(
-            **{name: value(name) for name in (
-                "bl_mynn_mixscalars", "bl_pbl_physics", "mp_physics")})):
+    # Judge the proposed generation. A partial number solve can promote
+    # the default to WRF 4.7.1, but GSD cannot supply that solve.
+    proposed = SimpleNamespace(
+        bl_mynn_version="gsd_41", bl_pbl_physics=5, mp_physics=value("mp_physics"),
+        **{name: value(name) for name in MYNN_QN_MIX_KEYS})
+    if mynn_mixscalars_active(proposed) or mynn_mixscalars_unported_species(proposed):
         return False
     # Radiation no longer decides it: every radiation coupling merges the
     # fork's in-cloud QC_BL (U-E4 retired the legacy-RRTMG-only refusal in
@@ -308,8 +341,25 @@ def gsd41_admitted(settings) -> bool:
 #: the per-domain admission question of one shared table, and they already
 #: state the generation where they mean it (the HRRR route's named suite,
 #: the HRRR recipes, the hrrr_wrf.nl namelist row).
+#: RUC's snow scheme (``ruc_snow``) is one too, on trees whose every
+#: domain runs RUC: an HRRR start hands over HRRR's snow depth, snow water
+#: and the soil temperatures under them, which HRRR's own snow scheme made
+#: (conductivity 0.265 W/m/K, depth-based cover), and a hand-written file
+#: that omitted the key ran WRF v4.6.1's density-dependent snow on them.
+#: On the Arctic front of 18 Dec 2025 (2.5 km, 480 x 480, 6 h, about 445
+#: stations) that one key warmed the 2 m air behind the front by about 1 F:
+#: station RMSE 2.85 2.90 2.89 2.82 2.80 2.75 F at +1..+6 h against 2.48
+#: 2.37 2.35 2.20 2.19 2.24 with HRRR's snow and 2.41 2.29 2.31 2.14 2.16
+#: 2.22 in HRRR's own forecast.  Every door that authors an HRRR
+#: configuration already wrote it.
+#: RUC's 2 m diagnostic (``ruc_2m_diagnostic``) is deliberately not one,
+#: though the request table's gsl_wrf39_ruc row names log_profile for the
+#: HRRR sources and HRRR's own T2 is that form (woof.core.ruc_tier): with
+#: the same state, stations scored the flux default as well or better
+#: (3.0.16 contents 13), so a data source alone keeps public WRF's form.
 GENERATION_SELECTORS = ("mynn_sfclay_variant", "thompson_version",
-                        "thompson_fork_snow_fall", "bl_mynn_version")
+                        "thompson_fork_snow_fall", "bl_mynn_version",
+                        "ruc_snow")
 
 
 def _resolved_per_domain(key, shared, domain_tables, chosen) -> set:
@@ -335,8 +385,10 @@ def omitted_generation_selectors(shared: dict, domain_tables, source) -> dict:
     scheme), and ``thompson_fork_snow_fall`` only when, in addition, every
     domain resolves ``thompson_version = "wrf_39_noaa"`` (written, or
     filled here; woof.config refuses the fork snow fall under
-    ``wrf_461``).  Unknown or absent sources, and sources with no table
-    row, give an empty dict; the caller writes nothing then.
+    ``wrf_461``).  ``ruc_snow`` is returned only when every domain resolves
+    ``sf_surface_physics = 3``, the one land surface that reads it.  Unknown
+    or absent sources, and sources with no table row, give an empty dict;
+    the caller writes nothing then.
     """
     if not isinstance(shared, dict) or not isinstance(source, str) or not source:
         return {}
@@ -355,6 +407,9 @@ def omitted_generation_selectors(shared: dict, domain_tables, source) -> dict:
         if _resolved_per_domain("thompson_version", shared, domain_tables,
                                 chosen) != {"wrf_39_noaa"}:
             chosen.pop("thompson_fork_snow_fall")
+    if "ruc_snow" in chosen and _resolved_per_domain(
+            "sf_surface_physics", shared, domain_tables, {}) != {3}:
+        chosen.pop("ruc_snow")
     if "bl_mynn_version" in chosen:
         tables = [table for table in (domain_tables or ())
                   if isinstance(table, dict)] or [{}]

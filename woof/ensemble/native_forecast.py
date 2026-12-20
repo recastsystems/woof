@@ -136,16 +136,17 @@ def _member_failure(member, text):
     return error
 
 
-def _require_step_health(reports, *, member_ids, step):
+def _require_step_health(reports, *, member_ids, step, cfg=None, column=None):
     """The ordinary per-step NaN and live-thickness predicate."""
     if len(reports) != len(member_ids):
         raise RuntimeError("native stability reduction returned an incomplete member roster")
+    from woof.vertical_step import stop_advice
     for member, report in zip(member_ids, reports):
         if report["nan"]:
-            raise _member_failure(member, f"member {member} integration produced a non-finite state at model step {step}")
+            raise _member_failure(member, f"member {member} integration produced a non-finite state at model step {step}" + stop_advice(cfg, column))
         cfl = report["cfl"]
         if cfl is not None and not math.isfinite(float(cfl)):
-            raise _member_failure(member, f"member {member} integration produced a non-finite vertical Courant number at model step {step}")
+            raise _member_failure(member, f"member {member} integration produced a non-finite vertical Courant number at model step {step}" + stop_advice(cfg, column))
 
 
 def run_initialized_native_ensemble(inputs, node, *, members, member_ids=None, member_seeds=None,
@@ -301,7 +302,7 @@ def run_initialized_native_ensemble(inputs, node, *, members, member_ids=None, m
         step_started = time.perf_counter()
         owners.advance(refl_10cm_due=clock.history_rings_within_step())
         reports = stability()
-        _require_step_health(reports, member_ids=owners.member_ids, step=clock.step_count + 1)
+        _require_step_health(reports, member_ids=owners.member_ids, step=clock.step_count + 1, cfg=batch.cfg, column=batch)
         clock.advance()
         if (batch.clock["ticks"] != clock.ticks or batch.clock["step_count"] != clock.step_count
                 or clock.ticks != before["ticks"] + before["step_ticks"]):

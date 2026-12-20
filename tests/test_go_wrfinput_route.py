@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import pytest
 from woof import go_cli
+from conftest import requires_cupy
 
 @pytest.fixture(autouse=True)
 def resolved_bundle(monkeypatch):
@@ -38,6 +39,10 @@ def test_wrfinput_refuses_options_it_cannot_read(tokens):
         go_cli._go_wrfinput(_args(*tokens))
 
 
+# `woof go` refuses an install without cupy before it plans ("this command needs cupy"),
+# so this door case needs cupy importable; it opens no card. Red in the emulated Windows CPU
+# job, which installs no cupy (15 Dec 2026).
+@requires_cupy
 @pytest.mark.parametrize('spelling', ['--wrfinput', '--wrfinput='])
 def test_go_stock_input_route_keeps_forecast_controls(monkeypatch, tmp_path, spelling):
     from woof.cli import main

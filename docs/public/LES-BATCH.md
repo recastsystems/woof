@@ -4,10 +4,9 @@ Research datasets are often built from many small large-eddy runs of one
 shape: for example 117 x 117 points at 120 m with 118 levels. Run as separate
 processes, each one pays a fixed card cost before it holds any of its own
 fields: the CUDA context, the memory the driver sets aside for the deep column
-kernels, the compiled kernels and the lookup tables. With full physics at 118
-levels that is about 2.3 GB per process on a 16 GB card, and more on a larger
-card. `woof les-batch` builds every member of a plan inside one process and
-steps them together on one card, so that part is paid once.
+kernels, the compiled kernels and the lookup tables ("Measured" below gives
+one card). `woof les-batch` builds every member of a plan inside one process
+and steps them together on one card, so that part is paid once.
 
 It is **experimental and opt-in**: nothing else in the engine calls it, and no
 other run changes.
@@ -78,7 +77,7 @@ N times with seeds 0 to N-1.
 
 ```bash
 woof les-batch run plan.toml --out runs/les        # every member, one process, one card
-woof les-batch run plan.toml --out runs/alone --alone 3     # member 3 alone (the reference)
+woof les-batch run plan.toml --out runs/alone --alone 1     # member 1 alone (the reference)
 woof les-batch compare runs/les runs/alone         # byte comparison, member by member
 ```
 
@@ -102,7 +101,28 @@ les-batch: 32 of 32 members completed; timed stepping ... s wall for ... model s
 ```
 
 A member that fails or goes non-finite is written off alone (its receipt names
-the step and the reason); the others keep going.
+the step and the reason); the others keep going. The command exits 0 when at
+least one member completed and 1 when none did.
+
+Before any member is built, the plan is priced against the card's free memory:
+what the batch holds once (the kernels' local memory, the radiation and
+microphysics tables) and what each member adds (its arrays, its radiation
+workspace, its queue). A plan that does not fit is refused with exit code 2,
+before anything is written, and the refusal names the count that does fit:
+
+```
+les-batch refused: 8 members of 117 x 117 x 118 (full physics) need 25.0 GiB on the card (2.8 GiB held once for
+the batch and 2.8 GiB for each member) and NVIDIA GeForce RTX 4090 has 21.0 GiB free. 6 members fit: put at most 6
+in one batch, or run the plan 6 at a time with --members.
+```
+
+The price is the memory a member has in use at its peak. While the card has
+room, each member's pool also keeps the blocks it has freed (about 480 MiB at
+117 x 117 x 118 with full physics); a member that runs short takes them back
+from the others, which costs time and changes no result.
+
+`les-batch-manifest.json` keeps the price (`memory_price`) beside the measured
+peak.
 
 ## Identity
 
@@ -127,9 +147,10 @@ own lines (`tools/les_throughput.py` for the separate processes).
 | `les-batch`, threads, free-threaded Python 3.14t | 32 | 30.30 | 91,581 MiB |
 | `les-batch`, lockstep | 32 | 25.35 | 90,667 MiB |
 
-So on this card the batch holds about twice as many members as separate
-processes under MPS, at 0.89 to 0.93 times their best measured rate, and 1.12 to
-1.17 times one run alone, without an MPS daemon. It does not run faster than MPS: one
+So on this card one process held 32 members. The largest set of separate
+processes run under MPS was 14 (80,413 MiB, about 5.7 GB each); larger sets
+were not run. The batch ran at 0.89 to 0.93 times the best measured MPS rate,
+and 1.12 to 1.17 times one run alone, without an MPS daemon. It does not run faster than MPS: one
 run alone already reaches 80 % of the best rate measured on this card, so the
 card itself, not the per-process overhead, sets the limit at this shape.
 
@@ -144,6 +165,7 @@ this kind already needs 194).
 ## What it refuses
 
 - `km_opt` other than 2 or 3 (this door is for the large-eddy closures);
+- more members than the card has room for, naming the count that fits;
 - terrain that differs between members (the idealized builder is flat);
 - unknown plan keys, a run length or history interval that is not a whole
   number of steps.

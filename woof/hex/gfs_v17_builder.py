@@ -655,11 +655,18 @@ def nsst_cold_start(path: Path) -> list[str]:
 
 def _download(url: str, out: Path) -> Path:
     import urllib.request
+    from .gfs_v17_start import _o3mr_retrying
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
-    try:
+
+    def _fetch() -> None:
         with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as fh:
             shutil.copyfileobj(response, fh, length=1 << 22)
+
+    try:
+        # Tried again on a transient failure (a reset, a dropped connection, a timeout, HTTP 408/425/429/5xx), as the
+        # gfs_v17 start's own fetches are; any other answer stops at once.
+        _o3mr_retrying(_fetch)
         if tmp.stat().st_size == 0:
             raise ValueError(f"{url} returned 0 B")
         tmp.replace(out)

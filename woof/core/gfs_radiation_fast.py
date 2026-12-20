@@ -59,6 +59,9 @@ def init_fast_backend(rad) -> None:
         opts.append(f"--maxrregcount={int(maxr)}")
     with open(_FAST_SRC) as f:
         src = f.read()
+    # WOOF_GFS_RRTMGP_W30=1 (experimental, opt-in): another cloud form, applied in memory.
+    from woof.core.gfs_radiation_w30 import unit_source
+    src = unit_source("gfs_rrtmgp_fast.cu", src)
     from woof.certify.kernel_manifest import record_module
     rad.mod = cp.RawModule(code=src, options=tuple(opts), name_expressions=None)
     record_module("gfs_v17:gfs_radiation_fast:init_fast_backend", source=src, options=tuple(opts), module=rad.mod)

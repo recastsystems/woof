@@ -58,6 +58,9 @@ STATED_INPUTS = {
     "sas": "init + the released kernel's own tables; stepcu 1, shallow convection on",
     "ngw": "init + a flat source table (0.0025 over 37 latitudes x 12 months), day 329.5, zero rain",
 }
+#: moisture species the schemes read that an init may not hold (MPAS init_atmosphere writes qv, qc and qr): taken as
+#: zero, as the forecast starts them, and named in the receipt
+ABSENT_AS_ZERO = ("qc", "qi")
 DOT_BARS = {"f64": 1e-11, "f32": 1e-4}
 #: the bar of the per-knob tangent against the reverse (both exact derivatives of the same call: only rounding parts
 #: them). THE BREAKAGE IT CATCHES: a parameter rule that is not the transpose of its tangent.
@@ -98,8 +101,8 @@ def add_args(parser: argparse.ArgumentParser) -> None:
                         "gradient: no model step runs. sas_pgcon is refused by name")
     g.add_argument("--knobs", default=None, metavar="NAMES",
                    help="with --reverse compiled: comma list of the constants to differentiate, or a family name "
-                        "(mynn, oro, sas, ngw); default: every one this install admits (all " + str(len(KNOBS)) + "; the two SAS "
-                        "constants are refused on woof 3.0.9, whose SAS the evaluator does not pass its checks on)")
+                        "(mynn, oro, sas, ngw); default: all " + str(len(KNOBS)) + " (" + ", ".join(REFUSED_KNOBS) + " is "
+                        "refused by name: no output of the released SAS depends on it)")
     g.add_argument("--reverse-precision", choices=PRECISION_CHOICES, default=None,
                    help="with --reverse compiled: the type of the derivatives (f64, the default; or f32). The scheme's "
                         "own forward stays the released float arithmetic")
@@ -199,8 +202,19 @@ def load_start(init) -> dict:
     c: dict[str, Any] = {}
     with netCDF4.Dataset(str(init)) as d:
         lm = lambda k: np.ascontiguousarray(np.asarray(d.variables[k][0], dtype=np.float32).T)
-        for k in ("theta", "rho", "qv", "qc", "qi", "w"):
+        for k in ("theta", "rho", "qv", "w"):
             c[k] = lm(k)
+        # THE BREAKAGE THIS PREVENTS: an init written by MPAS init_atmosphere from a GFS analysis holds qv, qc and qr
+        # and no qi, so every family stopped in KeyError: 'qi' before any gradient (the 60 km x1.163842 start of
+        # 2024-05-21 00Z, 8 Dec 2026). The forecast starts a moisture species the init does not hold at zero; the
+        # door does the same and names it in the receipt (ABSENT_AS_ZERO).
+        c["absent_as_zero"] = []
+        for k in ABSENT_AS_ZERO:
+            if k in d.variables:
+                c[k] = lm(k)
+            else:
+                c[k] = np.zeros_like(c["qv"])
+                c["absent_as_zero"].append(k)
         c["zgrid"] = np.ascontiguousarray(np.asarray(d.variables["zgrid"][:], dtype=np.float32).T)
         c["dzu"] = np.asarray(d.variables["dzu"][:], dtype=np.float32)
         c["rdzw"] = np.asarray(d.variables["rdzw"][:], dtype=np.float32)
@@ -657,6 +671,9 @@ def run(args: argparse.Namespace) -> int:
           f"{', '.join(families_of(knobs))}, one call of each scheme on the start's columns (not a forecast "
           f"gradient); card {card}", flush=True)
     full = load_start(args.init)
+    if full["absent_as_zero"]:
+        print(f"woof hex param-grad --reverse compiled: the init holds no {', '.join(full['absent_as_zero'])}; taken "
+              "as zero, as the forecast starts it (named in the receipt)", flush=True)
     geometry = {"latCell": np.degrees(full["latCell"].astype(np.float64)),
                 "lonCell": ((np.degrees(full["lonCell"].astype(np.float64)) + 180.0) % 360.0) - 180.0}
     cells, where = d.select_cells(geometry, getattr(args, "box", None), getattr(args, "circle", None))
@@ -675,7 +692,8 @@ def run(args: argparse.Namespace) -> int:
         "grid": str(args.grid), "init": str(args.init), "region": where, "columns": int(start["nc"]),
         "levels": int(start["nz"]), "scheme_dt_s": dt, "card": card, "precision": prec, "knobs": list(knobs),
         "refused_knobs": REFUSED_KNOBS, "objectives": {f: OBJECTIVES[f] for f in grads},
-        "inputs": {f: STATED_INPUTS[f] for f in grads}, "gradients": grads,
+        "inputs": {f: STATED_INPUTS[f] for f in grads},
+        "inputs_absent_from_init_taken_as_zero": list(start.get("absent_as_zero", [])), "gradients": grads,
         "defaults": {k: float(PARAM_SPECS[k].default) for k in knobs},
     }
     passed = all(math.isfinite(v) for fam in grads.values() for obj in fam.values() for v in obj.values())

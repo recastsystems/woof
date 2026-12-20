@@ -25,7 +25,10 @@ def test_seed_is_stable_and_independent_of_batch_position():
     assert a.member_seed == StochasticConfig.parse(a.json()).member_seed
     assert len({StochasticConfig(member=m, seed=711).member_seed for m in range(100)}) == 100
     assert a.member_seed != StochasticConfig(member=3, seed=712).member_seed
-    assert member_number('mem003') == member_number('mem003')
+    # Keep a named member on its reproducible stream across releases.
+    # First eight SHA-256 bytes of b'mem003', interpreted little-endian.
+    assert member_number('mem003') == 0xad849fc079b4d98c
+    assert member_number(3) == 3
     assert member_number('mem003') != member_number('mem004')
     assert StochasticConfig.parse(None).enabled is False
 

@@ -1,6 +1,6 @@
 """[hex_nests] dycore sources (w, cape, updraft helicity) on every physics route.
 
-THE BREAKAGE (WOOF owner canary run_9948508bd7cfdee3, 2026-10-29): a 'wmax >= -1000' table was accepted and
+THE BREAKAGE (WOOF owner a trial run, 2026-10-29): a 'wmax >= -1000' table was accepted and
 quoted, then refused at arm time on the box: "[hex_nests] field(s) [wmax] read [w], which this physics route
 does not form on the card (it forms [refl10cm])".  Both routes now form w, cape and updraft_helicity_max from
 the dycore.  The CPU tier runs with numpy standing in for CuPy; CAPE (a CUDA kernel) runs on the card tier.

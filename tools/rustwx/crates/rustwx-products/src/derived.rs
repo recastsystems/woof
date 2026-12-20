@@ -1010,7 +1010,7 @@ fn run_derived_batch_from_loaded_bundles_with_precomputed(
                     let lane_projection = grid_projection.clone();
                     let worker_fetch_keys = input_fetch_keys.clone();
                     let recipes = &derived_output_recipes;
-                    handles.push(scope.spawn(move || {
+                    handles.push(rustwx_render::threads::spawn_scoped(scope, move || {
                         let mut rendered = Vec::new();
                         loop {
                             let index = next_index.fetch_add(1, Ordering::Relaxed);
@@ -2552,10 +2552,14 @@ fn maybe_apply_native_contour_fill_for_mode_profiled(
     native_fill_level_multiplier: usize,
 ) -> Result<NativeContourBuildTiming, Box<dyn std::error::Error>> {
     let total_start = Instant::now();
+    // A run difference subtracts the field cell by cell, and this fill
+    // moves it into polygons and leaves the field NaN ("no cell defined in
+    // both runs"), so a difference keeps the raster fill.
     if matches!(
         contour_mode,
         NativeContourRenderMode::Automatic | NativeContourRenderMode::LegacyRaster
-    ) {
+    ) || rustwx_render::difference::stage().is_some()
+    {
         return Ok(NativeContourBuildTiming::default());
     }
     let Some(projected_domain) = request.projected_domain.as_ref() else {
@@ -3056,6 +3060,7 @@ fn surface_wind_barb_layer(
         halo_width: 2,
         width: 1,
         length_px: 20.0,
+        quiver: crate::shared_context::wind_quiver_style_kt(crate::plot_design::SURFACE_WIND_ARROW_KEY_KT),
     }
 }
 

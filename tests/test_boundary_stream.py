@@ -908,13 +908,14 @@ def test_the_streamed_loop_writes_what_the_route_loop_wrote(tmp_path, request,
         def add_state(self, state, index):
             frames.add_snapshot(state, index=index)
 
-    # All concurrent builds must start before the first can finish.  The
-    # writer must still publish snapshots and segments in index order.
+    # Time 1 is built alone; the later concurrent builds must all start
+    # before the first of them can finish.  The writer must still publish
+    # snapshots and segments in index order.
     from threading import Barrier
-    started = Barrier(workers)
+    started = Barrier(min(workers, 4 - 2))
 
     def build(k):
-        if workers > 1:
+        if workers > 1 and k > 1:
             started.wait(timeout=5)
         return None, SimpleNamespace(state=snapshots[k])
 
@@ -925,6 +926,91 @@ def test_the_streamed_loop_writes_what_the_route_loop_wrote(tmp_path, request,
     receipt = writer.seal_cache()
     assert len(released) == 3 and writer.times_built == 3
     assert receipt["content_sha256"] == manual["content_sha256"]
+
+
+def test_interval_zero_is_built_alone_and_written_before_the_rest_start(
+        tmp_path, request):
+    # A chained forecast's first step waits on interval 0 only.  Built
+    # beside every other forcing time, time 1 took 87.9 s against 13.9 s
+    # alone (storm-scale member a8ifs, 2026-12-10), and the first step
+    # waited 80.8 s.  Time 1 must be built with nothing beside it, and
+    # interval 0 must be on disk before any later time starts; the rest
+    # still fan out to the workers and the bytes are the serial loop's.
+    def stop_writer(writer):
+        heartbeat = writer._heartbeat
+        writer._stop_heartbeat(final="producing")
+        if heartbeat is not None:
+            heartbeat.join(timeout=5)
+
+    count, workers = 6, 4
+    snapshots = _snapshots(count)
+    times = _times(count)
+    serial_writer, _ = _chained_tree(tmp_path, snapshots,
+                                     stop_after=count - 2, name="serial")
+    request.addfinalizer(lambda: stop_writer(serial_writer))
+    serial = serial_writer.seal_cache()
+    staging = tmp_path / ".tmp-first"
+    staging.mkdir()
+    output = tmp_path / "first"
+    writer = PreparedTreeWriter(
+        staging=staging, output_root=output,
+        identity={"source": "boundary-stream-test"}, chained=True)
+    request.addfinalizer(lambda: stop_writer(writer))
+    frames = StateBoundaryFrames(spec_bdy_width=5, spec_zone=1, relax_zone=4)
+    frames.add_snapshot(snapshots[0], index=0)
+    seconds = [(t - times[0]).total_seconds() for t in times]
+    writer.write_head(
+        initial_result=_initial(), met=_met(), lbc={
+            "spec_bdy_width": 5, "spec_zone": 1, "relax_zone": 4,
+            "schedule": [[seconds[k], seconds[k + 1]]
+                         for k in range(count - 1)],
+            "fields": frames.inventory},
+        proof_head=PROOF_HEAD, input_manifest_sha256="0" * 64,
+        forcing=frames)
+
+    class _Frames:
+        def __getattr__(self, name):
+            return getattr(frames, name)
+
+        def add_state(self, state, index):
+            frames.add_snapshot(state, index=index)
+
+    lock = threading.Lock()
+    running, seen = set(), {}
+    # The times after the first must still run side by side.
+    from threading import Barrier
+    later = Barrier(min(workers, count - 2))
+
+    def build(k):
+        with lock:
+            seen[k] = {"beside": set(running),
+                       "interval_0_written":
+                           segment_marker_path(output, 0).is_file(),
+                       "concurrent_flag":
+                           boundary_stream.concurrent_forcing_build()}
+            running.add(k)
+        try:
+            if k > 1:
+                later.wait(timeout=5)
+            else:
+                time.sleep(0.2)   # room for a wrongly started later time
+            return None, SimpleNamespace(state=snapshots[k])
+        finally:
+            with lock:
+                running.discard(k)
+
+    writer.stream_forcing_times(
+        count=count, forcing=_Frames(), times=times,
+        build_forcing_time=build, workers=workers)
+    receipt = writer.seal_cache()
+    assert seen[1]["beside"] == set()
+    assert seen[1]["concurrent_flag"] is False
+    for k in range(2, count):
+        assert 1 not in seen[k]["beside"], k
+        assert seen[k]["interval_0_written"], k
+        assert seen[k]["concurrent_flag"] is True, k
+    assert writer.times_built == count - 1
+    assert receipt["content_sha256"] == serial["content_sha256"]
 
 
 def test_a_preparation_published_sealed_says_why(monkeypatch, capsys):
@@ -1216,3 +1302,31 @@ def test_sim_binds_the_head_of_a_preparation_still_running(tmp_path):
     # A preparation that failed is never started on.
     writer.fail(ValueError("decode failed"))
     assert stage_cli.unsealed_head_bundle(output) is None
+
+
+def test_a_stopped_heartbeat_is_joined_not_dropped(tmp_path):
+    """The heartbeat thread is joined when the writer stops it.
+
+    Dropped instead, its last reference goes on the stopping thread while it
+    exits, CPython detaches it there, and glibc before 2.40 (BZ #19951, the
+    live image's 2.39) can read freed memory in that pthread_detach: the
+    6 Dec 2026 member preparations that ended on SIGSEGV.
+    """
+
+    writer = SimpleNamespace(_state="producing", times_built=0, _segments_written=0,
+                             slowest_build_seconds=0.0, _waiting_for=None, _arrived=None)
+    beat = boundary_stream._Heartbeat(tmp_path, writer)
+    joined = []
+    real_join = beat.join
+
+    def join(*args, **kwargs):
+        joined.append(threading.current_thread().name)
+        return real_join(*args, **kwargs)
+
+    beat.join = join
+    beat.start()
+    owner = SimpleNamespace(_heartbeat=beat)
+    boundary_stream.PreparedTreeWriter._stop_heartbeat(owner, final="sealed")
+    assert joined == [threading.current_thread().name]
+    assert not beat.is_alive()
+    assert owner._heartbeat is None

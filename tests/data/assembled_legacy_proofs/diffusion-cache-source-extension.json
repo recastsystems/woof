@@ -2,7 +2,7 @@
   "schema": "diffusion-cache-source-extension-v1",
   "generator_sha256": "64137180ae6676e0c581a0298c92c4e5b67897a5f30d200ed2ebe4fecd036d90",
   "numerics": "strict",
-  "device": "b'NVIDIA RTX PRO 6000 Blackwell Server Edition'",
+  "device": "b'NVIDIA GeForce RTX 5090'",
   "nvrtc_version": [
     13,
     4
@@ -10,7 +10,7 @@
   "cupy_version": "14.2.0",
   "module_source_sha256": {
     "smag2d": "7dec200c373ce4a01684df3dca4d3797b511bba4c50c0c71465f979a2fb380a2",
-    "diff_opt1": "9737655267fca7f30d0a4053008997de55a8e12f4fe552622a09f70ea994e271"
+    "diff_opt1": "64d789c7a9be25abd81a0b1cdc0df84c11be5a61df2bfef92c50ea2d68162699"
   },
   "module_options": {
     "smag2d": [
@@ -36,8 +36,8 @@
     "bytes": 10626
   },
   "after": {
-    "bytes": 14289,
-    "sha256": "1a4c12c807669f593e43c541d1f0c4c3adf9873d51ab06a7d26b827c145a1797"
+    "bytes": 15379,
+    "sha256": "3be19459b1b968b3a2faab4174977b65bcd8ba3eea25445604db2dfe7f811232"
   },
   "fields": {
     "horizontal-driver": {

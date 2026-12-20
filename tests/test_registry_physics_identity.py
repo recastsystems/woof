@@ -1391,6 +1391,29 @@ def test_a_read_condition_holds_only_at_its_value(settings, read):
     assert registry_knob_is_read("radt", settings) is True
 
 
+def test_a_knob_that_gained_a_per_domain_form_reuses_an_earlier_preparation():
+    """Breakage: 3.0.16 refused every earlier preparation for time_step_sound's new per-domain form."""
+    from woof.physics_registry import canonical_sha256, REGISTRY_PHYSICS_IDENTITY_SCHEMA
+    spec = physics_registry()["parameters"]["time_step_sound"]
+    part = "parameters.time_step_sound"
+    assert spec["per_domain"] is True
+
+    def receipt(declaration):
+        return {"registry_physics": {
+            "schema": REGISTRY_PHYSICS_IDENTITY_SCHEMA,
+            "parts": {part: canonical_sha256(strip_registry_documentation(declaration))}}}
+
+    after = receipt(spec)
+    before = receipt({**spec, "per_domain": False})
+    assert physics_selection_differences(before, after, settings={"time_step_sound": 6}) == []
+    named = [f"registry physics of {part} (changed)"]
+    # Another default is physics, whatever its scope; and a scope taken away is named.
+    assert physics_selection_differences(
+        receipt({**spec, "per_domain": False, "default": 8}), after,
+        settings={"time_step_sound": 6}) == named
+    assert physics_selection_differences(after, before, settings={"time_step_sound": 6}) == named
+
+
 @pytest.mark.parametrize("knob,old_value,new_value", [
     ("aer_init_opt", 0, 2),
     ("mp28_aerosol_source", "auto", "analysis"),
@@ -1650,3 +1673,64 @@ def test_a_280_receipt_names_a_component_added_since_and_selected():
             "registry physics of components.urban.options.slucm (absent "
             "from the prepared registry)"):
         assert line in differences, differences
+
+
+#: The registry document WOOF 1.2.9 shipped (gpuwm 3.0.14's, in WOOF's names), as
+#: woof/physics_registry_history.json holds it: the release whose preparations this one must accept.
+DOCUMENT_129 = "82bea593944c76b5851e932b1b8cd1d673f9d7f1f948f7bfa1423231de3efdfd"
+
+
+def _single_domain_profiles():
+    """The registry's templates a one-domain preparation can select."""
+    for profile in sorted(registry_module.physics_registry()["templates"]):
+        try:
+            single_domain_runtime_switches(profile)
+        except ValueError:
+            continue
+        yield profile
+
+
+@pytest.mark.parametrize("profile", _single_domain_profiles())
+def test_a_preparation_made_by_the_last_release_keeps_its_physics(profile):
+    """WOOF 1.2.9's registry parts against this tree's, as a preparation meets them.
+
+    Breakage this prevents: dfi_opt's value list shortened from 0-3 to 0-1
+    late in 3.0.16 (29d15b5402), and every preparation 3.0.15 had made, with
+    the filter or without, differed in ``parameters.dfi_opt (changed)``.
+    The other tests here read 2.8-line receipts, which predate that knob.
+    """
+    config = _loaded_config(single_domain_runtime_switches(profile))
+    expected = single_domain_physics_selection(config)
+    recorded = deepcopy(dict(expected))
+    before = registry_module.recorded_registry_physics_parts(
+        {"registry_sha256": DOCUMENT_129})
+    now = registry_module.registry_physics_parts()
+    # A receipt holds the parts its selection runs on, some of them scoped to
+    # it; the history holds the whole registry's.  A part the whole registry
+    # did not move is the one this build computes, a moved one is 1.2.9's.
+    parts = recorded["registry_physics"]["parts"]
+    assert "parameters.dfi_opt" in parts
+    recorded["registry_physics"]["parts"] = {
+        name: digest if before[name] == now[name] else before[name]
+        for name, digest in parts.items() if name in before}
+    assert physics_selection_differences(recorded, expected, settings=config) == []
+
+
+def test_the_registry_parts_that_moved_since_the_last_release_are_accounted_for():
+    """Every option and template, the ones no profile selects included.
+
+    A part named here is one physics_selection_differences accepts from a
+    1.2.9 preparation; another name refuses some preparation until it is.
+    """
+    before = registry_module.recorded_registry_physics_parts(
+        {"registry_sha256": DOCUMENT_129})
+    now = registry_module.registry_physics_parts()
+    assert sorted(part for part in before if before[part] != now.get(part)) == [
+        # 3.0.18 raised these column ceilings from 256 to 1,024 levels
+        # (vertical_bounds_were_widened; tests/test_deep_columns.py).
+        "components.microphysics.options.rcon-mp29",
+        "components.microphysics.options.thompson-aerosol-mp28",
+        "components.microphysics.options.thompson-graupel-hail-mp38",
+        "components.microphysics.options.thompson-mp8",
+        "components.microphysics.options.udm-mp27",
+        "parameters.time_step_sound"]

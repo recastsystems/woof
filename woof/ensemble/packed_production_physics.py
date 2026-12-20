@@ -20,7 +20,8 @@ from woof.ensemble.batch_rrtmgp import _config_identity, _scalar
 
 _MYNN_SELECTOR_DEFAULTS = {"bl_mynn_version": "wrf_461",
     "bl_mynn_gsd41_unsquared_qtke": False, "bl_mynn_cloud_tendency_form": "wrf_461",
-    "mynn_fixes_v61": False, "mynn_boulac_down_sign": False}
+    "mynn_fixes_v61": False, "mynn_boulac_down_sign": False, "mynn_column_mass": False,
+    "mynn_fill_heat_once": False}
 
 
 def _mynn_pbl_selectors(cfg):
@@ -28,7 +29,8 @@ def _mynn_pbl_selectors(cfg):
     from woof.ensemble.batch_mynn import _pbl_options
     from woof.core.mynn_pbl_v61 import pbl_fixes_active
     values = {name: getattr(cfg, name) for name in _MYNN_SELECTOR_DEFAULTS
-              if name not in ("mynn_fixes_v61", "mynn_boulac_down_sign")}
+              if name not in ("mynn_fixes_v61", "mynn_boulac_down_sign", "mynn_column_mass",
+                              "mynn_fill_heat_once")}
     # The ordinary wrapper passes the v6.1 fixes only where they run
     # (a configuration without the key ran without them).
     values["mynn_fixes_v61"] = pbl_fixes_active(cfg)
@@ -40,13 +42,24 @@ def _mynn_pbl_selectors(cfg):
     values["mynn_boulac_down_sign"] = bool(
         getattr(cfg, "mynn_boulac_down_sign", False)
         and values["bl_mynn_version"] in ("wrf_461", "gsd_41"))
+    # Correct-mode MY2 by the same rule, on the generations that read it.
+    values["mynn_column_mass"] = bool(
+        getattr(cfg, "mynn_column_mass", False)
+        and values["bl_mynn_version"] in ("gsd_41", "wrf_471", "wrf_480"))
+    # Correct-mode MY3 by the same rule, on the generations that read it.
+    values["mynn_fill_heat_once"] = bool(
+        getattr(cfg, "mynn_fill_heat_once", False)
+        and values["bl_mynn_version"] in ("wrf_461", "gsd_41"))
     _pbl_options(values)
     if values["bl_mynn_version"] == "wrf_461":
         # The ordinary wrapper omits all generation kwargs in this form;
-        # MY1 and ML1 are passed when on.
+        # MY1, ML1 and MY3 are passed when on.  THE BREAKAGE (19 Dec 2026, the
+        # 3.0.18 card pass): MY3 came on by default and was left out here, so
+        # every packed ensemble with the default MYNN stopped at its first step.
         values = {**_MYNN_SELECTOR_DEFAULTS,
                   "mynn_fixes_v61": values["mynn_fixes_v61"],
-                  "mynn_boulac_down_sign": values["mynn_boulac_down_sign"]}
+                  "mynn_boulac_down_sign": values["mynn_boulac_down_sign"],
+                  "mynn_fill_heat_once": values["mynn_fill_heat_once"]}
     return values
 
 
@@ -501,6 +514,9 @@ class PackedProductionPhysics:
             names=("dz", "pressure", "temperature", "qv", "qc", "rho"))
         if knobs["flag_sm_adj"] or knobs["spp_lsm"]:
             raise ValueError("packed RUC lacks these runtime adjustment/pattern bindings; use each ordinary member")
+        if any(kwargs.get("ruc_snow_closure") for _, kwargs, _ in requests):
+            raise ValueError("packed RUC has no snow energy closure (ruc_snow_closure = true): its SWE remainder "
+                             "has no packed binding; use each ordinary member")
         first_params = requests[0][1]["params"]
         def parameters_identity(params):
             return _scalar({"declared": params.restart_identity(), "iswater": params.iswater,

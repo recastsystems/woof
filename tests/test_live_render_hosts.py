@@ -382,12 +382,29 @@ def test_large_frames_are_drawn_one_at_a_time_where_small_ones_overlap(tmp_path,
     assert renderer.most == 1
 
 
+class _RoomyHost:
+    """A host with memory to spare, so only the budget holds a frame back.
+
+    With the real host's probe this test held a frame, rightly, whenever the
+    machine running the suite was short of memory.
+    """
+
+    def available(self):
+        return 1 << 50
+
+    def total(self):
+        return 1 << 50
+
+    def sample(self, pids):
+        return 0, {}
+
+
 def test_frames_are_admitted_in_order_within_the_memory_budget():
     """A frame waits for room beside the frames drawing, in the order the
     frames asked; one priced past the whole budget still runs, alone."""
 
     unit = live_products.LIVE_FRAME_PEAK_BYTES
-    slots = live_products._LiveRenderSlots(3, budget=10 * unit)
+    slots = live_products._LiveRenderSlots(3, budget=10 * unit, probe=_RoomyHost())
     order = []
     started = {name: threading.Event() for name in ("big", "small", "huge")}
     release = {name: threading.Event() for name in ("first", *started)}
@@ -405,7 +422,9 @@ def test_frames_are_admitted_in_order_within_the_memory_budget():
         time.sleep(0.01)
     big = threading.Thread(target=draw, args=("big", 6 * unit))
     big.start()
-    time.sleep(0.1)
+    deadline = time.monotonic() + 60
+    while not slots._waiting and time.monotonic() < deadline:   # the big frame is in line
+        time.sleep(0.01)
     small = threading.Thread(target=draw, args=("small", 3 * unit))
     small.start()
     # 6 + 3 fits, but the 6 that asked first is still waiting.

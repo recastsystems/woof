@@ -213,7 +213,11 @@ class GfsSurfaceF32:
         self.cp = cp
         self.n = int(n)
         self.fast_fwd = bool(fast_fwd)
-        self.settings = settings or _gs.GfsSurfaceSettings(precision="single")
+        if settings is None:
+            from woof.core.noahmp_gfs import suite_options
+            # the 2 m diagnostic of GFS takes the DIAG word of the land model (WOOF_GFS_V17_NOAHMP_OPTIONS)
+            settings = _gs.GfsSurfaceSettings(precision="single", opt_diag=suite_options()["DIAG"])
+        self.settings = settings
         self.dtype = cp.float32
         self.S = cp.zeros((len(_gs.FIELDS), self.n), dtype=cp.float32)
         self._err = cp.zeros(1, dtype=cp.int32)

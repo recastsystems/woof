@@ -605,6 +605,8 @@ def resolve_physics(
     mesh: str | None = None,
     nominal_dx_m: float | None = None,
     engine_checkout: Any = None,
+    coarsest_dx_m: float | None = None,
+    limited_area: bool = False,
 ) -> ResolvedPhysics:
     """Resolve a suite name plus overrides to the seam that runs it.
 
@@ -616,7 +618,9 @@ def resolve_physics(
     ``'suite'`` keeps the suite's value, as MPAS does.  ``mesh`` is the
     registered mesh row name a suite's per-mesh selectors key on.
     ``nominal_dx_m``, the mesh row's declared spacing when the caller knows
-    it, lets the ``auto`` cumulus request be decided here.  ``engine_checkout``
+    it, lets the ``auto`` cumulus request be decided here; ``coarsest_dx_m``
+    (a graded row's background) and ``limited_area`` (the run is handed a
+    boundary series) are read with it, as the bind reads them.  ``engine_checkout``
     names the engine tree whose registry answers (default: the importable
     ``woof``).  Every refusal is collected and raised together.
     """
@@ -871,7 +875,9 @@ def resolve_physics(
                         "a selectable boundary layer")
                 ruled = convection
                 if convection == "auto" and nominal_dx_m is not None:
-                    ruled = _auto_convection(float(nominal_dx_m), options)
+                    ruled = _auto_convection(
+                        float(nominal_dx_m), options, microphysics=selectors["config_microp_scheme"],
+                        limited_area=limited_area, coarsest_dx_m=coarsest_dx_m)
                 if ruled != "auto" and ruled not in spec["convection"]:
                     beyond.append(f"cumulus {ruled!r} behind the column-suite seam")
                 if not refusals and not beyond:
@@ -887,7 +893,8 @@ def resolve_physics(
                 table=table, selectors=selectors, rows=rows, settings=settings,
                 generation=generation, frac_seaice=frac_seaice, suite=name, row=row,
                 nominal_dx_m=nominal_dx_m, engine_checkout=engine_checkout,
-                beyond=beyond, refusals=refusals)
+                beyond=beyond, refusals=refusals, coarsest_dx_m=coarsest_dx_m,
+                limited_area=limited_area)
             if profile is not None:
                 backend = profile["backend_row"]
                 notes.extend(engine_notes)
@@ -931,7 +938,8 @@ def resolve_physics(
 # the generic seam: a selection as WOOF's own RunConfig assignments
 # ---------------------------------------------------------------------------
 def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice,
-                    suite, row, nominal_dx_m, engine_checkout, beyond, refusals):
+                    suite, row, nominal_dx_m, engine_checkout, beyond, refusals,
+                    coarsest_dx_m=None, limited_area=False):
     """The profile of a selection the generic column seam runs.
 
     Returns ``(profile, convection request, physics mapping, notes)``;
@@ -997,7 +1005,9 @@ def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice
         convection = carried_cu
         decided = carried_cu
         if carried_cu == "auto" and nominal_dx_m is not None:
-            decided = _auto_convection(float(nominal_dx_m), table["options"])
+            decided = _auto_convection(
+                float(nominal_dx_m), table["options"], microphysics=selectors["config_microp_scheme"],
+                limited_area=limited_area, coarsest_dx_m=coarsest_dx_m)
         if decided != "auto":
             plan_physics["cu_physics"] = convection_admission.cu_physics_for_constructor_scheme(
                 None if decided == "off" else decided)
@@ -1175,17 +1185,20 @@ def _statics_spec(fields: tuple[str, ...], table: Mapping[str, Any]) -> Mapping[
     return None
 
 
-def _auto_convection(nominal_dx_m: float, options: Mapping[str, Any]) -> str:
-    """The seam's convection value the ``auto`` rule selects at this spacing.
+def _auto_convection(nominal_dx_m: float, options: Mapping[str, Any], *, microphysics: Any = None,
+                     limited_area: bool = False, coarsest_dx_m: float | None = None) -> str:
+    """The seam's convection value the ``auto`` rule selects at this spacing, for this microphysics and domain.
 
-    The rule is :func:`woof.hex.convection_admission.convection_for_spacing`
-    (an MPAS spelling); the table's option row turns it into the value the
-    seam specs are keyed by.
+    The rule is :func:`woof.hex.convection_admission.convection_decision`, the one the door and the bind take, on what
+    is known before any file is read (the row's spacing and background); the table's option row turns its MPAS
+    spelling into the value the seam specs are keyed by.
     """
 
-    from .convection_admission import convection_for_spacing
+    from .convection_admission import convection_decision
 
-    spelled = convection_for_spacing(nominal_dx_m)
+    spelled = convection_decision(
+        nominal_dx_m=nominal_dx_m, coarsest_dx_m=coarsest_dx_m, microphysics=microphysics,
+        limited_area=limited_area)["scheme"]
     return str(options["config_convection_scheme"][spelled]["carried"]["convection"])
 
 
@@ -1290,7 +1303,8 @@ def _register_backend_row(profile: Mapping[str, Any]) -> None:
     # The driven block is the leading run of the six masses and then the hydrometeor numbers a boundary stream may
     # carry (the in-tree Thompson rows' split, woof.hex.physics_backend_admission): a stream drives the prefix of it
     # it supplies, so masses entering at the rings bring their numbers when the stream has them.
-    drivable = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "nc")
+    # P3's rime pair travels with its ice: a ring that drove qi without it turned inflowing graupel into snow.
+    drivable = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "nc", "qir", "qib")
     lead = 0
     while lead < len(names) and names[lead] in drivable:
         lead += 1

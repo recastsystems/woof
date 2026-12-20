@@ -46,6 +46,13 @@ class _DuckState:
         return buf
 
 
+def _nssl_cfg():
+    """The run's option-18 selectors at their WRF/RunConfig defaults (two-moment NSSL)."""
+    from woof.core.nssl2_contract import NSSL2_SELECTOR_FIELDS, WRF_NAMELIST_DEFAULTS
+    return SimpleNamespace(mp_physics=18, **{name: WRF_NAMELIST_DEFAULTS[name]
+                                              for name in NSSL2_SELECTOR_FIELDS})
+
+
 def _nssl_state(shape=(4, 4, 4), *, precipitating=True):
     import cupy as cp
 
@@ -86,7 +93,7 @@ def test_mp18_dispatches_to_the_product_radardd02_bit_for_bit():
     from woof.core.nssl2_diagnostics import launch_radardd02
 
     state = _nssl_state()
-    cfg = SimpleNamespace(mp_physics=18)
+    cfg = _nssl_cfg()
 
     got = obsop.simulated_reflectivity(state, cfg)
     cp.cuda.Stream.null.synchronize()
@@ -119,7 +126,7 @@ def test_mp18_floors_at_zero_dbz_not_minus_thirty_five():
     import cupy as cp
 
     clear = _nssl_state(precipitating=False)
-    got = obsop.simulated_reflectivity(clear, SimpleNamespace(mp_physics=18))
+    got = obsop.simulated_reflectivity(clear, _nssl_cfg())
     cp.cuda.Stream.null.synchronize()
     assert float(got.min()) == 0.0
     assert float(got.max()) == 0.0
@@ -137,6 +144,6 @@ def test_mp18_refuses_the_t1d_p1d_pair_it_does_not_use():
     state = _nssl_state()
     with pytest.raises(ValueError, match="radardd02"):
         obsop.simulated_reflectivity(
-            state, SimpleNamespace(mp_physics=18),
+            state, _nssl_cfg(),
             temperature=state.p, pressure=state.p)
     cp.cuda.Stream.null.synchronize()

@@ -722,7 +722,8 @@ def test_native_callee_inputs_through_driver_slice(oracle, replay_receipt):
     options = dict(config_microp_scheme='off', config_microp_re=False,
                    config_radt_cld_overlap='maximum_random',
                    config_radt_cld_dcorrlen='constant', config_o3climatology=True)
-    port.radiation_lw_slot(SimpleNamespace(pools=pools, options=options))
+    # itimestep: the driver passes the step to the McICA seed rule (0.6.2); the MPAS rule (the default) ignores it.
+    port.radiation_lw_slot(SimpleNamespace(pools=pools, options=options, itimestep=1))
     actual = {name: diagnostic['olrtoa' if name == 'olr' else name][:nc]
               for name in port.FLUX_FIELDS}
     actual['rthratenlw'] = tendency[:, :nc].T

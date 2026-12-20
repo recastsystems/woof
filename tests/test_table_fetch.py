@@ -176,11 +176,27 @@ def test_classify_assets_partitions_valid_invalid_absent(tmp_path):
 # Integration: the real pins, the real packaged root
 # ---------------------------------------------------------------------------
 
+def _stage_from_checkout(source: Path, destination: Path) -> None:
+    """Copy a table out of the shared checkout; never link it.
+
+    A hard link to the checkout's table moves that file's ctime, and every
+    reader of the same file in another test (read_validated_table_asset's
+    before/after identity, woof.tables._file_state, includes st_ctime_ns)
+    then refuses it as "changed while being read": a 3.0.14 Stage 1 part
+    staging here while tests/test_thompson_real_column_host_parity.py read
+    the packaged qr_acr_qg.dat went red that way.  A copy leaves the source's
+    inode untouched.
+    """
+    import shutil
+    shutil.copyfile(source, destination)
+
+
 def _staged_root_without_externalized(tmp_path, monkeypatch) -> Path:
     """A table root holding the packaged (wheel-shipped) assets only.
 
     This is exactly what a wheel install looks like before
-    ``woof fetch-tables`` runs.  Hardlinks keep the copies free.
+    ``woof fetch-tables`` runs.  The assets are copied, not linked
+    (:func:`_stage_from_checkout`).
     """
 
     packaged = packaged_thompson_table_root()
@@ -194,11 +210,7 @@ def _staged_root_without_externalized(tmp_path, monkeypatch) -> Path:
         source = packaged / asset.filename
         if not source.is_file():
             pytest.skip(f"packaged asset absent: {asset.filename}")
-        try:
-            os.link(source, root / asset.filename)
-        except OSError:
-            import shutil
-            shutil.copyfile(source, root / asset.filename)
+        _stage_from_checkout(source, root / asset.filename)
     monkeypatch.setenv("WOOF_THOMPSON_TABLE_ROOT", str(root))
     return root
 
@@ -316,11 +328,7 @@ def _wheel_shaped_install(tmp_path, monkeypatch) -> tuple[Path, Path]:
         source = real_packaged / asset.filename
         if not source.is_file():
             pytest.skip(f"packaged asset absent: {asset.filename}")
-        try:
-            os.link(source, packaged / asset.filename)
-        except OSError:
-            import shutil
-            shutil.copyfile(source, packaged / asset.filename)
+        _stage_from_checkout(source, packaged / asset.filename)
 
     home = tmp_path / "home"
     home.mkdir()
@@ -968,3 +976,55 @@ def test_a_missing_file_on_the_server_is_not_retried(tmp_path, monkeypatch):
         table_assets.fetch_asset_from_url(
             root, asset, (tmp_path / "nowhere.dat").as_uri())
     assert len(calls) == 1
+
+
+def test_staging_from_the_checkout_leaves_its_readers_alone(tmp_path):
+    """Two readers and a stager on one checkout table: no reader refuses.
+
+    THE BREAKAGE THIS PREVENTS: the staging fixtures hard-linked the
+    checkout's packaged tables, which moves the shared file's ctime; a
+    parallel test reading the same file through read_validated_table_asset
+    saw its identity change mid-read and refused it ("changed while being
+    read").  The source's inode state must not move at all, and readers
+    racing repeated staging must all succeed.
+    """
+    import threading
+
+    from woof.core.thompson_contract import read_validated_table_asset
+
+    packaged = packaged_thompson_table_root()
+    if not packaged.is_dir():
+        pytest.skip("packaged table root absent (wheel-only checkout)")
+    asset = next((a for a in CLASSIC_TABLE_ASSETS
+                  if a.filename not in table_assets.EXTERNALIZED_TABLE_FILENAMES
+                  and (packaged / a.filename).is_file()), None)
+    if asset is None:
+        pytest.skip("no packaged Thompson table in this checkout")
+    source = packaged / asset.filename
+    before = source.stat()
+
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def reader():
+        try:
+            while not stop.is_set():
+                read_validated_table_asset(packaged, asset)
+        except BaseException as error:  # noqa: BLE001 - reported below
+            errors.append(error)
+
+    readers = [threading.Thread(target=reader) for _ in range(2)]
+    for thread in readers:
+        thread.start()
+    try:
+        for index in range(20):
+            _stage_from_checkout(source, tmp_path / f"{index}-{asset.filename}")
+    finally:
+        stop.set()
+        for thread in readers:
+            thread.join()
+
+    after = source.stat()
+    assert (after.st_ctime_ns, after.st_nlink, after.st_ino) == (
+        before.st_ctime_ns, before.st_nlink, before.st_ino)
+    assert errors == []

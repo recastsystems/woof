@@ -157,7 +157,7 @@ def test_go_geography_checks_declared_container_children(tmp_path, monkeypatch):
     row = assets.GeogArchive("invented-container", "unused", 1, "0" * 64, 1,
                               index_subdirs=("invented-child",))
     monkeypatch.setattr(assets, "GEOG_ARCHIVES", (row,))
-    monkeypatch.setattr(assets, "geography_for_run", lambda path: {"datasets": [row.dataset]})
+    monkeypatch.setattr(assets, "geography_for_run", lambda path, **_: {"datasets": [row.dataset]})
     root = tmp_path / "geog"
     assert "invented-container/invented-child/index" in geography_refusal(root, config="unused.toml")
     child = root / row.dataset / "invented-child"

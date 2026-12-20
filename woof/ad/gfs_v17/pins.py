@@ -38,6 +38,15 @@ def engine_spelling(text: str) -> str:
     return re.sub(r"(?<![A-Za-z0-9_])WOOF_", "GPUWM_", text)
 
 
+def installed_module(name: str) -> str:
+    """Recast WOOF: the module a ``py:gpuwm...`` item of PINS.json names, as this package spells it (gpuwm -> woof).
+
+    THE BREAKAGE: the pins' quick signature (step._pins_stat_signature) imported ``gpuwm.core.tempo``, which a WOOF
+    installation does not have, so it answered None and every call read and hashed all the pinned sources again.
+    """
+    return re.sub(r"^gpuwm\b", "woof", name)
+
+
 def _source_digest(obj) -> str:
     return hashlib.sha256(engine_spelling(inspect.getsource(obj)).encode()).hexdigest()
 

@@ -24,7 +24,7 @@
       "data_role": "seaice_data",
       "provenance_role": "seaice_provenance",
       "fields": [
-        "sea_ice_fraction"
+        "sea_ice_fraction", "snow_water_equivalent"
       ],
       "grid_alignment": "nearest_coordinate",
       "time_alignment": "source_cycle_analysis_broadcast"

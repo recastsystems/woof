@@ -73,6 +73,11 @@ def test_a_resume_refuses_what_would_put_a_class_on_the_wrong_columns():
             "rates_sha256": __import__("hashlib").sha256(rates.tobytes()).hexdigest()}
     kwargs = dict(base_dt=10.0, top=2, rates=rates, plan=plan(a, b), n_cells=6, schedule=schedule)
     assert restart.validate_checkpoint(good, **kwargs) == 4
+    schedule.update(start_time="2026-11-18_06:00:00", dt_seconds=10)
+    between = dict(good, step=2, valid_time="2026-11-18_06:00:20")
+    assert restart.validate_checkpoint(between, **kwargs) == 2
+    with pytest.raises(ValueError, match="macro boundary"):
+        restart.validate_checkpoint(dict(between, step=1), **kwargs)
     with pytest.raises(ValueError, match="single-stack checkpoint"):
         restart.validate_checkpoint({**good, "schema": "gpuwm-hex.forecast-checkpoint/v1"}, **kwargs)
     with pytest.raises(ValueError, match="wrong columns"):

@@ -129,7 +129,7 @@
         "bl_mynn_edmf": 1,
         "bl_mynn_edmf_mom": 1,
         "bl_mynn_mixlength": 1,
-        "bl_mynn_tkeadvect": false,
+        "bl_mynn_tkeadvect": true,
         "icloud_bl": 1,
         "scalar_pblmix": 1,
         "sf_sfclay_physics": 5,
@@ -202,19 +202,11 @@
       ],
       "declared_refused": [
         {
-          "setting": "bl_mynn_tkeadvect",
-          "source_value": true,
-          "engine_value": false,
-          "source_ref": "det/input.nml:162",
-          "refusal_site": "gpuwm/core/mynn_pbl.py:3742-3743; gpuwm/core/mynn_pbl_gpu.py:1686-1687; gpuwm/ingest/wrfinput.py:898-900",
-          "package": "C2"
-        },
-        {
           "setting": "mix_chem",
           "source_value": true,
           "engine_value": false,
           "source_ref": "det/input.nml:257",
-          "refusal_site": "gpuwm/core/mynn_pbl.py:3417-3418, :3750-3751",
+          "refusal_site": "woof/core/mynn_pbl.py:3417-3418, :3750-3751",
           "package": "C11"
         },
         {
@@ -222,7 +214,7 @@
           "source_value": 3,
           "engine_value": 2,
           "source_ref": "det/input.nml:235",
-          "refusal_site": "gpuwm/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
+          "refusal_site": "woof/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
           "package": "C3"
         },
         {
@@ -230,7 +222,7 @@
           "source_value": 3,
           "engine_value": "1, maximum-random (the engine's cldovrlp 2)",
           "source_ref": "det/input.nml:233",
-          "refusal_site": "gpuwm/namelist_import.py:3698-3700",
+          "refusal_site": "woof/namelist_import.py:3698-3700",
           "package": "C5"
         },
         {
@@ -238,7 +230,7 @@
           "source_value": 1011,
           "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
           "source_ref": "det/input.nml:207",
-          "refusal_site": "gpuwm/namelist_import.py:3707-3708",
+          "refusal_site": "woof/namelist_import.py:3707-3708",
           "package": "C6"
         }
       ],
@@ -621,7 +613,7 @@
           "source_value": 3,
           "engine_value": 2,
           "source_ref": "input.nml_restart_stoch_ensphy1:228",
-          "refusal_site": "gpuwm/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
+          "refusal_site": "woof/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
           "package": "C3"
         },
         {
@@ -629,7 +621,7 @@
           "source_value": 3,
           "engine_value": "1, maximum-random (the engine's cldovrlp 2)",
           "source_ref": "input.nml_restart_stoch_ensphy1:225",
-          "refusal_site": "gpuwm/namelist_import.py:3698-3700",
+          "refusal_site": "woof/namelist_import.py:3698-3700",
           "package": "C5"
         },
         {
@@ -637,7 +629,7 @@
           "source_value": 1011,
           "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
           "source_ref": "input.nml_restart_stoch_ensphy1:199",
-          "refusal_site": "gpuwm/namelist_import.py:3707-3708",
+          "refusal_site": "woof/namelist_import.py:3707-3708",
           "package": "C6"
         }
       ],
@@ -922,19 +914,11 @@
       ],
       "declared_refused": [
         {
-          "setting": "bl_mynn_tkeadvect",
-          "source_value": true,
-          "engine_value": false,
-          "source_ref": "input.nml_restart_stoch_ensphy3:158",
-          "refusal_site": "gpuwm/core/mynn_pbl.py:3742-3743; gpuwm/core/mynn_pbl_gpu.py:1686-1687; gpuwm/ingest/wrfinput.py:898-900",
-          "package": "C2"
-        },
-        {
           "setting": "isncovr_opt",
           "source_value": 3,
           "engine_value": 2,
           "source_ref": "input.nml_restart_stoch_ensphy3:229",
-          "refusal_site": "gpuwm/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
+          "refusal_site": "woof/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
           "package": "C3"
         },
         {
@@ -942,7 +926,7 @@
           "source_value": 3,
           "engine_value": "1, maximum-random (the engine's cldovrlp 2)",
           "source_ref": "input.nml_restart_stoch_ensphy3:227",
-          "refusal_site": "gpuwm/namelist_import.py:3698-3700",
+          "refusal_site": "woof/namelist_import.py:3698-3700",
           "package": "C5"
         },
         {
@@ -950,7 +934,7 @@
           "source_value": 1011,
           "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
           "source_ref": "input.nml_restart_stoch_ensphy3:201",
-          "refusal_site": "gpuwm/namelist_import.py:3707-3708",
+          "refusal_site": "woof/namelist_import.py:3707-3708",
           "package": "C6"
         }
       ],
@@ -1141,7 +1125,7 @@
           "source_value": 3,
           "engine_value": 2,
           "source_ref": "input.nml_restart_stoch_ensphy4:228",
-          "refusal_site": "gpuwm/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
+          "refusal_site": "woof/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
           "package": "C3"
         },
         {
@@ -1149,7 +1133,7 @@
           "source_value": 3,
           "engine_value": "1, maximum-random (the engine's cldovrlp 2)",
           "source_ref": "input.nml_restart_stoch_ensphy4:225",
-          "refusal_site": "gpuwm/namelist_import.py:3698-3700",
+          "refusal_site": "woof/namelist_import.py:3698-3700",
           "package": "C5"
         },
         {
@@ -1157,7 +1141,7 @@
           "source_value": 1011,
           "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
           "source_ref": "input.nml_restart_stoch_ensphy4:199",
-          "refusal_site": "gpuwm/namelist_import.py:3707-3708",
+          "refusal_site": "woof/namelist_import.py:3707-3708",
           "package": "C6"
         }
       ],
@@ -1339,19 +1323,11 @@
       ],
       "declared_refused": [
         {
-          "setting": "bl_mynn_tkeadvect",
-          "source_value": true,
-          "engine_value": false,
-          "source_ref": "input.nml_restart_stoch_ensphy5:159",
-          "refusal_site": "gpuwm/core/mynn_pbl.py:3742-3743; gpuwm/core/mynn_pbl_gpu.py:1686-1687; gpuwm/ingest/wrfinput.py:898-900",
-          "package": "C2"
-        },
-        {
           "setting": "isncovr_opt",
           "source_value": 3,
           "engine_value": 2,
           "source_ref": "input.nml_restart_stoch_ensphy5:229",
-          "refusal_site": "gpuwm/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
+          "refusal_site": "woof/core/ruc.py:3601 (RUC_SNOW_COVER_OPTION pinned at 2)",
           "package": "C3"
         },
         {
@@ -1359,7 +1335,7 @@
           "source_value": 3,
           "engine_value": "1, maximum-random (the engine's cldovrlp 2)",
           "source_ref": "input.nml_restart_stoch_ensphy5:227",
-          "refusal_site": "gpuwm/namelist_import.py:3698-3700",
+          "refusal_site": "woof/namelist_import.py:3698-3700",
           "package": "C5"
         },
         {
@@ -1367,7 +1343,7 @@
           "source_value": 1011,
           "engine_value": "0, no radiation aerosol (the engine's aer_opt 0)",
           "source_ref": "input.nml_restart_stoch_ensphy5:201",
-          "refusal_site": "gpuwm/namelist_import.py:3707-3708",
+          "refusal_site": "woof/namelist_import.py:3707-3708",
           "package": "C6"
         }
       ],
@@ -1599,7 +1575,8 @@
       {
         "when_setting": "bl_mynn_tkeadvect",
         "engine_honours": [
-          false
+          false,
+          true
         ],
         "declares_refused": "bl_mynn_tkeadvect"
       },

@@ -17,17 +17,17 @@ Speed-ups that leave every forecast value unchanged are on by default and need n
 
 ## The gfs_v17 default (0.7.6)
 
-A plain `gfs_v17` run under the default fast numerics (the global door's default suite, or `gfs_v17` named on any
+A plain `gfs_v17` run under the default fast numerics (the default suite of the global door and of `mesh-plan --global-mesh`, or `gfs_v17` named on any
 door) takes fast mode without the switch: the door sets `GPUWM_FWD_SPEED=1` with the engine's three binary32 GFS
 columns (`WOOF_SATMEDMF_FAST_FLOAT`, `WOOF_SATMEDMF_SCALAR_PROMOTE`, `WOOF_SAS_FAST_FLOAT`) and keeps the
 experimental parts that move values (`WOOF_HEX_FAST_NATIVE_MATH`, `WOOF_HEX_FAST_GFS_FOLD`,
-`WOOF_HEX_MOVING_BUDGET_GPU`) off unless they are named. It records `GPUWM_HEX_GFS_V17_FAST_DEFAULT=1` in the run's
+`WOOF_HEX_MOVING_BUDGET_GPU`) off unless they are named. It records `WOOF_HEX_GFS_V17_FAST_DEFAULT=1` in the run's
 receipt and its first line says "binary32, the gfs_v17 default". A switch the user set is never overridden.
 
 The way back to binary64, the default of 0.7.5 and the same bytes as before:
 
 ```sh
-GPUWM_HEX_GFS_V17_FAST_DEFAULT=0 woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --hours 48   --work-dir run --geog "$GPUWM_WPS_GEOG"
+WOOF_HEX_GFS_V17_FAST_DEFAULT=0 woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --hours 48   --work-dir run --geog "$GPUWM_WPS_GEOG"
 ```
 
 `GPUWM_FWD_SPEED=0` and `--numerics strict` (the proof mode against NOAA's Fortran) keep binary64 as well.
@@ -88,12 +88,14 @@ These change speed or behaviour and are not turned on by `GPUWM_FWD_SPEED=1`:
 | Switch | Why it is not a member |
 |---|---|
 | `WOOF_HEX_P2P_HALO` | multi-card halo over GPU peer-to-peer: needs `=1` on top of fast mode and a card pair that allows it |
+| `WOOF_HEX_FAST_WAVE5` | experimental: the Wave-5 dynamics and transport kernels, `gfs_v17` global runs only (docs/gfs-v17.md, "Wave-5 kernels") |
+| `WOOF_HEX_HISTORY_WRITER_NICE` | experimental: the history writer processes' CPU priority; no measured gain |
 | `WOOF_HEX_NO_ROLLBACK` | behaviour: removes the step rollback snapshots |
 | `WOOF_HEX_DEFER_HEALTH_LEDGER` | behaviour: `=1` moves the scheme health refusal after the step commits |
 | `GPUWM_HEX_SINGLE_PASS_CLAMP` | behaviour: one-pass WSM6 clamp |
 | `GPUWM_HEX_GLOBAL_ACOUSTIC_FUSION` | older experiment; no measured run in this release |
 | `GPUWM_HEX_FUSED_DAMP_RU_MULTI` | older experiment; no measured run in this release |
-| `ARWEN_OCEAN_MIXED_PREC` | woof global ocean mixed precision: experimental in that package |
+| `ARWEN_OCEAN_MIXED_PREC` | gpuwm-global ocean mixed precision: experimental in that package |
 
 A forecast's receipt (`forecast-receipt.json`, key `speed_switches`) records every switch in these tables that
 was set for the run, and `woof hex bench report` prints them.

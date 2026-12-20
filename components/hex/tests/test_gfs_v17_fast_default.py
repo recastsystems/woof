@@ -1,4 +1,4 @@
-"""gfs_v17 runs the binary32 fast path by default (0.7.6); GPUWM_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or
+"""gfs_v17 runs the binary32 fast path by default (0.7.6); WOOF_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or
 strict numerics keeps binary64.
 
 Measured before the change: at 60 km from GFS 2026-12-08 12Z the binary64 default and GPUWM_FWD_SPEED=1 with the
@@ -40,7 +40,7 @@ def test_the_binary64_lane_is_kept_by_its_switch_and_by_strict_numerics(env):
 
 
 def test_held_off_the_switches_a_run_sees_are_exactly_the_old_default():
-    """GPUWM_HEX_GFS_V17_FAST_DEFAULT=0 adds no speed word: the engine and the door read what 0.7.5 read."""
+    """WOOF_HEX_GFS_V17_FAST_DEFAULT=0 adds no speed word: the engine and the door read what 0.7.5 read."""
     env = {GFS_V17_FAST_DEFAULT_MARK: "0", "PATH": "/bin"}
     apply_gfs_v17_fast_default("gfs_v17", env)
     assert turbo_controls.speed_switches_in_force(env) == {GFS_V17_FAST_DEFAULT_MARK: "0"}

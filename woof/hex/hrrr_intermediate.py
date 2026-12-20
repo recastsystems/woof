@@ -90,6 +90,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 INTERMEDIATE_SCHEMA = "gpuwm-hex.intermediate/v1"
 WPS_VERSION = 5
@@ -341,7 +342,7 @@ def _mesh_point_degrees(path: Path, location: str) -> tuple[np.ndarray, np.ndarr
     from netCDF4 import Dataset
 
     try:
-        with Dataset(Path(path)) as dataset:
+        with NETCDF, Dataset(Path(path)) as dataset:
             lat = np.degrees(np.asarray(dataset.variables["lat" + location][:], dtype=np.float64))
             lon = np.degrees(np.asarray(dataset.variables["lon" + location][:], dtype=np.float64)) % 360.0
     except (OSError, KeyError) as error:
@@ -1296,6 +1297,9 @@ class IntermediateRequest:
     #: One of SOIL_SETS: the interpolated layers, or the source's own nodes (soil_set_for_suite).
     soil_set: str = "layers"
     physics_suite: str | None = None
+    #: The hours whose MET files are written (None: every hour of ``hours``).  The native decoder takes a series of two
+    #: or more leads; a start that reads one hour decodes the series and regrids and writes only the hour it reads.
+    write_hours: tuple[int, ...] | None = None
 
 
 _LEDGER_WARNED: set[str] = set()
@@ -1524,6 +1528,11 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
                     attrs["decode_s"] = time.perf_counter() - started
                     decoded_hours.append({"native": str(native), "native_during_consume": str(staging),
                                           "seconds": attrs["decode_s"], "inputs": [inputs]})
+                    if request.write_hours is not None and hour not in request.write_hours:
+                        # Decoded for the series; no MET file is regridded or written for an hour the caller does
+                        # not read (the blended start reads its start hour alone: 18-24 s of regrid and 2.3 GB).
+                        _ledger_emit(ledger, "prep.intermediate.hour", "end", {**attrs, "status": "not written"})
+                        continue
                     snapshot = decoded_window_files(row, staging, request.cycle, hour, window)
                     valid = request.cycle + timedelta(hours=hour)
                     path = out_dir / f"{request.prefix}:{valid:%Y-%m-%d_%H}"
@@ -1595,6 +1604,7 @@ def build_intermediates(request: IntermediateRequest, *, log: Callable[[str], No
         },
         "soil_set": request.soil_set,
         "physics_suite": request.physics_suite,
+        **({"written_hours": list(request.write_hours)} if request.write_hours is not None else {}),
         "levels": {
             "count": row.levels + 1,
             "convention": "level-indexed hybrid slabs (xlvl 1..N) with the 3-D PRESSURE "
@@ -1652,6 +1662,9 @@ def add_intermediate_parser(commands: Any) -> None:
                         help="the cycle the files came from (UTC)")
     parser.add_argument("--hours", default="0-3", metavar="SPEC",
                         help="forecast hours to write, contiguous (default 0-3)")
+    parser.add_argument("--write-hours", default=None, metavar="SPEC",
+                        help="of --hours, the hours whose MET files are written (default: every hour); the decoder "
+                             "still reads the whole --hours series")
     parser.add_argument("--from-plan", type=Path, default=None, metavar="JSON",
                         help="derive the target box from a mesh-plan --point receipt's cull region")
     parser.add_argument("--grid", type=Path, default=None, metavar="MESH.nc",
@@ -1730,12 +1743,17 @@ def _refuse_member_words_off_their_road(arguments: argparse.Namespace, row: dict
 def request_from_arguments(arguments: argparse.Namespace) -> IntermediateRequest:
     row = source_row(arguments.source)
     target, basis = _target_from_arguments(arguments, row)
+    hours = parse_hours(arguments.hours)
+    write = getattr(arguments, "write_hours", None)
+    write_hours = None if write in (None, "") else parse_hours(write)
+    if write_hours is not None and not set(write_hours) <= set(hours):
+        raise IntermediateRefusal(f"--write-hours {write!r} names hours outside --hours {arguments.hours!r}")
     return IntermediateRequest(
         source=row, grib_dir=arguments.grib_dir, cycle=parse_cycle(arguments.cycle),
         hours=parse_hours(arguments.hours), target=target, out_dir=arguments.out_dir,
         decoder=arguments.decoder, workers=int(arguments.workers), prefix=str(arguments.prefix),
         target_basis=basis, soil_set=soil_set_for_suite(row, getattr(arguments, "physics_suite", None)),
-        physics_suite=getattr(arguments, "physics_suite", None),
+        physics_suite=getattr(arguments, "physics_suite", None), write_hours=write_hours,
     )
 
 
@@ -1902,6 +1920,9 @@ def add_lbc_parser(commands: Any) -> None:
                              "bounded by CPUs, 16 and half the available host memory)")
     parser.add_argument("--stream", action="store_true",
                         help="publish each hash-checked LBC hour as its MET marker lands")
+    parser.add_argument("--stream-interval-hours", type=int, default=1, metavar="H",
+                        help="with --stream: hours between the series' boundary times (default 1; 3 for a source "
+                             "whose boundary times are 3 h apart)")
     producer = parser.add_argument_group(
         "suites with their own producer (RRFS-MPAS: hrrrv5, rrfs_*)",
         "the producer's case 9 writes the boundaries, on the grid and fields of its own case-7 init (--grid)")
@@ -1949,6 +1970,10 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
 
     from .mpasphys.rrfs.cold_start_rrfs import RrfsInitError, run_rrfs_lbc
 
+    if getattr(arguments, "stream", False):
+        # Each hour as its intermediate is published (woof.hex.lead_stream), beside the forecast.
+        from .lbc_producer import run_producer_stream
+        return run_producer_stream(arguments, producer, grid)
     start = datetime.strptime(arguments.start_time, "%Y-%m-%d_%H:%M:%S")
     stop = datetime.strptime(arguments.stop_time, "%Y-%m-%d_%H:%M:%S")
     times = [(t, p) for t, p in intermediate_valid_times(arguments.met_dir) if start <= t <= stop]
@@ -2063,7 +2088,7 @@ def dry_boundary_refusal(files: Sequence[Path]) -> str | None:
     dry = []
     for path in files:
         try:
-            with Dataset(path) as dataset:
+            with NETCDF, Dataset(path) as dataset:
                 if "lbc_qv" not in dataset.variables:
                     continue
                 values = np.asarray(dataset.variables["lbc_qv"][:], dtype=np.float64)

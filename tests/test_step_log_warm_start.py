@@ -139,3 +139,63 @@ def test_tree_runner_reads_the_resume_from_the_warm_start_clocks():
     assert dict(resume.steps) == {1: 550, 2: 1650}
     assert _warm_start_resume(SimpleNamespace(), START) is None
     assert _warm_start_resume(None, START) is None
+
+
+# A woof checkpoint resume (--restart, and the supervisor recovery) had no
+# restart instant at all: on the March 960 m parent resumed from 19:30, the
+# run line said the whole hour was ahead and the totals counted the model
+# step counter, which continues across the restart, as this run's steps.
+
+
+def _checkpoint(tmp_path, monkeypatch, hours=1):
+    from test_restart import _sealed_tree_fixture
+    from woof.io.restart import write_tree_restart
+
+    model, start = _sealed_tree_fixture(monkeypatch, forcing_count=3,
+                                       run_seconds=7200, payload_seed=91)
+    return write_tree_restart(tmp_path / "ckpt", model,
+                              start + timedelta(hours=hours)), start
+
+
+def test_checkpoint_resume_counts_only_this_runs_steps(tmp_path, monkeypatch):
+    checkpoint, start = _checkpoint(tmp_path, monkeypatch)
+    resume = StepLogResume.from_checkpoint(checkpoint)
+    assert resume.model_seconds == 3600.0 and not resume.steps
+    text = StringIO()
+    log = StepLog(start_time=start, run_seconds=7200.0, text_stream=text,
+                  jsonl_path=tmp_path / STEP_LOG_FILENAME, resume=resume)
+    # The model counter continues: 600 steps of 6 s were taken before.
+    for step in (601, 602, 603):
+        log.domain_step(grid_id=1, step_count=step, model_seconds=step * 6.0,
+                        step_wall_seconds=0.05)
+    log.close()
+    lines = text.getvalue().splitlines()
+    records = _records(tmp_path / STEP_LOG_FILENAME)
+    assert "for 3600 model seconds, a restart of the run from" in lines[0]
+    assert records[0]["restart"]["model_seconds"] == 3600.0
+    end = next(r for r in records if r["event"] == "domain_end")
+    assert end["steps"] == 3 and end["last_step"] == 603
+    assert records[-1]["event"] == "run_end" and records[-1]["steps"] == 3
+    steps = [r for r in records if r["event"] == "step"]
+    assert [r["step"] for r in steps] == [601, 602, 603]
+    assert steps[0]["fraction"] == pytest.approx(6.0 / 3600.0, abs=1e-6)
+
+
+def test_checkpoint_resume_of_nothing_or_an_unreadable_file_is_a_cold_start(tmp_path):
+    assert StepLogResume.from_checkpoint(None) is None
+    bad = tmp_path / "not-a-checkpoint.npz"
+    bad.write_bytes(b"x")
+    assert StepLogResume.from_checkpoint(bad) is None
+
+
+@pytest.mark.parametrize("module,function", [
+    ("woof.runtime", "run_experiment"),
+    ("woof.prepared_single_domain_forecast", "run_prepared_forecast"),
+    ("woof.prepared_domain_tree_forecast", "run_prepared_tree")])
+def test_every_runner_opens_its_step_log_at_the_checkpoint(module, function):
+    """Checked at the source: running a runner needs a prepared case on disk."""
+    import importlib
+    import inspect
+
+    source = inspect.getsource(getattr(importlib.import_module(module), function))
+    assert "StepLogResume.from_checkpoint(restart)" in source

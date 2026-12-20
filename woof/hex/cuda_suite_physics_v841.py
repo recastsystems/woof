@@ -42,6 +42,7 @@ from functools import lru_cache
 from hashlib import sha256
 from importlib import resources
 import inspect
+import os
 import json
 from pathlib import Path
 import sys
@@ -492,6 +493,19 @@ _CONSTRUCTOR_SEAL = object()
 _GENERIC_SOIL_KEYS = frozenset({"soil_temperature", "soil_moisture"})
 
 
+def unnumbered_convective_ice(physics: Mapping[str, Any]) -> str | None:
+    """The sentence that refuses a run whose convection feeds P3 or ISHMAEL on an engine that does not number the fed
+    ice, else None (:mod:`woof.hex.convective_ice`; the doors refuse it first, this is the constructor's backstop).
+
+    THE BREAKAGE IT NAMES (6 May 2024 storms, 3 km, gpuwm 3.0.15): every convective ice particle at P3's 48.8 mg
+    ceiling and 25 to 30 dBZ of false echo over the whole map.  gpuwm 3.0.16 numbers it (woof.core.fed_numbers)."""
+
+    from .convective_ice import refusal
+
+    cu = int(physics.get("cu_physics") or 0)
+    return refusal(int(physics.get("mp_physics") or 0), "on" if cu else "off")
+
+
 @dataclass(frozen=True, slots=True)
 class SealedSuiteConstructorV841:
     """Complete, immutable constructor mapping for the selectable suite."""
@@ -718,6 +732,10 @@ class SealedSuiteConstructorV841:
         scheme = values["cumulus_scheme"]
         physics = dict(values["physics"])
         physics["cu_physics"] = convection_admission.cu_physics_for_constructor_scheme(scheme)
+        notice = unnumbered_convective_ice(physics)
+        if notice:
+            from .convective_ice import ConvectiveIceRefusal
+            raise ConvectiveIceRefusal(notice)
         if int(values["gf_ishallow"]):
             physics.setdefault("ishallow", int(values["gf_ishallow"]))
         # The seal records the shallow switch the ENGINE is handed, not the
@@ -1115,7 +1133,7 @@ def _measure_engine(root: Path, selection: Mapping[str, str], microphysics=None)
     try:
         from importlib.metadata import version as _version
 
-        version = _version("woof")
+        version = _version("recast-woof")
     except Exception:
         version = "unknown"
     pyproject = root / "pyproject.toml"
@@ -1386,6 +1404,25 @@ def prime_rank_ocean_ice(seam: Any) -> list[str]:
     return absent
 
 
+def _multiplied_rates(raw: Any):
+    """The phase-one rates times WOOF_HEX_TENDENCY_MULTIPLIERS (woof.hex.tendency_multipliers), with its receipt;
+    None when the word is unset or every multiplier is 1, and then nothing is touched."""
+
+    from .tendency_multipliers import from_environment, receipt, scale_rates
+
+    multipliers = from_environment()
+    if not multipliers:
+        return None
+    from .cuda_physics_v841 import CudaRawColumnPhysicsV841
+
+    du, dv, dtheta, dscalars, applied = scale_rates(
+        du=raw.du, dv=raw.dv, dtheta=raw.dtheta, dscalars=raw.dscalars, multipliers=multipliers)
+    scaled = CudaRawColumnPhysicsV841(
+        du=du, dv=dv, dtheta=dtheta, dscalars=dscalars, time_seconds=raw.time_seconds,
+        execution_provenance=raw.execution_provenance, scalar_names=raw.scalar_names)
+    return scaled, receipt(multipliers, applied)
+
+
 class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackendV841):
     """The frozen transactional backend, bound to the selectable suite."""
 
@@ -1419,6 +1456,11 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         prep_geometry.validate()
         if prep_geometry.n_cells != constructor.n_columns:
             raise ValueError("preparation geometry and suite constructor column counts differ")
+        self._hillclimb_model = None
+        model = os.environ.get("WOOF_HEX_HILLCLIMB_MODEL")
+        if model:
+            from .hillclimb.ml_runtime import Correction
+            self._hillclimb_model = Correction(model)
         suite = physics_suite(profile_id)
         if dict(suite["selection"]) != constructor.selection:
             raise ValueError(
@@ -1667,6 +1709,9 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             "hex_side_ysu_gwdo": False,
             "engine_drag": self._constructor.selection["drag_scheme"],
         }
+        from .tendency_multipliers import from_environment as _multipliers, receipt as _multiplier_receipt
+        if _multipliers():   # WOOF_HEX_TENDENCY_MULTIPLIERS: recorded only when set; a plain run's receipt is as before
+            receipt["tendency_multipliers"] = _multiplier_receipt(_multipliers())
         receipt["nonclaims"] = list(receipt.get("nonclaims", [])) + [
             "no claim of parity with the configuration the profile is shaped after",
             "the execution-provenance object's 'gwd off' names the hex-side composer; "
@@ -1678,6 +1723,13 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         raw = super().begin_step(**kwargs)
         try:
             raw, extra = self._with_scalar_rates(raw, kwargs["scalar_names"])
+            # Opt-in, off by default (woof.hex.tendency_multipliers, WOOF_HEX_TENDENCY_MULTIPLIERS): unset, the
+            # rates go on as the physics returned them.
+            multiplied = _multiplied_rates(raw)
+            if multiplied is not None:
+                raw, multiplier_receipt = multiplied
+            if getattr(self, "_hillclimb_model", None) is not None:
+                raw = self._hillclimb_model.apply(raw, self, **kwargs)
         except Exception:
             # Same transaction law as a failure inside the frozen phase one:
             # the boundary comes back and the error propagates.
@@ -1693,6 +1745,8 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
                 **receipt["cadence"], "surface_pbl_enabled": False}
         if extra:
             receipt["extra_scalar_rates"] = list(extra)
+        if multiplied is not None:
+            receipt["tendency_multipliers"] = multiplier_receipt
         census = receipt.pop("noahmp_census", None)
         receipt["land_surface_census"] = census
         receipt["engine_drag"] = {
@@ -2071,7 +2125,7 @@ def _suite_config_class(run_type: type, profile_id: str, selectors: Mapping[str,
     """The configuration class of one (run type, profile, selectors), built once per process.
 
     The class is made here because the fields a suite records depend on the run's type, so no module attribute
-    can name it.  THE BREAKAGE ``__reduce__`` PREVENTS (rrfs_v2_dev on four cards, run_fb4825f5121040b2,
+    can name it.  THE BREAKAGE ``__reduce__`` PREVENTS (rrfs_v2_dev on four cards, the recorded run,
     2026-10-31): each rank process's request carries the run's configuration, pickle finds a class by its module
     attribute, and every column-suite run on rank processes stopped before its first step with PicklingError.  An
     instance now travels as what built its class plus its field values, and the rank's class comes from this

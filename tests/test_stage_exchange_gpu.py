@@ -239,6 +239,18 @@ def test_two_ranks_with_a_stage_seam_equal_one_card_on_more_configurations(rung)
     assert result["devices"]["stage_seam"]["exchanges"] == (stages - 1) * 12
 
 
+@pytest.mark.parametrize("variant", ["wrf_471", "wrf_legacy"])
+def test_two_ranks_with_a_stage_seam_equal_one_card_with_the_conservative_rows(variant, monkeypatch):
+    """Fast numerics' implicit-advection rows (ieva.flux_form), which this strict battery would not
+    reach: their column-mass estimate reads the window's frame row differently."""
+    from woof.core import ieva
+    from tilestream.ranks_gate import config, integrate
+    monkeypatch.setattr(ieva, "_FLUX_FORM", True)
+    cfg = replace(config(nx=96, ny=80, nz=12), zadvect_implicit=1, zadvect_implicit_variant=variant)
+    result = integrate(cfg, grid=(1, 2), mode="threads", nsteps=12, wind=WIND)
+    assert result["devices"]["stage_seam"]["exchanges"] == (int(getattr(cfg, "rk_ord", 3)) - 1) * 12
+
+
 def test_strict_carried_masses_left_off_the_stage_seam_are_seen():
     """Fail-first control for the strict stage seam: without WRF's carried stage masses the
     split run must differ from the one-card run (256 field-frames moved on the real 3 km HRRR

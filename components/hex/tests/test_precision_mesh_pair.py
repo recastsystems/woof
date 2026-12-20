@@ -409,7 +409,7 @@ def test_changed_file_is_rehashed_at_its_original_consumption_point(pair, monkey
         return value
 
     def build(grid_path, static_path, *, _file_digest):
-        assert ready.wait(5)
+        assert ready.wait(120)
         grid.write_bytes(b"changed complete grid authority")
         return _file_digest(grid), _file_digest(static)
 

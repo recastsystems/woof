@@ -24,6 +24,17 @@ table row, never a code path (the arbitrary acceptance test):
    rebuilt on the target's hydraulics ``theta = WP_t + SMI (FC_t - WP_t)``,
    bounded by the target's air-dry and saturation values.  Layers are mapped
    by depth afterwards by the existing ``init_soil_*_real`` remaps.
+
+   Where the table gives the source model's porosity (HTESSEL), water above
+   field capacity is carried as its place between field capacity and
+   saturation on both sides, so a column the source holds below saturation
+   stays below it.  The source's own soil class is read at the source point
+   from the table's class map, never guessed from the target's texture: on a
+   1 km Gulf Coast start the target's sandy loam was read as HTESSEL's
+   coarse class (porosity 0.403) where ECMWF holds 0.47 in its fine class
+   (0.520), and 1,603 of 10,083 land cells started with a saturated top
+   level (none now).  A class whose porosity is below the water found at the
+   point is impossible and is not used.
 2. **Same-model donor** (where one covers the domain).  A cycled analysis
    from the TARGET's own land model -- HRRR's RUC soil for a RUC run over
    CONUS -- replaces the converted moisture on every target land cell it
@@ -55,6 +66,8 @@ _TABLE = Path(__file__).resolve().parent.parent / "data" / "soil" / "land-state.
 _SCHEMA = "gpuwm-land-state-v1"
 _LAYER_NAME = re.compile(r"^(?P<prefix>(?:[A-Z0-9]+_)?)SM(?P<top>\d{3})(?P<bottom>\d{3})$")
 _STAS_WATER = 14
+_FORMULA = "theta_t = WP_t + (theta_s - WP_s)/(FC_s - WP_s) * (FC_t - WP_t), bounded by the target air-dry/saturation"
+_FORMULA_WET = (_FORMULA + "; above field capacity theta_t = FC_t + (theta_s - FC_s)/(SAT_s - FC_s) * (SAT_t - FC_t)")
 
 
 @dataclass(frozen=True)
@@ -130,6 +143,15 @@ def load_rules(path: Path | None = None) -> dict:
             if pair[side] not in models:
                 raise ValueError(f"copy pair {pair['source']}->{pair['target']}: "
                                  f"unknown soil model {pair[side]!r}")
+    for name, model in models.items():
+        for row in model.get("soil_class_maps", ()):
+            if row["moisture_fields"] not in ("native", "mapped"):
+                raise ValueError(f"soil class map {row['id']}: moisture_fields is "
+                                 f"{row['moisture_fields']!r}, not 'native' or 'mapped'")
+            block = rules["hydraulics"].get(model["hydraulics"], {})
+            if any("saturation" not in cls for cls in block.get("classes", {"": {}}).values()):
+                raise ValueError(f"soil model {name!r} has a class map, so every class of its "
+                                 "hydraulics must carry its saturation")
     if path is None:
         _RULES = rules
     return rules
@@ -256,20 +278,178 @@ def _hydraulics(rules, model: str, soil_class: np.ndarray):
     return wp, fc, nan, nan
 
 
-def _index_remap(theta, cells, source, target):
-    """``theta_t = WP_t + SMI (FC_t - WP_t)``, bounded; the one formula."""
+# ---------------------------------------------------------------------------
+# The source's own soil class at the source point.
+# ---------------------------------------------------------------------------
 
-    wp_s, fc_s = source
+_CLASS_MAPS: dict[str, np.ndarray] = {}
+
+
+def _class_map(row) -> np.ndarray:
+    """A packaged class map: ``(rows, columns)`` from 90N southward and 0E eastward; 0 is no soil."""
+
+    name = row["file"]
+    if name not in _CLASS_MAPS:
+        with np.load(_TABLE.parent / name) as data:
+            classes = np.asarray(data["soil_class"], dtype=np.uint8)
+        step = float(row["spacing_deg"])
+        expected = (int(round(180.0 / step)) + 1, int(round(360.0 / step)))
+        if classes.shape != expected:
+            raise ValueError(f"soil class map {name}: {classes.shape} is not the {expected} of {step} deg")
+        _CLASS_MAPS[name] = classes
+    return _CLASS_MAPS[name]
+
+
+def _class_values(block) -> np.ndarray:
+    """``(class number, (wilting point, field capacity, saturation))``; NaN on numbers the table lacks."""
+
+    values = np.full((max(int(key) for key in block["classes"]) + 1, 3), np.nan)
+    for key, row in block["classes"].items():
+        values[int(key)] = (row["wilting_point"], row["field_capacity"], row["saturation"])
+    return values
+
+
+def _mapped_hydraulics(row, values, latitude, longitude, spacing_deg):
+    """The source's hydraulics at target points, blended as its water was.
+
+    The water came off the source's mesh between its four nearest points, so
+    the wilting point, field capacity and saturation it is measured against
+    are the same blend of those points' classes.  With the nearest class
+    alone, a point halfway between a half-wet sand and a half-wet clay reads
+    as wet sand.  A point with no soil at any of the four takes the nearest
+    soil within the row's reach.  Returns ``(values (3, ...), found)``.
+    """
+
+    classes = _class_map(row)
+    step = float(row["spacing_deg"])
+    rows, columns = classes.shape
+    dlat, dlon = (step, step) if spacing_deg is None else (abs(float(v)) for v in spacing_deg)
+    y = (90.0 - np.asarray(latitude, dtype=np.float64)) / dlat
+    x = np.mod(np.asarray(longitude, dtype=np.float64), 360.0) / dlon
+    j0, i0 = np.floor(y), np.floor(x)
+    fy, fx = y - j0, x - i0
+
+    def at(j, i):
+        return classes[np.clip(np.rint(j).astype(np.int64), 0, rows - 1),
+                       np.mod(np.rint(i).astype(np.int64), columns)]
+
+    usable = np.isfinite(values).all(axis=1)
+    table = np.where(usable[:, None], values, 0.0)
+    total, weight = np.zeros((3,) + y.shape), np.zeros(y.shape)
+    for dj, di, w in ((0, 0, (1 - fy) * (1 - fx)), (0, 1, (1 - fy) * fx),
+                      (1, 0, fy * (1 - fx)), (1, 1, fy * fx)):
+        found = at((j0 + dj) * dlat / step, (i0 + di) * dlon / step)
+        share = np.where(usable[found], w, 0.0)
+        total += np.moveaxis(table[found], -1, 0) * share
+        weight += share
+    known = weight > 1e-9
+    out = np.where(known, total / np.where(known, weight, 1.0), np.nan)
+    reach = int(round(float(row["search_radius_deg"]) / step))
+    centre_j, centre_i = y * dlat / step, x * dlon / step
+    for dj, di in _offsets(reach):
+        need = ~known
+        if not need.any():
+            break
+        found = at(centre_j[need] + dj, centre_i[need] + di)
+        hit = usable[found]
+        index = tuple(axis[hit] for axis in np.nonzero(need))
+        out[(slice(None),) + index] = values[found[hit]].T
+        known[index] = True
+    return out, known
+
+
+def _offsets(reach: int):
+    """Neighbour offsets within ``reach``, nearest first, the point itself first of all."""
+
+    return sorted(((dj, di) for dj in range(-reach, reach + 1) for di in range(-reach, reach + 1)),
+                  key=lambda offset: offset[0] ** 2 + offset[1] ** 2)
+
+
+def _source_hydraulics(rules, model: str, soil_class, peak, *, latitude=None, longitude=None,
+                       spacing_deg=None, moisture_fields="mapped"):
+    """``(wilting point, field capacity, saturation, receipt)`` of the source at each cell.
+
+    ``peak`` is the wettest layer of each cell's column.  A source model with
+    no class map keeps the target texture's values and no saturation (``None``),
+    which is the single-line index remap.  With one, the class comes from the
+    map; the target's texture stands in only where the map or the position is
+    missing; and a class that cannot hold ``peak`` gives way to the driest
+    class that can.
+    """
+
+    wp, fc, _, _ = _hydraulics(rules, model, soil_class)
+    spec = rules["soil_models"][model]
+    maps = spec.get("soil_class_maps", ())
+    if not maps:
+        return wp, fc, None, {}
+    block = rules["hydraulics"][spec["hydraulics"]]
+    values = _class_values(block)
+    sat = np.full(soil_class.shape, np.nan)
+    for stas, cls in block["class_from_stas"].items():
+        if stas != "comment":
+            sat[soil_class == int(stas)] = values[int(cls), 2]
+    out = np.stack([wp, fc, sat])
+    row = next((entry for entry in maps if entry["moisture_fields"] == moisture_fields), maps[0])
+    known = np.zeros(soil_class.shape, dtype=bool)
+    if latitude is not None and longitude is not None:
+        mapped, known = _mapped_hydraulics(row, values, latitude, longitude, spacing_deg)
+        # A target cell without texture of its own (water) stays without one.
+        known &= np.isfinite(wp)
+        out = np.where(known, mapped, out)
+    tolerance = float(block["porosity_tolerance"])
+    peak = np.where(np.isfinite(peak), peak, -np.inf)
+    impossible = np.isfinite(out[2]) & (peak > out[2] + tolerance)
+    order = [c for c in np.argsort(np.where(np.isfinite(values[:, 2]), values[:, 2], np.inf), kind="stable")
+             if np.isfinite(values[c, 2])]
+    replaced = np.zeros(soil_class.shape, dtype=bool)
+    for cls in order:
+        take = impossible & ~replaced & ((values[cls, 2] + tolerance >= peak) | (cls == order[-1]))
+        out[:, take] = values[cls][:, None]
+        replaced |= take
+    receipt = {
+        "source_soil_class": (f"map {row['id']}" if known.any() else
+                              "target texture: this route passed no position"),
+        "_known": known, "_replaced": replaced,
+    }
+    return out[0], out[1], out[2], receipt
+
+
+def _class_receipt(receipt, cells) -> dict:
+    """The class step's counts over the converted cells."""
+
+    if not receipt:
+        return {}
+    known, replaced = receipt["_known"], receipt["_replaced"]
+    return {"source_soil_class": receipt["source_soil_class"],
+            "cells_with_mapped_class": int(np.count_nonzero(cells & known)),
+            "cells_with_texture_class": int(np.count_nonzero(cells & ~known)),
+            "cells_class_could_not_hold_the_water": int(np.count_nonzero(cells & replaced))}
+
+
+def _index_remap(theta, cells, source, target):
+    """``theta_t = WP_t + SMI (FC_t - WP_t)``, bounded; the one formula.
+
+    With the source's saturation, water above field capacity keeps its place
+    between field capacity and saturation instead of running on along the
+    same line, which passed the target's saturation at an index of 1.5 to 2.
+    """
+
+    wp_s, fc_s, sat_s = source
     wp_t, fc_t, dry_t, sat_t = target
     smi = (theta - wp_s) / np.where(cells, fc_s - wp_s, 1.0)
     raw = wp_t + smi * (fc_t - wp_t)
+    if sat_s is not None:
+        room = np.where(cells & (sat_s > fc_s), sat_s - fc_s, 1.0)
+        wetness = np.minimum((theta - fc_s) / room, 1.0)
+        raw = np.where(theta > fc_s, fc_t + wetness * (sat_t - fc_t), raw)
     bounded = np.clip(raw, dry_t, sat_t)
     mask = np.broadcast_to(cells, theta.shape)
     return np.where(mask, bounded, theta), int(np.count_nonzero(mask & (bounded != raw)))
 
 
 def soil_moisture_index_remap(theta, soil_class, *, source_model: str, target_model: str,
-                              land=None):
+                              land=None, latitude=None, longitude=None,
+                              source_spacing_deg=None):
     """The soil-moisture index remap on one array of levels, for any engine.
 
     ``theta`` is ``(levels, *cells)`` volumetric moisture on ``source_model``'s
@@ -277,6 +457,13 @@ def soil_moisture_index_remap(theta, soil_class, *, source_model: str, target_mo
     ``(converted float64, receipt)``.  hex calls this on the levels a
     deep-soil donor supplied, so both engines move donor moisture with one
     formula and one table.
+
+    ``latitude`` and ``longitude`` (degrees, one per cell) let a source model
+    with a soil class map (HTESSEL) use its own class at each cell;
+    ``source_spacing_deg`` is the source mesh's ``(latitude, longitude)``
+    spacing, the map's own when omitted.  Other source models ignore them.
+    Without a position the target's texture stands in, and never with a class
+    that cannot hold the water found there.
     """
 
     rules = load_rules()
@@ -285,19 +472,22 @@ def soil_moisture_index_remap(theta, soil_class, *, source_model: str, target_mo
     if source_model == target_model:
         return theta.copy(), {"moisture": "copied: source and target share a soil model",
                               "source_soil_model": source_model, "target_soil_model": target_model}
-    wp_s, fc_s, _, _ = _hydraulics(rules, source_model, soil_class)
+    wp_s, fc_s, sat_s, class_receipt = _source_hydraulics(
+        rules, source_model, soil_class, theta.max(axis=0), latitude=latitude,
+        longitude=longitude, spacing_deg=source_spacing_deg)
     wp_t, fc_t, dry_t, sat_t = _hydraulics(rules, target_model, soil_class)
     usable = (np.isfinite(wp_s) & np.isfinite(fc_s) & (fc_s > wp_s)
               & np.isfinite(wp_t) & np.isfinite(fc_t))
     if land is not None:
         usable &= np.asarray(land, dtype=bool)
     cells = usable & np.isfinite(theta).all(axis=0)
-    converted, bounded = _index_remap(theta, cells, (wp_s, fc_s), (wp_t, fc_t, dry_t, sat_t))
+    converted, bounded = _index_remap(theta, cells, (wp_s, fc_s, sat_s), (wp_t, fc_t, dry_t, sat_t))
     return converted, {
         "moisture": "soil-moisture index remap",
         "source_soil_model": source_model, "target_soil_model": target_model,
         "table": _TABLE.name,
-        "formula": "theta_t = WP_t + (theta_s - WP_s)/(FC_s - WP_s) * (FC_t - WP_t), bounded by the target air-dry/saturation",
+        "formula": _FORMULA if sat_s is None else _FORMULA_WET,
+        **_class_receipt(class_receipt, cells),
         "cells_converted": int(np.count_nonzero(cells)),
         "level_mean_before": [round(float(theta[k][cells].mean()), 4) for k in range(theta.shape[0])] if cells.any() else [],
         "level_mean_after": [round(float(converted[k][cells].mean()), 4) for k in range(theta.shape[0])] if cells.any() else [],
@@ -307,13 +497,22 @@ def soil_moisture_index_remap(theta, soil_class, *, source_model: str, target_mo
 
 def convert_source_soil_moisture(fields, *, sf_surface_physics, soil_type,
                                  landmask=None, lake_mask=None,
-                                 soil_layer_contract=None):
+                                 soil_layer_contract=None, context=None,
+                                 source_spacing_deg=None):
     """The soil-moisture index remap on the source moisture fields.
 
     Returns ``(fields, receipt)``.  ``fields`` is the input mapping itself
     when nothing changes (same soil model, unknown model, opt-out), else a
     shallow copy with the moisture arrays replaced.  Temperature fields are
-    never touched.
+    never touched.  ``context`` (:class:`LandStateContext`) is where the
+    domain is and ``source_spacing_deg`` the source mesh's ``(latitude,
+    longitude)`` spacing, read only for a source model with a soil class map.
+
+    ``receipt["target_texture"]`` is true where the converted moisture already
+    stands on each target cell's own texture from a source-scale wetness; the
+    horizontal texture step (:mod:`woof.ingest.soil_downscale`) would then
+    count that texture a second time, and the router leaves the moisture out
+    of it.
     """
 
     rules = load_rules()
@@ -346,10 +545,24 @@ def convert_source_soil_moisture(fields, *, sf_surface_physics, soil_type,
         return fields, receipt
 
     soil_class = np.rint(np.asarray(_host(soil_type), dtype=np.float64)).astype(np.int64)
-    wp_s, fc_s, _, _ = _hydraulics(rules, source, soil_class)
+    donor_layers = (soil_layer_contract or {}).get("deep_donor_layers")
+    first = 0 if donor_layers is None else int(donor_layers["first_index"])
+    latitude = longitude = peak = None
+    if rules["soil_models"][source].get("soil_class_maps"):
+        from woof.ingest.soil_contract import MAPPED_SOIL_MOISTURE
+        columns = [np.asarray(_host(fields[name]), dtype=np.float64) for name, _ in keys]
+        peak = np.max([c if c.ndim == 2 else c[first:].max(axis=0) for c in columns], axis=0)
+        if context is not None:
+            latitude, longitude = context.latitude, context.longitude
+            if latitude.shape != soil_class.shape:
+                raise ValueError(f"land-state context {latitude.shape} is not the soil grid {soil_class.shape}")
+        kind = "mapped" if keys[0][0] == MAPPED_SOIL_MOISTURE else "native"
+    else:
+        kind = "mapped"
+    wp_s, fc_s, sat_s, class_receipt = _source_hydraulics(
+        rules, source, soil_class, peak, latitude=latitude, longitude=longitude,
+        spacing_deg=source_spacing_deg, moisture_fields=kind)
     wp_t, fc_t, dry_t, sat_t = _hydraulics(rules, target, soil_class)
-    if np.isnan(dry_t).all():
-        raise ValueError(f"target soil model {target!r} must carry air-dry/saturation values")
     land = np.ones(soil_class.shape, dtype=bool)
     if landmask is not None:
         land &= _host(landmask) >= 0.5
@@ -357,12 +570,26 @@ def convert_source_soil_moisture(fields, *, sf_surface_physics, soil_type,
         land &= ~_host(lake_mask).astype(bool)
     usable = (land & np.isfinite(wp_s) & np.isfinite(fc_s) & (fc_s > wp_s)
               & np.isfinite(wp_t) & np.isfinite(fc_t))
+    if not usable.any():
+        # No cell to remap: the domain is water (the hydraulics are NaN on
+        # STAS water by design), so the moisture is copied as on the water
+        # cells of every coast domain.  The air-dry/saturation check below
+        # read the whole grid before the land mask, and an all-sea domain
+        # failed its preparation on it (10 Dec 2026: a 600 km box following
+        # a Southern Ocean low, GFS soil into RUC, refused at preparation).
+        receipt["moisture"] = ("copied: no land cell in the domain" if not land.any()
+                               else "copied: no land cell carries both soil models' hydraulics")
+        receipt["land_cells_converted"] = 0
+        receipt["land_cells_without_hydraulics"] = int(np.count_nonzero(land))
+        return fields, receipt
+    if np.isnan(dry_t[usable]).any() or np.isnan(sat_t[usable]).any():
+        # A target row without air-dry/saturation values would bound the
+        # remapped moisture to NaN on the land it converts.
+        raise ValueError(f"target soil model {target!r} must carry air-dry/saturation values")
     out = dict(fields)
     before, after, clipped = [], [], 0
     # A stacked deep-donor column converts only the donor's layers; the
     # source's own layers above them are kept as published.
-    donor_layers = (soil_layer_contract or {}).get("deep_donor_layers")
-    first = 0 if donor_layers is None else int(donor_layers["first_index"])
     for name, _count in keys:
         values = _host(fields[name])
         if first:
@@ -371,7 +598,8 @@ def convert_source_soil_moisture(fields, *, sf_surface_physics, soil_type,
         dtype = values.dtype if values.dtype.kind == "f" else np.float32
         theta = np.asarray(values, dtype=np.float64)
         cells = usable & np.isfinite(theta).all(axis=0) if theta.ndim == 3 else usable & np.isfinite(theta)
-        converted, bounded_count = _index_remap(theta, cells, (wp_s, fc_s), (wp_t, fc_t, dry_t, sat_t))
+        converted, bounded_count = _index_remap(theta, cells, (wp_s, fc_s, sat_s),
+                                                (wp_t, fc_t, dry_t, sat_t))
         clipped += bounded_count
         converted = converted.astype(dtype)
         if theta.ndim == 3:
@@ -387,17 +615,24 @@ def convert_source_soil_moisture(fields, *, sf_surface_physics, soil_type,
         receipt["layers_kept_as_published"] = first
     receipt.update({
         "moisture": "soil-moisture index remap",
-        "formula": "theta_t = WP_t + (theta_s - WP_s)/(FC_s - WP_s) * (FC_t - WP_t), bounded by the target air-dry/saturation",
+        "formula": _FORMULA if sat_s is None else _FORMULA_WET,
         "land_cells_converted": int(np.count_nonzero(usable)),
         "land_cells_without_hydraulics": int(np.count_nonzero(land & ~usable)),
         "layer_mean_before": [round(value, 4) for value in before],
         "layer_mean_after": [round(value, 4) for value in after],
         "values_bounded": clipped,
     })
+    if class_receipt:
+        receipt.update(_class_receipt(class_receipt, usable), target_texture=True)
     if before:
+        classes = ""
+        if class_receipt:
+            classes = (f"; source soil class from {receipt['source_soil_class']} on "
+                       f"{receipt['cells_with_mapped_class']} cell(s), changed on "
+                       f"{receipt['cells_class_could_not_hold_the_water']} that hold more water than it can")
         _note(f"soil moisture: {source} -> {target} soil-moisture index remap on "
               f"{receipt['land_cells_converted']} land cell(s); top layer mean "
-              f"{before[0]:.3f} -> {after[0]:.3f} (woof/data/soil/land-state.v1.json)")
+              f"{before[0]:.3f} -> {after[0]:.3f} (woof/data/soil/land-state.v1.json){classes}")
     return out, receipt
 
 

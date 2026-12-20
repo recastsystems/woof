@@ -481,7 +481,9 @@ def test_a_pinned_tiling_that_cannot_fit_is_refused_naming_one_that_does():
     text = str(refused.value)
     assert "[tiles] pins a 896x992 tiling" in text
     assert "928x1024x55 compute windows" in text
-    assert "declared [tiles] vram_budget_bytes of 24.00 GiB" in text
+    assert "effective budget of 24.00 GiB" in text
+    assert f"[tiles] vram_budget_bytes = {24 * GIB}" in text
+    assert "card free 24.00 GiB" in text
     assert "CUDA out-of-memory" in text
     assert "The largest tile that fits with 2 buffer(s) is" in text
     assert refused.value.resource == "vram"
@@ -828,11 +830,16 @@ def test_an_envelope_refusal_names_the_override_and_says_expected(
     assert "--no-memory-gate" in text and MEMORY_GATE_OVERRIDE_ENV in text
 
 
-def test_the_override_skips_a_pinned_tiling_price_too(monkeypatch):
-    """The pinned budget keeps the planner's headroom back: skippable."""
-    cfg, pinned, decision = _pinned_reference()
+def test_the_override_skips_only_an_undeclared_pinned_price(monkeypatch):
+    """The override can spend card headroom within the user's limit."""
     machine = ap.Machine(24 * GIB, 256 * GIB)
     _override(monkeypatch)
+    cfg, pinned, decision = _pinned_reference()
+    with pytest.raises(ap.CannotPlan) as refused:
+        st.admit_pinned_road(cfg, pinned, decision, machine=machine)
+    assert refused.value.detail["budget_bytes"] == 24 * GIB
+    assert "--no-memory-gate" not in str(refused.value)
+    cfg, pinned, decision = _pinned_reference(vram_budget_bytes=None)
     admitted = st.admit_pinned_road(cfg, pinned, decision, machine=machine)
     assert admitted["overridden"] is True
     assert admitted["need_bytes"] > admitted["budget_bytes"]
@@ -874,7 +881,7 @@ def test_the_tree_door_prices_the_tables_the_run_holds(tmp_path, monkeypatch):
     # instead of refusing when only the card refused it resident
     # (tests/test_external_door_streams.py); keep the refusal here so the
     # priced envelope is read off it.
-    monkeypatch.setattr(tree, "_external_door_streams", lambda *a: None)
+    monkeypatch.setattr(tree, "_external_door_streams", lambda *a, **kw: None)
     with pytest.raises(MemoryError, match=REFUSAL) as refused:
         tree.run_prepared_tree(inputs, output_directory=tmp_path,
                                io_mode="none", initialization=initialization)
@@ -1008,7 +1015,7 @@ def test_the_wrf_input_doors_reach_their_admission_on_their_own_bundles(
             monkeypatch, tmp_path / f"{index}", exp, door, boundaries)
         # One byte short is priced by the refusal; X12's streamed fallback
         # for these doors is tests/test_external_door_streams.py.
-        monkeypatch.setattr(tree, "_external_door_streams", lambda *a: None)
+        monkeypatch.setattr(tree, "_external_door_streams", lambda *a, **kw: None)
         outdir = tmp_path / f"{index}" / "out"
         outdir.mkdir()
         if free < held:

@@ -25,7 +25,8 @@ use rustwx_core::{Field2D, GridProjection, GridShape, LatLonGrid, ProductKey};
 use rustwx_products::direct::{build_full_domain_projected_map_with_projection,
     full_domain_panel_resolved_projection, direct_map_frame_aspect_ratio,
     build_projected_map_with_projection, panel_resolved_projection,
-    build_requested_projected_map_with_projection, requested_panel_resolved_projection};
+    build_requested_projected_map_with_projection, requested_panel_resolved_projection,
+    panel_frame_aspect, panel_map_on_plan, plan_panel_map};
 use rustwx_products::plot_design::StaticPlotDesign;
 use rustwx_render::{
     ColorScale, ContourLayer, LegendControls, MapRenderRequest, PngCompressionMode,
@@ -35,6 +36,25 @@ use rustwx_render::{
 };
 
 use crate::annotate::{MapOverlays, PanelAnnotations};
+
+/// A [`PanelRequest`]'s width and height when no pixel size is asked for: the panel plans its own canvas from what it
+/// shows (the grid's projected shape, or the requested box's), with the colour bar under a wide map and beside any
+/// other, exactly as `rw_wrfbatch` plans a run's maps.
+///
+/// THE BREAKAGE THIS CLOSES (15 Dec 2026): the doors that draw through this module (comparison sheets, CF grids,
+/// observation and probability grids, hub-height, solar, fire, ocean, inundation, storm-track and reference-snow maps)
+/// defaulted to one fixed canvas, 1200 x 900 for most, so a wide or tall domain sat as a box in the middle of it: the
+/// three maps of a 150 x 340 3 km domain's comparison sheet filled 22 % of it, and 67 % once planned from the map.
+pub const PLANNED: u32 = 0;
+
+/// A door's canvas from the pixel size its caller named: that size (the half not named from `default`), or
+/// [`PLANNED`] when none was.
+pub fn canvas_size(width: Option<u32>, height: Option<u32>, default: (u32, u32)) -> (u32, u32) {
+    match (width, height) {
+        (None, None) => (PLANNED, PLANNED),
+        (width, height) => (width.unwrap_or(default.0), height.unwrap_or(default.1)),
+    }
+}
 
 /// Everything one panel needs that is not the map itself.
 pub struct PanelRequest<'a> {
@@ -56,6 +76,7 @@ pub struct PanelRequest<'a> {
     pub subtitle_left: String,
     pub subtitle_center: Option<String>,
     pub subtitle_right: String,
+    /// The canvas in pixels, or [`PLANNED`] for both: a canvas planned from the map.
     pub width: u32,
     pub height: u32,
     /// Contour layers on the SAME grid (paintball members, analysis lines).
@@ -76,7 +97,7 @@ pub fn render_panel(request: PanelRequest<'_>) -> Result<PathBuf, String> {
 
 /// Render cell values without interpolation across categorical boundaries.
 pub fn render_panel_cells(request: PanelRequest<'_>) -> Result<PathBuf, String> {
-    render_panel_impl(request, None, None, true, None).map(|(path, _)| path)
+    render_panel_impl(request, None, None, true, None, Vec::new()).map(|(path, _)| path)
 }
 
 /// Keep inactive ocean cells in the raster itself. A separate underlay is
@@ -87,7 +108,7 @@ pub fn render_panel_cells_with_missing(request: PanelRequest<'_>, missing: &[boo
     let scale=request.scale.resolved_discrete();
     if scale.colors.is_empty()||scale.levels.len()!=scale.colors.len()+1{return Err("missing partition fill needs a valid discrete colour scale".into())}
     let pixels=request.values.par_iter().zip(missing).map(|(&v,&missing)|if missing{crate::coverage::NO_COVERAGE_FILL}else if !v.is_finite(){rustwx_render::Color::rgba(0,0,0,0)}else{let bin=scale.levels.partition_point(|x|*x<=v as f64).saturating_sub(1).min(scale.colors.len()-1);scale.colors[bin]}).collect();
-    render_panel_impl(request, None, Some(pixels), true, None).map(|(path, _)| path)
+    render_panel_impl(request, None, Some(pixels), true, None, Vec::new()).map(|(path, _)| path)
 }
 
 /// [`render_panel`], with the cells `unobserved` marks (row-major on the
@@ -108,7 +129,7 @@ pub fn render_panel_with_unobserved_bounds(
     request: PanelRequest<'_>, unobserved: Option<&[bool]>,
     bounds: (f64,f64,f64,f64),
 ) -> Result<PathBuf,String> {
-    render_panel_impl(request,unobserved,None,false,Some(bounds)).map(|(path,_)|path)
+    render_panel_impl(request,unobserved,None,false,Some(bounds),Vec::new()).map(|(path,_)|path)
 }
 
 /// A geographic context raster shares the numeric field's exact fine grid.
@@ -127,12 +148,61 @@ fn render_panel_with(
     unobserved: Option<&[bool]>,
     rgba: Option<Vec<rustwx_render::Color>>,
 ) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
-    render_panel_impl(request, unobserved, rgba, false, None)
+    render_panel_impl(request, unobserved, rgba, false, None, Vec::new())
 }
 
 /// Render on an explicit geographic frame, shared by diagnostic and observation panels.
 pub fn render_panel_bounds(request: PanelRequest<'_>, bounds: Option<(f64,f64,f64,f64)>) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>),String> {
-    render_panel_impl(request, None, None, false, bounds)
+    render_panel_impl(request, None, None, false, bounds, Vec::new())
+}
+
+/// [`render_panel_with_rgba`] (no context raster) with a line key: the names of the panel's contour sets, each in
+/// its colour, drawn in the colour bar's slot beside the map when the panel has no colour bar
+/// (`rustwx_render::line_key`), never over the map. A paintball or spaghetti map names its members this way.
+pub fn render_panel_keyed(request: PanelRequest<'_>, key: Vec<rustwx_render::LineKeyEntry>)
+    -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    render_panel_impl(request, None, None, false, None, key)
+}
+
+/// The aspect of a panel of this grid when its canvas is planned ([`PLANNED`]): what a strip of such panels is
+/// planned from.
+pub fn planned_aspect(
+    lat_deg: &[f32], lon_deg: &[f32], projection: Option<&GridProjection>, ny: usize, nx: usize,
+) -> Result<f64, String> {
+    let recovered = own_projection(lat_deg, lon_deg, projection, ny, nx);
+    let bounds = grid_bounds(lat_deg, lon_deg, projection)?;
+    panel_frame_aspect(lat_deg, lon_deg, projection.or(recovered.as_ref()), bounds, false)
+        .map_err(|err| format!("plan the map canvas: {err}"))
+}
+
+/// The map of one panel, on one cell of a planned sheet or strip (`member`, which has no header and no bar of its
+/// own), ready for the renderer and not written.
+pub fn sheet_member(
+    request: PanelRequest<'_>, unobserved: Option<&[bool]>, member: rustwx_render::CanvasPlan,
+) -> Result<MapRenderRequest, String> {
+    map_request(request, unobserved, None, false, None, Vec::new(), Some(member)).map(|(request, _)| request)
+}
+
+/// The projection the grid's own latitudes and longitudes lie straight on, when the caller has none to name.
+/// A canvas sized to the whole grid needs it: a guessed cone, centred on the domain, turns a grid cut from another
+/// model's, and the frame cut from the turned footprint loses its corners.
+fn own_projection(
+    lat_deg: &[f32], lon_deg: &[f32], projection: Option<&GridProjection>, ny: usize, nx: usize,
+) -> Option<GridProjection> {
+    if projection.is_some() { None } else { crate::mesh_projection::recover(lat_deg, lon_deg, ny, nx) }
+}
+
+/// The grid's bounds. A Cartesian model plane is framed on its own kilometres; the degree rules (half-degree
+/// padding, longitude wrap) would stretch them.
+fn grid_bounds(
+    lat_deg: &[f32], lon_deg: &[f32], projection: Option<&GridProjection>,
+) -> Result<(f64, f64, f64, f64), String> {
+    let domain = if rustwx_core::is_cartesian_projection(projection) {
+        rusty_weather::batch_render::cartesian_grid_domain_from_coordinates(lat_deg, lon_deg)?
+    } else {
+        rusty_weather::batch_render::native_grid_domain_from_coordinates(lat_deg, lon_deg)?
+    };
+    Ok(domain.bounds)
 }
 
 fn render_panel_impl(
@@ -141,7 +211,36 @@ fn render_panel_impl(
     rgba: Option<Vec<rustwx_render::Color>>,
     cells: bool,
     bounds: Option<(f64,f64,f64,f64)>,
+    key: Vec<rustwx_render::LineKeyEntry>,
 ) -> Result<(PathBuf, Option<rustwx_render::PanelGeoReference>), String> {
+    let slug = request.product_slug.clone();
+    let (map_request, out_path) = map_request(request, unobserved, rgba, cells, bounds, key, None)?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("create {}: {err}", parent.display()))?;
+    }
+    let timing=save_png_profile_with_options(
+        &map_request,
+        &out_path,
+        &PngWriteOptions {
+            compression: PngCompressionMode::default(),
+        },
+    )
+    .map_err(|err| format!("{slug}: write PNG: {err}"))?;
+    Ok((out_path, timing.georeference))
+}
+
+/// One panel as the renderer's own request, and where it is to be written. `member` is the sheet cell it is drawn
+/// on; with none, the request's own canvas.
+fn map_request(
+    request: PanelRequest<'_>,
+    unobserved: Option<&[bool]>,
+    rgba: Option<Vec<rustwx_render::Color>>,
+    cells: bool,
+    bounds: Option<(f64,f64,f64,f64)>,
+    key: Vec<rustwx_render::LineKeyEntry>,
+    member: Option<rustwx_render::CanvasPlan>,
+) -> Result<(MapRenderRequest, PathBuf), String> {
     let points = request.ny * request.nx;
     if request.lat_deg.len() != points || request.lon_deg.len() != points {
         return Err(format!(
@@ -172,20 +271,33 @@ fn render_panel_impl(
         }
     }
 
-    // A Cartesian model plane is framed on its own kilometres; the degree
-    // rules (half-degree padding, longitude wrap) would stretch them.
-    let mut domain = if rustwx_core::is_cartesian_projection(request.projection) {
-        rusty_weather::batch_render::cartesian_grid_domain_from_coordinates(
-            request.lat_deg,
-            request.lon_deg,
-        )?
+    let grid_bounds = grid_bounds(request.lat_deg, request.lon_deg, request.projection)?;
+    let frame_bounds = bounds.unwrap_or(grid_bounds);
+    let mut request = request;
+    let planned = if member.is_some() || (request.width, request.height) == (PLANNED, PLANNED) {
+        let recovered = if bounds.is_some() { None } else {
+            own_projection(request.lat_deg, request.lon_deg, request.projection, request.ny, request.nx)
+        };
+        let projection = request.projection.or(recovered.as_ref());
+        let planned = match member {
+            Some(member) => panel_map_on_plan(request.lat_deg, request.lon_deg, projection, frame_bounds,
+                bounds.is_some(), member),
+            None => {
+                let (class, scale) = match rustwx_render::layout_mode() {
+                    rustwx_render::LayoutMode::Auto { class, scale } => (class, scale),
+                    rustwx_render::LayoutMode::Fixed => (rustwx_render::SizeClass::Standard, 1.0),
+                };
+                plan_panel_map(request.lat_deg, request.lon_deg, projection, frame_bounds, bounds.is_some(), class,
+                    scale)
+            }
+        }
+        .map_err(|err| format!("{}: plan the map canvas: {err}", request.product_slug))?;
+        request.width = planned.plan.canvas_w;
+        request.height = planned.plan.canvas_h;
+        Some(planned)
     } else {
-        rusty_weather::batch_render::native_grid_domain_from_coordinates(
-            request.lat_deg,
-            request.lon_deg,
-        )?
+        None
     };
-    if let Some(bounds) = bounds { domain.bounds = bounds; }
     let target_ratio = direct_map_frame_aspect_ratio(
         ProductVisualMode::FilledMeteorology,
         request.width,
@@ -197,24 +309,30 @@ fn render_panel_impl(
     // builder used degrees with an inverse in metres, sampling only a
     // tiny equatorial neighbourhood across the map.
     let global_geographic = matches!(request.projection, None | Some(GridProjection::Geographic))
-        && (domain.bounds.1 - domain.bounds.0).abs() >= 300.0
-        && (domain.bounds.3 - domain.bounds.2).abs() >= 150.0;
+        && (frame_bounds.1 - frame_bounds.0).abs() >= 300.0
+        && (frame_bounds.3 - frame_bounds.2).abs() >= 150.0;
     let resolve_projection = if bounds.is_some() { requested_panel_resolved_projection }
         else if global_geographic { panel_resolved_projection }
         else { full_domain_panel_resolved_projection };
     let build_projection = if bounds.is_some() { build_requested_projected_map_with_projection }
         else if global_geographic { build_projected_map_with_projection }
         else { build_full_domain_projected_map_with_projection };
-    let resolved = resolve_projection(request.lat_deg,request.lon_deg,
-        request.projection,domain.bounds,target_ratio).map_err(|err|err.to_string())?;
-    let projected = build_projection(
-        request.lat_deg,
-        request.lon_deg,
-        request.projection,
-        domain.bounds,
-        target_ratio,
-    )
-    .map_err(|err| format!("{}: project map: {err}", request.product_slug))?;
+    let (target_ratio, resolved, projected) = match planned {
+        Some(planned) => (planned.target_ratio, planned.resolved, planned.projected),
+        None => {
+            let resolved = resolve_projection(request.lat_deg,request.lon_deg,
+                request.projection,frame_bounds,target_ratio).map_err(|err|err.to_string())?;
+            let projected = build_projection(
+                request.lat_deg,
+                request.lon_deg,
+                request.projection,
+                frame_bounds,
+                target_ratio,
+            )
+            .map_err(|err| format!("{}: project map: {err}", request.product_slug))?;
+            (target_ratio, resolved, projected)
+        }
+    };
 
     let grid = LatLonGrid {
         shape: GridShape {
@@ -241,7 +359,7 @@ fn render_panel_impl(
         map_request.rgba_grid=Some(rustwx_render::RgbaGridField::new(map_request.field.grid.clone(),pixels)
             .map_err(|err|format!("{}: context raster: {err}",request.product_slug))?);
     }
-    StaticPlotDesign::new(domain.bounds, ProductVisualMode::FilledMeteorology)
+    StaticPlotDesign::new(frame_bounds, ProductVisualMode::FilledMeteorology)
         .apply_to_request(&mut map_request);
     // A requested diagnostic frame belongs to the extent, not the finite
     // weather footprint. Native-grid framing and recentering otherwise move
@@ -296,9 +414,11 @@ fn render_panel_impl(
     map_request.projected_place_labels.extend(projected.labels);
     map_request.inverse_raster_projection = projected.inverse_raster_projection;
     map_request.resolved_projection = Some(resolved);
-    map_request.geographic_bounds = Some(domain.bounds);
+    map_request.geographic_bounds = Some(frame_bounds);
     map_request.contours = request.contours;
     map_request.colorbar = request.colorbar;
+    map_request.line_key = key;
+    map_request.member_plan = member;
 
     if let Some(overlays) = request.overlays {
         overlays.apply(
@@ -306,7 +426,7 @@ fn render_panel_impl(
             request.lat_deg,
             request.lon_deg,
             request.projection,
-            domain.bounds,
+            frame_bounds,
             target_ratio,
         )?;
     }
@@ -314,19 +434,7 @@ fn render_panel_impl(
         annotations.apply(&mut map_request);
     }
 
-    if let Some(parent) = request.out_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("create {}: {err}", parent.display()))?;
-    }
-    let timing=save_png_profile_with_options(
-        &map_request,
-        &request.out_path,
-        &PngWriteOptions {
-            compression: PngCompressionMode::default(),
-        },
-    )
-    .map_err(|err| format!("{}: write PNG: {err}", request.product_slug))?;
-    Ok((request.out_path, timing.georeference))
+    Ok((map_request, request.out_path))
 }
 
 /// `<out_dir>/<domain>/<product>/<valid-day>/<stem>.png`.

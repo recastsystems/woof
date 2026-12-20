@@ -3057,7 +3057,15 @@ class CudaSW:
         current = self.cp.cuda.get_current_stream()
         ptr = int(current.ptr)
         if ptr not in self._table_streams:
-            current.wait_event(self._tables_ready)
+            # Only while the upload is still in flight, as every other
+            # upload-once cache does (rrtmg_lw._lw_dev_consts, device_cache).
+            # A stream being captured may not wait on an event recorded
+            # outside its capture: the digital filter captures its passes on
+            # a fresh stream, and this unconditional wait stopped every DFI
+            # start with legacy RRTMG (cudaErrorStreamCaptureIsolation in
+            # capture_model_pass).  A finished upload needs no wait at all.
+            if not self._tables_ready.done:
+                current.wait_event(self._tables_ready)
             # Keep the stream alive so a destroyed stream's pointer cannot be
             # reused and mistaken for a queue that already waited. Each queue
             # pays one wait, before its first scalar or batched SW kernel.
@@ -4263,13 +4271,22 @@ SW_GPU_KERNEL_NAMES = (
 )
 
 
-def sw_batched_scratch_bytes(ncol_chunk, nlay):
+def sw_batched_scratch_bytes(ncol_chunk, nlay, *, fused=False):
     """Device bytes :class:`SWBatchScratch` holds once every slot has
     been taken at a chunk of ``ncol_chunk`` columns: the take slots and
     the constant slots (the zero snow pair is priced whether the ice
     flag uploads real snow or fills the constant, since exactly one of
     the two exists at a time and they are the same size).  Every term
-    is rounded to CuPy's 512-byte pool quantum."""
+    is rounded to CuPy's 512-byte pool quantum.
+
+    ``fused``: the chunk runs GPUWM_RRTMG_FAST's ``rsw_spcvmc_fused_b``,
+    which keeps its profiles in shared memory and takes none of the
+    ordinary solver's slots: the per-thread workspace (``wk``, ``wkc``),
+    ``zincflx`` and the six per-g-point flux slabs (SPCVMC_OUT_SLOTS).
+    THE BREAKAGE IT PREVENTS: the fused solver has been the fast-numerics
+    default since 3.0.13, and pricing it as the ordinary pair charged the
+    150 x 150 x 49 OKC case 10.01 GiB for a run that peaked at 5.32 GiB
+    (RTX 5090, 15 Dec 2026)."""
     nc = int(ncol_chunk)
     nl = int(nlay)
     n1 = nl + 1
@@ -4282,14 +4299,16 @@ def sw_batched_scratch_bytes(ncol_chunk, nlay):
     s_bnl = _r512(nc * NBNDSW * nl * f)
     wk = _r512(nc * NGPTSW * SPCVMC_WK_ARRAYS * n1 * f)
     wkc = _r512(nc * NGPTSW * SPCVMC_WKC_ARRAYS * n1)
+    solver = (0 if fused else
+              wk + wkc
+              + s_g                          # zincflx
+              + 6 * s_gn1)                   # zcd zcu zfd zfu ztn ztcn
     return (2 * s_nl                         # pdp coldry
             + s_gnl + s_nl                   # cswpmc0 resnmc0 (or upload)
             + 23 * s_nl                      # 7 int + 16 real setcoef
             + 2 * s_gnl + s_g                # taug taur sflux
             + 3 * s_bnl                      # ztaua zasya zomga
-            + wk + wkc
-            + s_g                            # zincflx
-            + 6 * s_gn1                      # zcd zcu zfd zfu ztn ztcn
+            + solver
             + 14 * s_n1                      # spc_accum outputs
             + 2 * s_nl)                      # swhr swhrc
 
@@ -4312,7 +4331,8 @@ def sw_batched_memset_bytes(ncol, nlay, column_chunk=None):
     return total + 4 + 2 * ncol * (nl + 1) * 4
 
 
-def sw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gpoint"):
+def sw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gpoint",
+                          fused=False):
     """Peak transient device bytes of ONE chunk of the batched SW chain.
 
     ``mcica_layout="column"`` prices resident contiguous float32 slabs;
@@ -4361,7 +4381,7 @@ def sw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gp
                + s_c + _r512(nc * NBNDSW * f))  # laytrop + laysolfr
     # stage P: cloud slabs stay alive through spcvmc along with scalar uploads.
     stage_p = (4 * copied + 1) * s_gnl + 3 * s_b + s_c
-    return (sw_batched_scratch_bytes(nc, nl)
+    return (sw_batched_scratch_bytes(nc, nl, fused=fused)
             + max(stage_u, stage_s, stage_p) + out_b)
 
 

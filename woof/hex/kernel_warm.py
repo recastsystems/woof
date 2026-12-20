@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -609,19 +609,16 @@ class Store:
 
     @contextmanager
     def _compile_lock(self, key):
-        # Never unlink lock files: a waiter holds the old inode, and a third
-        # process could otherwise create a new lock and compile concurrently.
-        # A process exiting or crashing releases the OS lock automatically.
-        from .file_lock import held
+        # No wait on this lock is without an end (woof.hex.kernel_cache_lock): the lock of a run that ended
+        # or stopped is taken over, a wait ends once the entry is on disk, and a lock that cannot be had
+        # is this run's own compile.  Only a dead or stopped holder's lock file is ever removed.
+        from .kernel_cache_lock import held
+        path = self.path(key)
         began = time.perf_counter()
-        with ExitStack() as stack:
-            try:
-                stack.enter_context(held(self.path(key).with_suffix(".lock")))
-            except OSError as error:
-                with self.lock:
-                    self.counts["lock_failures"] += 1
-                warnings.warn(f"hex warm artifact lock unavailable: {error}; ordinary compilation retained")
+        with held(path.with_suffix(".lock"), "a kernel image of the shared store", ready=path.is_file) as mine:
             with self.lock:
+                if not mine and not path.is_file():
+                    self.counts["lock_failures"] += 1
                 self.counts["compile_lock_seconds"] += time.perf_counter() - began
             yield
 

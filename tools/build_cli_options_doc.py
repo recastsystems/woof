@@ -98,6 +98,7 @@ PARSER_FACTORY = {"woof.source_cli": "_parser"}
 #: program inside one script, with its own parser and its own options.
 #: Name -> ``(module, factory)``.
 MODE_FLAG_DOORS = {
+    "woof ensemble-products --members": ("woof.ensemble.pool", "build_parser"),
     "woof-prepared-forecast --materialize-authorities": (
         "woof.prepared_single_domain_forecast", "build_materialize_parser"),
 }
@@ -215,12 +216,12 @@ def _arguments(parser: argparse.ArgumentParser) -> list[tuple[str, str]]:
     return rows
 
 
-def _options(parser: argparse.ArgumentParser) -> list[tuple[str, str]]:
+def _options(parser: argparse.ArgumentParser, *, command: str = "") -> list[tuple[str, str]]:
     """``(spelling, help)`` for every option except ``--help``."""
 
     rows: list[tuple[str, str]] = []
     for action in parser._actions:
-        names = [o for o in action.option_strings if o.startswith("--")]
+        names = list(action.option_strings)
         if not names or "--help" in names:
             continue
         spelling = ", ".join(sorted(names))
@@ -230,6 +231,13 @@ def _options(parser: argparse.ArgumentParser) -> list[tuple[str, str]]:
             spelling += f" {action.metavar}"
         if action.help == argparse.SUPPRESS:
             text = HIDDEN
+            if command in {"woof go", "woof ensemble"} and action.dest in {
+                "stage_only", "warm_kernels", "static_cache_root", "static_cache_key",
+                "readiness_fold", "live_products_width",
+            }:
+                text = "Accepted for compatibility. This option has no effect on this command."
+                if action.dest == "warm_kernels":
+                    text += " Automatic warm-up is controlled separately by `WOOF_KERNEL_PLAN`."
         else:
             text = portable(" ".join((action.help or "").replace("%%", "%").split()))
         rows.append((spelling, text or NO_HELP))
@@ -353,7 +361,7 @@ def render() -> str:
         "Regenerate it with `python -m tools.build_cli_options_doc` "
         "after changing any option.",
         "",
-        "Everything is listed with the help text the tool itself "
+        "Visible options use the help text the tool itself "
         "prints.  A door's positional arguments come first, in the "
         "order they are written on the command line and under the "
         "names its `--help` usage line gives them: `[NAME]` is "
@@ -366,7 +374,7 @@ def render() -> str:
     built = doors()
     for name in sorted(built):
         arguments = _arguments(built[name])
-        rows = _options(built[name])
+        rows = _options(built[name], command=name)
         lines.append(f"## `{name}`")
         lines.append("")
         note = NOTES.get(name)

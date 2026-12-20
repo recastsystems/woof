@@ -26,3 +26,10 @@ def test_shipped_text_cites_no_private_record():
                 if PRIVATE_RECORD.search(line):
                     named.append(f"{name}:{number}")
     assert not named, named
+
+
+def test_source_and_renderer_patches_have_no_recorded_job_identifiers():
+    """An old job key in a renderer patch also reaches the source archive."""
+    pattern = re.compile(rb"run_[0-9a-f]{16}", re.I)
+    assert not [p.relative_to(TREE) for folder in ("src", "docs") for p in (TREE / folder).rglob("*")
+                if p.suffix in {".py", ".json", ".patch"} and p.is_file() and pattern.search(p.read_bytes())]

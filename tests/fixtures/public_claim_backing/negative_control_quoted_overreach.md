@@ -15,6 +15,6 @@ finding must be both `surface-to-full-state` and `unbacked-claim`.
 > floor across every carrier group the digest scored
 > ([receipt](receipts/full_state.json)).
 >
-> ArWen's ingest reproduces the WRF initial surface state at the
+> WOOF-ArWen's ingest reproduces the WRF initial surface state at the
 > FP32/operator floor on every domain, so everything in the tables below
 > is forecast divergence, not initial-condition error.

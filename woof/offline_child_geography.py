@@ -96,7 +96,7 @@ PARENT_GEOREFERENCE_TOLERANCE_DEG = 2.0e-4
 #: resolution (``fields = "auto"``: CGLC-MODIS-LCZ 100 m land cover and
 #: SoilGrids 250 m soil, terrain-only where the land cover reaches no part
 #: of the footprint) on top of the Copernicus terrain every sub-km grid
-#: already gets.  Breakage it prevents (WOOF run_373d64f91dce7cdb, a 333 m
+#: already gets.  Breakage it prevents (a recorded run, a 333 m
 #: nest-down from a 1 km child, 2026-10-29): its 2 m temperature at +1 h was
 #: made of 2-3 cell squares, 90 % of its small-scale variance explained by
 #: the 30-arc-second cells its LU_INDEX, ISLTYP, ALBBCK and EMISS were
@@ -487,14 +487,16 @@ def require_geog_tree(policy: ChildStaticPolicy, grid=None, *, cfg=None) -> None
 
     if not policy.own:
         return
+    from woof.run_geography import command_for_paths, fetch_command
     from woof.static.build import GeogSelection
 
     root = policy.geog_root
     if root is None or not Path(root).is_dir():
         raise ChildGeographyError(
             f"the child's own static geography is built from the WPS_GEOG "
-            f"tree, and {root} is not a directory; stage it with `woof "
-            f"fetch-geog`, name another with --geog-root, or "
+            f"tree, and {root} is not a directory; stage it with "
+            f"`{'woof fetch-geog --datasets wrf' if root is None else fetch_command(root, ('wrf',))}`, "
+            "name another with --geog-root, or "
             f"{PARENT_TERRAIN_REMEDY}")
     selection = (_geog_selection(policy, grid) if grid is not None
                  else GeogSelection.from_tokens(root, policy.geog_data_res))
@@ -508,7 +510,8 @@ def require_geog_tree(policy: ChildStaticPolicy, grid=None, *, cfg=None) -> None
             f"the WPS_GEOG tree {root} lacks the datasets "
             f"{[str(selection.path(field).name) for field in missing]} the "
             "child's own static geography is built from; stage them with "
-            f"`woof fetch-geog`, or {PARENT_TERRAIN_REMEDY}")
+            f"`{command_for_paths(root, map(selection.path, missing)) or 'woof fetch-geog'}`, or "
+            f"{PARENT_TERRAIN_REMEDY}")
     if cfg is not None:
         from woof.static.orographic import missing_datasets, required_static_fields
 
@@ -520,7 +523,9 @@ def require_geog_tree(policy: ChildStaticPolicy, grid=None, *, cfg=None) -> None
                 "the downscaled child's terrain drag needs WPS_GEOG "
                 "datasets that are absent: "
                 + ", ".join(f"{name} ({path})" for name, path in missing_drag.items())
-                + ". Stage those datasets, or set topo_wind = 0 and gwd_opt = 0.")
+                + ". Stage them"
+                + (f" with `{command}`" if (command := command_for_paths(root, missing_drag.values())) else "")
+                + ", or set topo_wind = 0 and gwd_opt = 0.")
 
 
 def build_child_geography(parent_frame, placement, cfg, policy, *,

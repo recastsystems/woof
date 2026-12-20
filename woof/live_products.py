@@ -1117,7 +1117,7 @@ class LiveProducts:
                 self._web.cycle = instant(valid_time)
             closes = False if quicklook else self._closes_a_window(frame)
             context = [] if quicklook else self._closing_frames(frame)
-            if not draw:
+            if not draw or (not quicklook and off_map_cadence(frame)):
                 return
             self._queue.append({"domain": int(domain),
                                 "valid_time": valid_time,
@@ -1436,9 +1436,10 @@ class LiveProducts:
             shutil.rmtree(fs_path(scratch, descend=True))
         scratch.mkdir(parents=True)
         # Each frame is drawn in its own scratch folder; the colour scales
-        # it holds are the run's (woof.colour_scales), so the loop keeps one.
-        from woof.colour_scales import hold_folder
-        hold = hold_folder(render_dir)
+        # it holds are the run's (woof.colour_scales), so the loop keeps one;
+        # a resumed run's start with the scales the run held before it.
+        from woof.colour_scales import run_hold
+        hold = run_hold(self._plan)
         baselines = self._imported_baselines(context)
         try:
             # A small native import for the headline set starts before the
@@ -2145,8 +2146,64 @@ def _entry_holds(entry: Mapping[str, Any], render_dir: Path) -> bool:
     return True
 
 
+#: A host that keeps whole frames between its map times sets this: grid id
+#: and map interval in minutes, ``"3:15"`` or ``"2:15,3:20"``.  A frame of
+#: such a grid whose valid minute is not on its interval is written and
+#: kept but no map is drawn of it, live or at finalize; it stays the
+#: context of its hour's windows.  Unset, every frame is drawn as before.
+MAP_FRAME_MINUTES_ENV = "WOOF_MAP_FRAME_MINUTES"
+
+
+def map_frame_minutes(environ: Mapping[str, str] | None = None
+                      ) -> dict[int, int]:
+    """``{grid id: map interval in minutes}`` from the environment."""
+    text = str((os.environ if environ is None else environ).get(
+        MAP_FRAME_MINUTES_ENV, "") or "")
+    out: dict[int, int] = {}
+    for part in text.split(","):
+        grid, _, minutes = part.strip().partition(":")
+        try:
+            gid, every = int(grid), int(minutes)
+        except ValueError:
+            continue
+        if gid > 0 and 0 < every <= 60 and 60 % every == 0:
+            out[gid] = every
+    return out
+
+
+def off_map_cadence(frame, environ: Mapping[str, str] | None = None
+                    ) -> bool:
+    """Whether ``frame`` is a kept frame between its grid's map times."""
+    cadence = map_frame_minutes(environ)
+    if not cadence:
+        return False
+    match = _FRAME_TIME.search(Path(frame).name)
+    if match is None or is_quicklook_frame(frame):
+        return False
+    every = cadence.get(int(match.group(1)))
+    if not every:
+        return False
+    return int(match.group(3)) != 0 or int(match.group(2)) % every != 0
+
+
 def published_frames(frames: Sequence[Path], plan: Mapping[str, Any]
                      ) -> tuple[list[Path], list[Path], str | None]:
+    """:func:`published_frames_all`, less the kept frames between map times."""
+
+    remaining, already, note = published_frames_all(frames, plan)
+    between = {Path(frame).resolve() for frame in frames
+               if off_map_cadence(frame)}
+    if not between:
+        return remaining, already, note
+    remaining = [frame for frame in remaining
+                 if Path(frame).resolve() not in between]
+    clause = (f"{len(between)} frame(s) between the map times are kept "
+              "without maps")
+    return remaining, already, "; ".join(c for c in (note, clause) if c)
+
+
+def published_frames_all(frames: Sequence[Path], plan: Mapping[str, Any]
+                         ) -> tuple[list[Path], list[Path], str | None]:
     """Split finalize's frames into still-to-draw and drawn-as-it-ran.
 
     Same contract as :func:`woof.first_products.published_frames`:

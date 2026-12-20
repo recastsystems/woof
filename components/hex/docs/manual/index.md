@@ -61,6 +61,10 @@ independent port and is not affiliated with or endorsed by them.)*
 12. [Several cards on one host](12-same-host-ranks.md): device selection,
     layouts, memory admission, strict checks and checkpoints.
 
+Use the experimental [hillclimb walkthrough](hillclimb.md) to compare physics changes,
+train a column correction, inspect forecast maps and decide whether to
+spend more GPU time on a recipe.
+
 MPAS physics: [the MPAS physics seam](mpas-physics-seam.md) (suites, slots,
 backends, correct mode) and [physics suites](../physics-suites.md).
 
@@ -108,8 +112,8 @@ in [`docs/declared-divergences.md`](../declared-divergences.md), and never
 hidden behind an option. The dycore identity result and its scope are in
 [MPAS compatibility](../mpas-compatibility.md). Read both before trusting a number.
 
-**Version.** This manual describes woof hex 0.7.6 with the gpuwm 3.0.14
-engine. Chapters 1 to 9 were walked against the earlier wheels named in
+**Version.** This manual describes woof hex 0.7.13 with gpuwm 3.0.14 or later
+(chapter 9 lists the engines it was tested on). Chapters 1 to 9 were walked against the earlier wheels named in
 *Conventions*; chapter 10 says where each 0.4 result was measured. Where a
 measurement was taken on specific hardware, the card is named beside the
 number.

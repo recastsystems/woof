@@ -593,7 +593,9 @@ def test_the_cupy_import_remedy_is_shell_correct_on_both_platforms(
 # warn against it (the quickstart does), but no line that installs may name
 # one.
 
-_TOMBSTONE_NAMES = re.compile(r"nvidia-[a-z0-9-]+-cu1[23]")
+# NCCL is the exception: nvidia-nccl-cu12 and nvidia-nccl-cu13 are the live NCCL wheels (no unsuffixed
+# replacement exists), and [devices] hosts (3.0.15, experimental) tells a reader to install one.
+_TOMBSTONE_NAMES = re.compile(r"nvidia-(?!nccl-cu1[23]\b)[a-z0-9-]+-cu1[23]")
 
 
 def _repo_root():

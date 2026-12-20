@@ -21,8 +21,10 @@ woof render --cf water-vapor.nc --variable tcwv --valid 2024-05-22T00:00:00Z \
 ```
 
 The equivalent native door is `rw_wrfbatch --cf ... --out-dir renders`.
-`--size 1200x900` controls each panel in the Python CLI; the native door accepts
-`--width` and `--height`. `--bounds W,E,S,N` requires ordered longitudes in
+With no size each panel's canvas is planned from the map it shows, so a wide
+extent fills a wide picture with its colour bar underneath. `--size 1200x900`
+fixes each panel in the Python CLI; the native door accepts `--width` and
+`--height`. `--bounds W,E,S,N` requires ordered longitudes in
 -180..180. An omitted extent uses the diagnostic grid's extent, including for
 both sides of an observation comparison. Each comparison draws native grids on
 the same map extent and ladder and composes the finished PNGs in Rust. It does
@@ -38,6 +40,36 @@ default input units and optional contour threshold and observation product.
 A row may carry its own `scale` (`levels`, one RGB `colors` entry per interval,
 and optional `mask_below` in display units: values under it are left blank
 instead of drawn in the first colour, so a dry precipitation window is a blank map).
+A row may instead give only `levels`, two or more increasing edges, and take its
+colours from the blue to red ladder. A row with its own edges, either way, is drawn
+in classes: one colour per class on the map, the same colours in equal bands on the
+bar, and a label at every edge. A value exactly on an edge belongs to the class above
+it. `class_standard` names whose classes they are and is written in the
+subtitle; `class_names` names each class, lowest first, and is written on the bar
+beside the edges when every name fits. To draw another agency's classes, copy the
+packaged table, put that agency's edges, its name and its class names in the row, and
+pass the file with `--cf-table`:
+
+```json
+{"names":["fwi_fwi"],"standard_names":[],"product":"fwi_fwi","title":"Fire Weather Index",
+ "default_units":"1","display_units":"1","unit_factors":{"1":1.0},
+ "class_standard":"My agency's classes","class_names":["low","moderate","high"],"levels":[0,10,20,100]}
+```
+
+`"land_only":true` leaves open water blank when the file carries a land mask: a
+variable with the standard name `land_binary_mask` or `land_area_fraction`, or named
+`LANDMASK`, `land_sea_mask` or `lsm`, where under half land is water. Without one the
+map is drawn everywhere and one line says so. `python -m woof.fire_danger_state`
+writes one: `spinup` fetches ERA5's, and `run` keeps its inputs' own. `"title_first":true` writes the
+product's name before the file's `source`. The packaged fire rows set both, and are
+drawn in classes:
+
+| Rows | Edges |
+|---|---|
+| FFMC, DMC, DC, ISI, BUI, FWI | the fire danger classes of the European Forest Fire Information System (EFFIS), low to very extreme: https://forest-fire.emergency.copernicus.eu/about-effis/technical-background/fire-danger-forecast (read 15 Dec 2026). Agencies elsewhere set their own for the same indices |
+| KBDI | bands of value, every 100 points from 0 to 800, the index's own range (Keetch and Byram, 1968). The edges 200, 400 and 600 are the stage edges of the Wildland Fire Assessment System's guidance, as drought.gov gives it (https://www.drought.gov/data-maps-tools/keetch-byram-drought-index, read 15 Dec 2026); 100, 300, 500 and 700 only halve those stages |
+| NFDRS moistures, GSI, ERC, BI, SC | bands of value, not danger classes (fuel moistures run from dry in red to wet in blue): NFDRS danger is rated against percentiles of each station's own record, so no national edges exist |
+
 A signed difference field takes a zero-centred diverging recipe: `div_bwr` (blue,
 white, red) and `div_brbg` (brown, white, teal), and the named rows
 `temperature_difference`, `humidity_difference`, `wind_difference` and

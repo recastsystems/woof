@@ -1032,9 +1032,52 @@ def write_frame(target: Callable[..., Any], args: tuple, **options: Any) -> tupl
 # ---------------------------------------------------------------------------
 # the writer process
 # ---------------------------------------------------------------------------
+#: CPU niceness of the writer process (Linux): ``WOOF_HEX_HISTORY_WRITER_NICE``. Experimental, off by default:
+#: unset, 0 or not a number leaves the writer at the forecast's own priority, as in 0.7.1; 1 to 19 sets batch
+#: scheduling and that niceness.
+WRITER_NICE_ENVIRONMENT = "WOOF_HEX_HISTORY_WRITER_NICE"
+
+
+def lower_writer_cpu_priority() -> dict[str, Any]:
+    """Experimental, off by default: run the writer process behind the forecast for CPU time (Linux).
+
+    With ``WOOF_HEX_HISTORY_WRITER_NICE=N`` (N from 1 to 19) the writer process takes batch scheduling and niceness
+    N. The writer compresses a frame's chunks on worker threads across the CPUs of its affinity
+    (woof.hex.history_deflate) while the forecast's next step runs its own host threads; at a lower priority those
+    worker threads yield a busy CPU to the forecast's and still use an idle one. Called first in the writer process,
+    before any worker thread exists, so every encoder thread inherits it (the GFS-format writer process,
+    woof.hex.gfs_history, calls it the same way). The bytes written do not change. Its effect on the forecast's step
+    time has not been measured, so it is not the default; unset, it changes nothing.
+    """
+    applied: dict[str, Any] = {"policy": None, "nice": None}
+    if not sys.platform.startswith("linux"):
+        return applied
+    raw = (os.environ.get(WRITER_NICE_ENVIRONMENT, "0") or "0").strip()
+    try:
+        target = max(0, min(19, int(raw)))
+    except ValueError:
+        target = 0
+    if target == 0:
+        return applied
+    try:
+        os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+        applied["policy"] = "batch"
+    except (AttributeError, OSError):
+        pass
+    try:
+        current = os.getpriority(os.PRIO_PROCESS, 0)
+        if current < target:
+            os.setpriority(os.PRIO_PROCESS, 0, target)
+        applied["nice"] = os.getpriority(os.PRIO_PROCESS, 0)
+    except (AttributeError, OSError):
+        pass
+    return applied
+
+
 def _serve() -> int:
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # a print in the writer must not corrupt the reply stream
+    lower_writer_cpu_priority()     # before any encoder thread exists, so every one inherits it
     history_direct.sweep_images()   # images of writers that died mid-frame
     priority = None
     if sys.platform.startswith("linux"):

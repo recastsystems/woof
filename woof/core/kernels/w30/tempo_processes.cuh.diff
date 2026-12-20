@@ -1,0 +1,270 @@
+diff --git a/gpuwm/core/kernels/tempo325/tempo_processes.cuh b/gpuwm/core/kernels/tempo325/tempo_processes.cuh
+index ee393b97e5..e56ebd7704 100644
+--- a/gpuwm/core/kernels/tempo325/tempo_processes.cuh
++++ b/gpuwm/core/kernels/tempo325/tempo_processes.cuh
+@@ -199,6 +199,40 @@ TEMPO_HDN inline void get_in_table_index(const TempoParams& P, double xni, int*
+ // nucleation / activation functions
+ // ---------------------------------------------------------------------------
+ 
++// WRF real make_IceNumber. Radii in um from core/thompson_entry.py.
++#if defined(__CUDA_ARCH__)
++static __device__ __constant__ double tempo_retab[95] = {
++#else
++static const double tempo_retab[95] = {
++#endif
++  5.92779, 6.26422, 6.61973, 6.99539, 7.39234,
++  7.81177, 8.25496, 8.72323, 9.218, 9.74075,
++  10.293, 10.8765, 11.4929, 12.144, 12.8317,
++  13.5581, 14.2319, 15.0351, 15.8799, 16.7674,
++  17.6986, 18.6744, 19.6955, 20.7623, 21.8757,
++  23.0364, 24.2452, 25.5034, 26.8125, 27.7895,
++  28.645, 29.4167, 30.1088, 30.7306, 31.2943,
++  31.8151, 32.3077, 32.787, 33.2657, 33.754,
++  34.2601, 34.7892, 35.3442, 35.9255, 36.5316,
++  37.1602, 37.8078, 38.472, 39.1508, 39.8442,
++  40.5552, 41.2912, 42.0635, 42.8876, 43.7863,
++  44.7853, 45.917, 47.2165, 48.7221, 50.471,
++  52.498, 54.8315, 57.4898, 60.4785, 63.7898,
++  65.5604, 71.2885, 75.4113, 79.7368, 84.2351,
++  88.8833, 93.6658, 98.5739, 103.603, 108.752,
++  114.025, 119.424, 124.954, 130.63, 136.457,
++  142.446, 148.608, 154.956, 161.503, 168.262,
++  175.248, 182.473, 189.952, 197.699, 205.728,
++  214.055, 222.694, 231.661, 240.971, 250.639,
++};
++TEMPO_HDN inline double tempo_initial_ni(const TempoParams& P, double qi, double tk) {
++  const int j = imax(1, imin(94, (int)(tk - 179.0)));
++  const double f = tk - (int)tk;
++  const double re = (1.0 - f)*tempo_retab[j-1] + f*tempo_retab[j];
++  const double lam = 3.0 / (2.e-6 * re);
++  return qi * lam * lam * lam / (PS(pi) * PS(rho_i));
++}
++
+ // v3.2.5 main.F90:2472-2499.  The caller passes supersaturation, so
+ // delta_aw = ssatw + 1 - a_w_i (v3.2.0 #48 Koop bug fix).
+ TEMPO_HDN inline double koop_nucleation(const TempoParams& P, const TempoCtx& C, double temp,
+@@ -421,20 +455,19 @@ TEMPO_HDN inline void rain_evaporation(const TempoParams& P, const TempoCtx& C,
+ // main.F90:2093-2133.  nc1d and ncsave are optional (nullptr = absent).
+ TEMPO_HDN inline void freeze_cloud_melt_ice(const TempoParams& P, const TempoCtx& C, int nz,
+     const double* temp, const double* rho, const double* ocp, const double* lvap,
+-    const double* qi1d, const double* ni1d, double* qiten, double* niten,
+-    const double* qc1d, const double* nc1d, double* qcten, double* ncten, double* tten,
++    double* qi1d, const double* ni1d, double* qiten, double* niten,
++    double* qc1d, const double* nc1d, double* qcten, double* ncten, double* tten,
+     const double* ncsave) {
+   double xri, xrc, lfus2, xnc;
+   for (int k = 1; k <= nz; ++k) {
+-    xri = tmax(0.0, qi1d[k] + qiten[k] * C.global_dt);
++    xri=qi1d[k];
+     if ((temp[k] > PS(t0)) && (xri > 0.0)) {
+-      qcten[k] = qcten[k] + xri * C.global_inverse_dt;
++      qc1d[k]+=xri; qi1d[k]=0.0;
+       ncten[k] = ncten[k] + ni1d[k] * C.global_inverse_dt;
+-      qiten[k] = qiten[k] - xri * C.global_inverse_dt;
+       niten[k] = -ni1d[k] * C.global_inverse_dt;
+       tten[k] = tten[k] - PS(lfus) * ocp[k] * xri * C.global_inverse_dt;
+     }
+-    xrc = tmax(0.0, qc1d[k] + qcten[k] * C.global_dt);
++    xrc=qc1d[k];
+     if ((temp[k] < PS(hgfrz)) && (xrc > 0.0)) {
+       lfus2 = PS(lsub) - lvap[k];
+       if (nc1d != nullptr) {
+@@ -444,9 +477,8 @@ TEMPO_HDN inline void freeze_cloud_melt_ice(const TempoParams& P, const TempoCtx
+       } else {
+         xnc = PS(nt_c_l) / rho[k] + ncten[k] * C.global_dt;
+       }
+-      qiten[k] = qiten[k] + xrc * C.global_inverse_dt;
++      qi1d[k]+=xrc; qc1d[k]=0.0;
+       niten[k] = niten[k] + xnc * C.global_inverse_dt;
+-      qcten[k] = qcten[k] - xrc * C.global_inverse_dt;
+       ncten[k] = ncten[k] - xnc * C.global_inverse_dt;
+       tten[k] = tten[k] + lfus2 * ocp[k] * xrc * C.global_inverse_dt;
+     }
+@@ -488,7 +520,6 @@ TEMPO_HDN inline void warm_rain(const TempoParams& P, const TempoCtx& C, int nz,
+         taud = 0.5 * ((0.5 * dc_b - 7.5) + fabs(0.5 * dc_b - 7.5)) + PS(r1);
+         tau = 3.72 / (rc[k] * taud);
+         T.prr_wau[k] = zeta / tau;
+-        T.prr_wau[k] = tmin(rc[k] * C.global_inverse_dt, T.prr_wau[k]);
+         T.pnr_wau[k] = T.prr_wau[k] / (am_r * nu_c * PS(autocon_nr_factor) * d0r * d0r * d0r);
+         T.pnc_wau[k] = tmin(nc[k] * C.global_inverse_dt,
+                             T.prr_wau[k] / (am_r * mvd_c[k] * mvd_c[k] * mvd_c[k]));
+@@ -504,7 +535,6 @@ TEMPO_HDN inline void warm_rain(const TempoParams& P, const TempoCtx& C, int nz,
+         n0_r = nr[k] * PS(org2) * tempo_pow(lamr, PA1(cre, 2));
+         T.prr_rcw[k] = rhof[k] * PS(t1_qr_qc) * ef_rw * rc[k] * n0_r
+                      * (tempo_pow((lamr + PS(fv_r)), (-PA1(cre, 9))));
+-        T.prr_rcw[k] = tmin(rc[k] * C.global_inverse_dt, T.prr_rcw[k]);
+         T.pnc_rcw[k] = rhof[k] * PS(t1_qr_qc) * ef_rw * nc[k] * n0_r
+                      * (tempo_pow((lamr + PS(fv_r)), (-PA1(cre, 9))));
+         T.pnc_rcw[k] = tmin(nc[k] * C.global_inverse_dt, T.pnc_rcw[k]);
+@@ -541,7 +571,6 @@ TEMPO_HDN inline void riming(const TempoParams& P, const TempoCtx& C, int nz,
+         idxs = imin(idxs, PI(nbs));
+         ef_sw = PA2(t_efsw, idxs, (int)(mvd_c[k] * 1.e6));
+         T.prs_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * rc[k] * smoe[k];
+-        T.prs_scw[k] = tmin(rc[k] * C.global_inverse_dt, T.prs_scw[k]);
+         T.pnc_scw[k] = rhof[k] * PS(t1_qs_qc) * ef_sw * nc[k] * smoe[k];
+         T.pnc_scw[k] = tmin(nc[k] * C.global_inverse_dt, T.pnc_scw[k]);
+ 
+@@ -654,33 +683,15 @@ TEMPO_HDN inline void rain_snow_rain_graupel(const TempoParams& P, const TempoCt
+           T.prr_rcs[k] = -(TQS(tmr_racs2) + TQS(tcr_sacr2) + TQS(tmr_racs1) + TQS(tcr_sacr1));
+           T.prs_rcs[k] = TQS(tmr_racs2) + TQS(tcr_sacr2) - TQS(tcs_racs1) - TQS(tms_sacr1);
+           T.prg_rcs[k] = TQS(tmr_racs1) + TQS(tcr_sacr1) + TQS(tcs_racs1) + TQS(tms_sacr1);
+-          double rcs_scale = 1.0;
+-          if (C.rain_snow_closed_flag) {
+-            // gpuwm closed collection (TEMPO_CLOSED_COLLECTION, tempo_column.cuh):
+-            // one factor for the three parts, so rain + snow + graupel stays zero.
+-            rcs_scale = tempo_cap_scale(rcs_scale, T.prr_rcs[k], -rr[k] * C.global_inverse_dt);
+-            rcs_scale = tempo_cap_scale(rcs_scale, T.prs_rcs[k], -rs[k] * C.global_inverse_dt);
+-            rcs_scale = tempo_cap_scale(rcs_scale, -T.prg_rcs[k], -(rr[k] + rs[k]) * C.global_inverse_dt);
+-            T.prr_rcs[k] = T.prr_rcs[k] * rcs_scale;
+-            T.prs_rcs[k] = T.prs_rcs[k] * rcs_scale;
+-            T.prg_rcs[k] = T.prg_rcs[k] * rcs_scale;
+-          } else {
+-          T.prr_rcs[k] = tmax(-rr[k] * C.global_inverse_dt, T.prr_rcs[k]);
+-          T.prs_rcs[k] = tmax(-rs[k] * C.global_inverse_dt, T.prs_rcs[k]);
+-          T.prg_rcs[k] = tmin((rr[k] + rs[k]) * C.global_inverse_dt, T.prg_rcs[k]);
+-          }
+           T.pnr_rcs[k] = TQS(tnr_racs1) + TQS(tnr_racs2) + TQS(tnr_sacr1) + TQS(tnr_sacr2);
+-          if (C.rain_snow_closed_flag) T.pnr_rcs[k] = T.pnr_rcs[k] * rcs_scale;
+           T.pnr_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rcs[k]);
+           // v3.2.0 #48: graupel number from the racs1 + sacr1 parts only, and
+           // frozen-drop volume at rho_g(nrhg) instead of rho_i.
+           T.png_rcs[k] = TQS(tnr_racs1) + TQS(tnr_sacr1);
+-          if (C.rain_snow_closed_flag) T.png_rcs[k] = T.png_rcs[k] * rcs_scale;
+           T.png_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.png_rcs[k]);
+           T.pbg_rcs[k] = mtl * T.prg_rcs[k] / PA1(rho_g, nrhg);
+         } else {
+           T.prs_rcs[k] = -TQS(tcs_racs1) - TQS(tms_sacr1) + TQS(tmr_racs2) + TQS(tcr_sacr2);
+-          T.prs_rcs[k] = tmax(-rs[k] * C.global_inverse_dt, T.prs_rcs[k]);
+           T.prr_rcs[k] = -T.prs_rcs[k];
+         }
+ #undef TQS
+@@ -695,14 +706,12 @@ TEMPO_HDN inline void rain_snow_rain_graupel(const TempoParams& P, const TempoCt
+ #define TQG(tab) PA5(tab, idx_g1, idx_g, idx[k], idx_r1, idx_r)
+         if (temp[k] < t0) {
+           T.prg_rcg[k] = TQG(tmr_racg) + TQG(tcr_gacr);
+-          T.prg_rcg[k] = tmin(rr[k] * C.global_inverse_dt, T.prg_rcg[k]);
+           T.prr_rcg[k] = -T.prg_rcg[k];
+           T.pnr_rcg[k] = TQG(tnr_racg) + TQG(tnr_gacr);
+           T.pnr_rcg[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rcg[k]);
+           T.pbg_rcg[k] = mtl * T.prg_rcg[k] / PA1(rho_g, nrhg);
+         } else {
+           T.prr_rcg[k] = TQG(tcg_racg);
+-          T.prr_rcg[k] = tmin(rg[k] * C.global_inverse_dt, T.prr_rcg[k]);
+           T.prg_rcg[k] = -T.prr_rcg[k];
+           T.png_rcg[k] = TQG(tnr_racg);
+           T.png_rcg[k] = tmin(ng[k] * C.global_inverse_dt, T.png_rcg[k]);
+@@ -722,7 +731,6 @@ TEMPO_HDN inline void rain_snow_rain_graupel(const TempoParams& P, const TempoCt
+           get_graupel_table_index(P, rh[k], ilamh[k], nrhg, &idx_h, &idx_h1);
+ #define TQH(tab) PA5(tab, idx_h1, idx_h, nrhg, idx_r1, idx_r)
+           T.prh_rch[k] = TQH(tmr_racg) + TQH(tcr_gacr);
+-          T.prh_rch[k] = tmin(rr[k] * C.global_inverse_dt, T.prh_rch[k]);
+           T.prr_rch[k] = -T.prh_rch[k];
+           T.pnr_rch[k] = TQH(tnr_racg) + TQH(tnr_gacr);
+           T.pnr_rch[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rch[k]);
+@@ -763,7 +771,6 @@ TEMPO_HDN inline void ice_nucleation(const TempoParams& P, const TempoCtx& C, in
+         T.pri_rfz[k] = PA4(tpi_qrfz, idx_r, idx_r1, idx_tc, idx_in) * C.global_inverse_dt;
+         T.pni_rfz[k] = PA4(tni_qrfz, idx_r, idx_r1, idx_tc, idx_in) * C.global_inverse_dt;
+         T.pnr_rfz[k] = PA4(tnr_qrfz, idx_r, idx_r1, idx_tc, idx_in) * C.global_inverse_dt;
+-        T.prg_rfz[k] = tmin(rr[k] * C.global_inverse_dt, T.prg_rfz[k]);
+         T.pnr_rfz[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rfz[k]);
+         T.png_rfz[k] = T.pnr_rfz[k];
+         // v3.2.0 #48: fewer frozen drops become graupel the larger the
+@@ -786,7 +793,6 @@ TEMPO_HDN inline void ice_nucleation(const TempoParams& P, const TempoCtx& C, in
+       if (rc[k] > PA1(r_c, 1)) {
+         get_cloud_table_index(P, rc[k], nc[k], &idx_c, &idx_n);
+         T.pri_wfz[k] = PA4(tpi_qcfz, idx_c, idx_n, idx_tc, idx_in) * C.global_inverse_dt;
+-        T.pri_wfz[k] = tmin(rc[k] * C.global_inverse_dt, T.pri_wfz[k]);
+         T.pni_wfz[k] = PA4(tni_qcfz, idx_c, idx_n, idx_tc, idx_in) * C.global_inverse_dt;
+         T.pni_wfz[k] = tmin3(nc[k] * C.global_inverse_dt, T.pri_wfz[k] / (2.0 * xm0i), T.pni_wfz[k]);
+       } else if (rc[k] > PS(r1) && temp[k] < PS(hgfrz)) {
+@@ -879,7 +885,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+         T.pri_ide[k] = c_cube * t1_subl[k] * diffu[k] * ssati[k] * rvs * PS(oig1) * PA1(cig, 5)
+                      * ni[k] * ilami[k];
+         if (T.pri_ide[k] < 0.0) {
+-          T.pri_ide[k] = tmax3(-ri[k] * C.global_inverse_dt, T.pri_ide[k], rate_max);
+           T.pni_ide[k] = T.pri_ide[k] * oxmi;
+           T.pni_ide[k] = tmax(-ni[k] * C.global_inverse_dt, T.pni_ide[k]);
+         } else {
+@@ -896,7 +901,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+           T.pni_iau[k] = 0.0;
+         } else {
+           T.prs_iau[k] = PA2(tps_iaus, idx_i, idx_i1) * C.global_inverse_dt;
+-          T.prs_iau[k] = tmin(ri[k] * .99 * C.global_inverse_dt, T.prs_iau[k]);
+           T.pni_iau[k] = PA2(tni_iaus, idx_i, idx_i1) * C.global_inverse_dt;
+           T.pni_iau[k] = tmin(ni[k] * .95 * C.global_inverse_dt, T.pni_iau[k]);
+         }
+@@ -930,7 +934,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+           T.pni_rci[k] = T.pri_rci[k] * oxmi;
+           T.prr_rci[k] = rhof[k] * PS(t2_qr_qi) * PS(ef_ri) * ni[k] * n0_r
+                        * (tempo_pow((lamr + PS(fv_r)), (-PA1(cre, 8))));
+-          T.prr_rci[k] = tmin(rr[k] * C.global_inverse_dt, T.prr_rci[k]);
+           T.prg_rci[k] = T.pri_rci[k] + T.prr_rci[k];
+           // v3.2.0 #48 graupel-volume fix: meters3_to_liters, rho_g(nrhg)
+           T.pbg_rci[k] = PS(meters3_to_liters) * T.prg_rci[k] / PA1(rho_g, nrhg);
+@@ -943,7 +946,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+         T.prs_sde[k] = c_snow * t1_subl[k] * diffu[k] * ssati[k] * rvs
+                      * (PS(t1_qs_sd) * smo1[k] + PS(t2_qs_sd) * rhof2[k] * vsc2[k] * smof[k]);
+         if (T.prs_sde[k] < 0.0) {
+-          T.prs_sde[k] = tmax3(-rs[k] * C.global_inverse_dt, T.prs_sde[k], rate_max);
+         } else {
+           T.prs_sde[k] = tmin(T.prs_sde[k], rate_max);
+         }
+@@ -956,7 +958,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+                        * (PS(t1_qg_sd) * tempo_pow(ilamg[k], PA2(cge, 10, 1))
+                           + t2_qg_sd * vsc2[k] * rhof2[k] * tempo_pow(ilamg[k], PA2(cge, 11, idx[k])));
+           if (T.prg_gde[k] < 0.0) {
+-            T.prg_gde[k] = tmax3(-rg[k] * C.global_inverse_dt, T.prg_gde[k], rate_max);
+             T.png_gde[k] = T.prg_gde[k] * ng[k] / rg[k];
+           } else {
+             T.prg_gde[k] = tmin(T.prg_gde[k], rate_max);
+@@ -971,7 +972,6 @@ TEMPO_HDN inline void ice_processes(const TempoParams& P, const TempoCtx& C, int
+                        * (PS(t1_qg_sd) * tempo_pow(ilamh[k], PA2(cge, 10, 1))
+                           + t2_qg_sd * vsc2[k] * rhof2[k] * tempo_pow(ilamh[k], PA2(cge, 11, nrhg)));
+           if (T.prh_hde[k] < 0.0) {
+-            T.prh_hde[k] = tmax3(-rh[k] * C.global_inverse_dt, T.prh_hde[k], rate_max);
+           } else {
+             T.prh_hde[k] = tmin(T.prh_hde[k], rate_max);
+           }
+@@ -1013,7 +1013,7 @@ TEMPO_HDN inline void melting(const TempoParams& P, const TempoCtx& C, int nz,
+ 
+         if (T.prr_sml[k] > 0.0) {
+           T.prr_sml[k] = T.prr_sml[k] + 4218.0 * olfus * tempc * (T.prr_rcs[k] + T.prs_scw[k]);
+-          T.prr_sml[k] = tmin(rs[k] * C.global_inverse_dt, tmax(0.0, T.prr_sml[k]));
++        T.prr_sml[k]=tmax(0.0,T.prr_sml[k]);
+           T.pnr_sml[k] = smo0[k] / rs[k] * T.prr_sml[k] * tempo_pow(10.0, (-0.25 * tempc));
+           T.pnr_sml[k] = tmin(smo0[k] * C.global_inverse_dt, T.pnr_sml[k]);
+         } else {
+@@ -1023,7 +1023,6 @@ TEMPO_HDN inline void melting(const TempoParams& P, const TempoCtx& C, int nz,
+             // v3.2.3 #51: c_sqrd (plate/aggregate capacitance), as WRF
+             T.prs_sde[k] = PS(c_sqrd) * t1_subl[k] * diffu[k] * ssati[k] * rvs
+                          * (PS(t1_qs_sd) * smo1[k] + PS(t2_qs_sd) * rhof2[k] * vsc2[k] * smof[k]);
+-            T.prs_sde[k] = tmax(-rs[k] * C.global_inverse_dt, T.prs_sde[k]);
+           }
+         }
+       }
+@@ -1041,7 +1040,7 @@ TEMPO_HDN inline void melting(const TempoParams& P, const TempoCtx& C, int nz,
+         T.prr_gml[k] = (tempc * tcond[k] - lvap0 * diffu[k] * delqvs[k]) * n0_melt
+                      * (PS(t1_qg_me) * tempo_pow(ilamg[k], PA2(cge, 10, 1))
+                         + t2_qg_me * rhof2[k] * vsc2[k] * tempo_pow(ilamg[k], PA2(cge, 11, idx[k])));
+-        T.prr_gml[k] = tmin(rg[k] * C.global_inverse_dt, tmax(0.0, T.prr_gml[k]));
++        T.prr_gml[k]=tmax(0.0,T.prr_gml[k]);
+         if (T.prr_gml[k] > 0.0) {
+           melt_f = tmax(0.05, tmin(T.prr_gml[k] * C.global_dt / rg[k], 1.0));
+           T.pbg_gml[k] = mtl * T.prr_gml[k]
+@@ -1061,7 +1060,6 @@ TEMPO_HDN inline void melting(const TempoParams& P, const TempoCtx& C, int nz,
+             T.prg_gde[k] = c_cube * t1_subl[k] * diffu[k] * ssati[k] * rvs * n0_g
+                          * (PS(t1_qg_sd) * tempo_pow(ilamg[k], PA2(cge, 10, 1))
+                             + t2_qg_sd * vsc2[k] * rhof2[k] * tempo_pow(ilamg[k], PA2(cge, 11, idx[k])));
+-            T.prg_gde[k] = tmax(-rg[k] * C.global_inverse_dt, T.prg_gde[k]);
+             T.png_gde[k] = T.prg_gde[k] * ng[k] / rg[k];
+           }
+         }
+@@ -1078,7 +1076,7 @@ TEMPO_HDN inline void melting(const TempoParams& P, const TempoCtx& C, int nz,
+         T.prr_hml[k] = (tempc * tcond[k] - lvap0 * diffu[k] * delqvs[k]) * n0_h
+                      * (PS(t1_qg_me) * tempo_pow(ilamh[k], PA2(cge, 10, 1))
+                         + t2_qh_me * rhof2[k] * vsc2[k] * tempo_pow(ilamh[k], PA2(cge, 11, nrhg)));
+-        T.prr_hml[k] = tmin(rh[k] * C.global_inverse_dt, tmax(0.0, T.prr_hml[k]));
++        T.prr_hml[k]=tmax(0.0,T.prr_hml[k]);
+         if (T.prr_hml[k] > 0.0) {
+           T.pnr_hml[k] = T.prr_hml[k] * nh[k] / rh[k];
+         } else {

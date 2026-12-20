@@ -11,7 +11,7 @@ receipts.mkdir(parents=True, exist_ok=True)
 PINS = {"v4.6.1": "848f54ad3d28c4303151fe5ad83724e232694422",
         "v4.7.0": "e5c0859874407859936739e8be8741f9aed369ee",
         "v4.7.1": "e5c0859874407859936739e8be8741f9aed369ee",
-        "v4.8.0": "5da0b241e48ecfd9a2a1bd667ed554765856d589"}
+        "v4.8.0": "5da0b241e48ecfd9a2a1bd667ed554765856d589"}  # walled (UCAR-licensed v5): recorded, never read
 
 
 def git(repo, *args):

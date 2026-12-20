@@ -756,6 +756,18 @@ pub(crate) fn line_height_px(size_px: f32, bold: bool) -> u32 {
     }
 }
 
+/// Whether the fixed-canvas faces (Source Sans 3, or a theme's) draw every glyph of `text`, as
+/// [`chrome_font_covers`] says of the planned chrome's.
+pub fn fixed_font_covers(text: &str) -> bool {
+    [FontKind::Regular, FontKind::Bold].iter().all(|kind| match get_font(*kind) {
+        Some(font) => text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .all(|ch| font.glyph(ch).id().0 != 0),
+        None => text.is_ascii(),
+    })
+}
+
 /// Whether the embedded chrome faces draw every glyph of `text` (no
 /// glyph falls back to the empty `.notdef` box).
 pub fn chrome_font_covers(text: &str) -> bool {

@@ -134,11 +134,17 @@ class ContentAddressedCache:
             temp = Path(temp_name)
             try:
                 request = Request(url, headers={"User-Agent": "gpuwm-hex-obs-referee/1"})
-                with urlopen(request, timeout=timeout_seconds) as response, temp.open("wb") as out:
-                    shutil.copyfileobj(response, out, length=1024 * 1024)
-                    response_url = response.geturl()
-                    content_type = response.headers.get("Content-Type")
-                    etag = response.headers.get("ETag")
+                from ..net_retry import check_length, retrying
+
+                def attempt():
+                    with urlopen(request, timeout=timeout_seconds) as response, temp.open("wb") as out:
+                        shutil.copyfileobj(response, out, length=1024 * 1024)
+                        check_length(response, out.tell())
+                        return response.geturl(), response.headers.get("Content-Type"), response.headers.get("ETag")
+
+                # A transient failure or a body cut short is fetched again (woof.hex.net_retry); a body that arrives
+                # whole and differs from its pin is refused by require_sha256, as before.
+                response_url, content_type, etag = retrying(attempt)
                 require_sha256(temp, expected_sha256)
                 os.replace(temp, destination)
                 self.receipts.mkdir(parents=True, exist_ok=True)

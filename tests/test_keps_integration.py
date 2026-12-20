@@ -288,3 +288,18 @@ def test_adaptive_keps_binding_does_not_reconstruct_elapsed_over_dt(monkeypatch)
     # default outside a strict process).
     assert calls == [dict(dt=1., itimestep=3,
                           **({"down_sign": True} if cfg.pbl_boulac_down_sign else {}))]
+
+
+#: The scalar transport's own buffers, dry or moist: the time-averaged mass fluxes, the tendency and
+#: the positive-definite stage's faces and folded scalar.
+_TRANSPORT_SLOTS = {"rk_ru_m", "rk_rv_m", "rk_ww_m", "moist_rq_t", "moist_pd_q0",
+                    "pd_fxl", "pd_fxc", "pd_fyl", "pd_fyc", "pd_fzl", "pd_fzc"}
+
+
+def test_a_dry_run_prices_the_transport_buffers_its_carriers_take():
+    """A dry run with this PBL advects its three carriers, so it takes the same eleven fields as a
+    moist one; the memory plan left them out and a run that fitted on paper ran out of memory."""
+    from woof.core.preflight import scratch_slot_registry
+    dry = scratch_slot_registry(_cfg(moist=False, mp_physics=0))
+    moist = scratch_slot_registry(_cfg())
+    assert {name: dry[name] for name in _TRANSPORT_SLOTS} == {name: moist[name] for name in _TRANSPORT_SLOTS}

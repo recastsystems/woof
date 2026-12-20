@@ -268,7 +268,7 @@ def test_the_first_step_reads_the_diagnostics_the_start_was_loaded_with_in_the_f
     pin = inspect.getsource(C.CoupledGfsV17Adjoint._pin_start)
     assert "k == 0 and self.start_saved is not None" in pin
     # a nudged start keeps the same offset, and the door asks for all of it
-    fwd = inspect.getsource(W.Window.forward_from)
+    fwd = inspect.getsource(W.Window._forward_from)
     assert fwd.index(rebuild) < fwd.index("self._offset_start()") < fwd.index("for k in range(int(nsteps))")
     assert "self.window.use_start_diagnostics()" in inspect.getsource(G.Run.build)
 

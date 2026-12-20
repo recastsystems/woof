@@ -3918,6 +3918,7 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
   real_t qfx = 0;
   real_t e1 = 0;
   real_t hcv = 0;
+  real_t tcrs = 0;
   real_t vaie = 0;
   real_t laisune = 0;
   real_t laishae = 0;
@@ -4028,8 +4029,12 @@ __device__ void vege_flux(NmpState& ms, const noahmp_parameters& parameters, con
           nmp_lsm::stomata(ms, parameters, vegtyp, mpe, parsha, foln, iloc, jloc, tv, estv, eah, sfctmp, sfcprs, o2air, co2air, igs, btran, rb, rssha, psnsha);
         }
         if ((NMP_OPT_CRS==2)) {
-          nmp_lsm::canres(ms, parameters, ep_2, epsm1, parsun, tv, btran, eah, sfcprs, rssun, psnsun, iloc, jloc);
-          nmp_lsm::canres(ms, parameters, ep_2, epsm1, parsha, tv, btran, eah, sfcprs, rssha, psnsha, iloc, jloc);
+          tcrs = tv;
+          if ((NMP_OPT_HEAT==1)) {
+            tcrs = sfctmp;
+          }
+          nmp_lsm::canres(ms, parameters, ep_2, epsm1, parsun, tcrs, btran, eah, sfcprs, rssun, psnsun, iloc, jloc);
+          nmp_lsm::canres(ms, parameters, ep_2, epsm1, parsha, tcrs, btran, eah, sfcprs, rssha, psnsha, iloc, jloc);
         }
       }
       air = ((-((emv*(RL(1.0)+((RL(1.0)-emv)*(RL(1.0)-emg))))*lwdn))-(((emv*emg)*nmp_lsm::sb)*([&](){ auto _pb = (tg); return ((_pb*_pb)*(_pb*_pb)); }())));

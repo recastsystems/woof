@@ -209,6 +209,10 @@ def _parser(*, prog: str = "woof-wrf-init", add_help: bool = True,
         "--initial-inputs", type=Path, metavar="JSON",
         help="separate packaged analysis inventory for the initial state; "
              "--source continues to supply every lateral boundary frame")
+    parser.add_argument(
+        "--member-anomaly", type=Path, metavar="JSON",
+        help="EXPERIMENTAL: a roster member's gpuwm.member-anomaly.v1 declaration, "
+             "added to the mapped state at the times it names before real initialization")
     mapped = parser.add_argument_group("declarative mapped-source adapter")
     mapped.add_argument(
         "--source-format",
@@ -2249,6 +2253,8 @@ def _mapped_command(args: argparse.Namespace) -> list[str]:
                    else getattr(args, "stock_wrf_export", None))
     if getattr(args, "initial_inputs", None) is not None:
         command.extend(("--initial-inputs", str(args.initial_inputs)))
+    if getattr(args, "member_anomaly", None) is not None:
+        command.extend(("--member-anomaly", str(args.member_anomaly)))
     if export_mode is not None:
         command.extend(("--stock-wrf-export", export_mode))
     if args.input_list is not None:
@@ -2585,6 +2591,12 @@ def _stage_configuration_wif(args: argparse.Namespace) -> str | None:
     (it was left to the preparation's own refusal, after decoding);
     ``woof.preparation_assets.wif_staging_refusal`` names the breakage, the
     command and the offline ways in.
+
+    A dry run stages nothing and refuses nothing, as `woof go`'s dry run
+    (``_stage_wif_before_the_run``): it says in a note that the run stages
+    the dataset.  It used to download it (215 MB) and, where it could not,
+    stop with exit 78, so every `woof prep ... --dry-run` line `woof
+    domain --source hrrr` prints failed on a machine without the dataset.
     """
     path = getattr(args, "experiment_config", None)
     source = getattr(args, "source", None)
@@ -2593,7 +2605,7 @@ def _stage_configuration_wif(args: argparse.Namespace) -> str | None:
     import tomllib
     from woof.config_authority import read_config_authority
     from woof.experiment import load_experiment
-    from woof.preparation_assets import wif_fetch_domains
+    from woof.preparation_assets import wif_fetch_domains, wif_pending_note
 
     try:
         experiment = load_experiment(path)
@@ -2609,6 +2621,11 @@ def _stage_configuration_wif(args: argparse.Namespace) -> str | None:
     from woof.ingest.wif_dataset import resolve_wif_data_root
     from woof.preparation_assets import wif_staging_refusal
 
+    if getattr(args, "dry_run", False):
+        note = wif_pending_note(domains)
+        if note is not None:
+            print(f"prep: note: {note}", file=sys.stderr)
+        return None
     labels = ", ".join(f"d{int(d):02d}" for d in domains)
     print(f"prep: staging the WIF aerosol climatology mp_physics=28 needs "
           f"on {labels}", file=sys.stderr)
@@ -2673,7 +2690,9 @@ def main(argv: list[str] | None = None) -> int:
     invoked = Path(sys.argv[0]).stem if sys.argv and sys.argv[0] else ""
     parser = (_parser(prog=invoked) if invoked in _CONSOLE_SCRIPTS
               else _parser())
-    with licence_scope(_values(tokens, "--accept-licence")):
+    from woof.fetch_folder import prep_folders, reading
+
+    with licence_scope(_values(tokens, "--accept-licence")), reading(prep_folders(tokens)):
         return dispatch(parser.parse_args(tokens), parser=parser)
 
 
@@ -2822,7 +2841,7 @@ def as_posted_refusal(source: str) -> str | None:
                 "says when a lead of it posts")
     # A source produced on this machine (its row's local_posting) posts lead
     # by lead through woof.local_posting, which writes the posting folder.
-    if not produced_here and not row.streams:
+    if not produced_here and not row.streams and not _prepares_as_leads_land(adapter, row):
         return (f"--source {source} does not post lead by lead (its "
                 f"posting shape is {row.shape}), so there is no lead to "
                 "prepare as it posts")
@@ -2839,6 +2858,49 @@ def as_posted_refusal(source: str) -> str | None:
                     f"window ({normalizer}) before its decode, so a lead not "
                     "posted yet has nothing to normalize")
     return None
+
+
+#: Whole-cycle profiles whose preparation was shown, at working size, to give
+#: the same prepared arrays as leads land as from the whole window (gfs-pressure:
+#: a storm-scale ensemble's 518 x 380 x 49 area at 3 km, 48 h, 11 Dec 2026).  A profile joins
+#: with its own such run; gdas and aifs have none yet.
+LANDED_PROFILES = frozenset({"gfs-pressure-grib2-v1"})
+
+
+def _prepares_as_leads_land(adapter, row) -> bool:
+    """Whether a whole-cycle source still prepares lead by lead, as its leads land.
+
+    A whole cycle posts every lead at once, but its leads still land one at
+    a time over the download, and the as-posted fetch marks each one as it
+    lands (``posting/fNNN.json``), start needs first.  The preparation can
+    start on those.  The breakage it prevents (a storm-scale ensemble,
+    10 Dec 2026): every GFS-edged WOOF-ArWen member decoded only once all 17 GFS
+    leads were down, 43-374 s after its command, although its start lead
+    was down in the first seconds.
+
+    Kept whole: a source whose mapping derives a field from the window's
+    first valid time (``when_absent``: ECMWF open data derives terrain where
+    a lead carries no orography, and a later batch would derive its own) or
+    that composes contributing mappings (a step-0 donor), which the
+    as-posted decode does not batch; and, until a run at working size shows
+    its prepared arrays equal whole and as landed, any other whole-cycle
+    profile (:data:`LANDED_PROFILES`).
+    """
+
+    if (row.shape != "whole_cycle" or adapter.packaged_profile is None
+            or adapter.packaged_profile not in LANDED_PROFILES):
+        return False
+    from woof.source_authorities import packaged_profile
+
+    try:
+        profile = packaged_profile(adapter.packaged_profile)
+        if profile.get("contributing_mappings"):
+            return False
+        mapping = (Path(__file__).resolve().parent / "authorities"
+                   / str(profile["files"]["mapping"]))
+        return '"when_absent"' not in mapping.read_text(encoding="utf-8")
+    except (KeyError, OSError, ValueError):
+        return False
 
 
 def prepares_as_posted(source: str) -> bool:
@@ -3877,11 +3939,20 @@ def _run_adapter_command(command):
                              "a child process would discard its resident boundary handle")
         module = importlib.import_module(command[2])
         return SimpleNamespace(returncode=module.main(command[3:]))
+    # An ensemble door's shared decode and horizontal banks reach the
+    # relaunched preparation through its environment (its argv is its
+    # stage binding and stays as it was); none bound, nothing is added.
+    from woof.ensemble.shared_horizontal import child_environment
+    shared = child_environment()
     if "--preprocess-workers" in command:
         from woof.ingest.preparation_workers import worker_environment
         requested = int(command[command.index("--preprocess-workers") + 1])
+        environment = worker_environment(requested)
         return command_output.run_adapter_command(
-            command, env=worker_environment(requested))
+            command, env=environment if not shared else {
+                **(os.environ if environment is None else environment), **shared})
+    if shared:
+        return command_output.run_adapter_command(command, env={**os.environ, **shared})
     return command_output.run_adapter_command(command)
 
 

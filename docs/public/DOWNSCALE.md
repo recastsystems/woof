@@ -76,6 +76,14 @@ woof downscale: RUN\wrfout_d01_2024-05-06_00_00_00 south_north=48 does not match
 Where such a file comes from depends on your route -- see
 [Route 2](#route-2-the-prepared-sources), which writes one per nest.
 
+The child's lake temperature and ice are bound at its own start, from the
+source its parent's run names (`lake_state_source`, `auto` unless the parent
+set another). `--lake-state forcing` keeps the lakes as the parent ran them and
+requests nothing; `--lake-state ROW` and `--lake-state-path FILE` name a source,
+as on `woof run`. The plan and the run each print the choice, and `report.json`
+records it as `lake_initialization`
+([lake-state-initialization.md](../lake-state-initialization.md)).
+
 Matching dimensions alone do not establish the grid. An explicit surface
 must include `XLAT` and `XLONG` matching the selected child placement. The
 front door compares them with native parent-to-child mass coordinates,
@@ -210,7 +218,7 @@ emits `nx = 60, ny = 48, dx = 12000.0`.
 `geog_root = "${GPUWM_CASE_DATA_ROOT}/WPS_GEOG"` into the config, which
 resolves to a path that may not hold your staged static data. This is a
 **workaround**, not a fix: the emitted default is not validated at emission
-time. `woof fetch-geog` stages the sixteen default datasets (~34 GB unpacked) if you
+time. `woof fetch-geog` stages the fourteen default datasets (~32 GB unpacked) if you
 do not have them.
 
 **Sizing on a 10 GiB card.** The grid-independent envelope is about
@@ -602,6 +610,18 @@ All four are ordinary `[run]` keys ([CONFIGURATION.md](CONFIGURATION.md))
 and can be edited in the reviewed settings like any other. A `--child-config`
 you write yourself keeps whatever it says.
 
+When changing a child's grid spacing or time step, review
+`relax_timescale_s` as well. For example, a 3 km child with a 12 s step
+gets 150 s from the grid rule. Setting `relax_timescale_s = 0` instead
+ties the time scale to ten child steps (120 s here).
+
+An explicit positive time scale shorter than 1.8 child steps triggers
+a warning. At that setting the center weight of the first relaxed row
+exceeds one over a full step, so an isolated difference can overshoot
+the parent. This check concerns only the boundary stencil. It cannot
+predict stability of the full forecast. The warning leaves the setting
+unchanged.
+
 Measured on a 2 h, 250 m child (300 x 300, ratio 12) of a 3 km HRRR parent
 over the Front Range, 21 June 2023 from 18Z, with 15-minute boundaries:
 the 99th percentile of column-maximum |w| within 5 cells of the edge
@@ -689,6 +709,83 @@ corner `[lat, lon]` pairs read from the parent's own grid, beside
 `parent_domain` and `child_grid_id`, so a front end draws exactly what
 will run.
 
+### Perimeter strips for fixed nests
+
+A new fixed-step `run --met-em` or `go --met-em` saves the parent columns
+needed for the four edges of each active direct child of d01. This uses
+`max_dom` in the producing namelist. A single-domain run writes no strip
+unless you declare an offline child. Use `--child-strip off` to disable
+writing. Explicit box, point or namelist declarations replace discovery.
+
+Keep regular full histories at the usual interval. They initialize the
+child, provide static fields and define the archive window. If the parent
+has only d01 metgrid files, leave its producing namelist at `max_dom = 1`.
+Declare the offline child before the parent starts. For example, these
+commands use a box that starts with the parent.
+
+```bash
+woof run --met-em MET --outdir OUTER --child-strip 25,25,240,240,3 --strip-steps 15
+woof downscale OUTER --parent-restart latest --child-config child.toml \
+  --ratio 3 --i-parent-start 25 --j-parent-start 25 --out INNER
+```
+
+The five numbers are the one-based start column and row on the parent,
+the two child mass-cell counts and the ratio. The optional sixth number
+sets the covered width in child cells. It must cover the child's entire
+specified and relaxation zone. The default is the larger of five and
+twice the ratio plus one. A WRF `e_we` of 241 means 240 mass cells.
+Repeat the flag for siblings. Use `--child-strip namelist` for the direct
+children of d01 in the input directory's `namelist.input`, or give the
+path to a separate WRF namelist. Delayed starts follow the namelist.
+`--strip-start-seconds 7200` overrides the delay for all children.
+
+For point placement, pair `--strip-point 39,-98,240,240,3` on the parent
+with `--point 39,-98 --child-size 240,240 --ratio 3` on the child. Both
+place the child as WPS centres a domain: the start puts the child's centre
+(`i_parent_start - 1/2 + span/2` in parent mass coordinates, `span` the
+child's width in parent cells) nearest the point's own parent position, so
+an even span is centred on the cell edge nearest the point. A point exactly
+half way (within 0.01 of a parent cell) rounds up, as WRF's `INT(x+.5)`.
+A runner that already holds WPS's origin passes it instead of a point:
+`woof downscale RUN --parent-restart latest --i-parent-start 38 --j-parent-start 42
+--child-size 366,408 --ratio 3 --parent-strip auto` derives the child at exactly that corner (placement,
+strip and terrain), and `--point` with either start is refused. A child too close to the parent's
+edge for the +-2 SINT stencil is refused with the starts that fit and the parent cells to keep on
+each side. The
+same output flags work on `woof go` with a prepared root and on
+`woof downscale` when the child will feed a finer grid. Declare each
+placement relative to the immediate parent. A streamed or multi-device
+child reads the same archive as a resident child.
+
+The default cadence is approximately one minute, shortened to a whole
+number of parent steps that divides the remaining forecast. With a 4 s
+parent step, 15 steps give 60 s. Use `--strip-steps 30` for 120 s on that
+clock to reduce storage, or `--strip-steps 1` for every step.
+Use a fixed parent time step and align the start with a full history.
+Allow the last record to bracket the child's end time. Each interval
+must contain a whole number of child steps.
+
+Keep the completed `perimeter-*.gstrip` beside the regular histories.
+`--parent-strip auto` looks there for the requested box. The child
+announces the interval and uses linear interpolation with no hold.
+If there is no matching file the usual frame hold policy applies.
+`--parent-strip FILE` requires a particular archive. A corrupt archive,
+incompatible clock, or mismatch with the initial history stops replay,
+and the refusal names each difference with both values, for example
+`child placement differs: strip i,j start 38,42, request 38,43`.
+With `--point`, a strip written for the same point at a neighbouring start
+(the point inside that child's central parent cells, as another rounding of
+the same centre gives) is taken with its placement: the child's terrain,
+surface and boundaries all move to the strip's start, and the run prints
+the start `--point` alone gives and why it was not used. `auto` looks for
+such a strip when the exact name is absent. A strip for another place
+still refuses.
+A matching strip ignores the frame hold in the configuration and the
+`--edge-hold` and `--child-transport` flags. Use `--parent-strip off` to
+force the frame path. Sub-hourly frames default to linear interpolation.
+Coarse hourly frames retain their hold. The experimental `steering` and
+`auto` transport modes both require zero hold on the frame path.
+
 ### A downscaled run is itself a parent
 
 The child honours its configuration's `restart_interval_s` (inherited from
@@ -701,8 +798,9 @@ set, the newest: each new set is written whole before the older one is
 removed, so a finished child leaves its end state and nothing else.
 `--keep-checkpoints N` keeps the newest N (0 keeps every set), and
 `WOOF_KEEP_CHECKPOINTS`, the variable `woof run-plan` and `woof go`
-export, decides when the flag is absent. A child is re-run rather than
-resumed, and the next downscale reads the newest set, so one is enough.
+export, decides when the flag is absent. A stopped child continues from
+its newest set (`--restart latest`, below) and the next downscale reads
+the newest set, so one is enough.
 So a finished downscale chains:
 
 ```bash
@@ -719,6 +817,76 @@ this grandchild adds its own grid to that name:
 the physics evidence is the d0N member of the newest checkpoint set, so a
 multi-domain run root serves its nest's frames with that nest's own
 physics; a set with no such member is refused naming the members it has.
+
+### Continuing a stopped child
+
+A child that was stopped -- Ctrl-C, a `kill`, a power cut, a lease that
+ended -- carries on from its own newest checkpoint into the same folder.
+Repeat the command that started it and add `--restart latest`:
+
+```bash
+woof downscale PARENT_RUN --parent-domain 1 --parent-restart latest --point 38.0,-97.0 --ratio 3 --child-size 60,60 --hours 1 --physics-profile parent --render-products none --out CHILD --restart latest
+```
+
+`--restart CHECKPOINT` names one checkpoint instead: a
+`gpuwmrst_d0N_*.npz` the child wrote into its own `--out`. `latest` takes
+the newest one that reads whole; a newer one that does not (a copy cut
+short, a disk that filled) is passed over and named in a warning with the
+reason.
+
+What happens is what `woof run --restart` does for a forecast
+(RESTARTS.md): the child is prepared again, exactly as it was the first
+time, from the same parent frames, placement and configuration, and the
+checkpoint is restored into it by the engine's own restore. Its boundary
+clock is carried to the checkpoint's step and the forecast goes on from
+the next step. The frames written from then on are the frames the
+unbroken child writes, bit for bit.
+
+What is kept and what is written again:
+
+* every frame at or before the checkpoint's valid time is the run's own
+  record and is not touched; `report.json` lists and receipts them with
+  the new ones;
+* frames after the checkpoint are integrated again and replaced (the stop
+  may have torn the one being written);
+* `child.toml` and `downscale-plan.json` are the stopped run's and are
+  not rewritten; `events.jsonl` continues; `report.json` is replaced by
+  the continued run's report, which carries a `restart` block naming the
+  checkpoint, its sha256, the step it continued from and the frames kept.
+
+What is refused, before anything in the folder changes:
+
+* a `--out` that is not a stopped child (missing, not a child's, or a
+  child whose report records PASS, which has nothing left to integrate),
+  and a folder whose child is still running (its owner file names the
+  process; a killed child's owner file is taken over);
+* flags that derive a different child than `child.toml` (another size,
+  point, ratio, physics profile, levels or `--tiles`): the first line
+  that differs is named. Repeat the stopped command's own flags;
+* a checkpoint that is not this child's own file, or that does not read
+  whole;
+* a checkpoint written under another configuration, grid or physics, or
+  against other parent files: the configuration echo is checked before
+  the parent archive is opened, and the restore checks the setup
+  fingerprint (base state, coordinates, map factors and every lateral
+  boundary interval, which is built from the parent frames) and the
+  physics setup before it overwrites anything;
+* a missing frame before the checkpoint, which the continued run would
+  not write again;
+* `--dry-run` with `--restart` (a review plans a new child), a following
+  child (`--follow`, a chain of separate segments) and a child split
+  across cards (`--devices`), which have not been continued from a
+  checkpoint and checked against an unbroken run; those are run again
+  from their start.
+
+A streamed child (`--tiles on` or `auto`) continues the same way: the
+restore happens before its tile store is filled, so the store starts from
+the restored state.
+
+The child needs a checkpoint inside its window to be continued: it writes
+one every `restart_interval_s` of its configuration (inherited from the
+parent by `--point`), and a child stopped before its first one is run
+again from its start.
 
 ### The disk a child needs
 
@@ -786,6 +954,52 @@ warning.
    identity, and the outputs. A failed run writes `failure-capsule.json`
    carrying the config path and its sha256, every input hash, the GPU uuid
    and driver, the git commit, and `last_phase`.
+
+## Experimental storm motion between parent frames
+
+`woof downscale` interpolates parent frames linearly by default, with
+the usual child envelope policy. Two experimental modes share the
+`--child-transport` option. `steering` moves condensate with the steering
+wind. `auto` uses a two-way semi-Lagrangian reconstruction through both
+full parent fields. Both need zero hold. Use `--edge-hold 0` to override
+a positive envelope.
+
+To select `auto` in the child TOML, add these settings to the existing
+`[run]` table.
+
+```toml
+[run]
+lbc_child_transport = "auto"
+lbc_hydrometeor_envelope_km = 0
+```
+
+The command line wins over the file, including `--child-transport linear`.
+Auto needs matching microphysics and inherited vertical levels. It leaves
+frames at most 60 seconds apart alone. It has no effect on a root domain.
+
+The estimate starts with the condensate-weighted wind and tracks the
+parent patterns between frames. The child uses a moving estimate where
+the displacement exceeds one local core width, combining the normal and
+along-edge directions in quadrature. At each intermediate time the
+child samples both frames along that path, using the same weights for
+mass, number and other associated moments. It interpolates linearly
+between the resulting samples, spaced at most 60 seconds apart. A
+15-minute interval with a 4/3-second child step yields 15 intervals.
+
+Unreliable matches and trajectories outside the parent use brief inflow
+from the endpoints. On outflow the estimate extends the first interior
+row. A storm that forms and dies between frames can still be missed.
+In a 320 m nest with 15-minute frames, steering left one band flag and
+auto left two. Summed interior area above 50 dBZ at four times was 52%
+and 58% below the WRF nest, respectively. Neither mode qualified as the
+default. Use a matching parent strip when available.
+
+Check `lateral_boundary_hydrometeors` in `report.json` for the effective
+interval, fraction of active edge points with supported trajectories and
+incoming flux ratios versus the unfiltered linear parent input. A null
+ratio means the denominator was zero. Allow temporary disk space for
+one four-byte value per transported field, level and boundary column at
+each intermediate time in an active interval.
 
 ## The measured cadence cost
 
@@ -1011,8 +1225,10 @@ folder on any failure path. The run-plan `failed` event carries
 the capsule's first sentence, which is the line a run browser shows. The
 frames and checkpoints written before the refusal stay on disk and render
 like any other run's, and `woof resume` reads that `"result"` rather than
-the presence of the file: a directory holding a `FAIL` report is told to
-run `woof downscale` again on a fresh `--out`, with the capsule's first
+the presence of the file: a directory holding a `FAIL` report is sent to
+`woof downscale ... --restart latest` when the child wrote a checkpoint
+of its own (see "Continuing a stopped child"), and otherwise told to run
+`woof downscale` again on a fresh `--out`, with the capsule's first
 sentence quoted back as the reason it did not finish.
 
 Which directories that reading applies to is decided by what the run
@@ -1161,8 +1377,7 @@ atmosphere, so the parent's history is not read for ozone and needs no
   command on the child's run directory with `--parent-domain 2` for the
   next level. A parent series whose geometry changes as
   a nest moves is refused, and the standalone child config does not accept
-  a relocation block. Live moving nests use the prepared-corridor route in
-  [TUI task modes](TUI-TASK-MODES.md#follow-weather-without-changing-what-the-tracker-means).
+  a relocation block. Live moving nests use the prepared-corridor route.
 - Stock-WRF parents work (history plus `namelist.input` as physics
   evidence) with the same explicit-cadence contract; a point-mode child of
   a WRF parent needs `--child-config`, because a WRF namelist carries no

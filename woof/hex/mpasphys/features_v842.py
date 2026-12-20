@@ -154,9 +154,9 @@ class MpiCycling(CyclingExecution):
 def run_native_dynamics(arguments, config, layout, payload, streams, library,
                         start, stop, dt, steps, out, *, moving=None):
     """Dispatch only requested native features; ordinary native calls are unchanged."""
-    from .lts_v842 import lts_requested, moving_admitted
+    from .lts_v842 import lts_requested, moving_admitted, moving_on_blocks
     if (library is None and lts_requested(arguments) and moving_admitted(moving)
-            and not (moving is not None and getattr(arguments, 'samehost_devices', None))):
+            and (not getattr(arguments, 'samehost_devices', None) or moving_on_blocks(moving))):
         # --fullstep-local-timestep --fullstep-lts-mode active: every rate class at its own step, each with the
         # MPAS suite as its physics (woof.hex.mpasphys.lts_v842).  A moving segment carries the controller's own
         # LTS flags (moving_run.segment_command) and runs on the classes with the move hooks at macro boundaries,

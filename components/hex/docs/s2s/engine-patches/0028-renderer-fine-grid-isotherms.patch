@@ -1,0 +1,391 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+index eec97998824cab3e43a84a7923dd2c720c4f19fb..40a31f92f8c9ecdd7e1a4bcbca8c24aaafe81e9e 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+@@ -265,9 +265,15 @@ pub(super) fn build_render_request(
+         if mslp_isobars_masked(recipe, extracted) {
+             add_map_note(&mut request, &format!("no isobars >{:.0} m", mslp_terrain_mask_m()));
+         }
+-        if let Some((mut layer, interval)) =
+-            narrow_range_isotherms(recipe, filled.selector, &request.field.values, &request.field.units)
+-        {
++        if let Some((mut layer, interval)) = narrow_range_isotherms(
++            recipe,
++            filled.selector,
++            &request.field.values,
++            &request.field.units,
++            (request.field.grid.shape.nx, request.field.grid.shape.ny),
++            &request.field.grid.lat_deg,
++            &request.field.grid.lon_deg,
++        ) {
+             layer.color = line_color_against(&request.scale, &request.field.values);
+             // A light line's label would be light text on the labeller's white box; the note gives the interval.
+             layer.labels = layer.color.r < 128;
+@@ -738,11 +744,29 @@ fn line_color_against(scale: &ColorScale, values: &[f32]) -> Color {
+ /// map's values spans less than 14 C (25 F), lines are drawn every 1 or 2 C
+ /// (2 or 5 F), the finest step that gives at most 10 lines.  Any place, either
+ /// hemisphere, any season: a wide-ranging map is drawn as before.
++///
++/// On a fine render grid (spacing under [`FINE_RENDER_GRID_KM`]) the lines are
++/// drawn from the field smoothed at [`FINE_GRID_ISOTHERM_SMOOTH_KM`] and every
++/// 5 C (10 F) (a 3 km zoom globe, 9 Dec 2026).  THE BREAKAGE THIS PREVENTS: on the
++/// 3 km core of the GFS 2026-12-08 06Z zoom (Kansas to Texas, 20 to 45 F at
++/// 12Z, a 25 F spread just under the gate) the raw field's 2 F lines ringed every
++/// city, reservoir and small warm patch, hundreds of dashed loops that buried
++/// the map; gpuwm-hex 0.4.14 and ArWen's 3 km maps draw the same field without
++/// them.  Smoothed at 25 km, a warm patch a few cells wide keeps well under a
++/// degree of its excess; a city or lake large enough to keep a closed line after
++/// the smoothing (Kansas City and Dallas on that map) is folded into its
++/// surroundings for that line ([`fold_small_closed_regions`]), so no line closes
++/// around a region smaller than [`FINE_GRID_ISOTHERM_MIN_LOOP_KM`] square.  A
++/// front or a coastline hundreds of kilometres long keeps its line.  Coarser
++/// grids (the globe and every map this rule was written for) are drawn as before.
+ fn narrow_range_isotherms(
+     recipe: &PlotRecipe,
+     selector: FieldSelector,
+     values: &[f32],
+     units: &str,
++    shape: (usize, usize),
++    lat_deg: &[f32],
++    lon_deg: &[f32],
+ ) -> Option<(ContourLayer, f64)> {
+     if recipe.style != RenderStyle::WeatherTemperature
+         || !matches!(selector.vertical, VerticalSelector::HeightAboveGroundMeters(2))
+@@ -750,9 +774,9 @@ fn narrow_range_isotherms(
+     {
+         return None;
+     }
+-    let (narrow, steps): (f64, &[f64]) = match units {
+-        "degC" => (14.0, &[1.0, 2.0]),
+-        "degF" => (25.0, &[2.0, 5.0]),
++    let (narrow, steps, fine_step): (f64, &[f64], f64) = match units {
++        "degC" => (14.0, &[1.0, 2.0], 5.0),
++        "degF" => (25.0, &[2.0, 5.0], 10.0),
+         _ => return None,
+     };
+     let mut finite: Vec<f32> = values.iter().copied().filter(|value| value.is_finite()).collect();
+@@ -766,18 +790,41 @@ fn narrow_range_isotherms(
+     if !(high - low < narrow) || !(high > low) {
+         return None;
+     }
+-    let step = steps
+-        .iter()
+-        .copied()
+-        .find(|step| (high - low) / step <= 10.0)
+-        .unwrap_or(steps[steps.len() - 1]);
++    let fine_km = render_grid_spacing_km(shape, lat_deg, lon_deg, values.len())
++        .filter(|km| *km < FINE_RENDER_GRID_KM);
++    let (data, step, lowest, highest) = match fine_km {
++        Some(km) => {
++            let mut smoothed = smooth_gaussian(values, shape, FINE_GRID_ISOTHERM_SMOOTH_KM / km);
++            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
++            for value in smoothed.iter().copied().filter(|value| value.is_finite()) {
++                lo = lo.min(f64::from(value));
++                hi = hi.max(f64::from(value));
++            }
++            let min_cells = (FINE_GRID_ISOTHERM_MIN_LOOP_KM / km).powi(2).ceil() as usize;
++            for level in range_step((lo / fine_step).ceil() * fine_step, hi, fine_step) {
++                fold_small_closed_regions(&mut smoothed, shape, level, fine_step * 1.0e-3, min_cells);
++            }
++            (smoothed, fine_step, lo, hi)
++        }
++        None => {
++            let step = steps
++                .iter()
++                .copied()
++                .find(|step| (high - low) / step <= 10.0)
++                .unwrap_or(steps[steps.len() - 1]);
++            (values.to_vec(), step, lowest, highest)
++        }
++    };
++    if !(highest > lowest) {
++        return None;
++    }
+     let levels = range_step((lowest / step).ceil() * step, highest, step);
+     if levels.is_empty() {
+         return None;
+     }
+     Some((
+         ContourLayer { no_extrema: None,
+-            data: values.to_vec(),
++            data,
+             levels,
+             color: Color::rgba(40, 40, 40, 200),
+             width: 1,
+@@ -791,6 +838,156 @@ fn narrow_range_isotherms(
+     ))
+ }
+ 
++/// Render grids finer than this draw their 2 m isotherms from a smoothed field
++/// ([`narrow_range_isotherms`]): the 3 km zoom views, not the 0.2 degree globe.
++const FINE_RENDER_GRID_KM: f64 = 10.0;
++/// The Gaussian width (one standard deviation) of that smoothing.
++const FINE_GRID_ISOTHERM_SMOOTH_KM: f64 = 25.0;
++/// The side of the smallest square region a fine grid's isotherm may close around.
++const FINE_GRID_ISOTHERM_MIN_LOOP_KM: f64 = 100.0;
++
++/// Fold every region of the grid on one side of `level` that is smaller than
++/// `min_cells`, touches neither the grid's edge nor a missing value, into the
++/// other side (its cells set `margin` past the level), so the `level` line does
++/// not close around it.  Regions are 4-connected; a region folded may leave a
++/// hole of the other side that is now an island, so it repeats until nothing is
++/// folded.  Values more than one level away inside a folded region are folded
++/// too: a small island's inner lines are smaller still.
++fn fold_small_closed_regions(
++    values: &mut [f32],
++    shape: (usize, usize),
++    level: f64,
++    margin: f64,
++    min_cells: usize,
++) {
++    let (nx, ny) = shape;
++    if nx * ny != values.len() || nx < 3 || ny < 3 {
++        return;
++    }
++    let level32 = level as f32;
++    let below = (level - margin) as f32;
++    let above = (level + margin) as f32;
++    for _ in 0..16 {
++        let mut seen = vec![false; values.len()];
++        let mut folded = false;
++        let mut stack = Vec::new();
++        let mut members = Vec::new();
++        for start in 0..values.len() {
++            if seen[start] || !values[start].is_finite() {
++                continue;
++            }
++            let high = values[start] >= level32;
++            let mut open = false;
++            members.clear();
++            stack.push(start);
++            seen[start] = true;
++            while let Some(at) = stack.pop() {
++                members.push(at);
++                let (i, j) = (at % nx, at / nx);
++                if i == 0 || j == 0 || i == nx - 1 || j == ny - 1 {
++                    open = true;
++                }
++                let neighbours = [
++                    (i > 0).then(|| at - 1),
++                    (i + 1 < nx).then(|| at + 1),
++                    (j > 0).then(|| at - nx),
++                    (j + 1 < ny).then(|| at + nx),
++                ];
++                for next in neighbours.into_iter().flatten() {
++                    let value = values[next];
++                    if !value.is_finite() {
++                        open = true;
++                    } else if !seen[next] && (value >= level32) == high {
++                        seen[next] = true;
++                        stack.push(next);
++                    }
++                }
++            }
++            if !open && members.len() < min_cells {
++                let to = if high { below } else { above };
++                for &at in &members {
++                    values[at] = to;
++                }
++                folded = true;
++            }
++        }
++        if !folded {
++            break;
++        }
++    }
++}
++
++/// A render grid's spacing in km at its middle point: the geometric mean of the
++/// great-circle steps to the next column and the next row.  None when the grid
++/// does not match the values or has no interior step.
++fn render_grid_spacing_km(
++    shape: (usize, usize),
++    lat_deg: &[f32],
++    lon_deg: &[f32],
++    len: usize,
++) -> Option<f64> {
++    let (nx, ny) = shape;
++    if nx < 2 || ny < 2 || nx * ny != len || lat_deg.len() != len || lon_deg.len() != len {
++        return None;
++    }
++    let (i, j) = ((nx - 1) / 2, (ny - 1) / 2);
++    let distance = |a: usize, b: usize| {
++        let (lat1, lon1) = (f64::from(lat_deg[a]).to_radians(), f64::from(lon_deg[a]).to_radians());
++        let (lat2, lon2) = (f64::from(lat_deg[b]).to_radians(), f64::from(lon_deg[b]).to_radians());
++        let h = ((lat2 - lat1) / 2.0).sin().powi(2)
++            + lat1.cos() * lat2.cos() * ((lon2 - lon1) / 2.0).sin().powi(2);
++        2.0 * 6371.0 * h.sqrt().min(1.0).asin()
++    };
++    let here = j * nx + i;
++    let km = (distance(here, here + 1) * distance(here, here + nx)).sqrt();
++    (km.is_finite() && km > 0.0).then_some(km)
++}
++
++/// A separable Gaussian smoothing of a row-major grid, `sigma_cells` wide, over
++/// the finite values only (each output is the weighted mean of its finite
++/// neighbours); a missing value stays missing.
++fn smooth_gaussian(values: &[f32], shape: (usize, usize), sigma_cells: f64) -> Vec<f32> {
++    let (nx, ny) = shape;
++    if !(sigma_cells > 0.0) || nx * ny != values.len() {
++        return values.to_vec();
++    }
++    let radius = (3.0 * sigma_cells).ceil().max(1.0) as usize;
++    let weights: Vec<f64> = (0..=radius)
++        .map(|k| (-0.5 * (k as f64 / sigma_cells).powi(2)).exp())
++        .collect();
++    let pass = |source: &[f32], count: usize, stride: usize, lines: usize, step: usize| {
++        let mut out = vec![f32::NAN; source.len()];
++        for line in 0..lines {
++            let base = line * step;
++            for at in 0..count {
++                let (mut sum, mut weight) = (0.0_f64, 0.0_f64);
++                let from = at.saturating_sub(radius);
++                let to = (at + radius).min(count - 1);
++                for k in from..=to {
++                    let value = source[base + k * stride];
++                    if value.is_finite() {
++                        let w = weights[k.abs_diff(at)];
++                        sum += w * f64::from(value);
++                        weight += w;
++                    }
++                }
++                if weight > 0.0 {
++                    out[base + at * stride] = (sum / weight) as f32;
++                }
++            }
++        }
++        out
++    };
++    let rows = pass(values, nx, 1, ny, nx);
++    let mut both = pass(&rows, ny, nx, nx, 1);
++    for (value, original) in both.iter_mut().zip(values) {
++        if !original.is_finite() {
++            *value = f32::NAN;
++        }
++    }
++    both
++}
++
+ /// The ground under a level that is below it.
+ const BELOW_GROUND_MASK_COLOR: Color = Color::rgba(214, 204, 184, 255);
+ /// Where an isotherm has no level above the ground.
+@@ -2263,12 +2460,119 @@ mod narrow_range_isotherm_tests {
+         rustwx_models::plot_recipe("2m_temperature_10m_winds").unwrap()
+     }
+ 
++    /// A regular latitude-longitude grid of `nx` x `ny` points `step_deg` apart.
++    fn grid(nx: usize, ny: usize, step_deg: f32) -> ((usize, usize), Vec<f32>, Vec<f32>) {
++        let lat = (0..nx * ny).map(|k| 30.0 + (k / nx) as f32 * step_deg).collect();
++        let lon = (0..nx * ny).map(|k| -100.0 + (k % nx) as f32 * step_deg).collect();
++        ((nx, ny), lat, lon)
++    }
++
++    fn isotherms(values: &[f32], units: &str, step_deg: f32, nx: usize) -> Option<(ContourLayer, f64)> {
++        let (shape, lat, lon) = grid(nx, values.len() / nx, step_deg);
++        let selector = t2m().filled.selector.unwrap();
++        narrow_range_isotherms(t2m(), selector, values, units, shape, &lat, &lon)
++    }
++
++    /// A 3 km zoom globe (9 Dec 2026): on a 3 km grid a city-sized warm patch
++    /// (18 km across, 8 F above its 45 F surroundings) on a 36 to 50 F gradient
++    /// gets no line around it: the lines are 10 F apart on the field smoothed at
++    /// 25 km, where the patch keeps under a degree of its excess.  The same
++    /// values on a coarse grid are drawn as before (2 F lines, unsmoothed).
++    #[test]
++    fn a_fine_grid_draws_smoothed_wide_isotherms_that_do_not_ring_a_warm_patch() {
++        let n = 160;
++        let mut values: Vec<f32> = (0..n * n).map(|k| 36.0 + 14.0 * (k % n) as f32 / (n - 1) as f32).collect();
++        let column = values[..n].iter().position(|t| *t >= 45.0).unwrap();
++        let (row, patch) = (n / 2, 6);
++        for j in row..row + patch {
++            for i in column..column + patch {
++                values[j * n + i] += 8.0;
++            }
++        }
++        let centre = (row + patch / 2) * n + column + patch / 2;
++        let three_km = 0.027_f32;
++        let (layer, step) = isotherms(&values, "degF", three_km, n).unwrap();
++        assert_eq!(step, 10.0);
++        assert_eq!(layer.levels, vec![40.0]);
++        let background = 36.0 + 14.0 * (column + patch / 2) as f32 / (n - 1) as f32;
++        assert!((layer.data[centre] - background).abs() < 1.0, "{} against {background}", layer.data[centre]);
++        assert_eq!(layer.pattern, rustwx_render::ContourLinePattern::Dashed);
++        let (coarse, coarse_step) = isotherms(&values, "degF", 0.25, n).unwrap();
++        assert_eq!(coarse_step, 2.0);
++        assert_eq!(coarse.data, values);
++        let (_, celsius_step) =
++            isotherms(&values.iter().map(|f| (f - 32.0) / 1.8).collect::<Vec<_>>(), "degC", three_km, n).unwrap();
++        assert_eq!(celsius_step, 5.0);
++    }
++
++    /// A city-sized warm region large enough to keep a closed 50 F line after the
++    /// smoothing (60 km across, 14 F above its 46 F surroundings, as Dallas on the
++    /// zoom's f006 core) gets no line around it; the 40 F line across the map stays.
++    #[test]
++    fn a_fine_grid_line_does_not_close_around_a_city_sized_warm_region() {
++        let n = 200;
++        let mut values: Vec<f32> = (0..n * n).map(|k| 36.0 + 13.0 * (k % n) as f32 / (n - 1) as f32).collect();
++        let column = values[..n].iter().position(|t| *t >= 46.0).unwrap() - 11;
++        let (row, patch) = (n / 2 - 11, 22);
++        for j in row..row + patch {
++            for i in column..column + patch {
++                values[j * n + i] += 14.0;
++            }
++        }
++        let three_km = 0.027_f32;
++        let (shape, lat, lon) = grid(n, n, three_km);
++        let km = render_grid_spacing_km(shape, &lat, &lon, n * n).unwrap();
++        let smoothed = smooth_gaussian(&values, shape, FINE_GRID_ISOTHERM_SMOOTH_KM / km);
++        assert!(smoothed.iter().any(|t| *t >= 50.0), "the region keeps a 50 F line after the smoothing alone");
++        let (layer, step) = isotherms(&values, "degF", three_km, n).unwrap();
++        assert_eq!(step, 10.0);
++        assert!(layer.data.iter().all(|t| *t < 50.0), "the 50 F line closes around the region");
++        assert!(layer.data.iter().any(|t| *t < 40.0) && layer.data.iter().any(|t| *t > 40.0));
++        assert_eq!(layer.data[n / 2 * n], smoothed[n / 2 * n], "a line to the edge is left as it is");
++    }
++
++    #[test]
++    fn folding_leaves_a_region_on_the_edge_and_a_large_one_and_folds_a_hole_in_a_small_one() {
++        let (nx, ny) = (40, 40);
++        let mut values = vec![0.0_f32; nx * ny];
++        let set = |i0: usize, j0: usize, side: usize, value: f32, values: &mut Vec<f32>| {
++            for j in j0..j0 + side {
++                for i in i0..i0 + side {
++                    values[j * nx + i] = value;
++                }
++            }
++        };
++        set(5, 5, 6, 2.0, &mut values); // a small island above the level
++        set(7, 7, 2, 0.0, &mut values); // with a hole below it
++        set(20, 20, 15, 2.0, &mut values); // a large island
++        set(0, 30, 4, 2.0, &mut values); // a small region on the edge
++        fold_small_closed_regions(&mut values, (nx, ny), 1.0, 0.01, 100);
++        assert!((5..11).all(|j| (5..11).all(|i| values[j * nx + i] < 1.0)), "the small island and its hole");
++        assert!(values[25 * nx + 25] >= 1.0 && values[31 * nx + 1] >= 1.0);
++    }
++
++    #[test]
++    fn the_smoothing_keeps_a_missing_value_missing_and_a_flat_field_flat() {
++        let mut values = vec![20.0_f32; 30 * 20];
++        values[45] = f32::NAN;
++        let smoothed = smooth_gaussian(&values, (30, 20), 4.0);
++        assert!(smoothed[45].is_nan());
++        assert!(smoothed.iter().enumerate().all(|(k, v)| k == 45 || (*v - 20.0).abs() < 1.0e-4));
++        let (shape, lat, lon) = grid(30, 20, 0.027);
++        let km = render_grid_spacing_km(shape, &lat, &lon, 600).unwrap();
++        assert!((2.4..3.1).contains(&km), "{km}");
++        assert!(render_grid_spacing_km(shape, &lat, &lon, 599).is_none());
++    }
++
+     /// Item 11: Sabah's 2 m temperature (24 to 32 C) gets isotherms every 1 C;
+     /// a California winter map spanning 40 C gets none.
+     #[test]
+     fn a_tropical_map_gets_isotherms_and_a_wide_one_does_not() {
+         let selector = t2m().filled.selector.unwrap();
+         let tropical: Vec<f32> = (0..400).map(|i| 24.0 + (i % 80) as f32 * 0.1).collect();
++        let (shape, lat, lon) = grid(20, 20, 0.25);
++        let narrow_range_isotherms =
++            |recipe, selector, values: &[f32], units| narrow_range_isotherms(recipe, selector, values, units, shape, &lat, &lon);
+         let (layer, step) = narrow_range_isotherms(t2m(), selector, &tropical, "degC").unwrap();
+         assert_eq!(step, 1.0);
+         assert_eq!(layer.levels.first(), Some(&24.0));

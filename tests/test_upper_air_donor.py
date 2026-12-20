@@ -129,3 +129,47 @@ def test_the_box_gains_the_donor_column_and_its_top_meets_the_donor(tmp_path, mo
     assert groups[("PRES", 1000.0)][1, 2] == 1000.0
     assert groups[("TT", 200100.0)][0, 0] == 290.0
     assert len([key for key in groups if key[0] == "UU"]) == 12
+
+
+def test_a_constant_field_fills_the_donor_levels_without_a_record(tmp_path, monkeypatch):
+    """Breakage it prevents: a source that carries condensate at its top (RAP's
+    wrfprs) was refused the donor's column, because GFS publishes none up there."""
+
+    from woof.ingest import upper_air_donor
+    from woof.ingest.upper_air_donor import (_groups, append_upper_air_to_wps,
+                                              validate_upper_air_donor)
+
+    donor = _donor()
+    donor["fields"]["QC"] = {"constant": 0.0}
+    donor = validate_upper_air_donor(donor)
+    for bad in ({"constant": "0"}, {"constant": True}, {"constant": 0.0, "index": "CLMR"}):
+        with pytest.raises(ValueError, match="a constant field is"):
+            validate_upper_air_donor({**donor, "fields": {**donor["fields"], "QC": bad}})
+
+    nx, ny = 3, 2
+    path = tmp_path / "MET_2024-05-21_18"
+    blob = b""
+    for level in (10000, 5000):
+        blob += _group("TT", level, np.full((ny, nx), 215.0), nx=nx, ny=ny)
+        blob += _group("QC", level, np.full((ny, nx), 2.0e-6), nx=nx, ny=ny)
+    path.write_bytes(blob)
+    asked = []
+
+    def fake_fetch(donor_, cycle, lead, root, records):
+        asked.extend(records)
+        return tmp_path / "donor.grib2", {"url": "test"}
+
+    def fake_decode(donor_, grib, wanted):
+        return ({name: {level: np.full((181, 360), 205.0) for level in levels} for name, levels in wanted.items()},
+                np.linspace(90.0, -90.0, 181), np.arange(0.0, 360.0, 1.0))
+
+    (tmp_path / "donor.grib2").write_bytes(b"GRIB7777")
+    monkeypatch.setattr(upper_air_donor, "_fetch", fake_fetch)
+    monkeypatch.setattr(upper_air_donor, "_decode", fake_decode)
+    append_upper_air_to_wps(path, donor, valid_time=datetime(2024, 5, 21, 18))
+    assert {name for name, _ in asked} == {"TMP"}
+    cloud = {level: np.frombuffer(body[4], ">f4").reshape(ny, nx)[0, 0]
+             for field, level, body in _groups(path.read_bytes()) if field == "QC"}
+    assert cloud[10000.0] == pytest.approx(2.0e-6)   # below the blend: the source's own
+    assert cloud[5000.0] == cloud[100.0] == 0.0      # its top and above: the constant
+    assert len(cloud) == 12

@@ -231,7 +231,7 @@ def render_tuples(inventory: dict, *, indent: str = "  ") -> str:
         more = (f", and {len(records) - 1} other site(s)"
                 if len(records) > 1 else "")
         lines.append(_wrap(
-            f"- {shown} -- `{first['file']}:{first['line']}` "
+            f"- {shown} -- `{first['site']}` "
             f"({first['constructor']}){more}",
             indent=indent, hanging=indent + "  "))
     return "\n".join(lines)

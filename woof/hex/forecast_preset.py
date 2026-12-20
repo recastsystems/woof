@@ -97,7 +97,7 @@ class ForecastPreset:
     """One named forecast preset."""
 
     #: What the row is called on the command line.  A capability name, never
-    #: a case, a site or a customer.
+    #: a case, a site or a user.
     name: str
     #: One line for ``--help`` and the receipt.
     summary: str

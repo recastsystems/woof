@@ -141,13 +141,16 @@ gradient, and recordings as several rank threads on one card (`record --ranks
 N`) are off by default and claimed for nothing. The learned-correction slot
 (`WOOF_HEX_LEARNED_CORRECTION=checkpoint.pt`, with the `[torch]` extra) adds
 a network's four tendencies (potential temperature, water vapour and the two
-winds) to a forecast at every step, on one card. No weights ship. A network
+winds) to a forecast at every step. On partitioned MPAS and RRFS runs (experimental),
+each rank gathers its owned columns in the order of its cell map. The existing
+wind exchange carries both sides of a shared edge before projection. The checkpoint
+and global init must be readable on each host. No weights ship. A network
 whose weights are all zero gives the plain forecast word for word (the 120 km
-global over 24 hours, 2,523,239,725 words). The slot's gradient has been
-checked against finite differences only on the package's stand-in engine
-(`python -m woof.hex.torch_bridge.proofs`), and training a network through the
-real engine's adjoint is not a command of this release, so this release makes
-no claim about what a trained correction does to a forecast.
+global over 24 hours, 2,523,239,725 words). For the four PyTorch reverse forms, run
+`python -m woof.hex.torch_bridge.proofs` on the stand-in engine. The
+[weather tensor interface](../differentiable/WEATHER.md) also exposes the
+compiled regional moist step, its surface diagnostics, the coupled GFS
+window and local hillclimb checkpoints. All are experimental and opt-in.
 
 ## What hardware it needs
 

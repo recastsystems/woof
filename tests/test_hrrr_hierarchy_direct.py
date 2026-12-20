@@ -288,20 +288,21 @@ def test_highres_cache_sibling_is_short_stable_and_beside_the_output(
 
 
 def test_highres_fetch_receipts_stay_under_the_windows_path_limit_at_depth(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """A long output name under a deep folder keeps every receipt writable.
 
     The shape of the staging test above: a 125-character parent and a
     92-character output name.  Repeating that name in the fetch folder put
     the receipts at 295 characters and more, past the 259 Windows accepts.
     """
+    tmp_path = path_budget_root
     import os
     from test_hrrr_native_static import _target
     from woof.static import highres_production as owner
 
     join = hrrr_hierarchy_direct
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character parent")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     parent = tmp_path / ("p" * (125 - len(str(tmp_path)) - 1))
     parent.mkdir()
     assert len(str(parent)) == 125
@@ -375,7 +376,7 @@ def _deepest_published(output):
 
 
 def test_a_deep_output_root_is_refused_before_any_work_where_windows_limits_paths(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """The deep shape publishes a bundle the forecast cannot open.
 
     A 125-character folder and a 92-character output name: the tree is
@@ -384,10 +385,11 @@ def test_a_deep_output_root_is_refused_before_any_work_where_windows_limits_path
     header at 277 characters, past the 259 Windows opens.  The stage now
     refuses before reading an input, naming that path.
     """
+    tmp_path = path_budget_root
     from woof import fetch_guard
 
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character parent")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     parent = tmp_path / ("p" * (125 - len(str(tmp_path)) - 1))
     output = parent / ("hrrr-six-domain-z80-" + "x" * 72)
     deepest = _deepest_published(output)
@@ -457,16 +459,17 @@ def _windows_spelling(monkeypatch):
 
 
 def test_the_extended_spelling_of_a_deep_root_prepares_and_the_plain_one_is_refused(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """``woof go`` and ``woof run-plan`` hand a deep run folder over in
     the extended spelling, which Windows opens at any length.  The refusal
     measured that spelling like a plain one and stopped every run folder
     of 176 characters or more; it now lets it through and still refuses
     the plain spelling of the same folder."""
+    tmp_path = path_budget_root
     from woof import fetch_guard
 
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character parent")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     parent = tmp_path / ("p" * (125 - len(str(tmp_path)) - 1))
     output = parent / ("hrrr-six-domain-z80-" + "x" * 72)
     monkeypatch.setattr(fetch_guard, "windows_path_limit", lambda: 259)
@@ -481,7 +484,7 @@ def test_the_extended_spelling_of_a_deep_root_prepares_and_the_plain_one_is_refu
 
 
 def test_a_short_output_name_is_refused_on_the_export_it_stages(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """The staged export, not the published tree, is deepest under a short name.
 
     ``wrf-native-input.tmp-<pid>/.root-export.tmp-<pid>/manifest.json``
@@ -490,10 +493,11 @@ def test_a_short_output_name_is_refused_on_the_export_it_stages(
     176-character folder published a tree at 237 characters and failed
     writing its export at 264.
     """
+    tmp_path = path_budget_root
     from woof import fetch_guard
 
-    if len(str(tmp_path)) >= 170:
-        pytest.skip("temporary root already exceeds the 176-character folder")
+    if len(str(tmp_path)) >= 175:
+        pytest.skip("cannot fit a 176-character child path here, use a shorter --basetemp")
     folder = tmp_path / ("p" * (176 - len(str(tmp_path)) - 1))
     output = folder / "o"
     assert len(str(_deepest_published(output))) == 237
@@ -646,7 +650,7 @@ def test_deepest_receipt_path_is_the_longest_partial_a_receipt_writes(
 
 
 def test_a_default_config_join_in_a_125_character_folder_is_not_refused(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """The join measures the receipts its configuration writes.
 
     Measuring the widest source pair refused a default-configuration
@@ -656,12 +660,13 @@ def test_a_default_config_join_in_a_125_character_folder_is_not_refused(
     its widest name, the widest pair's receipt would pass the limit, and
     the default join fetches beside the output root all the same.
     """
+    tmp_path = path_budget_root
     from woof import fetch_guard
     from woof.static.highres_production import deepest_receipt_path
 
     join = hrrr_hierarchy_direct
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character folder")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     folder = tmp_path / ("p" * (125 - len(str(tmp_path)) - 1))
     output = folder / "short-name"
     sibling = join._highres_cache_sibling(output)

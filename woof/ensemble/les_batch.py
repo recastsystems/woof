@@ -1,14 +1,13 @@
 """Many small large-eddy domains of one shape on one card, in one process.
 
-EXPERIMENTAL, opt-in: ``woof les-batch PLAN.toml --out DIR``. Nothing else in
+EXPERIMENTAL, opt-in: ``woof les-batch run PLAN.toml --out DIR``. Nothing else in
 the engine calls this module, so every other run is unchanged.
 
 Research datasets are built from many small large-eddy runs (for example
 117 x 117 points at 120 m with 118 levels). Run as separate processes, each
 one pays a fixed card cost (CUDA context, the driver's per-thread local
 memory reservation for the deep column kernels, compiled kernels, lookup
-tables): about 2.3 GB with full physics at 118 levels on a 16 GB card, more
-on a big card. This door builds every member of one plan inside ONE process
+tables). This door builds every member of one plan inside ONE process
 and steps them together on one card, so that fixed part is paid once.
 
 How members run. Each member is the engine's ordinary single-domain model
@@ -202,11 +201,125 @@ def member_config(shape, member):
     return cfg
 
 
+def stepped_config(shape, member):
+    """The RunConfig the member steps with: :func:`member_config`, plus radiation,
+    surface layer and land surface under ``physics = "full"``."""
+    cfg = member_config(shape, member)
+    if shape.physics == "full":
+        cfg = dataclasses.replace(cfg, ra_lw_physics=4, ra_sw_physics=4, radt=shape.radt_minutes,
+                                  sf_sfclay_physics=1, sf_surface_physics=2, isfflx=1,
+                                  tke_heat_flux=0.0, num_soil_layers=4)
+    return cfg
+
+
+#: What a member's pool holds over its itemized arrays, and what one more
+#: member takes outside its pool (its stream, queue and kernel launch state).
+#:
+#: MEASURED, NVML memory of the whole process, RTX 4090, 15 Dec 2026, dx 120 m:
+#:
+#:   ==========================  =======  ========  ==========  =====
+#:   shape                       members  itemized  pool holds  card
+#:   ==========================  =======  ========  ==========  =====
+#:   117 x 117 x 118 dry               1       391         422    938
+#:   117 x 117 x 118 dry               8       391         422   4752
+#:   117 x 117 x 118 thompson          1       916         966   3920
+#:   117 x 117 x 118 thompson          6       916         966  10046
+#:   117 x 117 x 118 full              1      2425        2907   5452
+#:   117 x 117 x 118 full              2      2425        2907   8588
+#:   117 x 117 x 118 full              3      2425        2907  11724
+#:   200 x 200 x 60 full               1      2649        2642   4000
+#:   200 x 200 x 60 full               2      2649        2759   6862
+#:   ==========================  =======  ========  ==========  =====
+#:
+#: (MiB; "card" includes the 386 MiB CUDA context.) The itemized price is what a
+#: member has in use at its peak: 2377 MiB measured at 117 x 117 x 118 full,
+#: without the tables the batch shares, and within 4 % at twelve other shapes. Its
+#: pool also keeps about 480 MiB of freed blocks while the card has room, 3136
+#: MiB a member with what it takes outside. The price of 2850 MiB leaves those
+#: out, because a member that runs short takes them back (:class:`_SharedRoom`).
+MEMBER_POOL_MARGIN = 1.07
+MEMBER_OUTSIDE_POOL_BYTES = {"dry": 128 * 2**20, "thompson": 256 * 2**20, "full": 256 * 2**20}
+
+
+def batch_memory(shape, member, *, profile=None):
+    """What a batch of this shape takes on the card: once for the batch, and per member.
+
+    From the engine's own itemized price of the member's configuration
+    (:func:`woof.core.preflight.estimate_experiment`), divided the way the
+    batch holds it. Every member has its own pool with its arrays and its own
+    radiation workspace. The process has one of the rest: the kernels' local
+    memory, the radiation and Thompson tables, and the engine's margin for
+    what the itemization leaves out. The CUDA context is not in it, because
+    the free memory it is compared with is read with the context already made.
+    """
+    from woof.core import preflight
+    experiment = _member_experiment(shape, member)
+    price = preflight.estimate_experiment(experiment, profile=profile)
+    domain = price.domains[0]
+    itemized = domain.resident_bytes + domain.transient_bytes + price.workspace_bytes
+    context = int(price.local_memory_profile.cuda_context_bytes)
+    return {
+        "shared_bytes": int(max(0, price.non_pool_device_bytes - context) + price.k_tables_bytes
+                            + price.physics_tables_bytes + preflight.ENVELOPE_UNMODELLED_BYTES),
+        "member_bytes": (int(math.ceil(itemized * MEMBER_POOL_MARGIN))
+                         + MEMBER_OUTSIDE_POOL_BYTES[shape.physics]),
+        "member_itemized_bytes": int(itemized),
+    }
+
+
+def _gib(nbytes):
+    return f"{nbytes / 2**30:.1f} GiB"
+
+
+def _read_card(device_id):
+    """The card's kernel-memory profile and its free bytes, read now."""
+    import cupy as cp
+    from woof.core import preflight
+    with cp.cuda.Device(device_id):
+        return (preflight.local_memory_profile_from_device(cp, device_id=device_id),
+                preflight.device_free_and_total_bytes(device_id)[0])
+
+
+def admit_members(shape, members, *, device_id=0, free_bytes=None, profile=None):
+    """Refuse a member count the card cannot hold, before any member is built.
+
+    THE BREAKAGE THIS PREVENTS: every member builds at once, so a plan too big
+    for the card ran all of them out of memory together and completed none (8
+    members of 117 x 117 x 118 with full physics on a 24 GB card, 4 Dec 2026)
+    where fewer would have run. Returns the price, for the manifest.
+    """
+    if free_bytes is None or profile is None:
+        read_profile, read_free = _read_card(device_id)
+        profile = read_profile if profile is None else profile
+        free_bytes = read_free if free_bytes is None else free_bytes
+    price = batch_memory(shape, members[0], profile=profile)
+    count = len(members)
+    shared, each = price["shared_bytes"], price["member_bytes"]
+    need = shared + count * each
+    fits = max(0, (int(free_bytes) - shared) // each)
+    price.update(members=count, need_bytes=need, card=profile.name, card_free_bytes=int(free_bytes),
+                 members_that_fit=int(fits))
+    if count <= fits:
+        return price
+    size = f"{shape.nx} x {shape.ny} x {shape.nz} ({shape.physics} physics)"
+    asked = f"{count} member{'s' if count != 1 else ''} of {size}"
+    held = (f"need{'s' if count == 1 else ''} {_gib(need)} on the card ({_gib(shared)} held once for the batch and {_gib(each)} for each "
+            f"member) and {profile.name} has {_gib(free_bytes)} free")
+    if fits:
+        advice = (f"{fits} member{'s fit' if fits != 1 else ' fits'}: put at most {fits} in one batch, or run the "
+                  f"plan {fits} at a time with --members")
+    else:
+        advice = "not one member of this shape fits: free the card, or use fewer points or levels"
+    raise LesBatchRefused(f"{asked} {held}. {advice[0].upper()}{advice[1:]}.")
+
+
 def build_member(shape, member):
     """Build one member on the current device, stream and allocator.
 
     The same construction as ``tools/les_throughput.py`` (the probe behind the
-    measured single-run and MPS rates), with the member's own values.
+    measured single-run and MPS rates), with the member's own values, and with
+    full physics the radiation chunk workspace the member's price counts
+    (:func:`member_radiation_workspace`).
     """
     import numpy as np
     from woof.verify.cases import convective_boundary_layer as cbl
@@ -216,9 +329,7 @@ def build_member(shape, member):
         import gc
         import cupy as cp
         from woof.core.physics import initialize_physics
-        cfg = dataclasses.replace(cfg, ra_lw_physics=4, ra_sw_physics=4, radt=shape.radt_minutes,
-                                  sf_sfclay_physics=1, sf_surface_physics=2, isfflx=1,
-                                  tke_heat_flux=0.0, num_soil_layers=4)
+        cfg = stepped_config(shape, member)
         state.physics = None
         gc.collect()
         cp.get_default_memory_pool().free_all_blocks()
@@ -230,7 +341,51 @@ def build_member(shape, member):
             radiation_longitude=np.full((cfg.ny, cfg.nx), member.lon))
         if state.physics is None:
             state.physics = driver
+        workspace = member_radiation_workspace(shape, member)
+        if workspace is not None:
+            from woof.core.radiation_composition import attach_modern_workspace
+            attach_modern_workspace(state.physics.radiation_callable, workspace)
     return cfg, state
+
+
+def _member_experiment(shape, member):
+    """The member's experiment as its price reads it, model top included."""
+    from woof.core.grid import make_base_state, make_vertical_coord
+    from woof.experiment import experiment_from_run_config
+    from woof.verify.cases import convective_boundary_layer as cbl
+    cfg = stepped_config(shape, member)
+    experiment = experiment_from_run_config(cfg, member.start)
+    # The radiation column goes on above the model top, so the workspace
+    # depends on the pressure there.
+    base = make_base_state(make_vertical_coord(cfg.nz), cbl._theta_profile, p_surf=cfg.p_surf, ztop=cfg.ztop)
+    return dataclasses.replace(
+        experiment, vertical=dataclasses.replace(experiment.vertical, p_top=float(base.p_top)))
+
+
+def member_radiation_workspace(shape, member, *, array_module=None):
+    """The RRTMGP chunk workspace a member's price counts, made on the current
+    device, stream and allocator; None where the member's radiation has none.
+    ``array_module`` (NumPy) makes it on the host, for a check without a card.
+
+    THE BREAKAGE THIS PREVENTS: the member's price (:func:`batch_memory`) is
+    the engine's itemized price, which runs radiation in column chunks over
+    one workspace held for the run, as a forecast does. The member ran it
+    without one: every call took the whole domain at once and allocated its
+    own optical depths (653 MiB for 64 x 64 x 60), which the pool then split
+    for the step's small arrays, so the next call allocated another. One
+    member held 1,853 MiB at its second radiation call against the 1,331 MiB
+    pool share its price counts, and two members fitted the room their price
+    asks only when one's call ended before the other's began (a release
+    gate's loaded GPU lane wrote one off).
+    """
+    if shape.physics != "full":
+        return None
+    from woof.core.model import SharedRRTMGPChunkWorkspace, uses_modern_rrtmgp_workspace
+    experiment = _member_experiment(shape, member)
+    if not uses_modern_rrtmgp_workspace(experiment):
+        return None
+    return SharedRRTMGPChunkWorkspace(nz=experiment.root.run.nz, column_chunk=experiment.column_chunk,
+                                      p_top=experiment.vertical.p_top, _array_module=array_module)
 
 
 def _stamp(start, seconds):
@@ -349,6 +504,46 @@ def _synchronize():
 
 class MemberWrittenOff(RuntimeError):
     """One member stopped; the rest of the batch keeps going."""
+
+
+class _SharedRoom:
+    """Lets a member that runs short take back what the other pools only keep.
+
+    Every member has its own pool, and a pool keeps its freed blocks for its
+    next allocation. CuPy empties the pool that ran short and no other.
+    THE BREAKAGE THIS PREVENTS: on a full card one member's radiation call
+    found no room for its 830 MiB optical depths and was written off, with as
+    much lying unused in its neighbours' pools: 2 members of 117 x 117 x 118
+    in the memory their price asks completed 1.
+    """
+
+    #: A neighbour may take the released room first, for a call of its own.
+    ATTEMPTS = 8
+
+    def __init__(self):
+        self._pools = []
+        self._lock = threading.Lock()
+
+    def allocator(self, pool, malloc):
+        """``malloc`` on ``pool``, retried once the others have let go."""
+        with self._lock:
+            self._pools.append(pool)
+
+        def allocate(size):
+            from cupy.cuda.memory import OutOfMemoryError
+            for attempt in range(self.ATTEMPTS):
+                try:
+                    return malloc(size)
+                except OutOfMemoryError:
+                    if attempt + 1 == self.ATTEMPTS:
+                        raise
+                    with self._lock:
+                        pools = tuple(self._pools)
+                    for other in pools:
+                        # The driver frees a block after the queued kernels
+                        # that use it, as when a pool empties itself.
+                        other.free_all_blocks()
+        return allocate
 
 
 class StartGate:
@@ -529,13 +724,14 @@ def run_member(shape, member, outdir, *, gate=None, log=print, fail_at_step=None
 class _LockstepScope:
     """A member's own stream, pool and CFL owner, entered for each call."""
 
-    def __init__(self, member_id):
+    def __init__(self, member_id, room):
         import contextvars
         import cupy as cp
         from woof.core.cfl_member import member_cfl_scope
         self.member_id = member_id
         self.stream = cp.cuda.Stream(non_blocking=True)
         self.pool = cp.cuda.MemoryPool()
+        self.malloc = room.allocator(self.pool, self.pool.malloc)
         self.context = contextvars.copy_context()
         self._cfl = member_cfl_scope()
         self.context.run(self._cfl.__enter__)
@@ -544,7 +740,7 @@ class _LockstepScope:
         import cupy as cp
 
         def scoped():
-            with self.stream, cp.cuda.using_allocator(self.pool.malloc):
+            with self.stream, cp.cuda.using_allocator(self.malloc):
                 return function()
         return self.context.run(scoped)
 
@@ -575,9 +771,9 @@ def _run_lockstep(plan, members, outdir, *, log, fail_member, fail_at_step):
     side by side while the host queues the next ones; no thread contends
     for the interpreter lock.
     """
-    runs, scopes = [], []
+    runs, scopes, room = [], [], _SharedRoom()
     for member in members:
-        scope = _LockstepScope(member.member_id)
+        scope = _LockstepScope(member.member_id, room)
         run = MemberRun(plan.shape, member, outdir, log=log,
                         fail_at_step=fail_at_step if member.member_id == fail_member else None)
         try:
@@ -647,13 +843,16 @@ def _peak_sampler():
 
 def run_alone(plan, member_id, outdir, *, log=print):
     """The reference: one member, the ordinary default stream and pool."""
+    member = plan.member(member_id)
+    price = admit_members(plan.shape, (member,))
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     peak, stop = _peak_sampler()
-    receipt = run_member(plan.shape, plan.member(member_id), outdir, log=log)
+    receipt = run_member(plan.shape, member, outdir, log=log)
     stop.set()
     manifest = {"contract": LES_BATCH_CONTRACT, "mode": "alone", "note": EXPERIMENTAL_NOTE,
-                "environment": _environment(), "plan": plan.receipt(), "members": [receipt],
+                "environment": _environment(), "plan": plan.receipt(), "memory_price": price,
+                "members": [receipt],
                 "device_used_peak_mib": round(peak["used"] / 2**20, 1),
                 "device_used_added_peak_mib": round((peak["used"] - peak["start"]) / 2**20, 1)}
     for item in manifest["members"]:
@@ -679,9 +878,10 @@ def run_batch(plan, outdir, *, member_ids=None, device_id=0, log=print, fail_mem
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
     from woof.ensemble.member_stream import member_cuda_scope
+    members = plan.members if member_ids is None else tuple(plan.member(i) for i in member_ids)
+    price = admit_members(plan.shape, members, device_id=device_id)
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    members = plan.members if member_ids is None else tuple(plan.member(i) for i in member_ids)
     gate = StartGate(len(members))
     peak, stop = _peak_sampler()
     print_lock = threading.Lock()
@@ -690,8 +890,12 @@ def run_batch(plan, outdir, *, member_ids=None, device_id=0, log=print, fail_mem
         with print_lock:
             log(text)
 
+    room = _SharedRoom()
+
     def work(member):
-        with member_cuda_scope(device_id=device_id, member_id=member.member_id) as owned:
+        import cupy as cp
+        with member_cuda_scope(device_id=device_id, member_id=member.member_id) as owned, \
+                cp.cuda.using_allocator(room.allocator(owned.pool, owned.malloc)):
             result = run_member(plan.shape, member, outdir, gate=gate, log=locked_log,
                                 fail_at_step=fail_at_step if member.member_id == fail_member else None)
         result["cuda_scope"] = owned.receipt()
@@ -731,7 +935,7 @@ def run_batch(plan, outdir, *, member_ids=None, device_id=0, log=print, fail_mem
     manifest = {"contract": LES_BATCH_CONTRACT, "mode": "batch", "note": EXPERIMENTAL_NOTE,
                 "scheduler": scheduler,
                 "execution": "ordinary members, one CUDA stream and pool each, one process, one card",
-                "environment": _environment(), "plan": plan.receipt(), "summary": summary,
+                "environment": _environment(), "plan": plan.receipt(), "memory_price": price, "summary": summary,
                 "members": results}
     (outdir / "les-batch-manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
     return manifest
@@ -747,8 +951,9 @@ def _restart_words(path):
 def _history_words(path):
     import netCDF4
     import numpy as np
+    from woof.io.netcdf_serialization import netcdf4_session
     words = {}
-    with netCDF4.Dataset(path) as ds:
+    with netcdf4_session(), netCDF4.Dataset(path) as ds:
         ds.set_auto_maskandscale(False)
         for name, variable in ds.variables.items():
             words[name] = np.ascontiguousarray(variable[...]).tobytes()
@@ -805,6 +1010,8 @@ def _cmd_run(args):
     name = ("les-batch-manifest.json" if args.alone is None
             else f"les-batch-manifest-alone-{args.alone:04d}.json")
     print(f"les-batch manifest: {Path(args.out) / name}", flush=True)
+    if not ok:
+        print("les-batch: no member completed; each member-receipt.json names the reason", file=sys.stderr)
     return 0 if ok else 1
 
 

@@ -59,16 +59,32 @@ def test_the_session_actually_serializes():
     assert entered.is_set()
 
 
-def test_the_lock_is_not_reentrant_by_construction():
-    """A holder must not open a second session, and the type says so.
+def test_a_holder_reaching_a_second_session_keeps_the_lock():
+    """Re-entrant by construction, and still one thread at a time.
 
-    An RLock here would let one call site nest two sessions and look
-    correct while the contract it documents ('every session takes this')
-    quietly stopped meaning anything.
+    The writers that hold the lock around a whole WrfoutWriter (the async
+    domain writer, the member-column store, the level tapes) reach the
+    writer's own publish check, which takes it too.  With a plain Lock the
+    choice was a hang there or a check left unlocked, and the unlocked one
+    is the 3.0.15 E4 crash (rc 139).  Nesting must not let another thread in.
     """
-    from woof.io.netcdf_serialization import NETCDF4_IO_LOCK
+    from woof.io.netcdf_serialization import NETCDF4_IO_LOCK, netcdf4_session
 
-    assert isinstance(NETCDF4_IO_LOCK, type(threading.Lock()))
+    assert isinstance(NETCDF4_IO_LOCK, type(threading.RLock()))
+    other_got_in = threading.Event()
+
+    def other():
+        with netcdf4_session():
+            other_got_in.set()
+
+    with NETCDF4_IO_LOCK:
+        with netcdf4_session():  # the writer's publish check inside its caller's hold
+            thread = threading.Thread(target=other, daemon=True)
+            thread.start()
+            assert not other_got_in.wait(0.3), "another thread entered while the lock was held twice"
+        assert not other_got_in.wait(0.3), "another thread entered while the lock was still held once"
+    thread.join(timeout=5.0)
+    assert other_got_in.is_set(), "the other session never ran"
 
 
 # ------------------------------------ every table read is under the lock
@@ -134,6 +150,109 @@ def test_the_audit_catches_an_unguarded_open(tmp_path):
         encoding="utf-8")
     opens = _dataset_opens(source)
     assert [guarded for _lineno, guarded in opens] == [False, True]
+
+
+def test_the_module_local_locks_are_the_process_lock():
+    """The renderer's history reads and the Earth-2 member checks had locks
+    of their own, which excluded each other and nobody else (3.0.15 E4: rc
+    139, the member-column writer in validate_wrfout_file beside another
+    netCDF4 session)."""
+    from woof import earth2_run, render
+    from woof.io.netcdf_serialization import NETCDF4_IO_LOCK
+
+    assert render._NETCDF_LOCK is NETCDF4_IO_LOCK
+    assert earth2_run._HDF5_LOCK is NETCDF4_IO_LOCK
+
+
+@pytest.mark.parametrize("relative", ["ensemble/wrfout_inventory.py", "ensemble/pool.py",
+                                      "ensemble/les_batch.py", "io/frame_check.py",
+                                      "core/dfi_output.py", "ingest/regular_netcdf.py", "ingest/preflight.py",
+                                      "ingest/lake_state.py", "spectral_nudging/surface_inputs.py",
+                                      "source_authorities.py", "moving_downscale.py", "downscale.py",
+                                      "wrf_direct.py", "ncep_suite/hiresw.py", "earth2_members.py",
+                                      "obs/radar_grid.py", "core/chem_rrtmgp_aerosol.py", "setup_targets.py"])
+def test_every_ensemble_netcdf4_read_holds_the_session(relative):
+    """Readers that run on member, reader or pool threads, or on the main
+    thread of a later member's preparation, beside the history writers and
+    the member-column store, each of which holds the lock."""
+    import woof
+
+    opens = _dataset_opens(pathlib.Path(woof.__file__).parent / relative)
+    assert opens, f"woof/{relative} no longer opens a Dataset: drop it from this list"
+    assert [lineno for lineno, guarded in opens if not guarded] == [], relative
+
+
+_RACE = r"""
+import sys, threading
+from pathlib import Path
+import numpy as np
+from woof.io.netcdf_serialization import NETCDF4_IO_LOCK
+from woof.io.wrfout import WrfoutWriter
+from woof.ensemble.wrfout_inventory import wrfout_valid_times
+
+root, rounds, mode = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+failures = []
+threading.excepthook = lambda args: failures.append(repr(args.exc_value))
+frame = {"T": np.zeros((4, 32, 32), np.float32), "PSFC": np.ones((32, 32), np.float32)}
+
+def tape(path):
+    # The ordinary history writer: write one frame, publish it (which reopens it with netCDF4 to check it).
+    with WrfoutWriter(path, nx=32, ny=32, nz=4, dx=1000.0, dy=1000.0, global_attrs={},
+                      field_schema=frame) as writer:
+        writer.write_frame("2026-12-11_00:00:00", frame)
+
+read = root / "read" / "wrfout_d01_2026-12-11_00_00_00"
+tape(read)
+
+def member_columns():
+    # woof.live_columns.MemberColumns._write: its frame, written and checked under the lock.
+    for i in range(rounds):
+        with NETCDF4_IO_LOCK:
+            tape(root / "columns" / f"wrfout_d01_{i % 3}")
+
+def history():
+    # runtime.write_case_output on the run's main thread: the E4 crash's other thread.
+    for i in range(rounds):
+        tape(root / "history" / f"wrfout_d01_{i % 3}")
+
+def inventory():
+    # A member being inventoried on its own thread at the same time.
+    for _ in range(3 * rounds):
+        assert wrfout_valid_times(read) == ("2026-12-11_00:00:00",)
+
+threads = [threading.Thread(target=member_columns),
+           threading.Thread(target=history if mode == "history" else inventory)]
+for t in threads: t.start()
+for t in threads: t.join()
+if failures:
+    sys.exit("a thread failed: " + "; ".join(failures))
+print("both threads finished")
+"""
+
+
+@pytest.mark.parametrize("mode", ["history", "inventory"])
+def test_a_netcdf4_session_beside_the_member_column_writer_does_not_crash(tmp_path, mode):
+    """Two threads in HDF5 at once.  ``history``: the ordinary history
+    writer's publish check beside the member-column store's, the 3.0.15 E4
+    crash (rc 139, no message); before the writer took the lock this race
+    died with SIGSEGV or SIGBUS in 5 of 5 runs on a development machine, and so did
+    ``inventory`` with the member inventory read unguarded.  Run in a
+    child, so a crash fails this test rather than the session."""
+    import subprocess
+    import sys
+
+    import woof
+
+    pytest.importorskip("netCDF4")
+    from woof.io import nc_writer_bridge
+
+    if nc_writer_bridge.unavailable_reason() is not None:
+        pytest.skip(nc_writer_bridge.unavailable_reason())
+    child = subprocess.run([sys.executable, "-X", "faulthandler", "-c", _RACE, str(tmp_path), "200", mode],
+                           capture_output=True, text=True, timeout=600,
+                           cwd=pathlib.Path(woof.__file__).resolve().parents[1])
+    assert child.returncode == 0, (child.returncode, child.stderr[-3000:])
+    assert "both threads finished" in child.stdout
 
 
 @pytest.mark.parametrize("module", ["woof.io.wrfout"])

@@ -108,6 +108,32 @@ def convert_physics_theta_tendency(state, theta_tendency, qv_tendency, *, therma
         np.float32(c.RVOVRD), theta_tendency)
 
 
+def moist_theta_increment(state, dry_theta, vapour):
+    """The change of the carried theta less base for a change of dry theta and of vapour, both from ``state``.
+
+    ``theta_m = theta (1 + r qv)``: vapour added at a fixed theta_m cools the air, by 0.48 K for each g/kg at 300 K.
+    Either argument may be None (no change).  ``state.qv + vapour`` is held at or above zero, as the writers clip it.
+    """
+    ratio = np.float32(c.RVOVRD)
+    before = np.float32(1.0) + ratio * state.qv
+    after = before
+    if vapour is not None:
+        after = np.float32(1.0) + ratio * (state.qv + vapour).clip(0.0, None)
+    change = state.total_theta() * (after - before)
+    return change if dry_theta is None else change + dry_theta * after
+
+
+def moist_theta_rate(state, dry_rate, vapour_rate):
+    """The same per unit time, at the state's present theta and vapour (WRF ``conv_t_tendf_to_moist``)."""
+    ratio = np.float32(c.RVOVRD)
+    rate = 0.0
+    if dry_rate is not None:
+        rate = (np.float32(1.0) + ratio * state.qv) * dry_rate
+    if vapour_rate is not None:
+        rate = rate + ratio * state.total_theta() * vapour_rate
+    return rate
+
+
 def dry_cumulus_theta_tendency(state, theta_tendency, qv_tendency):
     """``phy_prep``:5323-5334 inverse for uncoupled advective forcing."""
     if state.qv is None:

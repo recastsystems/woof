@@ -49,7 +49,7 @@ _DONOR_KEYS = {
     "levels_pa", "fields", "blend", "horizontal",
 }
 _TRANSPORT_KEYS = {"url", "index_suffix", "valid_from"}
-_FIELD_KEYS = {"index", "discipline", "category", "parameter", "level_pressure", "scale"}
+_FIELD_KEYS = {"constant", "index", "discipline", "category", "parameter", "level_pressure", "scale"}
 _BLEND_KINDS = {"log_pressure_linear"}
 _HORIZONTAL_KINDS = {"bilinear"}
 #: WPS ``xlvl`` codes that are not isobaric levels: the surface and mean sea level.
@@ -101,6 +101,11 @@ def validate_upper_air_donor(value: object) -> dict:
         if spec.get("level_pressure") is True:
             if set(spec) != {"level_pressure"}:
                 raise ValueError(f"upper_air_donor.fields.{name}: a level-pressure field reads no record")
+            continue
+        if "constant" in spec:
+            value = spec["constant"]
+            if set(spec) != {"constant"} or isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"upper_air_donor.fields.{name}: a constant field is {{'constant': NUMBER}} alone")
             continue
         if {"index", "discipline", "category", "parameter"} - set(spec):
             raise ValueError(f"upper_air_donor.fields.{name} needs index, discipline, category and parameter")
@@ -294,7 +299,8 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
         raise ValueError(f"{path}: the source carries {undeclared} at its top ({top:g} Pa) and the upper-air "
                          f"donor declares no field for them; the column above would be missing them")
     read = {name: sorted({*plan["append_pa"], *(p for p, _ in plan["blend"])})
-            for name in fields if not donor["fields"][name].get("level_pressure")}
+            for name in fields if not donor["fields"][name].get("level_pressure")
+            and "constant" not in donor["fields"][name]}
     records = sorted({(donor["fields"][name]["index"], _level_name(p))
                       for name, levels in read.items() for p in levels})
     root = Path(cache_dir) if cache_dir is not None else path.parent / ".upper-air"
@@ -316,6 +322,8 @@ def append_upper_air_to_wps(path, donor: Mapping[str, object], *, valid_time: da
         spec = donor["fields"][name]
         if spec.get("level_pressure"):
             return np.full((ny, nx), float(level))
+        if "constant" in spec:
+            return np.full((ny, nx), float(spec["constant"]))
         return float(spec.get("scale", 1.0)) * _bilinear(planes[name][level], lat_axis, lon_axis, latitude, longitude)
 
     weights = dict(plan["blend"])

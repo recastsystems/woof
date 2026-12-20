@@ -152,7 +152,8 @@ def emit_recipe(*, recipe, region, spacing_km, source, cycle, hours,
     # boundaries come from f(K+i), as the wizard door writes it.  --recipe
     # used to refuse the lead, so a recipe run could only start at a cycle.
     start_hour = int(forecast_start_hour or 0)
-    lead_refusal = wizard.forecast_start_hour_refusal(source, start_hour, hours)
+    lead_refusal = wizard.forecast_start_hour_refusal(source, start_hour, hours,
+                                                      cycle=cycle)
     if lead_refusal:
         raise ValueError(lead_refusal)
     cycle_time = wizard._resolve_cycle(cycle, source=source, hours=hours,

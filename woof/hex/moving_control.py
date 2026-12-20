@@ -150,7 +150,14 @@ class MovingControl:
         decided on this frame can wait for its mesh and land on this frame.
         Without the request the forecast never waits. A missing reply is a
         controller failure, never permission to advance outside the fine region.
+
+        A SIGTERM to the forecast ends the wait at once (woof.hex.stop_signal): the forecast then stops at this
+        step boundary, and no verdict is taken. THE BREAKAGE THIS PREVENTS (E4 moving case, 17 Dec 2026): the
+        controller stopped the first forecast of a start over while its class thread waited here for the 0.5 h
+        verdict the controller would never write; the wait outlived the controller's 60 s grace.
         """
+        from .stop_signal import requested as stop_requested, wait as stop_wait
+
         path = self.directory / AWAIT_NAME
         if not path.is_file():
             return None
@@ -164,6 +171,11 @@ class MovingControl:
         deadline = time.monotonic() + float(request.get("timeout_seconds", 300.0))
         began = time.monotonic()
         while time.monotonic() < deadline:
+            if stop_requested():
+                self._append(PROGRESS_NAME, {"verdict": None, "model_seconds": float(model_seconds),
+                                             "waited_seconds": time.monotonic() - began,
+                                             "reason": "the forecast was stopped by a signal"})
+                return None
             if answer.is_file():
                 try:
                     verdict = json.loads(answer.read_text(encoding="utf-8"))
@@ -173,7 +185,7 @@ class MovingControl:
                     self._append(PROGRESS_NAME, {"verdict": verdict, "model_seconds": float(model_seconds),
                                                  "waited_seconds": time.monotonic() - began})
                     return verdict
-            time.sleep(0.5)
+            stop_wait(0.5)
         self._append(PROGRESS_NAME, {"verdict": None, "model_seconds": float(model_seconds),
                                      "waited_seconds": time.monotonic() - began, "reason": "timeout; refusing to advance"})
         raise TimeoutError(f"moving controller did not answer frame {model_seconds:g} s before its verdict deadline")
@@ -199,6 +211,11 @@ class MovingControl:
             verdict = self._await_verdict(model_seconds)
             if verdict is not None and verdict.get("stop"):
                 request = dict(verdict, stop_at_seconds=float(model_seconds))
+        from .stop_signal import requested as stop_requested
+        if stop_requested():
+            # A signal stops the forecast at this step boundary (woof.hex.stop_signal): no carrier and no seal of an
+            # instant the controller did not ask for.
+            return False
         if request is not None and float(model_seconds) >= float(request["stop_at_seconds"]):
             self.stopped = dict(request, stopped_at_seconds=float(model_seconds), wall_utc=time.time())
             self._append(PROGRESS_NAME, {"stopped": self.stopped})

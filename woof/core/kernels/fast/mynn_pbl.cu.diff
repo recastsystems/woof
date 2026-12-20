@@ -230,10 +230,10 @@
 +    }
 +#endif
 +
- #if defined(MYNN_GSD41)
-     // Fork mym_predict :2044-2114: diffusion is not density weighted and
-     // has no EDMF minimum diffusivity.
-@@ -1933,6 +2096,251 @@
+ #if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+     // MYNN_COLUMN_MASS (correct-mode MY2, gpuwm/correct_mode.py): the fork's
+     // solve with the density of the layer and of its interfaces, so TKE
+@@ -1958,6 +2121,251 @@
      const real flqv = flqv_col[column];
      const real flqc = flqc_col[column];
  
@@ -465,7 +465,14 @@
 +            dqc[idx] = (sqc2[idx] - sqc[idx]) * inv_delt;
 +            dqi[idx] = (sqi2[idx] - sqi[idx]) * inv_delt;
 +            dqs[idx] = 0.0f;
++#if defined(MYNN_FILL_HEAT_ONCE)
++            // Correct-mode MY3 (NCAR/MYNN-EDMF e4476911): theta before the
++            // repair, which adds the heat of its own fill to dth, once.
++            const real inv_ex = 1.0f / exner[idx];
++            dth[idx] = (thl[idx] + (xlvcp * inv_ex) * sqc2[idx] + (xlscp * inv_ex) * sqi2[idx] - th[idx]) * inv_delt;
++#else
 +            dth[idx] = 0.0f;
++#endif
 +        }
 +        mynn_moisture_check_column(
 +            delt, delp + base, exner + base, sqv2 + base, sqc2 + base,
@@ -475,17 +482,19 @@
 +            const int idx = base + k;
 +            const real oz = ozone[idx];
 +            dozone[idx] = (oz < 0.0f) ? (-0.99f * oz * inv_delt) : 0.0f;
++#if !defined(MYNN_FILL_HEAT_ONCE)
 +            const real inv_ex = 1.0f / exner[idx];
 +            dth[idx] = (thl[idx] + (xlvcp * inv_ex) * sqc2[idx] + (xlscp * inv_ex) * sqi2[idx] - th[idx]) * inv_delt;
++#endif
 +        }
 +        return;
 +    }
 +#endif
 +
      // ---- module_bl_mynn.F:4136-4163 diffusion "constants" ----------------
- #if defined(MYNN_GSD41)
-     // Fork mynn_tendencies :2835-3108 uses DFm/DFh directly, including
-@@ -2393,6 +2801,9 @@
+ #if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+     // MYNN_COLUMN_MASS (correct-mode MY2): the fork's system with the layer
+@@ -2449,6 +2857,9 @@
  
  __device__ real mynn_expm1f(real x)
  {
@@ -495,7 +504,7 @@
      const real ln2_hi = __uint_as_float(0x3F317180u);
      const real ln2_lo = __uint_as_float(0x3717F7D1u);
      const real invln2 = __uint_as_float(0x3FB8AA3Bu);
-@@ -2477,6 +2888,9 @@
+@@ -2533,6 +2944,9 @@
  // saturated at 22.
  __device__ real mynn_tanhf(real x)
  {
@@ -505,7 +514,7 @@
      const real tiny = 1.0e-30f;
      unsigned word = __float_as_uint(x);
      unsigned magnitude = word & 0x7FFFFFFFu;
-@@ -3950,6 +4364,298 @@
+@@ -4006,6 +4420,298 @@
      real landsea = landsea_a[column], ts = ts_a[column];
      real psig_shcu = psig_shcu_a[column];
  

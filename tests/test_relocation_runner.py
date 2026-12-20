@@ -546,6 +546,55 @@ def test_requested_shift_clamps_to_the_bounds_and_says_so():
     assert "max_move_parent_cells" in outcome["clamped_by"]
 
 
+def test_a_scheduled_move_past_the_nest_width_reinitialises_instead_of_stopping(
+        tmp_path, capsys):
+    """ENGINE-LIST row 42: a follow source asking for more than the nest is
+    wide used to end the run at relocate_child ("shares no cell").  With no
+    overlap floor and no per-move cap the runner executes it, the move is
+    a re-initialisation from the parent, its row says so, the ledger audit
+    accepts it, and the next cadence moves on from the new placement."""
+    from woof.core.nest_relocation import NEW_PLACEMENT_FILL_SOURCE
+    from tools.relocation_ledger_audit import Audit, audit_ledger
+
+    parent_plane, parent, child = _cpu_tree()
+    width = int(child.cfg.run.nx) // int(child.cfg.parent_grid_ratio)
+    start_i = int(child.cfg.i_parent_start)
+    model = _model(parent, child)
+    receipts_path = tmp_path / "relocation.json"
+    config = RelocationConfig(
+        enabled=True, grid_id=2, max_move_parent_cells=None,
+        min_overlap_fraction=None, moves=(
+            ScheduledRelocationMove(60.0, -(width + 1), 0),
+            ScheduledRelocationMove(120.0, 1, 0)))
+    runner = _runner(parent_plane, config, receipts_path=receipts_path)
+    outcomes = []
+    for ticks in (60, 120):
+        _advance(model, parent, child, ticks)
+        outcomes.append(runner.on_period_begin(model, {1: parent.clock}))
+    far, near = outcomes
+    assert far["event"] == "relocated" and near["event"] == "relocated"
+    assert far["executed_shift_parent_cells"] == [-(width + 1), 0]
+    assert far["overlap_fraction"] == 0.0
+    assert far["new_placement"] is True
+    assert far["reinitialization"]["reason"] == "no overlap"
+    assert far["donor_alignment_pass"] is None
+    assert far["parent_bitwise_unchanged"] is True
+    assert far["fill"]["strip_fill_source"] == NEW_PLACEMENT_FILL_SOURCE
+    assert far["fill"]["fields_transplanted"] == 0
+    assert far["fill"]["spin_up_cells"] == (
+        int(child.cfg.run.nx) * int(child.cfg.run.ny))
+    # The next move is an ordinary one from the new placement.
+    assert "new_placement" not in near
+    assert near["donor_alignment_pass"] is True
+    assert child.cfg.i_parent_start == start_i - width
+    assert "nest d02 re-initialised from its parent" in capsys.readouterr().out
+    runner.close_receipt(model)
+    audit = Audit()
+    audit_ledger(json.loads(receipts_path.read_text()), audit)
+    assert audit.passed, audit.failures
+    assert any("re-initialisation" in note for note in audit.notes)
+
+
 def test_unstarted_child_holds_with_a_reason():
     parent_plane, parent, child = _cpu_tree()
     child._started = False

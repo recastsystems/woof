@@ -126,3 +126,15 @@ if pytest is not None:
                 report.outcome = "skipped"
                 report.longrepr = (str(item.path), (lineno or 0) + 1, f"Skipped: {reason}")
         return report
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_make_collect_report(collector):
+        """The same for a test file that imports a left-out module at its top: gpuwm 3.0.18's Stage 1 list names the
+        desktop front end's tests, and one of them failing to import ended the whole collection."""
+        report = yield
+        if report.failed and getattr(report, "call", None) is not None and _snapshot_module() is not None:
+            reason = report.call.excinfo is not None and _snapshot.skip_reason(report.call.excinfo.value)
+            if reason:
+                report.outcome = "skipped"
+                report.longrepr = (str(collector.path), 1, f"Skipped: {reason}")
+        return report

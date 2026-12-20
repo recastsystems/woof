@@ -20,6 +20,9 @@ from woof.cli import main
 #: the default root as staged, for the default-root negative control.
 REAL_GEOGRAPHY_REFUSAL = go_cli.geography_refusal
 
+# These checks vary geography, keeping the archived cycle available.
+pytestmark = pytest.mark.usefixtures("_posted_gfs_cycle")
+
 _POINT = {"gfs": "--point=39,-98", "hrrr": "--point=39,-98",
           "icon-eu": "--point=50.1,8.7"}
 
@@ -86,5 +89,5 @@ def test_the_dry_run_refuses_an_absent_default_root(
                "--outdir", str(tmp_path / "out")])
     captured = capsys.readouterr()
     assert rc == 2, captured.out + captured.err
-    assert "the staged WPS_GEOG tree is not usable" in captured.err
+    assert "require missing geography indexes in" in captured.err
     assert str(tmp_path / "case-data" / "WPS_GEOG") in captured.err

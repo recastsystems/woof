@@ -601,6 +601,18 @@ __device__ real c_b6 = .8f;
 		}
 	    }
 	}
+	// A column whose top is the interface nearest 400 hPa puts the border at 1,
+	// and cldflx then reads level 0, which nothing sets (WRF reads it too).
+	// Layer 1 is the empty layer above the model top, so 2 groups no cloud anew.
+	i__2 = *ite;
+	for (i__ = *its; i__ <= i__2; ++i__) {
+	    if (ict[i__] < *kts + 1) {
+		ict[i__] = *kts + 1;
+	    }
+	    if (icb[i__] < *kts + 1) {
+		icb[i__] = *kts + 1;
+	    }
+	}
 	for (ib = 1; ib <= 11; ++ib) {
 	    i__2 = *kte;
 	    for (k = *kts - 1; k <= i__2; ++k) {

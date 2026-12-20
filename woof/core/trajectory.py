@@ -161,7 +161,7 @@ class Trajectories:
                 raise ValueError(f'native non-Chem module_trajectory does not initialize dyn_var={name}; no invented values are substituted')
             carried=getattr(s,'p_perturbation',None) is not None
             key={'p':('p_perturbation','pb',None,4) if carried else ('p',None,None,0),
-                 'T':('thp','p_perturbation','pb',5) if carried else ('thp',None,'p',8),
+                 'T':('thp','p_perturbation','pb',5) if carried else ('thp','thb','p',8),
                  'z':('php','phb',None,6),
                  'u':('u',None,None,1),'v':('v',None,None,2),'w':('w',None,None,3)}.get(name)
             return key
@@ -177,6 +177,11 @@ class Trajectories:
               'AL':('al',None,None,0),'ALT':('alt',None,None,0),'ALB':('alb',None,None,0),
               'P':('p_perturbation',None,None,0),'PB':('pb',None,None,0)}
         if name=='P' and getattr(s,'p_perturbation',None) is None:return ('p','pb',None,9)
+        if name in ('T','THM'):
+            # WRF's T is dry theta less 300 K and THM the prognostic less 300 K. thp is the prognostic less
+            # the run's own base profile, which is 300 K everywhere only where the WRF carrier is held.
+            if name=='T' and getattr(s,'use_theta_m',0):return ('thp','thb','qv',11)
+            if getattr(s,'p_perturbation',None) is None:return ('thp','thb',None,10)
         if name in core:
             result=core[name]
             if getattr(s,result[0],None) is None:raise ValueError(f'trajectory Registry sampler has no live carrier for {name}')

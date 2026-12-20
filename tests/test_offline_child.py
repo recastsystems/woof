@@ -1225,7 +1225,7 @@ def test_child_publishes_the_manifest_every_other_run_publishes(tmp_path):
     assert all(event["schema_version"] == runplan.EVENT_SCHEMA
                for event in events)
     assert events[0]["config_source"] == str(config.resolve())
-    assert events[0]["config_sha256"] == events[0]["config_sha256"]
+    assert events[0]["config_sha256"] == manifest["plan_sha256"]
 
 
 def test_a_child_that_dies_says_so_in_its_own_stream(tmp_path, monkeypatch):
@@ -1370,3 +1370,60 @@ def test_a_non_finite_child_logs_its_health_instead_of_raising(capsys):
     assert child_health_log_fields(healthy) == {
         "nan": False, "cfl": 0.42, "cfl_state": "measured",
         "w_max": 3.5, "w_max_state": "measured"}
+
+
+@pytest.mark.parametrize("moving", [False, True])
+def test_offline_transport_full_parent_and_davies_seams(tmp_path, moving):
+    """The two archived west columns never see this translating rain shaft."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from woof.offline_edge import edge_plan
+    from woof.state_serialization_contract import (
+        STATE_SETUP_ARRAYS, STATE_SETUP_SCALARS, setup_fingerprint,
+    )
+
+    start = datetime(1974, 4, 3, 12)
+    paths = (tmp_path / "before.nc", tmp_path / "after.nc")
+    for i, path in enumerate(paths):
+        _history(path, start + timedelta(minutes=5*i), ny=18, nx=20)
+        with netCDF4.Dataset(path, "r+") as ds:
+            ds["U"][:] = 5000/300 if moving else 0.
+            ds["V"][:] = 0.
+            x = 1+5*i if moving else 3
+            ds["QRAIN"][0, 0, 7, x] = .001
+            ds["QNRAIN"][0, 0, 7, x] = 200.
+    contract = validate_parent_history(
+        paths, max_boundary_interval_seconds=900, physics_binding=_physics_binding(tmp_path))
+    cfg = replace(_mp28_child_config(mp=8), lbc_hydrometeor_envelope_km=0.)
+    mode = edge_plan(cfg, 300, "auto", source_mp=8)
+    kwargs = dict(child_cfg=cfg, backend="cpu", spec_bdy_width=2, spec_zone=1, relax_zone=1)
+    baseline = build_offline_lateral_boundaries(contract, _mp28_placement(), **kwargs)
+    result = build_offline_lateral_boundaries(
+        contract, _mp28_placement(), edge_plan=mode, **kwargs)
+    seq = result.boundaries.intervals
+    if not moving:
+        assert len(seq) == 1
+        assert result.edge_receipt["interval_seconds"] == 300
+        assert result.edge_receipt["policy"] == "linear"
+        for n, field in seq[0].fields.items():
+            for side in ("west", "east", "north", "south"):
+                stock = getattr(baseline.boundaries.intervals[0].fields[n], side)
+                actual = getattr(field, side)
+                np.testing.assert_array_equal(stock.value, actual.value)
+                np.testing.assert_array_equal(stock.tendency, actual.tendency)
+        return
+    assert len(seq) == 5 and seq.bounds[-1] == (240., 300.)
+    assert not seq[0].fields["qr"].west.value[..., 0].any()
+    wet, number = [seq[2].fields[n].west.value[0, 4, 0] for n in ("qr", "nr")]
+    assert wet > 60.
+    assert number/wet == pytest.approx(200/.001, rel=1.e-5)
+    assert not seq[2].fields["qr"].west.value.flags.writeable
+    assert result.edge_receipt["maximum_chi"] > 1.
+    assert result.edge_receipt["trajectory_coverage_by_side"]["west"] > 0
+    state = SimpleNamespace(**{n: np.zeros(2) for n in STATE_SETUP_ARRAYS},
+                            **dict.fromkeys(STATE_SETUP_SCALARS, 0))
+    state.lateral_boundaries = replace(result.boundaries, intervals=tuple(seq))
+    expected = setup_fingerprint(state)
+    state.lateral_boundaries = result.boundaries
+    assert setup_fingerprint(state) == setup_fingerprint(state) == expected
+    assert len(seq._offline_setup_cache()) == 1

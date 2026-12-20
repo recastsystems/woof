@@ -621,7 +621,10 @@ def test_wizard_door_negative_controls_still_emit_without_any_ack(tmp_path):
     assert "static" not in raw
     assert defaulted_source_fallback(source_static_defaults("hrrr")["source"],
                                      raw["projection"])["used"] == "WPS_GEOG"
-    assert with_source_static_defaults(raw, "hrrr") is raw
+    # Loaded, the default takes no field of the file there, only HRRR's soil
+    # texture datasets, so the 12 km grid is still not refused.
+    assert with_source_static_defaults(raw, "hrrr")["static"] == {
+        "source": "hrrr-conus-v4", "source_fields": ["recipe"]}
     assert experiment_from_text(hrrr.read_text(), source=str(hrrr)).root.run.mp_physics == 28
     assert build_experiment(_raw(hrrr.read_text()),
                             source="bare-wizard-case").root.run.mp_physics == 28

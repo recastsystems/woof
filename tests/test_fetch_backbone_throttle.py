@@ -6,7 +6,7 @@ Run on a test host with the 2.9.9 wheel under WOOF_FETCH_POLICY=aws, 8 of 11
 transfer asks of a 4-file IFS 0.1-degree window met it; the AWS host's
 600 s throttle row never matched (5 rounds in 30 s), and the posted lead
 f003 then ended the fetch as "did not verify by 03:30Z" (SourceBehind,
-exit 75) for a cycle posted six hours before (run_19793057ff2979e3).
+exit 75) for a cycle posted six hours before (the recorded run).
 """
 
 from __future__ import annotations

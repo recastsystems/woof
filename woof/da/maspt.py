@@ -77,6 +77,8 @@ class MasptRecorder:
         theta = self._interior(state.thp[0]).astype("float64") + (
             self._interior(thb).astype("float64")
             if getattr(thb, "ndim", 0) == 2 else float(thb))
+        if getattr(state, "use_theta_m", 0):
+            theta = theta / (1.0 + c.RVOVRD * self._interior(state.qv[0]).astype("float64"))
         t = theta * (p / c.P0) ** c.RCP
         return p, mu, t
 

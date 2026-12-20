@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import threading
 import time
 
 FORMAT = "%Y-%m-%d_%H:%M:%S"
@@ -35,9 +36,111 @@ def atomic_json(path, document):
     os.replace(temporary, path)
 
 
+# THE WAIT THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB card, 16 Dec 2026):
+# every admission hashed its whole boundary file on the forecast thread, and the same hour was hashed again by each
+# consumer that admitted it (the two initial_paths callers, then LATEST_BEFORE): seven SHA-256 passes over 732 MB files
+# held the forecast thread about 9 s while the card waited.  A receipt is now checked once per process for one state of
+# its two files (size, mtime_ns, inode and device of the receipt and of the data file, the identity the torn-file check
+# below already uses); a later admission of the same receipt reuses that check while both files are unchanged, and
+# re-checks in full otherwise.  verify_ahead checks the series' ready hours on background threads, so the forecast
+# thread finds them checked.  A background check that fails records nothing: the admission checks again on the forecast
+# thread and refuses by name as before.  The same files are admitted, so no output word can change.
+# WOOF_HEX_LBC_VERIFY_AHEAD=0 restores the check on every admission, on the forecast thread.
+VERIFY_AHEAD_ENVIRONMENT = "WOOF_HEX_LBC_VERIFY_AHEAD"
+_VERIFIED_LOCK = threading.Lock()
+_VERIFIED: dict = {}
+_VERIFYING: dict = {}
+_VERIFY_SLOTS = threading.BoundedSemaphore(4)
+
+
+def verify_ahead_enabled():
+    return os.environ.get(VERIFY_AHEAD_ENVIRONMENT, "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _identity(path):
+    status = os.lstat(path)
+    return (status.st_size, status.st_mtime_ns, status.st_ino, status.st_dev)
+
+
 def checked_marker(path, *, schema, valid_time=None):
     """Never admit a partial file, a moved receipt or changed complete bytes."""
     path = Path(path)
+    if not verify_ahead_enabled():
+        return _checked_marker(path, schema=schema, valid_time=valid_time)[0]
+    with _VERIFIED_LOCK:
+        pending = _VERIFYING.get(os.path.abspath(path))
+    if pending is not None:
+        pending.wait()
+    return _checked_marker_once(path, schema=schema, valid_time=valid_time)
+
+
+def _checked_marker_once(path, *, schema, valid_time):
+    try:
+        key = (os.path.abspath(path), _identity(path), schema, valid_time)
+    except OSError:
+        key = None
+    verified = None
+    if key is not None:
+        with _VERIFIED_LOCK:
+            verified = _VERIFIED.get(key)
+    data, identity = _checked_marker(path, schema=schema, valid_time=valid_time, verified=verified)
+    if key is not None and identity != verified:
+        try:
+            unchanged = _identity(path) == key[1]
+        except OSError:
+            unchanged = False
+        if unchanged:
+            with _VERIFIED_LOCK:
+                _VERIFIED[key] = identity
+    return data
+
+
+def _verify_one(marker, valid_time, done):
+    try:
+        with _VERIFY_SLOTS:
+            _checked_marker_once(marker, schema=READY, valid_time=valid_time)
+    except Exception:  # noqa: BLE001 -- the admission checks again on the forecast thread and refuses by name
+        pass
+    finally:
+        with _VERIFIED_LOCK:
+            if _VERIFYING.get(os.path.abspath(marker)) is done:
+                del _VERIFYING[os.path.abspath(marker)]
+        done.set()
+
+
+def verify_ahead(directory):
+    """Check every ready hour of ``directory``'s boundary series on background threads (see VERIFY_AHEAD_ENVIRONMENT).
+
+    Hours whose receipt is not written yet are left to the admission that waits for them.  Returns at once."""
+    if not verify_ahead_enabled():
+        return
+    try:
+        document = series_document(directory)
+    except (OSError, ValueError):
+        return
+    if document is None:
+        return
+    directory = Path(directory)
+    for valid_time in document["valid_times"]:
+        marker = directory / (file_name(valid_time) + ".ready.json")
+        try:
+            if not marker.is_file():
+                continue
+            key = (os.path.abspath(marker), _identity(marker), READY, valid_time)
+        except OSError:
+            continue
+        with _VERIFIED_LOCK:
+            if key in _VERIFIED or key[0] in _VERIFYING:
+                continue
+            done = threading.Event()
+            _VERIFYING[key[0]] = done
+        threading.Thread(target=_verify_one, args=(marker, valid_time, done), name="hex-lbc-verify",
+                         daemon=True).start()
+
+
+def _checked_marker(path, *, schema, valid_time=None, verified=None):
+    """The receipt's checks; ``verified``: the data file's identity when this receipt's hash was checked before
+    (checked_marker), so an unchanged file is not hashed again.  Returns the data path and its identity."""
     document = json.loads(path.read_text())
     data = Path(document["path"])
     if not data.is_absolute():
@@ -49,12 +152,18 @@ def checked_marker(path, *, schema, valid_time=None):
     if valid_time is not None and document.get("valid_time") != valid_time:
         raise ValueError(f"{path}: wrong valid_time; admitting it would drive the wrong interval")
     before = data.stat()
+    if verified is not None:
+        try:
+            if _identity(data) == verified and before.st_size == document.get("bytes"):
+                return data, verified
+        except OSError:
+            pass
     if before.st_size != document.get("bytes") or sha256(data) != document.get("sha256"):
         raise ValueError(f"{path}: complete-file hash mismatch; admitting changed bytes would change the forecast")
     after = data.stat()
     if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
         raise ValueError(f"{path}: input changed during admission; refuses a torn file")
-    return data
+    return data, (after.st_size, after.st_mtime_ns, after.st_ino, after.st_dev)
 
 
 def series_document(directory):
@@ -98,6 +207,7 @@ def wait_file(directory, valid_time, *, timeout=1800.0, stage="linger.lbc_hour")
         admitted = checked_marker(marker, schema=READY, valid_time=valid_time)
         if admitted != path:
             raise ValueError(f"{marker}: file name differs from the scheduled endpoint")
+        verify_ahead(directory)
         return admitted
     finally:
         if waiting:
@@ -107,10 +217,15 @@ def wait_file(directory, valid_time, *, timeout=1800.0, stage="linger.lbc_hour")
 
 
 def initial_paths(directory):
+    # Native stepping changes into the output directory before opening
+    # the first boundary pair. Keep the original input location for
+    # that pair and for later arrivals in the same directory.
+    directory = Path(directory).absolute()
     document = series_document(directory)
     if document is None:
-        return sorted(Path(directory).glob("lbc.*.nc"))
+        return sorted(directory.glob("lbc.*.nc"))
     from .lbc import read_lbc_valid_time
+    verify_ahead(directory)
     paths = [wait_file(directory, item, stage="prep.lbc.wait") for item in document["valid_times"][:2]]
     for item, path in zip(document["valid_times"], paths):
         if read_lbc_valid_time(path) != datetime.strptime(item, FORMAT):

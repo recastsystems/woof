@@ -42,7 +42,7 @@
   },
   "composition": {
     "name": "rw-wps-ecmwf-open-data-oper-grib2.composition.json",
-    "sha256": "cae4f4c02cb2a730bd8430891743220c4a7f9c036175b01584ee876151c89bd2"
+    "sha256": "c27e40444043ff8d8e52f271c81b0bbad74650d206a06a253061a815d85877cc"
   },
   "contributing_sources": [
     {
@@ -105,9 +105,12 @@
         "path": "rw-wps-earth2-gdas-donor.mapping.json",
         "sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1"
       },
+      "primary_published": [
+        "snow_water_equivalent"
+      ],
       "provenance": {
-        "path": "rw-wps-gfs-analysis-seaice.provenance.json",
-        "sha256": "2ced4ae3b2d6f8974fd9a259b97bf18483f972b41e66ff1b112b297468b0af64"
+        "path": "rw-wps-gfs-analysis-seaice-snow.provenance.json",
+        "sha256": "e8181b3e5d076b8b43e6bec638a588a849a695393c58a832d99919bea6c08339"
       },
       "source_id": "earth2-gfs-physical-analysis-donor"
     }
@@ -306,6 +309,36 @@
           "staggering": "none",
           "units": "K"
         },
+        "snow_density": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "d85b6e758bbbbc2f3bcef60bc6154a25aad4ea1192acf341c665a913b7699420",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-3"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "213478ec28854b67a53f09fdee533647421114325818986d01618af820367c4b",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "soil_temperature": {
           "axes": [
             "soil",
@@ -427,7 +460,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "99af266f0d8589dd8ec28a87a31dd320af71142617e38bca0186406ad43fabe5",
+      "portable_header_sha256": "205b1e34bd53aecef3980eecbbdf73ddfcf40c9692c679fa984fe8914e7bc2ef",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T00:00:00",
       "vertical": {
@@ -629,6 +662,36 @@
           "staggering": "none",
           "units": "K"
         },
+        "snow_density": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "84d2a2e6c47968762cc2957079e4de16eadba54294510fd614afb50f26ada9e2",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-3"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "bf4f97c1dc0ba075004bdf03cb655f0a74c2d16be466a48429ba4aa8be8b1582",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "soil_temperature": {
           "axes": [
             "soil",
@@ -750,7 +813,7 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "716e111ab24d876573a1fb1c90b4eb59707bd7e01140b79702c2ee392d348001",
+      "portable_header_sha256": "cc92f79c4b2d5d4e748636b8216ec19e3799e294399a6833359417079736b6b8",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T03:00:00",
       "vertical": {
@@ -764,7 +827,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
-    "sha256": "e3637e86c9998a1e49197206a13b7e5338651ae70f8efd5ebd7c8a4dfcffb6fb"
+    "sha256": "86dbb7cfdc63654756df03381461be288a2a81a699c254b2b46c6ae90ea6dc93"
   },
   "measured_on": {
     "machine": "x86_64",

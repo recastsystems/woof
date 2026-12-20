@@ -1,5 +1,6 @@
 mod climatology;
 mod compare;
+mod land;
 mod nfdrs_verify;
 mod station;
 // Streaming hourly regular-NetCDF front door. Python only launches this binary.
@@ -86,6 +87,9 @@ struct State {
     completed_days: u32,
     cells: Vec<Cell>,
     lineage: Vec<String>,
+    /// Land fraction of every cell, so that a continued run's maps leave water blank as the first run's do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    land_mask: Option<Vec<f32>>,
 }
 fn hash(p: &Path) -> Result<String> {
     use std::io::Read;
@@ -140,6 +144,13 @@ fn plane(
     };
     Ok(n.read_array_f64_slice(name, &slice)?.into_values())
 }
+fn units(product: &str) -> &'static str {
+    if product.starts_with("nfdrs_mc") || product.starts_with("nfdrs_live") {
+        "%"
+    } else {
+        "1"
+    }
+}
 fn publish(path: &Path, data: &[u8]) -> Result<()> {
     if path.exists() {
         return Err(format!("preserving existing artifact {}", path.display()).into());
@@ -162,6 +173,7 @@ fn writer(
     lon: &[f64],
     member: &str,
     nfdrs: &nfdrs::Config,
+    land: Option<&[f32]>,
 ) -> Result<(NcWriter, usize, Vec<usize>)> {
     let mut s = Schema::new(NcFormat::Offset64);
     let td = s.def_dim("time", 0, true)?;
@@ -170,7 +182,7 @@ fn writer(
     s.put_global_attr("Conventions", AttrValue::Text("CF-1.8".into()))?;
     s.put_global_attr(
         "source",
-        AttrValue::Text(format!("Stateful FWI / NFDRS / KBDI; member {member}")),
+        AttrValue::Text(format!("run {member}")),
     )?;
     s.put_global_attr(
         "nfdrs_configuration",
@@ -189,23 +201,27 @@ fn writer(
     let mut vv = vec![];
     for p in PRODUCTS {
         let v = s.def_var(p, NcType::Double, &[td, yd, xd])?;
-        s.put_var_attr(
-            v,
-            "units",
-            AttrValue::Text(
-                if p.starts_with("nfdrs_mc") || p.starts_with("nfdrs_live") {
-                    "%"
-                } else {
-                    "1"
-                }
-                .into(),
-            ),
-        )?;
+        s.put_var_attr(v, "units", AttrValue::Text(units(p).into()))?;
         vv.push(v);
+    }
+    let mut mask = None;
+    if let Some(values) = land {
+        let v = s.def_var("land_sea_mask", NcType::Float, &[yd, xd])?;
+        for (key, text) in [
+            ("standard_name", "land_area_fraction"),
+            ("long_name", "land fraction; fire maps are blank where it is under 0.5"),
+            ("units", "1"),
+        ] {
+            s.put_var_attr(v, key, AttrValue::Text(text.into()))?;
+        }
+        mask = Some((v, values));
     }
     let mut w = NcWriter::create(path, s)?;
     w.write_var(yv, VarData::F64(lat))?;
     w.write_var(xv, VarData::F64(lon))?;
+    if let Some((v, values)) = mask {
+        w.write_var(v, VarData::F32(values))?;
+    }
     Ok((w, tv, vv))
 }
 struct PendingOutput(PathBuf);
@@ -222,7 +238,7 @@ impl Drop for PendingOutput {
         }
     }
 }
-fn replay(path: &Path, r: &Request) -> Result<bool> {
+fn replay(path: &Path, r: &Request, land_mask: Option<&Path>) -> Result<bool> {
     if !r.receipt.exists() {
         return Ok(false);
     }
@@ -255,6 +271,7 @@ fn replay(path: &Path, r: &Request) -> Result<bool> {
             return Err("replay rainfall climatology changed".into());
         }
     }
+    let doc = land::complete(doc, r, land_mask)?;
     println!("{}", serde_json::to_string(&doc)?);
     Ok(true)
 }
@@ -265,7 +282,7 @@ fn regular_axis(a: &[f64]) -> bool {
         && a.windows(2)
             .all(|p| ((p[1] - p[0]) - (a[1] - a[0])).abs() < 1e-7)
 }
-fn run(path: &Path) -> Result<()> {
+fn run(path: &Path, land_mask: Option<&Path>) -> Result<()> {
     let start = Instant::now();
     let r: Request = serde_json::from_slice(&fs::read(path)?)?;
     r.nfdrs.validate()?;
@@ -282,7 +299,7 @@ fn run(path: &Path) -> Result<()> {
                 .into(),
         );
     }
-    if replay(path, &r)? {
+    if replay(path, &r, land_mask)? {
         return Ok(());
     }
     if r.output == r.state_out || r.output == r.receipt || r.state_out == r.receipt {
@@ -378,6 +395,7 @@ fn run(path: &Path) -> Result<()> {
                 count
             ],
             lineage: vec![],
+            land_mask: None,
         }
     };
     if st.schema != "arwen.fire-danger-state.v2"
@@ -385,14 +403,15 @@ fn run(path: &Path) -> Result<()> {
         || st.latitude != lat
         || st.longitude != lon
         || st.cells.len() != count
+        || st.land_mask.as_ref().is_some_and(|m| m.len() != count)
         || st.utc_offset_hours != r.utc_offset_hours
         || st.annual_rain_mm != annual
         || st.annual_rain_source != r.annual_rain_source
     {
         return Err("state grid/configuration mismatch".into());
     }
-    if let Some(p) = r.fork_member {
-        if p != st.member || r.member == st.member {
+    if let Some(p) = &r.fork_member {
+        if *p != st.member || r.member == st.member {
             return Err("fork_member must name the old member and member must be new".into());
         }
         st.member = r.member.clone();
@@ -419,6 +438,11 @@ fn run(path: &Path) -> Result<()> {
     {
         return Err("pending state hours do not match local clock".into());
     }
+    let land = land::find(&r, land_mask, &st)?;
+    if land.is_none() {
+        land::say_none();
+    }
+    st.land_mask = land.as_ref().map(|l| l.values.clone());
     let mut cuda = nelson_cuda::Backend::open(&r.compute_backend)?;
     let days_before = st.completed_days;
     let temporary = r.output.with_file_name(format!(
@@ -435,7 +459,7 @@ fn run(path: &Path) -> Result<()> {
         fs::create_dir_all(p)?;
     }
     let _cleanup = PendingOutput(temporary.clone());
-    let (mut out, tv, vv) = writer(&temporary, &lat, &lon, &st.member, &r.nfdrs)?;
+    let (mut out, tv, vv) = writer(&temporary, &lat, &lon, &st.member, &r.nfdrs, st.land_mask.as_deref())?;
     let mut record = 0;
     let mut hours = 0;
     let mut io_wall = 0.;
@@ -605,7 +629,7 @@ fn run(path: &Path) -> Result<()> {
     }
     fs::rename(&temporary, &r.output)?;
     publish(&r.state_out, &serde_json::to_vec(&st)?)?;
-    let receipt = json!({"schema":"arwen.fire-danger-run.v1","request":path,"request_sha256":hash(path)?,"member":st.member,"state_in":r.state_in,"state_in_sha256":parent,"state_out":r.state_out,"state_out_sha256":hash(&r.state_out)?,"output":r.output,"output_sha256":hash(&r.output)?,"inputs":sources,"products":PRODUCTS,"grid":[ny,nx],"hours":hours,"days_this_run":record,"days_before":days_before,"completed_days":st.completed_days,"utc_offset_hours":st.utc_offset_hours,"annual_rain_mm_range":[annual.iter().copied().fold(f64::INFINITY,f64::min),annual.iter().copied().fold(f64::NEG_INFINITY,f64::max)],"annual_rain_grid":r.annual_rain_grid,"annual_rain_grid_sha256":r.annual_rain_grid.as_ref().map(|p|hash(p)).transpose()?,"annual_rain_source":st.annual_rain_source,"wall_seconds":start.elapsed().as_secs_f64(),"stage_wall_seconds":{"io":io_wall,"compute":compute_wall},"parallelism":{"compute":rayon::current_num_threads(),"forcing_read":rayon::current_num_threads().min(6),"output_write":1},"peak_vram_mib_allocations":cuda.allocated_mib(count),"backend":cuda.name(),"nfdrs_config":r.nfdrs,"nelson_numerics":{"radial_nodes":21,"substeps_per_hour":60,"scheme":"implicit cylindrical finite volume; positive latent conductance from Nelson eq8; 2016 adsorption/max-local-moisture parameters","radius_m":nfdrs::RADII},"forcing_roundoff":{"solar_negative_values_clamped":solar_noise_values,"minimum_solar_j_m2":minimum_solar,"accepted_floor_j_m2":-0.5},"binary_sha256":hash(&std::env::current_exe()?)?,"source_revision":option_env!("GPUWM_BRIDGE_SOURCE_REV").unwrap_or("unstamped"),"daily":summaries,"limitations":["Nelson independently discretized; not binary parity with the third-party GPL implementation","new states use declared FWI startup codes; multi-week spin-up does not prove DC equilibrium","KBDI follows noon-to-noon maximum temperature and rain"]});
+    let receipt = json!({"schema":"arwen.fire-danger-run.v1","request":path,"request_sha256":hash(path)?,"member":st.member,"state_in":r.state_in,"state_in_sha256":parent,"state_out":r.state_out,"state_out_sha256":hash(&r.state_out)?,"output":r.output,"output_sha256":hash(&r.output)?,"inputs":sources,"land_mask":land.map(|l|l.record),"products":PRODUCTS,"grid":[ny,nx],"hours":hours,"days_this_run":record,"days_before":days_before,"completed_days":st.completed_days,"utc_offset_hours":st.utc_offset_hours,"annual_rain_mm_range":[annual.iter().copied().fold(f64::INFINITY,f64::min),annual.iter().copied().fold(f64::NEG_INFINITY,f64::max)],"annual_rain_grid":r.annual_rain_grid,"annual_rain_grid_sha256":r.annual_rain_grid.as_ref().map(|p|hash(p)).transpose()?,"annual_rain_source":st.annual_rain_source,"wall_seconds":start.elapsed().as_secs_f64(),"stage_wall_seconds":{"io":io_wall,"compute":compute_wall},"parallelism":{"compute":rayon::current_num_threads(),"forcing_read":rayon::current_num_threads().min(6),"output_write":1},"peak_vram_mib_allocations":cuda.allocated_mib(count),"backend":cuda.name(),"nfdrs_config":r.nfdrs,"nelson_numerics":{"radial_nodes":21,"substeps_per_hour":60,"scheme":"implicit cylindrical finite volume; positive latent conductance from Nelson eq8; 2016 adsorption/max-local-moisture parameters","radius_m":nfdrs::RADII},"forcing_roundoff":{"solar_negative_values_clamped":solar_noise_values,"minimum_solar_j_m2":minimum_solar,"accepted_floor_j_m2":-0.5},"binary_sha256":hash(&std::env::current_exe()?)?,"source_revision":option_env!("GPUWM_BRIDGE_SOURCE_REV").unwrap_or("unstamped"),"daily":summaries,"limitations":["Nelson independently discretized; not binary parity with the third-party GPL implementation","new states use declared FWI startup codes; multi-week spin-up does not prove DC equilibrium","KBDI follows noon-to-noon maximum temperature and rain"]});
     publish(&r.receipt, &serde_json::to_vec_pretty(&receipt)?)?;
     println!("{}", serde_json::to_string(&receipt)?);
     Ok(())
@@ -628,9 +652,10 @@ fn main() {
         [_, command, path] if command == "verify-nfdrs" => nfdrs_verify::run(Path::new(path)),
         [_, command, path] if command == "verify" => station::run(Path::new(path)),
         [_, command, path] if command == "climatology" => climatology::run(Path::new(path)),
-        [_, path] => run(Path::new(path)),
+        [_, path, flag, mask] if flag == "--land-mask" => run(Path::new(path), Some(Path::new(mask))),
+        [_, path] => run(Path::new(path), None),
         _ => {
-            eprintln!("usage: rw_fire_indices [verify|climatology] REQUEST.json");
+            eprintln!("usage: rw_fire_indices REQUEST.json [--land-mask FILE.nc] | verify|verify-nfdrs|climatology|compare REQUEST.json");
             std::process::exit(2)
         }
     };

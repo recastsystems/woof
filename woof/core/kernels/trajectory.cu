@@ -186,7 +186,11 @@ __device__ float tfvalue(TF f,int i,int k,int j) {
  if(f.kind==3)return .5f*(q+a.at(i,k+1,j));
  if(f.kind==4)return q+b.at(i,k,j);
  if(f.kind==5){TV p={f.p,f.nx,f.ny};return (q+300.f)*TPOW((b.at(i,k,j)+p.at(i,k,j))*1.e-5f,287.f/1004.5f);}
- if(f.kind==8){TV p={f.p,f.nx,f.ny};return (q+300.f)*TPOW(p.at(i,k,j)*1.e-5f,287.f/1004.5f);}
+ // thp plus the run's own base theta; 10 and 11 are WRF's THM and dry T, both less 300 K.
+ float base=f.kind==8||f.kind==10||f.kind==11?(f.column?f.b[k-1]:b.at(i,k,j)):0.f;
+ if(f.kind==8){TV p={f.p,f.nx,f.ny};return (q+base)*TPOW(p.at(i,k,j)*1.e-5f,287.f/1004.5f);}
+ if(f.kind==10)return q+base-300.f;
+ if(f.kind==11){TV qv={f.p,f.nx,f.ny};return (q+base)/(1.f+(461.6f/287.f)*qv.at(i,k,j))-300.f;}
  if(f.kind==9)return q-(f.column?f.b[k-1]:b.at(i,k,j));
  if(f.kind==6) {
   float b0=f.column?f.b[k-1]:b.at(i,k,j),b1=f.column?f.b[k]:b.at(i,k+1,j);

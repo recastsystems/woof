@@ -78,8 +78,11 @@ def test_shipped_cases_are_discovered_with_their_capabilities():
     pinned is that nothing that used to be dispatchable stopped being so,
     and that the shared nest helper is still not mistaken for a case."""
     found = cases.discover()
-    assert {"straka", "igw", "hill2d", "moist_bubble", "wk82",
-            "real74_d01"} <= set(cases.names(cases.VERIFY))
+    assert {"straka", "igw", "hill2d", "moist_bubble", "wk82"} <= set(cases.names(cases.VERIFY))
+    from _woof_snapshot import left_out
+    if left_out("woof/verify/cases/real74_d01.py"):     # (WOOF) the tree leaves the real74 cases out
+        return
+    assert "real74_d01" in cases.names(cases.VERIFY)
     assert "real74_d01" in cases.names(cases.CONFIG)
     assert cases.CONFIG in found["real74_d01"].capabilities
     assert cases.VERIFY in found["real74_d01"].capabilities

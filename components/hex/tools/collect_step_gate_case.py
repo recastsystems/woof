@@ -19,7 +19,7 @@ def main():
     receipt = output / "step-timing.json"
     native_call = subprocess.call
     def call(command, *values, **kwargs):
-        if command[:4] != [sys.executable, "-m", "hexcore", "forecast"]:
+        if command[:4] != [sys.executable, "-m", "woof.hex", "forecast"]:
             raise ValueError("collector expected the real forecast door")
         command = [sys.executable, str(lane / "src/tree/tools/check_step_gate_batch.py"),
                    "--receipt", str(receipt), "--", *command[3:]]

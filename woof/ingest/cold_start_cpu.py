@@ -92,14 +92,14 @@ def close_numbers(state, cfg, inverse_density, *, aerosol_number=None, landmask=
                   temperature=None, temperature_fields=None, receipt=True):
     """Return the existing receipt, or None for an older/unsupported caller."""
     from woof.core import portable_math as pm, thompson_entry as te
-    from woof.boundary_fields import COLD_START_SEEDED_NUMBERS
+    from woof.boundary_fields import cold_start_number_pairs
     from woof.ingest.real import COLD_START_MOMENT_CLOSURE_SCHEMA
     library = pm._load()
     entry = getattr(library, "gpuwm_cold_start_numbers_f32", None)
     copy = getattr(library, "gpuwm_parallel_copy_f32", None)
     if entry is None or copy is None or (callable(temperature) and temperature_fields is None):
         return None
-    pairs = COLD_START_SEEDED_NUMBERS[int(cfg.mp_physics)]
+    pairs = cold_start_number_pairs(cfg)
     first = getattr(state, pairs[0][0], None)
     if first is None:
         # No state to close: the reference refuses an invalid inverse
@@ -181,7 +181,7 @@ def close_numbers(state, cfg, inverse_density, *, aerosol_number=None, landmask=
             raise ValueError("the initializer's inverse density is zero or not finite in "
                              f"{summary.invalid_density} cell(s), so the density Thompson's entry block works in cannot be formed there")
         if summary.needs_land:
-            raise ValueError("mp_physics=28 cold start: "
+            raise ValueError(f"mp_physics={int(cfg.mp_physics)} cold start: "
                              f"{summary.needs_land} cloudy cell(s) carry no aerosol, and real.exe's make_DropletNumber then "
                              "sizes the droplets by land or water (XLAND), but this initialization was given no target LANDMASK; "
                              "pass landmask=<static LANDMASK> to initialize_real")

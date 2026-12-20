@@ -36,8 +36,10 @@ def test_generic_namelist_keeps_current_staging_bytes_and_legacy_defaults(tmp_pa
     # e62a72e48 fixture already failed on that base. Keep the same clock
     # and retired-selector normalization used by the earlier assertion.
     from ishmael_retirement import with_retired_line
+    # (WOOF) the base importer wrote the engine's package name in its comment lines; read them back that way.
+    from woof.ad.gfs_v17.pins import engine_spelling
     assert hashlib.sha256(with_retired_line(
-        without_wrf_clock_lines(text)).encode()
+        without_wrf_clock_lines(engine_spelling(text))).encode()
                           ).hexdigest() == baseline["namelist"]
     raw = tomllib.loads(text)
     emitted = set(raw["shared"]) | {key for row in raw["domain"] for key in row}

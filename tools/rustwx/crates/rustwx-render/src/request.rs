@@ -666,6 +666,52 @@ pub struct ContourLayer {
     pub major_every: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub major_width: Option<u32>,
+    /// How the lines are fitted to the map and kept readable on it.  `None`,
+    /// the default, draws the layer exactly as before the rules existed; it is
+    /// not serialized then, so such a request has the same JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<ContourRules>,
+}
+
+/// What a contour layer's lines keep to on the map they are drawn on
+/// (`ContourLayer::rules`).
+///
+/// THE BREAKAGE THIS PREVENTS: an 850 hPa height map of a 3 km region showed
+/// one thin, unlabelled black line, which read as a river or a state border
+/// (live maps of 18 Dec 2026, both engines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContourRules {
+    /// Each line has a light casing this many pixels wide on both sides, in
+    /// the map's halo colour, so it stays apart from dark fill and from the
+    /// coast and border lines it crosses.  0 draws none.
+    pub casing_px: u32,
+    /// A map whose shorter side shows less ground than the first of these, in
+    /// kilometres, is drawn at half the layer's interval, and one that shows
+    /// less than the second at a quarter; 0 never.  The view decides it and
+    /// never the field: every hour of a run, drawn by any worker in any order,
+    /// has one interval.
+    pub halve_below_km: [u32; 2],
+    /// Where the lines stand closer than this many pixels on the map, only
+    /// every second one is drawn there, or every fourth, up to every
+    /// sixteenth, so a deep low is not solid black.  0 draws every line, and so
+    /// does a wide map.
+    pub min_gap_px: u32,
+    /// Where the view shows this many lines or fewer, every line is labelled;
+    /// with more, the layer's major lines are.
+    pub label_all_up_to: usize,
+    /// A labelled layer with any line in view shows at least one label.
+    pub always_label: bool,
+    /// A closed ring smaller than this many pixels both ways is not drawn: a
+    /// heavy line turns it into a dot.  0 draws every ring.
+    pub min_ring_px: u32,
+    /// A map whose shorter side shows this many kilometres of ground or more is
+    /// a wide one, the whole globe above all: it draws every `wide_every`-th
+    /// level (1 is every level), its lines and its major lines `wide_widths`
+    /// wide and without a casing, which between the packed lines of a jet covers
+    /// the colours under them.
+    pub wide_from_km: u32,
+    pub wide_every: usize,
+    pub wide_widths: (u32, u32),
 }
 
 /// A translucent banded fill drawn beneath a contour layer: a value at or
@@ -734,6 +780,7 @@ impl ContourLayer {
             pattern: style.pattern,
             major_every: style.major_every,
             major_width: style.major_width,
+            rules: None,
         }
     }
 }
@@ -753,6 +800,39 @@ pub struct WindBarbLayer {
     pub halo_width: u32,
     pub width: u32,
     pub length_px: f64,
+    /// Speed-scaled arrows drawn at the barb points in place of barbs (and of
+    /// `direction_arrows`), straight or bent along the flow.  `None`, the
+    /// default, draws the layer exactly as before; it is not serialized then,
+    /// so a request without quivers has the same JSON as before they existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiver: Option<QuiverStyle>,
+}
+
+/// Speed-scaled wind arrows (`WindBarbLayer::quiver`).
+///
+/// Each arrow is centred on its barb point and is `speed / reference_speed`
+/// times the key arrow's length, the key arrow being one barb spacing long.  A
+/// straight arrow points along the wind at its point.  A curved arrow is the
+/// streamline through its point, integrated half that arc length upstream and
+/// half downstream in map pixels (midpoint RK2 on the earth-relative wind
+/// carried into the map projection), stopping at the grid's edge, at a point
+/// with no wind or at calm; its head sits on the downstream end.  A key arrow
+/// and its speed, e.g. "30 kt", is drawn in the map's lower-right corner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuiverStyle {
+    /// Bend each arrow along the flow (a streamline segment); false draws it
+    /// straight.
+    #[serde(default)]
+    pub curved: bool,
+    /// The key arrow's speed, in the layer's u/v units.  `None` picks a round
+    /// speed at the 90th percentile of the layer's barb-point speeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_speed: Option<f64>,
+    /// The layer's u/v unit as the key names it ("kt", "m s-1").
+    pub units: String,
+    /// A point slower than this (layer units) is calm: it gets no arrow, and a
+    /// curved arrow stops where the flow falls below it.
+    pub calm_speed: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -796,6 +876,7 @@ impl WindBarbLayer {
             halo_width: style.halo_width,
             width: style.width,
             length_px: style.length_px,
+            quiver: None,
         }
     }
 }
@@ -869,6 +950,10 @@ pub struct MapRenderRequest {
     pub subtitle_left: Option<String>,
     pub subtitle_center: Option<String>,
     pub subtitle_right: Option<String>,
+    /// Round the legend out to multiples of this many display units.
+    /// Leave the field's standard colour mapping intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend_crop_step: Option<f64>,
     pub cbar_tick_step: Option<f64>,
     #[serde(default)]
     pub render_density: RenderDensity,
@@ -944,6 +1029,35 @@ pub struct MapRenderRequest {
     /// renderer's generic note. See `render::empty_map_note`.
     #[serde(default)]
     pub empty_note: Option<String>,
+    /// A key naming the map's line sets (an ensemble's members on a paintball or spaghetti map), each label in its
+    /// own colour. A map with no colour bar draws it in the bar's slot beside the map (`crate::line_key`), never over
+    /// the map, and keeps a colour-bar map's map box. Empty -- every other map -- draws and serialises nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_key: Vec<LineKeyEntry>,
+    /// The layout of this map as one cell of a sheet (`LayoutTable::plan_sheet`, `LayoutTable::plan_sheet_on`), set by
+    /// whoever builds the sheet's members. It travels with the map. Registered for the process (`register_canvas_plan`), or
+    /// kept for the thread, it was also the layout of any other map whose canvas is a whole multiple of the cell, or
+    /// that a render worker picked up in the middle of the sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_plan: Option<crate::layout_plan::CanvasPlan>,
+    /// What `field` is, when the title names the map's other fields too: `MSLP / 10m Winds` fills the 10 m wind speed
+    /// and draws the pressure as contours. A run difference subtracts `field` alone and is titled by this
+    /// (`crate::difference::difference_title`). `None` for a map whose title names its fill. Nothing else reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_title: Option<String>,
+    /// The quantity a run difference subtracts when the fill drawn is not the product's own field: the MSLP and
+    /// isobaric height-and-wind maps fill the companion wind speed under their pressure or height contours, and their
+    /// difference is of the pressure or the height (`crate::difference::difference_request`). Set only while a
+    /// difference is in progress; `None` differences `field`. Never drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difference_field: Option<Field2D>,
+}
+
+/// One label of a map's line key and the colour its text is drawn in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineKeyEntry {
+    pub label: String,
+    pub color: Color,
 }
 
 const fn default_supersample_factor() -> u32 {
@@ -969,6 +1083,7 @@ impl MapRenderRequest {
             subtitle_left: None,
             subtitle_center: None,
             subtitle_right: None,
+            legend_crop_step: None,
             cbar_tick_step: None,
             render_density: RenderDensity::default(),
             legend: LegendControls::default(),
@@ -994,7 +1109,16 @@ impl MapRenderRequest {
             wind_streamlines: Vec::new(),
             semantics: None,
             empty_note: None,
+            line_key: Vec::new(),
+            member_plan: None,
+            fill_title: None,
+            difference_field: None,
         }
+    }
+
+    /// The plan this map is laid out by: its own as a sheet's cell, else the one registered for its canvas.
+    pub fn canvas_plan(&self) -> Option<crate::layout_plan::CanvasPlan> {
+        self.member_plan.or_else(|| crate::layout_plan::canvas_plan_for(self.width, self.height))
     }
 
     pub fn from_core_field(field: core::Field2D, scale: ColorScale) -> Self {

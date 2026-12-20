@@ -283,6 +283,7 @@ def initialize_prepared_physics(
         vegfra=vegfra, tmn=fields["TMN"], xice=fields["SEAICE"],
         snow=fields["SNOW"], snow_depth=fields["SNOWH"],
         sst=fields.get("SST", fields["TSK"]),
+        lake_input_skin=near_surface_host["SKINTEMP"],
         glw=constant_glw_wm2,
         radiation_start_time=radiation_origin, radiation_latitude=lat,
         radiation_longitude=lon,

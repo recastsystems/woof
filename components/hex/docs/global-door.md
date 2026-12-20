@@ -47,10 +47,14 @@ Since 0.7.5 a plain run (no suite, namelist or physics option and no `--physics-
 no overrides) from a source with a `gfs_v17` start, `gfs` (the default source) among them, runs GFS v17 physics
 (`gfs_v17`, docs/gfs-v17.md) with its binary64 column state; its first line names the suite and the way back.
 `GPUWM_FWD_SPEED=1` (experimental) runs it in binary32, faster and with less card memory. `--physics-row mpas` runs
-the row's `mpas` arm, MPAS-A's own suite for the mesh from `src/hexcore/data/profiles/physics-default.v1.json` (the
+the row's `mpas` arm, MPAS-A's own suite for the mesh from `woof/hex/data/profiles/physics-default.v1.json` (the
 default before `gfs_v17`), at the forecast door's own step for that suite. `--physics-row arwen` runs WOOF-ArWen
 physics (the arm every row ran before 0.4.6, with its long-step cap). `woof hex global --list` prints each row's
 arm (`physics=mpas` for the plain rows), not the `gfs_v17` default a plain run takes.
+
+A suite whose init has its own producer (`hrrrv5`, `rrfs_*`: RUC on nine soil levels and the suite's own static),
+named with `--forecast-arg=--physics-suite=SUITE`, is named to the init too, with `--geog` when given (with none,
+init-source stages the geography it reads); its start is written to `init/SUITE/`, beside the row's own.
 
 On the `mpas` arm the history's `q2` and `qsfc` can be negative over high snow
 and sea ice, as in native MPAS-A v8.4.2, whose Noah land surface writes `qsfc`
@@ -161,10 +165,10 @@ workspace to offer.
 The plain `global-120km` command runs `gfs_v17` in binary64: one forecast hour held 19,169 MiB at its peak on one
 card, a 32 GB card class (README, five-minute quickstart). On a 16 GB RTX 5070 Ti (8 Dec 2026) the door refuses it
 before the forecast (it needs 20,002.4 MiB free; the card had 15,610.5). That card takes `GPUWM_FWD_SPEED=1` or
-`WOOF_GFS_V17_FP32_POOL=1` (the binary32 state; the door asks 13,112 MiB free, and a 6 h `GPUWM_FWD_SPEED=1` run
-reached 11,872 MiB on the card), or `--physics-row mpas`, which runs the MPAS suite measured below. On that host
-(31 GB of memory) the 6 h binary32 run was stopped twice by the host's out-of-memory killer; a 24 h binary32 run
-with the coupled ocean completed there.
+`WOOF_GFS_V17_FP32_POOL=1` (the binary32 state; the door asks 13,120.8 MiB free, 13,112 from gpuwm 3.0.18, and a
+6 h `GPUWM_FWD_SPEED=1` run reached 11,872 MiB on the card), or `--physics-row mpas`, which runs the MPAS suite
+measured below. On that host (31 GB of memory) the 6 h binary32 run was stopped twice by the host's out-of-memory
+killer; a 24 h binary32 run with the coupled ocean completed there.
 
 The figures below were measured on 0.4 to 0.6 builds, when the bare command ran MPAS `convection_permitting` (now
 `--physics-row mpas`).
@@ -205,6 +209,23 @@ on the window, filed as `<out>/<view>/<valid-day>/`, through the same
 `export-receipt.json`. `--remap product` (default) interpolates the state
 linearly and remaps accumulations conservatively.
 
+Several windows can share one `--out`, one command each, for example the
+parents of two WOOF-ArWen domains:
+
+```
+woof hex export RUN/forecast --out RUN/export --window region-latlon:46.5,-121.25,2900,2600 --view west
+woof hex export RUN/forecast --out RUN/export --window region-latlon:43.3,-83.25,2900,2500 --view east
+```
+
+The first window keeps the names a single export has: `export-receipt.json`
+and the column store `columns/`. Every other view's are named for it:
+`export-receipt.east.json` and `columns.east/`. Each receipt's `window`,
+`view` and `columns.out` name its own window, folder and store. A window given
+no `--view` whose default folder (`region`, `global`) another window already
+holds is filed under that name with `-w2` added (then `-w3` ...). A `--view`
+named for a folder that holds another window's frames is refused unless
+`--overwrite` replaces them.
+
 On a variable-resolution mesh (a zoom globe), `--window global` writes each
 region at the detail the model has there, the way WRF writes a parent and its
 nests: `wrfout_d01` is the whole sphere at the outer mesh's spacing (0.75
@@ -226,6 +247,20 @@ of converting them again. The zoom-globe door (`mesh-plan --run`) starts that
 follower itself when `WOOF_HEX_EXPORT_LIVE` holds the export's flags as a JSON
 list, e.g. `["--out", "RUN/export", "--window", "global", "--field-set", "surface"]`.
 
+## An ensemble's own maps
+
+`woof hex global --members SPEC` draws each member's maps. The maps of the ensemble (mean, spread, chance, postage
+stamps and the rest) are a second command, `woof hex products --ensemble RUN`, or one flag on the first:
+
+    woof hex global --row global-60km --source gefs --cycle 2026-12-15T12 --hours 6 --members 1-5 \
+        --ensemble-percentiles --work-dir RUN
+
+`--ensemble-percentiles` (experimental, off by default) draws the ensemble maps after the members' own stages, into
+`RUN/ensemble-products`, with the 10th, 25th, 50th, 75th and 90th percentiles of precipitation, 10 m wind and gust. The
+percentiles need gpuwm 3.0.16 and at least five members; if either is missing the command says so before a member runs
+and draws the other maps. If the maps step fails, the members' forecasts and maps stay, the last line says why, and the
+exit code is the step's. `--stage products` draws them again from finished forecasts.
+
 ## Every cycle: `--cycle latest` and `woof hex global-cycle`
 
 `--cycle latest` picks the init source's newest cycle that is due, from the
@@ -240,8 +275,9 @@ A newer cycle that posted early is taken. The plan records the choice under
     woof hex global-cycle --row global-60km --store STORE            # the latest cycle, once (cron)
     woof hex global-cycle --row global-60km --store STORE --forever  # each cycle as it posts
 
-The driver runs `woof hex global` for each cycle in its own process, into
-the parent store:
+The driver runs `woof hex global` for each cycle in its own process, with the
+flags it was given, into the parent store. `--work-dir`, `--lead-hours`,
+`--from-last-hour` and `--staged` belong to one run and are refused:
 
 | Path | What |
 |---|---|

@@ -168,15 +168,9 @@ CONDENSATE_CHOICES = ("source", "companion")
 MEMBER_COMPOSE = "gpuwm-member-compose-v1"
 
 
-def engine_minimum_refusal(row: dict[str, Any]) -> str | None:
-    """The sentence when this install's woof is older than the row's ``intermediate.engine_minimum``, else None.
-
-    THE BREAKAGE THIS PREVENTS: woof before 3.0.13 composes a REFS member with the wrong WPS map source (the producer
-    init refuses its soil), reads no companion from the fetch manifest and composes every lead at once (52-56 GB, killed);
-    a run on it downloaded and built its mesh before failing."""
-    minimum = (row.get("intermediate") or {}).get("engine_minimum")
-    if not minimum:
-        return None
+def older_gpuwm(minimum: str) -> str | None:
+    """This install's woof version when it is older than ``minimum``, else None."""
+    import re
     try:
         import woof
         version = str(getattr(woof, "__version__", "0"))
@@ -184,10 +178,24 @@ def engine_minimum_refusal(row: dict[str, Any]) -> str | None:
         version = "(none)"
 
     def numbers(text: str) -> tuple[int, ...]:
-        import re
         return tuple(int(part) for part in re.findall(r"\d+", text.split("+")[0])[:3])
 
-    if numbers(version) >= numbers(str(minimum)):
+    return None if numbers(version) >= numbers(str(minimum)) else version
+
+
+def engine_minimum_refusal(row: dict[str, Any]) -> str | None:
+    """The sentence when this install's woof is older than the row's ``intermediate.engine_minimum`` (a generated row's
+    ``generation.engine_minimum``), else None.
+
+    THE BREAKAGE THIS PREVENTS: woof before 3.0.13 composes a REFS member with the wrong WPS map source (the producer
+    init refuses its soil), reads no companion from the fetch manifest and composes every lead at once (52-56 GB, killed);
+    a run on it downloaded and built its mesh before failing."""
+    if row.get("generation"):
+        from .init_sources import generated_engine_refusal
+        return generated_engine_refusal(row)
+    minimum = (row.get("intermediate") or {}).get("engine_minimum")
+    version = older_gpuwm(minimum) if minimum else None
+    if version is None:
         return None
     try:
         # An engine branch that carries the member compose before its version is bumped says so by name

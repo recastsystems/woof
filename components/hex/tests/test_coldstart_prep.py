@@ -42,6 +42,10 @@ def _write_minimal_companion(path: Path, *, ncells: int = 8, nlev: int = 4, val:
         o = ds.createVariable("o3mr", "f4", ("Time", "nCells", "nVertLevels"))
         o.setncattr("units", "kg kg-1")
         o[0] = np.full((ncells, nlev), val, dtype=np.float32)
+        # the engine start's Noah-MP cold start fields the door balances the water table from (gfs_v17_water_table)
+        for name, value in (("gfs_zwtxy", 2.5), ("gfs_waxy", 4900.0), ("gfs_wtxy", 4900.0), ("gfs_smc4", 0.3),
+                            ("gfs_stype", 6.0), ("gfs_vtype", 10.0)):
+            ds.createVariable(name, "f8", ("nCells",))[:] = np.full(ncells, value)
 
 
 def _setup_fake_gfs_env(tmp_path: Path, monkeypatch, *, with_o3mr: bool = False):

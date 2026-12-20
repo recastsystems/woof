@@ -92,6 +92,8 @@ def _stub_supervisor(monkeypatch, supervisor, seen, price):
 
 
 def _gate_module():
+    if not GATE_PATH.exists():          # a development tool of the engine, in no public tree
+        pytest.skip("tools/gf_real74_dual/gpu_free_gate.py is not in this tree")
     spec = importlib.util.spec_from_file_location(
         "gf_real74_dual_gpu_free_gate", GATE_PATH)
     module = importlib.util.module_from_spec(spec)

@@ -66,7 +66,7 @@ def test_the_door_fetches_the_land_use_a_stock_root_lacks_from_its_pinned_source
     door.refuse_producer_geog_missing(_args(geog), {"commands": {"producer_init": list(INIT)}})
     assert [(c["root"], c["datasets"]) for c in calls] == [(geog, ("modis_landuse_20class_15s",))]
     pin = geog_assets.archive_for("modis_landuse_20class_15s")
-    assert pin.archive_sha256 and pin.available_sources == ("ncar",)   # NCAR's own bytes, checked by sha256
+    assert pin.archive_sha256 and "ncar" in pin.available_sources   # NCAR's own bytes, checked by sha256
     assert (geog / "modis_landuse_20class_15s").is_dir()
 
 

@@ -136,3 +136,11 @@ def test_deformation_open_tensor_copies_and_n2_excluded_rows(name):
     bn2=got["bn2"].view(np.uint32)
     assert (bn2[:,:,[0,-1]]==0).all()
     assert (bn2[:,[0,-1],:]==0).all()
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

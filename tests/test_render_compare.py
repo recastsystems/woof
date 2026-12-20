@@ -10,6 +10,7 @@ what is held here, without an engine.
 from __future__ import annotations
 
 import argparse
+import types
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,47 @@ def test_comparison_forwards_an_explicit_theme_and_keeps_default_implicit(tmp_pa
     command = render_compare.engine_command(Path("rw_compare"), args, store=tmp_path / "store",
         frames=[tmp_path / "frame"], context=[], size=(1200, 900))
     assert command[command.index("--theme") + 1] == "woof-dark"
+
+
+def test_no_size_leaves_every_panel_canvas_to_the_runs_domain(tmp_path):
+    """The door named 1200 x 900 for every domain: a wide or tall one was a box in the middle of each panel."""
+    args = _args(out=tmp_path / "render")
+    command = render_compare.engine_command(Path("rw_compare"), args, store=tmp_path / "store",
+        frames=[tmp_path / "frame"], context=[], size=None)
+    assert "--width" not in command and "--height" not in command
+    assert "--strip" not in command
+
+
+def test_a_strip_reaches_the_engine_with_its_shape_and_refuses_what_it_cannot_honour(
+        tmp_path, capsys, monkeypatch):
+    args = _args(out=tmp_path / "render", compare="mrms,hrrr", strip="column")
+    command = render_compare.engine_command(Path("rw_compare"), args, store=tmp_path / "store",
+        frames=[tmp_path / "frame"], context=[], size=None)
+    at = command.index("--strip")
+    assert command[at:at + 3] == ["--strip", "--strip-shape", "column"]
+
+    frame = tmp_path / "wrfout_d01_2026-10-03_06:00:00".replace(":", "_")
+    frame.write_bytes(b"x")
+    engine = tmp_path / "rw_compare"
+    monkeypatch.setattr(rustwx_lanes, "require_compare_bin", lambda: engine)
+    catalogue = "REFERENCE\tmrms\tMRMS\nREFERENCE\thrrr\tHRRR\n"
+    monkeypatch.setattr(render_compare.subprocess, "run",
+                        lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=catalogue, stderr=""))
+    launched = []
+    monkeypatch.setattr(render_compare.subprocess, "Popen", lambda *a, **k: launched.append(a))
+    door = ["render", str(frame), "--out", str(tmp_path / "png")]
+    for extra, says in (
+            (["--strip"], "name them with --compare"),
+            (["--compare", "mrms,hrrr", "--strip", "--size", "1200x900"], "--strip plans its canvas"),
+            (["--compare", "mrms,hrrr", "--strip", "--compare-difference", "on"], "a difference has its own")):
+        assert cli.main(door + extra) == 2
+        assert says in " ".join(capsys.readouterr().err.split())
+    assert launched == []
+
+
+def test_a_reference_left_out_of_a_strip_is_named(capsys):
+    render_compare._relay("LEFT_OUT\tt2m\tmrms\tMRMS has no 2 m temperature product\n", {})
+    assert "t2m strip without mrms: MRMS has no 2 m temperature product" in capsys.readouterr().out
 
 
 def test_observation_source_lines_keep_actual_seconds(capsys):

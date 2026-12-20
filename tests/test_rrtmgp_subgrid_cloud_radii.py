@@ -62,6 +62,17 @@ _ETA = np.array([
 _P_TOP = 5000.0
 
 
+def _numpy_for_cupy(monkeypatch):
+    """NumPy stands in for CuPy.  The WRF ice radius table is a per-device
+    ``cuda_cache`` upload (aafa2776c8), so under the stand-in the product's
+    own factory is called uncached: same ``_RETAB`` words, no CUDA owner."""
+    monkeypatch.setitem(sys.modules, "cupy", np)
+    from woof.core import rrtmgp
+
+    monkeypatch.setattr(rrtmgp, "_cloud_ice_radius_table",
+                        rrtmgp._cloud_ice_radius_table.__wrapped__)
+
+
 def _legacy_radii(effc, effi, cldfra, tlay, xland, supplied_liquid=None,
                   supplied_ice=None):
     """The legacy engine's radii, in microns: its adapter's MYNN step, then
@@ -94,7 +105,7 @@ def test_cloudy_background_radii_are_the_wrf_rrtmg_radii(monkeypatch):
     across the whole ice table.  A replaced radius must equal the legacy
     engine's bit for bit; a kept one is the scheme's own.
     """
-    monkeypatch.setitem(sys.modules, "cupy", np)
+    _numpy_for_cupy(monkeypatch)
     from woof.core.rrtmgp import cloudy_background_radii
 
     rng = np.random.default_rng(20260927)
@@ -153,7 +164,7 @@ def test_resolved_cloud_at_a_schemes_floor_keeps_its_radius(monkeypatch):
     where it passes about 523 at 2.51 um, so more droplets made a thinner
     cloud.
     """
-    monkeypatch.setitem(sys.modules, "cupy", np)
+    _numpy_for_cupy(monkeypatch)
     from woof.core.rrtmgp import cloudy_background_radii
 
     floor = NSSL_FLOOR_UM
@@ -196,7 +207,7 @@ def test_resolved_cloud_keeps_its_radius_and_mynn_water_does_not(
     um on both engines.  P3's ice is radiated as snow at P3's own radius
     (WRF moves it onto the snow species), so only its liquid rule applies.
     """
-    monkeypatch.setitem(sys.modules, "cupy", np)
+    _numpy_for_cupy(monkeypatch)
     from woof.core.rrtmgp import cloudy_background_radii
 
     floor = NSSL_FLOOR_UM
@@ -415,7 +426,7 @@ def test_subgrid_cloud_shades_the_ground_as_the_wrf_coupling_does(
     near 900 hPa at NSSL's 2.51 um floor: 522.7 on both engines, and 815.4
     had RTE sized it at 7.5 um.
     """
-    monkeypatch.setitem(sys.modules, "cupy", np)
+    _numpy_for_cupy(monkeypatch)
     from woof.core import rrtmgp
 
     column = _hot_afternoon_column()
@@ -689,7 +700,8 @@ def _adapter_call(engine, columns, *, mp_physics, bl_pbl_physics):
         atmosphere=atmosphere, fields=fields, state=state,
         cfg=SimpleNamespace(mp_physics=mp_physics, dt=60.0, radt=12.0,
                             radt_minutes=12.0, bl_pbl_physics=bl_pbl_physics,
-                            icloud_bl=1, icloud=1, sf_surface_physics=2))
+                            icloud_bl=1, icloud=1, sf_surface_physics=2,
+                            use_theta_m=0))  # RunConfig default (536883f27b)
     return cp.asnumpy(result.swdown).reshape(-1)
 
 

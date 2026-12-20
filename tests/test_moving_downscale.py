@@ -137,7 +137,7 @@ def test_the_earlier_childs_specified_ring_takes_the_parents_rain():
 
 
 # ---------------------------------------------------------------------------
-# The frames are ONE moving nest's history (production run_54ce6aa98bdfdfe9:
+# The frames are ONE moving nest's history (a recorded run:
 # no 1 h rain on the moving 1 km and 333 m grids at any hour)
 # ---------------------------------------------------------------------------
 

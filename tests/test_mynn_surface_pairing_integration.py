@@ -46,9 +46,12 @@ def test_wsm6_mynn_surface_pairing_runs_three_finite_steps(
         for name, value in driver.fields.items():
             assert bool(cp.all(cp.isfinite(value)).item()), f"fields/{name}"
 
+    from woof.core.noahmp_runtime import published_noahmp_census
+
     census = (
         driver.last_ruc_census
-        if land_surface == 3 else driver.last_noahmp_census
+        if land_surface == 3
+        else published_noahmp_census(driver.last_noahmp_census)
     )
     assert census is not None
     assert census["land"] == cfg.nx * cfg.ny

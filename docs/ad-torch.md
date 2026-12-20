@@ -86,7 +86,14 @@ python -m woof.ad.torch.check --steps 1,6 --json r.json --reference-python PY
 
 `PY` is the interpreter of an environment holding the released woof wheel with the same NVRTC as this one
 (the reference for the forward and for finite differences); without it this installation run in a separate process, with nothing of the
-adjoint or of PyTorch imported, is the reference.
+adjoint or of PyTorch imported, is the reference. Use a wheel of the same version: one before 3.0.16 runs WRF's Thompson
+limiter, so its forward differs on every Thompson case.
+
+**Which forecast the front runs.** On `arwen-regional`, the physics a plain `woof run` runs in fast numerics, its
+defect fixes included (Thompson's closed limiter among them); no variable has to be set. The five fast parts of
+docs/regional-fast.md run their ordinary kernels, the ones the adjoint has derivatives for, so the forward is byte for
+byte the forecast of `WOOF_FAST_DEFAULTS=0 woof run` and differs from the default one by those parts' rounding. The
+check's reference process runs with that setting. `WOOF_THOMPSON_CLOSED=0` gives WRF's limiter in both.
 
 In Python:
 
@@ -156,7 +163,7 @@ beside `recast-woof[gpu-cu13,regional-torch]` (CUDA 13) or `recast-woof[gpu-cu12
 |---|---|---|---|---|
 | WOOF-ArWen regional | `arwen-regional` | `pip install "recast-woof[gpu-cu13,regional-torch]"` | `woof.ad.regional.Adjoint` | options outside its one suite, sea ice, `GPUWM_WRF_EXACT=1` |
 | WOOF-NAM | `woof-nam` | `pip install "recast-woof[gpu-cu13,regional-torch]" recast-woof-nam` | `namgpu.ad.Adjoint` | a run outside `namgpu.ad.suite.CONFIG_SET`, a coupled nest, several cards, the digital filter, the small-card memory path |
-| ArWen Global | `arwen-global` | `pip install "recast-woof[gpu-cu13,regional-torch]" "woof global[gpu-cu13]"` | `arwen_global.ad.Adjoint` | options outside its one suite, a start not yet through an engine step, a start with frozen (sea-ice or land-ice) columns, so no real-Earth start yet; `slots=` (its window is recorded whole); a loss on an atmospheric output other than log surface pressure (its own finite-difference check does not show those first-order yet) |
+| ArWen Global | `arwen-global` | `pip install "recast-woof[gpu-cu13,regional-torch]" "gpuwm-global[gpu-cu13]"` | `arwen_global.ad.Adjoint` | options outside its one suite, a start not yet through an engine step, a start with frozen (sea-ice or land-ice) columns, so no real-Earth start yet; `slots=` (its window is recorded whole); a loss on an atmospheric output other than log surface pressure (its own finite-difference check does not show those first-order yet) |
 | hex | `hex` | released `woof hex[ad]` in a Python 3.14 environment, a woof that carries `woof.ad.torch`, and PyTorch installed **without its CUDA libraries** (hex's docs/differentiable/PYTORCH.md: torch's `cuda-toolkit` pin would replace the CUDA 13.4 libraries hex's recorded plans replay, and the doors then refuse the row); CUDA 13 only | hex's shipped reverse (the `sensitivity` door's runner window, `woof.hex.ad`) | everything its doors refuse (card family, Python, a missing `[ad]` extra, `--physics-mode correct`, a row or plan outside the pinned assets, the row's held schemes and species); a start other than the plan's recorded start (a different trajectory: record it first); another window length |
 
 On CUDA 12 replace `recast-woof[gpu-cu13,regional-torch]` with `recast-woof[gpu-cu12,regional-torch-cu12]` (and `[gpu-cu13]` with `[gpu-cu12]`

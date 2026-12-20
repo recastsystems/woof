@@ -11792,6 +11792,40 @@ def resident_arena_bytes(batch_bytes: int, memory) -> int:
     return RESIDENT_ARENA_BYTES
 
 
+def _arena_counts_idle_pool() -> bool:
+    import os
+
+    if os.environ.get('WOOF_HEX_MYNNEDMF_IDLE_POOL', '1').strip().lower() in ('0', 'off', 'false', 'no'):
+        return False
+    return os.environ.get('WOOF_HEX_MEMBER_MEMORY', 'compact').strip().lower() != 'shared-card'
+
+
+def arena_memory(cp, memory=None, arena_bytes=None):
+    """The (free, total) reading resident_arena_bytes decides on: card_memory() plus the idle CuPy pool bytes the
+    arena could take (this process's idle pool bytes, at most ``arena_bytes``; all of them when None).
+
+    The workspace is a CuPy pool allocation, and the pool's idle blocks are memory this process already holds; the
+    driver's free count leaves them out, so an arena the pool could serve was refused for room it would not take.
+    THE COST THIS REMOVES (speed/hex-forward, 3 km hrrrv5 limited-area run, 129,042 cells, one 32 GB RTX 50-series
+    card, 17 Dec 2026): the pool held about 22 GiB, which put the driver's free count on the whole-arena line
+    (total/RESIDENT_ROOM_FRACTION plus the 2 GiB arena), so from run to run, and within a run, every call could fall
+    to the bounded workspace -- each plain step's dycore stage then took 0.271 s instead of 0.243 s, with the same
+    history words.  Members that share a card (WOOF_HEX_MEMBER_MEMORY=shared-card) keep the driver's count alone:
+    they are priced on the bounded peak.  WOOF_HEX_MYNNEDMF_IDLE_POOL=0 restores the driver's count alone
+    everywhere.  ``memory`` is a card_memory() reading the caller already holds (None: read here)."""
+    if memory is None:
+        memory = card_memory(cp)
+    if memory is None or not _arena_counts_idle_pool():
+        return memory
+    try:
+        idle = int(cp.get_default_memory_pool().free_bytes())
+    except Exception:  # noqa: BLE001 -- a host emulation without a pool
+        return memory
+    if arena_bytes is not None:
+        idle = min(idle, int(arena_bytes))
+    return int(memory[0]) + idle, int(memory[1])
+
+
 def _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns, lane_width, stride,
                           resident_bytes=None):
     """Reuse a bounded arena without changing which columns share each scratch slot.
@@ -11804,7 +11838,16 @@ def _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns, lan
     bound = RESIDENT_ARENA_BYTES if resident_bytes is None else int(resident_bytes)
     resident_tiles = min(tiles, max(1, bound // (tile_columns * stride)))
     resident_columns = resident_tiles * tile_columns
-    workspace = cp.zeros(resident_columns * stride, dtype=cp.uint8)
+    try:
+        workspace = cp.zeros(resident_columns * stride, dtype=cp.uint8)
+    except cp.cuda.memory.OutOfMemoryError:
+        # arena_memory counted idle pool bytes that no block of this size fits, and the card cannot add one: the
+        # bounded workspace, the same words.
+        if resident_columns * stride <= RESIDENT_ARENA_BYTES:
+            raise
+        resident_tiles = min(tiles, max(1, RESIDENT_ARENA_BYTES // (tile_columns * stride)))
+        resident_columns = resident_tiles * tile_columns
+        workspace = cp.zeros(resident_columns * stride, dtype=cp.uint8)
     batch_stride = np.uint64(stride)
     # Each column only reads and writes its own fields. Visit a slice of the
     # original scratch slots across all batches before reusing its allocation.
@@ -12076,8 +12119,8 @@ class MynnEdmfCuda:
         errors = cp.empty(ncols, dtype=cp.int32)
         tile_columns = 32 // lane_width
         batch_bytes = (min(ncols, batch_columns) + tile_columns - 1) // tile_columns * tile_columns * stride
-        if memory is None and batch_bytes > RESIDENT_ARENA_BYTES:
-            memory = card_memory(cp)
+        if batch_bytes > RESIDENT_ARENA_BYTES:
+            memory = arena_memory(cp, memory, batch_bytes)
         _launch_arena_batches(cp, kernel, actuals, errors, ncols, batch_columns,
                               lane_width, stride, resident_arena_bytes(batch_bytes, memory))
         for original, packed in copies:

@@ -172,7 +172,7 @@ def test_l127_45km_top_level_holds_its_temperature_for_12_hours(tmp_path: Path) 
     if PREP_CACHE:
         env["WOOF_HEX_PREP_CACHE"] = PREP_CACHE
     with (run / "forecast.log").open("w", encoding="utf-8") as log:
-        result = subprocess.run([sys.executable, "-m", "hexcore", *argv], stdout=log, stderr=subprocess.STDOUT,
+        result = subprocess.run([sys.executable, "-m", "woof.hex", *argv], stdout=log, stderr=subprocess.STDOUT,
                                 env=env, cwd=run)
     assert result.returncode == 0, (run / "forecast.log").read_text(encoding="utf-8")[-4000:]
     forecast = run / "forecast"

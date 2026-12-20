@@ -178,6 +178,11 @@ def download_url(sess: requests.Session, url: str, dest: Path, timeout: float = 
     return None
 
 
+def _no_hrrr_wind(why: str) -> None:
+    print(f"HRRR wind background not used for radial velocity ({why}); each radar is unfolded against the wind "
+          "profile fitted to its own volume.", file=sys.stderr, flush=True)
+
+
 def try_build_hrrr_wind_bg(
     sess: requests.Session,
     raw_dir: Path,
@@ -187,7 +192,10 @@ def try_build_hrrr_wind_bg(
     west: float,
     east: float,
 ) -> Optional[Path]:
-    """Fetch 3D HRRR wind background via byte-range .idx pull for dealiasing; returns None if unavailable."""
+    """Fetch 3D HRRR wind background via byte-range .idx pull for dealiasing.
+
+    Returns None when there is none, and says why in one line: each radar is then unfolded against the wind
+    profile fitted to its own volume."""
     ref_hr = ref_dt.replace(minute=0, second=0, microsecond=0)
     npz_cache = raw_dir / f"hrrr_{ref_hr:%Y%m%d_%HZ}_wind_bg_3d.npz"
     if npz_cache.is_file():
@@ -195,15 +203,18 @@ def try_build_hrrr_wind_bg(
     try:
         import eccodes
         from scipy.spatial import cKDTree
-    except Exception:
+    except Exception as exc:
+        _no_hrrr_wind(f"{type(exc).__name__}: {exc}")
         return None
 
+    why: List[str] = []
     # Try ref_hr then ref_hr - 1h (for real-time cycles before current hour HRRR lands)
     for dt_try in (ref_hr, ref_hr - dt.timedelta(hours=1)):
         base = f"https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{dt_try:%Y%m%d}/conus/hrrr.t{dt_try:%H}z.wrfprsf00.grib2"
         try:
             r_idx = sess.get(base + ".idx", timeout=15.0)
             if r_idx.status_code != 200:
+                why.append(f"{dt_try:%Y-%m-%d %HZ}: HTTP {r_idx.status_code}")
                 continue
             parsed = []
             for line in r_idx.text.splitlines():
@@ -275,8 +286,10 @@ def try_build_hrrr_wind_bg(
             raw_dir.mkdir(parents=True, exist_ok=True)
             bg.save_npz(npz_cache)
             return npz_cache
-        except Exception:
+        except Exception as exc:
+            why.append(f"{dt_try:%Y-%m-%d %HZ}: {type(exc).__name__}: {exc}")
             continue
+    _no_hrrr_wind("; ".join(why) or "its file holds no wind over the domain")
     return None
 
 
@@ -349,7 +362,7 @@ def assemble_window_from_volume_results(
     radar_meta: Dict[str, Dict[str, Any]] = {}
     per_radar: Dict[str, Dict[str, int]] = {}
     da_agg: Dict[str, Any] = {
-        "wind_bg_source": "VAD_or_HRRR_3D",
+        "wind_bg_source": "none",           # no volume in this window; else every background its volumes used
         "n_sweeps_z": 0, "n_sweeps_vr": 0, "n_gates_z_raw": 0, "n_gates_z_qc_pass": 0,
         "n_gates_vr_raw": 0, "n_gates_vr_qc_pass": 0,
         "n_gates_vr_unfolded_bg": 0, "n_gates_vr_unfolded_spatial": 0,
@@ -380,7 +393,8 @@ def assemble_window_from_volume_results(
             pr["vr_superobs"] += int(np.sum(vm))
         da = vr_item.get("dealiasing", {})
         if da.get("wind_bg_source"):
-            da_agg["wind_bg_source"] = str(da["wind_bg_source"])
+            used = set(filter(lambda k: k != "none", da_agg["wind_bg_source"].split("+"))) | {str(da["wind_bg_source"])}
+            da_agg["wind_bg_source"] = "+".join(sorted(used))
         for k in (
             "n_sweeps_z", "n_sweeps_vr", "n_gates_z_raw", "n_gates_z_qc_pass",
             "n_gates_vr_raw", "n_gates_vr_qc_pass",

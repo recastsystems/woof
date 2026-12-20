@@ -3,7 +3,7 @@
 The breakage: ``woof render`` on ArWen Global export tapes labelled every
 map "source: WOOF 3.0.5", the renderer's own brand and version, although
 each tape names its model in ``GPUWM_MODEL_LABEL`` (gpuwm 3.0.5;
-``woof global render`` passed its own label and was right).  A file that
+``gpuwm-global render`` passed its own label and was right).  A file that
 names no model keeps exactly the label it had.
 """
 from __future__ import annotations

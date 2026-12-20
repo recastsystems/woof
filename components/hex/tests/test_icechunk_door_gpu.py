@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not os.environ.get('HEX_ICECHU
 def test_forecast_native_snapshots(tmp_path):
     root = Path(os.environ.get('WOOF_ICECHUNK_TEST_OUT', str(tmp_path/'forecast')))
     args = json.loads(os.environ['HEX_ICECHUNK_FORECAST_ARGS'])
-    result = subprocess.run([sys.executable, '-m', 'hexcore', 'forecast', *args,
+    result = subprocess.run([sys.executable, '-m', 'woof.hex', 'forecast', *args,
         '--out', str(root), '--output-format', 'icechunk'], capture_output=True, text=True, timeout=1800)
     assert result.returncode == 0, result.stdout + result.stderr
     _compare(root)

@@ -30,11 +30,21 @@ from __future__ import annotations
 import contextlib
 import threading
 
-#: The process-wide netCDF4/HDF5 session lock.  Not reentrant: a holder
-#: must not open a second session, and no call site does -- the writer's
-#: publish-time re-validation happens inside the session it already
-#: holds, which is why it is not wrapped a second time.
-NETCDF4_IO_LOCK = threading.Lock()
+#: The process-wide netCDF4/HDF5 session lock.  Re-entrant: what it must
+#: guarantee is ONE THREAD in HDF5 at a time, and a thread that already
+#: holds it (the async domain writer, the member-column store, the level
+#: tapes, each around a whole WrfoutWriter) reaches the writer's own
+#: publish check, which takes it too.  A plain Lock there is a hang; a
+#: "held" flag passed down is how the next unlocked call gets written.
+#:
+#: The module-local locks that predated this one (``woof.render``'s
+#: history reads, ``woof.earth2_run``'s member checks) ARE this lock now:
+#: a lock of its own excludes nobody else.  THE BREAKAGE (3.0.15 E4, a home
+#: RTX 5090): rc 139 with no message in an ensemble gate -- the run's main
+#: thread in ``validate_wrfout_file`` (runtime.write_case_output) with no
+#: lock, beside the member-column writer validating under this one; 7 of
+#: 8 reruns of that gate died (SIGSEGV, SIGBUS or SIGABRT).
+NETCDF4_IO_LOCK = threading.RLock()
 
 
 class _DeferredNetCDF4:

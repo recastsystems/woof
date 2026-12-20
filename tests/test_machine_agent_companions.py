@@ -108,6 +108,26 @@ def test_a_run_name_that_is_a_link_elsewhere_is_not_followed(tmp_path, monkeypat
     assert list(outside.iterdir()) == []
 
 
+def _until_waiting(path: Path, count: int, threads, seconds: float = 120.0) -> None:
+    """Until ``count`` processes wait on the lock of ``path`` (Linux's lock table), or no launch is left running.
+
+    Where the lock table cannot be read this returns at once and the launches meet as their starts fall.
+    """
+
+    import time
+
+    table = Path("/proc/locks")
+    if not table.is_file():
+        return
+    inode = f":{path.stat().st_ino} "
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and any(thread.is_alive() for thread in threads):
+        waiting = [line for line in table.read_text().splitlines() if "->" in line and inode in line]
+        if len(waiting) >= count:
+            return
+        time.sleep(0.05)
+
+
 def test_two_launches_of_one_name_at_once_start_one(tmp_path):
     """The standalone agent, as a Machines node runs it: two launches in two processes at the same moment."""
 
@@ -130,8 +150,15 @@ def test_two_launches_of_one_name_at_once_start_one(tmp_path):
         answers.append((label, json.loads(done.stdout)))
 
     threads = [threading.Thread(target=launch, args=(label,)) for label in ("a", "b")]
-    for thread in threads:
-        thread.start()
+    # The barrier lines up the two interpreter starts, not the launches: on a loaded host one launch started seconds
+    # after the other, when the first's supervisor had already failed, and took the folder that failure leaves (by
+    # design).  The launch lock is held here until both launches wait on it, so they meet it one after the other.
+    lock = workspace / "runs" / ".following.launch.lock"
+    lock.parent.mkdir(parents=True)
+    with agent._file_lock(lock):
+        for thread in threads:
+            thread.start()
+        _until_waiting(lock, 2, threads)
     for thread in threads:
         thread.join(timeout=90)
     accepted = [label for label, answer in answers if answer["ok"]]

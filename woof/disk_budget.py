@@ -598,13 +598,17 @@ def _picture_products(render_products, *, run_hours=None, measured=False):
         word = token.strip().casefold()
         if not word or word == "none":
             continue
+        if word == "percentile":
+            # The ensemble percentile keyword names no single-run picture (rustwx.single_run_products).
+            continue
         if word == VARIABLES_KEYWORD:
             result[VARIABLES_KEYWORD] = ("generic", 0, STORED_VARIABLE_PICTURES)
         elif word in groups or word in GROUP_KEYWORDS:
             if local is None:
                 return None
+            # `all` leaves the experimental rows out (the renderer's `all` does), and `experimental` is their kind.
             members = [(name, kind, first) for name, kind, first in local
-                       if word == "all" or kind == word]
+                       if (word == "all" and kind != "experimental") or kind == word]
             if not members and word != "all":
                 if not measured:
                     return None

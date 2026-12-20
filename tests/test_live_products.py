@@ -21,8 +21,6 @@ from pathlib import Path
 import pytest
 
 from woof import live_products, render_georef
-from woof.gui import frames as gui_frames
-from woof.gui import runs as gui_runs
 from woof.live_products import (LIVE_PRODUCTS_RECEIPT, LiveProducts,
                                  live_render_requested, published_frames)
 from woof.runplan import (EVENT_TAGS, WARNING_CODES, EventStream,
@@ -234,13 +232,17 @@ def test_a_nest_frame_before_the_root_first_never_overlaps_the_early_render(
 
 def test_a_queue_the_wait_cannot_finish_is_left_to_finalize(tmp_path, monkeypatch):
     monkeypatch.setattr(live_products, "_render_concurrency", lambda: 1)
-    renderer = _Renderer(delay=0.3)
+    renderer = _Renderer(delay=1.0)
     recorder = _Recorder()
     live = LiveProducts(_plan(tmp_path), report=recorder.report,
                         warn=recorder.warn, runner=renderer)
     for hour in range(4):
         frame, valid = _frame(tmp_path, 1, hour)
         live.frame_committed(domain=1, valid_time=valid, path=frame)
+    # The first frame is being drawn (and stays so for well past the wait), however late its thread ran.
+    deadline = time.monotonic() + 60
+    while not renderer.calls and time.monotonic() < deadline:
+        time.sleep(0.02)
     summary = live.stop(timeout=0.1)
 
     assert summary["published"] == 1 and summary["dropped"] == 3
@@ -997,6 +999,7 @@ def test_the_page_names_every_grid_and_the_one_that_sets_the_pace(tmp_path):
                  {"domain": 3, "model_seconds": 600.0, "step_wall_seconds": 17.0}]}]
     log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
+    from woof.gui import runs as gui_runs
     grids = gui_runs.pace(gui_runs.event_facts(log))
     assert grids == {"grids_km": [12.0, 3.0, 1.0], "grids_label": "12 / 3 / 1 km",
                      "pace_km": 1.0, "pace_label": "1 km"}
@@ -1005,6 +1008,7 @@ def test_the_page_names_every_grid_and_the_one_that_sets_the_pace(tmp_path):
 def test_a_one_grid_run_names_its_grid_and_no_pace(tmp_path):
     log = tmp_path / "events.jsonl"
     log.write_text(json.dumps(_resolved([(1, 750.0)])) + "\n", encoding="utf-8")
+    from woof.gui import runs as gui_runs
     grids = gui_runs.pace(gui_runs.event_facts(log))
     assert grids["grids_label"] == "0.75 km" and grids["pace_km"] is None
 
@@ -1015,6 +1019,7 @@ def test_watching_can_pick_each_grid_while_it_is_drawn(tmp_path):
         path = tmp_path / "png" / folder / "2m_temperature" / "20260925" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"png")
+    from woof.gui import frames as gui_frames
     index = gui_frames.index(tmp_path)
     assert index["domains"] == ["d01-12km", "d02-3km", "d03-1km"]
     assert index["by_domain"]["d03-1km"]["count"] == 2
@@ -1125,6 +1130,7 @@ def test_a_renderer_with_no_map_assets_is_told_to_the_run_once(tmp_path,
     assert len(live.published) == 4
     assert render.BASEMAP_MISSING_CODE in WARNING_CODES
     # And the page reading this run's log shows it.
+    from woof.gui import runs as gui_runs
     assert gui_runs.event_facts(tmp_path / "events.jsonl")["basemap_missing"]
 
 

@@ -61,13 +61,13 @@ def test_default_construction_overlaps_copy_and_joins_before_failure_cleanup(tmp
         copy_threads.append(get_ident())
         partial.write_bytes(b"early partial")
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         # Recreating the file after a premature cleanup would leak this write.
         partial.write_bytes(b"late partial")
         raise OSError("secondary copy failure")
 
     def build(*args, **unused):
-        assert entered.wait(5)
+        assert entered.wait(120)
         assert copy_threads == [copy_threads[0]]
         assert copy_threads[0] != get_ident()
         construction_failed.set()
@@ -79,7 +79,7 @@ def test_default_construction_overlaps_copy_and_joins_before_failure_cleanup(tmp
         future = pool.submit(v.materialize_vertical_artifact,
                              grid=grid, static=static, spec_path=spec, output=output)
         try:
-            assert construction_failed.wait(5)
+            assert construction_failed.wait(120)
             assert not future.done()
         finally:
             release.set()

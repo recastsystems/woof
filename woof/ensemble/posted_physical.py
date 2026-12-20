@@ -800,6 +800,10 @@ class PostedPhysicalProvider:
         self.streams = dict(streams)
         self.recipe = recipe
         self.amplitude, self.cpu_bridge, self.workers = amplitude, cpu_bridge, workers
+        #: The member's physics mode, which decides how a model-level donor's
+        #: columns are assembled; each preparation sets it from its own
+        #: configuration (None: this process's default).
+        self.physics_mode = None
         self.root = None
         self.prepared_roots = {}
         self.prepared_headpins = {}
@@ -1018,7 +1022,8 @@ class PostedPhysicalProvider:
             operator = RecenteredPhysicalPreparation(
                 windows[self.recipe.base.identity],
                 {value.identity: windows[value.identity] for value in self.recipe.donor_population},
-                amplitude=self.amplitude, cpu_bridge=self.cpu_bridge, workers=self.workers)
+                amplitude=self.amplitude, cpu_bridge=self.cpu_bridge, workers=self.workers,
+                physics_mode=self.physics_mode)
             selected = {known[index].trajectory.identity: path for index, path in outputs.items()}
             if len(selected) != len(outputs):
                 raise ValueError("posted recipe repeats a selected donor trajectory")

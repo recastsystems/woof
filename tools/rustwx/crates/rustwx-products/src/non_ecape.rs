@@ -213,7 +213,7 @@ fn run_prepared_model_non_ecape_hour_multi_domain(
                 let request_ref = request_ref;
                 let prepared_ref = prepared_ref;
                 let domains_ref = domains_ref;
-                scope.spawn(move || {
+                rustwx_render::threads::spawn_scoped(scope, move || {
                     loop {
                         let next = {
                             let mut queue = queue.lock().expect("domain queue poisoned");
@@ -1293,21 +1293,21 @@ where
                 let name = lane.name;
                 (
                     name,
-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
+                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
                 )
             });
             let second_handle = second.map(|lane| {
                 let name = lane.name;
                 (
                     name,
-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
+                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
                 )
             });
             let third_handle = third.map(|lane| {
                 let name = lane.name;
                 (
                     name,
-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
+                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
                 )
             });
 

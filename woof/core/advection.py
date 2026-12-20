@@ -22,6 +22,9 @@ arrays ``rdnw`` (and ``rdn`` for w): a host ``VerticalCoord`` from
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+
 import cupy as cp
 import numpy as np
 
@@ -32,6 +35,44 @@ from woof.core.state import (DTYPE, DomainState, mu_at_u_faces,
                               mu_at_v_faces)
 
 _TPB = 128  # threads per block along i (i fastest)
+
+#: The backward tier of the advection unit (woof.core.kernels
+#: TIME_REVERSED_DEFINE): WRF's ``sign(1,time_step)`` on every upwind
+#: dissipation, for a step with dt < 0 (the digital filter's backward pass).
+TIME_REVERSED_TIER = (("GPUWM_ADV_TIME_REVERSED", 1),)
+
+_TIME_REVERSED = contextvars.ContextVar("gpuwm_advection_time_reversed",
+                                        default=False)
+
+
+def integrating_backward() -> bool:
+    """True inside :func:`time_direction` of a negative time step."""
+    return _TIME_REVERSED.get()
+
+
+@contextlib.contextmanager
+def time_direction(dt):
+    """Advect with the sign of ``dt``, as WRF's advect_* routines do.
+
+    WRF passes ``time_step`` into every advection routine and multiplies the
+    upwind dissipation by ``sign(1,time_step)``.  ``dycore.step`` enters this
+    for a negative step, so every launcher below selects
+    :data:`TIME_REVERSED_TIER` for the kernels it launches inside it.
+    Breakage this closes: the digital filter's backward pass (dfi_opt 2 and
+    3) ran the forward-signed dissipation, which amplifies grid-scale noise
+    when dt < 0; on real 3 km starts theta reached 323 K and then
+    not-a-number within 240 s of the start.
+    """
+    token = _TIME_REVERSED.set(float(dt) < 0)
+    try:
+        yield
+    finally:
+        _TIME_REVERSED.reset(token)
+
+
+def _with_time_sign(defines: tuple) -> tuple:
+    """``defines`` with the backward tier appended inside a backward step."""
+    return defines + TIME_REVERSED_TIER if _TIME_REVERSED.get() else defines
 
 
 def vertical_orders(cfg) -> tuple[int, int]:
@@ -94,7 +135,8 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
         msf = cp.ones(msf_shape, dtype=DTYPE)
     if weno:
         kern = get_kernel_int_defines("advection", func,
-                                     (("GPUWM_WENO_MOM", 1),), (nz, ny, nx))
+                                     _with_time_sign((("GPUWM_WENO_MOM", 1),)),
+                                     (nz, ny, nx))
         vorder = 5  # Native advect_weno_* fixes both stencil ladders to 5.
     elif horder != 5:
         if horder not in (0, 2, 3, 4, 6):
@@ -104,7 +146,11 @@ def _launch(func: str, q, ru, rv, rw, tend, rdnw, fnm, fnp,
         if theta_offset:
             assert horder == 0 and func == "flux_div_scalar"
             defines += (("GPUWM_THETA_OFFSET", 1),)
-        kern = get_kernel_int_defines("advection", func, defines, (nz, ny, nx))
+        kern = get_kernel_int_defines("advection", func, _with_time_sign(defines),
+                                      (nz, ny, nx))
+    elif _TIME_REVERSED.get():
+        kern = get_kernel_int_defines("advection", func, TIME_REVERSED_TIER,
+                                      (nz, ny, nx))
     else:
         kern = get_kernel("advection", func, (nz, ny, nx))
     grid = ((n_i + _TPB - 1) // _TPB, n_j, n_k)
@@ -157,7 +203,8 @@ def launch_flux_div_scalar_shfl(q, ru, rv, rw, out, coord, dx, dy, *, msf, has_m
     """
     nz, ny, nx = q.shape
     dummy = q if q_base is None else q_base
-    kern = get_kernel_int_defines("advection", "flux_div_scalar_shfl", _RECIPROCAL_TIER)
+    kern = get_kernel_int_defines("advection", "flux_div_scalar_shfl",
+                                  _with_time_sign(_RECIPROCAL_TIER))
     kern(((nx + 31) // 32, (ny + 7) // 8, nz), (32, 8, 1),
          (q, ru, rv, rw, out, dummy,
           dummy if phys is None else phys, dummy if fix is None else fix,
@@ -187,7 +234,8 @@ def launch_flux_div_u(u, ru, rv, rw, tend, coord, dx, dy,
             and not (open_y and ny < FIFTH_ORDER_STENCIL_AXIS)):
         from woof.core import dycore_fast
         if dycore_fast.advection_enabled():
-            kern = get_kernel_int_defines("advection", "flux_div_u", _RECIPROCAL_TIER)
+            kern = get_kernel_int_defines("advection", "flux_div_u",
+                                          _with_time_sign(_RECIPROCAL_TIER))
             kern(((nxp1 + 31) // 32, (ny + 7) // 8, nz), (32, 8, 1),
                  (u, ru, rv, rw, tend, cp.asarray(coord.rdnw, dtype=DTYPE),
                   cp.asarray(coord.fnm, dtype=DTYPE), cp.asarray(coord.fnp, dtype=DTYPE), msf,

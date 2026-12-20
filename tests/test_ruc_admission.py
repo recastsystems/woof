@@ -46,11 +46,13 @@ per-column, and the width rail is shown firing for the scheme that has one.
 from __future__ import annotations
 
 import ast
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+from _ruc_cost import (COST_COUNTS, FLAT, NOT_FLAT, ms_per_column, report,
+                       width_trend)
 
 from woof.core.ruc import ruc_land_surface_step
 from woof.core.ruc_runtime import (C1SN, C2SN, DEFINED_ILNB, ISNCOVR_OPT,
@@ -552,12 +554,6 @@ def test_the_ruc_warning_prose_names_exactly_the_sources_the_matrix_offers():
 
 _PARAMS = RucRuntimeParameters()
 
-#: A 16x range.  Wide enough that a per-call fixed cost would show, short
-#: enough that the gate is seconds rather than the ten minutes the published
-#: sweep to 24,576 columns takes.
-_COST_COUNTS = (48, 96, 192, 384, 768)
-
-
 def _land_values(n: int) -> dict:
     """``n`` identical warm grassland columns, LSMRUC's own argument names."""
     values = {
@@ -600,50 +596,6 @@ def _land_surface_call(n: int) -> None:
         mminlu=_PARAMS.dataset_identifier, parameters=_PARAMS.bundle)
 
 
-def _ms_per_column(work, counts=_COST_COUNTS, repeats: int = 5) -> list[float]:
-    """Best-of-``repeats`` cost after equal requested column work.
-
-    Every timed sample processes ``max(counts)`` requested columns, and the
-    five default rounds rotate the counts so each occupies every timing
-    position once.  The former one-call sample gave the 48-column point only
-    a few tens of milliseconds, so one scheduler interruption could move the
-    flatness ratio depending on which RUC timing test ran first.  Equal work
-    and balanced order make the timer resolution and contention exposure
-    comparable without changing the statistic, its 1.5x bound, or its
-    fixed-work negative control.
-
-    Best-of rather than mean: this runs on whatever box has the suite, and the
-    quantity of interest is the cost when nothing else is competing.  A slower
-    sample is always contention, never a faster loop.
-    """
-    counts = tuple(counts)
-    sample_columns = max(counts)
-    if any(sample_columns % n for n in counts):
-        raise ValueError(
-            "RUC cost counts must divide the equal-work sample exactly")
-
-    for n in counts:                                  # warm every array size
-        work(n)
-
-    samples = {n: [] for n in counts}
-    for repeat in range(repeats):
-        offset = repeat % len(counts)
-        order = counts[offset:] + counts[:offset]
-        for n in order:
-            invocations = sample_columns // n
-            processed_columns = n * invocations
-            elapsed = _elapsed(work, n, invocations=invocations)
-            samples[n].append(elapsed / processed_columns * 1e3)
-    return [min(samples[n]) for n in counts]
-
-
-def _elapsed(work, n: int, *, invocations: int = 1) -> float:
-    start = time.perf_counter()
-    for _ in range(invocations):
-        work(n)
-    return time.perf_counter() - start
-
-
 def test_the_host_column_cost_is_flat_in_the_column_count() -> None:
     """What the REFERENCE path costs, measured rather than asserted.
 
@@ -657,7 +609,9 @@ def test_the_host_column_cost_is_flat_in_the_column_count() -> None:
 
     The bound is loose on purpose -- the absolute number belongs to the host
     -- because the claim is FLATNESS, not speed.  What makes flatness a
-    measurement instead of an assertion is the control below.
+    measurement instead of an assertion is the control below.  The clock and
+    the statistic are ``tests/_ruc_cost.py``'s, which other programs on the
+    machine do not move.
 
     This is no longer the scaling blocker, and the change matters.  A
     forecast runs the CUDA leaves, the CUDA snow-preparation stage and the
@@ -669,27 +623,25 @@ def test_the_host_column_cost_is_flat_in_the_column_count() -> None:
     max_ulp 0 -- so its cost is a property worth knowing and no longer a
     property that decides whether RUC is usable.
     """
-    costs = _ms_per_column(_land_surface_call)
-    spread = max(costs) / min(costs)
-    report = ", ".join(f"{n}: {cost:.3f} ms/col"
-                       for n, cost in zip(_COST_COUNTS, costs))
-    assert spread < 1.5, (
-        f"RUC's per-column cost is not flat over {_COST_COUNTS} ({report}); "
+    costs = ms_per_column(_land_surface_call)
+    trend = width_trend(costs)
+    assert trend < FLAT, (
+        f"RUC's per-column cost is not flat over {COST_COUNTS} "
+        f"({report(costs)} ms/col; fitted ratio {trend:.2f}x); "
         "this is the host reference path and it is a Python loop, so a "
         "trend here means the loop is gone and the claim needs re-reading")
 
     # The control.  Hold the work FIXED at the smallest count and divide by n
     # anyway: that is what a call whose cost is NOT per-column looks like
     # through this same statistic, and it must be rejected.  Without it,
-    # "spread < 1.5" would also pass for a timer that measures nothing.
-    control = _ms_per_column(lambda _n: _land_surface_call(_COST_COUNTS[0]))
-    control_spread = max(control) / min(control)
-    assert control_spread > 8.0, (
+    # the bound above would also pass for a timer that measures nothing.
+    control = width_trend(ms_per_column(
+        lambda _n: _land_surface_call(COST_COUNTS[0])))
+    assert control > NOT_FLAT, (
         "the flatness statistic did not reject constant work "
-        f"(spread {control_spread:.1f}x over a "
-        f"{_COST_COUNTS[-1] // _COST_COUNTS[0]}x count range), so it cannot "
-        "tell per-column work from amortized work and the assertion above "
-        "means nothing")
+        f"({control:.1f}x over a {COST_COUNTS[-1] // COST_COUNTS[0]}x count "
+        "range), so it cannot tell per-column work from amortized work and "
+        "the assertion above means nothing")
 
     # And the consequence, in the units a caller cares about.  d04 of the
     # production four-domain case is 360,000 columns and its dt is 1.667 s

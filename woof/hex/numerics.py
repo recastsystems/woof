@@ -24,6 +24,7 @@ mix in one run.  Every kernel cache key carries the effective options, so they n
 from __future__ import annotations
 
 import os
+import threading
 from typing import Iterable
 
 ENV = "WOOF_HEX_NUMERICS"
@@ -46,6 +47,7 @@ _NUMERIC_FLAG_NAMES = ("fmad", "ftz", "prec-div", "prec-sqrt", "use_fast_math")
 _STRICT_ONLY = ("--ptxas-options=-O0", "-Xptxas=-O0")
 
 _mode: str | None = None
+_mode_lock = threading.RLock()
 _bound = False
 
 
@@ -64,7 +66,9 @@ def mode() -> str:
     """The process's numerics mode (``WOOF_HEX_NUMERICS``, default fast) unless :func:`set_mode` chose one."""
     global _mode
     if _mode is None:
-        _mode = normalise(os.environ.get(ENV) or DEFAULT, ENV)
+        with _mode_lock:
+            if _mode is None:
+                _mode = normalise(os.environ.get(ENV) or DEFAULT, ENV)
     return _mode
 
 
@@ -79,22 +83,52 @@ def set_mode(value: object, *, source: str = "--numerics") -> str:
     kernels mix fast and strict images while its receipt names one mode."""
     global _mode
     chosen = normalise(value, source)
-    if _bound and chosen != mode():
-        raise NumericsError(
-            f"{source} {chosen}: kernels were already compiled with {mode()} numerics in this process; "
-            "one process runs one numerics mode")
-    _mode = chosen
-    os.environ[ENV] = chosen
-    # the engine (ArWen physics, woof) reads its own knob; one run, one mode on both sides
-    os.environ["GPUWM_NUMERICS"] = chosen
-    return chosen
+    with _mode_lock:
+        if _bound and chosen != mode():
+            raise NumericsError(
+                f"{source} {chosen}: kernels were already compiled with {mode()} numerics in this process; "
+                "one process runs one numerics mode")
+        _check_engine(chosen, bind=False)
+        _mode = chosen
+        os.environ[ENV] = chosen
+        # the engine (ArWen physics, woof) reads its own knob; one run, one mode on both sides
+        os.environ["GPUWM_NUMERICS"] = chosen
+        return chosen
+
+
+def _check_engine(chosen: str, *, bind: bool) -> None:
+    # The shared compiler applies its own contraction policy before cache
+    # lookup. Changing its environment cannot change an already bound mode.
+    if chosen == "fast" and os.environ.get("GPUWM_WRF_EXACT") == "1":
+        raise NumericsError("GPUWM_WRF_EXACT=1 requires strict numerics")
+    try:
+        import woof.numerics as engine
+    except ModuleNotFoundError as error:
+        if error.name not in ("woof", "woof.numerics"):
+            raise
+        return
+    if not bind and getattr(engine, "_mode", None) is None:
+        return  # a launch may still choose another mode before compilation
+    if hasattr(engine, "select"):
+        try:
+            engine.select(chosen)
+        except ValueError as error:
+            raise NumericsError(str(error)) from error
+    elif hasattr(engine, "mode") and engine.mode() != chosen:
+        raise NumericsError(f"engine numerics is already {engine.mode()}, requested {chosen}")
 
 
 def _bind() -> str:
     global _bound
-    current = mode()
-    _bound = True
-    return current
+    if _bound:
+        return mode()
+    with _mode_lock:
+        current = mode()
+        if not _bound:
+            _check_engine(current, bind=True)
+            os.environ["GPUWM_NUMERICS"] = current
+            _bound = True
+        return current
 
 
 def _is_numeric_flag(option: str) -> bool:

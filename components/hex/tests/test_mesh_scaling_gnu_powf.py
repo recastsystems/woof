@@ -59,8 +59,9 @@ def test_host_scalings_use_gnu_powf_and_it_equals_this_hosts_libm():
         assert "powf_native_gnu(" in text and "powf_rkind(" not in text
     try:
         libm = ctypes.CDLL("libm.so.6")
-    except OSError:
-        return
+    except OSError as exc:
+        import pytest
+        pytest.skip(f"cannot compare the scaling against GNU powf without libm.so.6 ({exc})")
     powf = libm.powf
     powf.restype = ctypes.c_float
     powf.argtypes = [ctypes.c_float, ctypes.c_float]

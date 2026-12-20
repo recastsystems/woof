@@ -65,12 +65,21 @@ def fetch_ranges(url, valid_time, folder, audit):
         if byte_range:
             headers["Range"] = f"bytes={byte_range[0]}-{byte_range[1]}"
         before = time.perf_counter()
-        with urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=60) as response:
-            if byte_range:
-                expected = f"bytes {byte_range[0]}-{byte_range[1]}/"
-                if response.status != 206 or not response.headers.get("Content-Range", "").startswith(expected):
-                    raise ValueError("GFS server did not honor the exact byte range")
-            body = response.read(limit+1)
+        from .net_retry import check_length, retrying
+
+        def attempt():
+            with urllib.request.urlopen(urllib.request.Request(address, headers=headers), timeout=60) as response:
+                if byte_range:
+                    expected = f"bytes {byte_range[0]}-{byte_range[1]}/"
+                    if response.status != 206 or not response.headers.get("Content-Range", "").startswith(expected):
+                        raise ValueError("GFS server did not honor the exact byte range")
+                body = response.read(limit+1)
+                if len(body) <= limit:
+                    check_length(response, len(body))
+                return body
+
+        # A transient failure or a body cut short is fetched again (woof.hex.net_retry); a refused range stops at once.
+        body = retrying(attempt)
         if len(body) > limit or (byte_range and len(body) != limit):
             raise ValueError("GFS HTTP response length differs from request")
         return body, dict(url=address, byte_range=byte_range, bytes=len(body),

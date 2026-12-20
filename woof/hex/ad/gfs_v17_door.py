@@ -6,7 +6,8 @@
 adjoint, :mod:`woof.ad.gfs_v17`) over a window of several steps (:mod:`woof.hex.ad.gfs_v17_window`: checkpointed,
 the physics in column chunks), from the user's own start.  The suite is chosen as the forecast chooses it, by name.
 
-Every door ends with its built-in check, printed PASS, AGREES TO FIRST ORDER, FAIL or NOT JUDGEABLE and kept in
+Every door ends with its built-in check, printed PASS, AGREES TO FIRST ORDER, FAIL or NOT JUDGEABLE (and, for
+sensitivity, RIGHT DERIVATIVE, THE FORWARD BENDS: gfs_v17_verdict.RIGHT) and kept in
 ``receipt.json``
 (:mod:`woof.hex.ad.gfs_v17_verdict`): the derivative is compared with the window's own forward run again from
 x0 + h d and x0 - h d on a centred ladder judged by the engine's house Taylor test (woof.ad.gates.taylor_test: a
@@ -15,13 +16,15 @@ the adjoint are compared with each other (the dot test, in single-precision roun
 give zero. AGREES TO FIRST ORDER (the centred difference is steady and inside the bar of the derivative over a
 decade or more, with no second-order range above the noise floor) is offered with that stated agreement and exits 0;
 with --proof a result is offered only on PASS. NOT JUDGEABLE (the ladder cannot tell a right derivative from a wrong
-one) is not offered: the files are kept as NAME.NOT-JUDGEABLE.ext and the door exits 4; FAIL exits 3.
+one) is not offered: the files are kept as NAME.NOT-JUDGEABLE.ext and the door exits 4; FAIL exits 3. Each field of
+sensitivity carries its own verdict: one that could not be judged is written apart and withholds no other.
 
 THE BREAKAGE THIS PREVENTS: the four doors refused gfs_v17 (the row with backend gfs_v17_coupled existed and no
 door ran it), so a user with a gfs_v17 forecast had no gradient, sensitivity or check of it from any front door.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import argparse
 import hashlib
 import inspect
@@ -32,11 +35,12 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from . import gfs_v17_branches as BR
+from . import gfs_v17_bends as BE
 from . import gfs_v17_verdict as V
 
 SUITE = "gfs_v17"
@@ -82,10 +86,102 @@ PARAMS = ("theta", "u", "v", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "sg
 #:   tangent                 the dynamics' tangent-linear run per (cells + edges) x levels: it keeps a tangent for
 #:                           every array of the step on the card and has no host offload (32,610 MiB at 60 km on a
 #:                           96 GB card); only the doors that run a tangent (tangent, adjoint-test) pay it
-MEMORY = {"fixed_mib": 9500.0, "physics_mib_per_column": 4.9, "tape_mib_per_cell_level": 0.00205,
+#:   kept_physics_mib_per_column   what one column chunk's physics reverse still holds on the card when the dynamics'
+#:                           reverse of the step before it starts, after the window gave back what it could: 5,491 MiB
+#:                           for 2,048 columns (10,379 MiB in use there against 4,888 before any physics reverse), of
+#:                           it 5,000 the SAMF twin's tape (80,000 nodes a column, 24 bytes and one adjoint word each).
+#:                           Read from a census of the card's arrays, 120 km, 2 steps, GFS 2026-12-15 00Z from hour 69,
+#:                           19 December 2026.  A window of one step has none; every longer one has it.  A card under
+#:                           60 GB gives that tape back after each chunk now (gfs_v17_window._drop_convection_tape);
+#:                           the price keeps the term until the tape on such a card has been run again at 120 km
+#: MEASURED with one large tape at a time, host offload, the dynamics in parts (19 December 2026; CuPy's pool and what
+#: is outside it): the physics' reverse 14,376 + 4,395 MiB at 120 km in chunks of 2,048 columns, 8,156 + 1,928 and
+#: 5,717 + 1,925 MiB at 240 km in chunks of 1,024 and 512; the most in any phase 22,513 MiB, at 120 km on a 32 GB card
+#: held to 24,100 MiB, where the same window had run out before.  The card itself read 23,200 MiB at most: the dynamics'
+#: parts take what room there is, and CuPy keeps blocks it has freed.
+#: THE BREAKAGE THE LAST ONE PREVENTS (sensitivity, 120 km x1.40962, 15 steps, the tape on a 32 GB card, 19 December
+#: 2026): priced 30,556 MiB of 32,149 free without it, the reverse ran out of card memory after 12 minutes (54,067,200
+#: bytes asked with 28,243,720,704 held in the pool); at 2 steps it ran and read 30,896 MiB, also over the price.
+MEMORY = {"fixed_mib": 9500.0, "physics_mib_per_column": 4.9, "kept_physics_mib_per_column": 5491.0 / 2048,
+          "tape_mib_per_cell_level": 0.00205,
           "offload_mib_per_cell_level": 0.00064, "tangent_mib_per_cell_level": 0.00064, "margin": 1.05}
-#: Host memory (MiB): what the process holds before any step, and one step's checkpoint a mesh cell.
-HOST = {"fixed_mib": 15600.0, "mib_per_cell_step": 0.0555}
+#: Host memory (MiB), counted as the kernel counts it when it ends a process for memory: anonymous memory and shared
+#: memory together. CUDA's pinned host buffers (cupyx.empty_pinned: the dynamics' reverse tape past its card share)
+#: are shared memory to the kernel, so a price of anonymous memory alone misses them. The window peaks in the reverse,
+#: with its pinned tape, or in the check's comparison forwards after it, once the reverse has given the tape back
+#: (gfs_v17_window._gives_back_pinned_tape); host_peak_of takes the larger, never the sum.
+#:   fixed_mib, mib_per_cell, mib_per_cell_step   anonymous, through the reverse: the process (with the 3,195 MiB
+#:                               more a first run holds while it compiles its reverse kernels: 7,189 MiB at 240 km,
+#:                               2 steps, against 3,994 warm), what the reverse keeps on the host a mesh cell, and one
+#:                               checkpoint a cell for each of steps + 1
+#:   states_mib_per_cell         anonymous, adjoint-test only: the states its whole-state transpose holds (5,398 MiB
+#:                               over param-grad at 120 km, 1,466 at 240 km)
+#:   pinned_fixed_mib, pinned_mib_per_cell   shared: CUDA's pinned host buffers beside the tape (3,404 MiB at 240 km,
+#:                               4,700 at 60 km); the tangent door, which runs no reverse, holds them to the end
+#:   pinned_after_mib_per_cell   shared: what stays pinned once a reverse has given its tape back
+#:   tape_mib_per_cell_level     shared, in a reverse: the dynamics' tape of one step per (cells + edges) x levels;
+#:                               the part past its card share (tape_card_share_mib: TAPE_SHARE of the card's free
+#:                               memory, at least TAPE_CARD_MIN_MIB) is pinned host memory (60 km: 20,276 MiB past a
+#:                               14,596 MiB share)
+#:   offload_mib_per_cell_level  anonymous, in a reverse with host offload (the step's tape not on the card)
+#:   check_mib_per_cell          anonymous: what the check's comparison forwards hold over the reverse's process
+#:   held_mib_per_cell_step      anonymous, sensitivity and param-grad: what their binary64 forwards hold still, a cell and a step: the
+#:                               microphysics' switches (79 MiB at 240 km, 2 steps: 0.0039) and the radiation's cloud
+#:                               sub-columns, 440 words a cell each time radiation runs (0.0017, priced at every step).
+#:                               Little at 2 steps; at 120 km and 15 steps it is over 3 GB and the check is the peak
+#:   margin                      on the peak: the measured peaks are 0.5 s readings
+#: MEASURED: gfs_v17 windows from GFS 2026-12-16 12Z, 55 levels, on a 32 GB card (240 km x1.10242 and 120 km
+#: x1.40962, all four doors, 1 and 2 steps, chunks of 2,048 and 1,024, tape on the card and host offload), and 60 km
+#: x1.163842 param-grad, 1 step, on a 96 GB card (GFS 2025-01-06 00Z, 18 Dec 2026): 57,603 MiB in the reverse (anon
+#: 32,627 + shared 24,976), 43,015 in the check's forwards. Read from /proc/PID/status (RssAnon + RssShmem) of the
+#: door's process every 0.5 to 1 s. tests/test_ad_gfs_v17_host_price.py holds the price to every point, and to the
+#: 60 km 2-step kill below as a lower bound.
+#: THE BREAKAGE THIS PREVENTS (a benchmark run, 18 Dec 2026, a 96 GB card on a host of 63,760 MiB): param-grad,
+#: 60 km x1.163842, 2 steps, chunks of 2,048 columns, the tape's card share 14,596 MiB (free 97,312 MiB): the old
+#: table (15,600 MiB + 0.0555 MiB a cell-step, anonymous memory only) priced 42,880 MiB and the door admitted it; the
+#: kernel ended it in the dynamics' reverse holding anon-rss 36,145,640 kB and shmem-rss 26,033,760 kB (60,722 MiB).
+#: Now 71,317 MiB, over that host.
+HOST = {"fixed_mib": 4633.0, "mib_per_cell": 0.0794, "mib_per_cell_step": 0.0555, "states_mib_per_cell": 0.143,
+        "pinned_fixed_mib": 3318.0, "pinned_mib_per_cell": 0.00844, "pinned_after_mib_per_cell": 0.0165,
+        "tape_mib_per_cell_level": 0.000968, "offload_mib_per_cell_level": 0.000182, "check_mib_per_cell": 0.071,
+        "held_mib_per_cell_step": 0.0056, "margin": 1.02}
+#: the least card share of the dynamics' reverse tape (MiB): the door's own floor under TAPE_SHARE of free memory
+TAPE_CARD_MIN_MIB = 2048
+#: The Noah-MP land surface's adjoint, which only a reverse runs (adjoint-test, sensitivity, param-grad), on top of the
+#: physics term above, measured from the tangent, which runs none.  woof's twin (woof.ad.gfsv17.noahmp
+#: NoahmpGFSTwin.adjoint with its defaults) sweeps a physics chunk ``sweep_columns`` columns at a time, one thread a
+#: column in blocks of ``block``; each thread keeps a tape of ``tape_nodes`` nodes of ``node_bytes`` (binary64) and one
+#: adjoint word of ``word_bytes`` a node: 1,024 MiB for a sweep of 1,024 columns.  Beside the tape, its arrays: the
+#: ``column_words`` real words a column of noahmpdrv_run's arguments (151 single values; 4 soil layers in smc, stc, slc
+#: and smoiseq; 3 snow layers in tsnoxy, snicexy and snliqxy; 7 snow and soil layers in zsnsoxy; 2 bands in each snow
+#: albedo), binary64, held ``chunk_copies`` times over the chunk (the slot's values and seeds, the twin's values,
+#: outputs and gradients) and ``sweep_copies`` times over a sweep (its column copies and seeds, and the kernel's value,
+#: output, seed and gradient arrays).  tests/test_ad_gfs_v17_paramgrad_price.py checks these against woof's own.
+#: Measured: CuPy's pool in use rose by 1,038 MiB at each launch of the Noah-MP adjoint over a 2,048-column chunk
+#: (this rule: 1,047).
+NOAHMP_AD = {"sweep_columns": 1024, "block": 64, "tape_nodes": 32_768, "node_bytes": 24, "word_bytes": 8,
+             "column_words": 187, "chunk_copies": 5, "sweep_copies": 6}
+#: The derivative kernels' larger thread stacks, outside CuPy's pool.  CUDA keeps each thread's stack (the largest
+#: frame any kernel launched so far needs, never shrunk) for every thread the card can hold resident: its SMs times
+#: the most threads an SM keeps.  Read with cudaLimitStackSize at each derivative launch and allocation (gpuwm 3.0.16,
+#: compute capability 12.0): the price above holds the window up to ``base_bytes`` (param-grad's first adjoint launch,
+#: where the measured hold was the price); a reverse goes to ``reverse_bytes`` (the Noah-MP adjoint's 15,344 come
+#: first) and a tangent to ``tangent_bytes`` (the Noah-MP tangent's 15,104, then a tangent kernel's 18,448).  So
+#: param-grad and sensitivity add (16,320 - 11,792) bytes for each resident thread, 1,128 MiB on the 32 GB card they
+#: were measured on (888 MiB at the first Noah-MP adjoint and 256 MiB more before the second chunk, outside the pool),
+#: and tangent and adjoint-test (18,448 - 11,792) bytes, 1,657 MiB there; kept from then to the end of the window.
+#: ``fallback_threads`` is that card's count, used only when the card's own cannot be read.  The door keeps the card's
+#: count in memory: its receipt records the term in MiB only, as a receipt can reach a customer, who is not told which
+#: card ran the job.
+THREAD_STACK = {"base_bytes": 11_792, "reverse_bytes": 16_320, "tangent_bytes": 18_448, "fallback_threads": 261_120}
+#: THE BREAKAGE THESE TWO PREVENT (published 0.7.8 with gpuwm 3.0.16, param-grad, 240 km x1.10242, 55 levels, 1 step,
+#: chunks of 2,048 columns): priced 20,512 MiB without them; held to 20,571 MiB free, the door admitted the run and its
+#: reverse ran out of card memory in the Noah-MP adjoint; held to 23,515 MiB free it ran (peak read 21,670 MiB).  On
+#: the free card, its pool in use plus all the card held outside the pool reached 22,212 MiB, at a Noah-MP adjoint's
+#: launch in the second chunk; priced with both, 22,796 MiB, and held to that it ran.
+#: What the reverse of one operation of a dynamics step reads at most (MiB per (cells + edges) x levels): the smallest
+#: part a step is cut into. Measured at 120 and 240 km, 55 levels, 19 Dec 2026, rounded up.
+PART_MIB_PER_CELL_LEVEL = 0.00013
 #: Disk the host offload writes under OUT/spill for one step (MiB per (cells + edges) x levels); removed after each.
 #: Measured with the reverse rules' recorded arguments restored from host copies (every array argument of a
 #: recorded launch is kept): 23,881 MiB at the peak of one step, x1.40962 (120 km), 55 levels, default path, 2-step
@@ -97,18 +193,57 @@ MEASURED_FROM = ("gfs_v17 windows of 2 steps from GFS 2024-05-21 00Z, physics ch
                  "x1.40962 (120 km) and x1.163842 (60 km), 55 levels, on a 32 GB and a 96 GB card (1 December 2026)")
 #: the share of the card's free memory the dynamics' reverse tape may hold on the card
 TAPE_SHARE = 0.15
-#: Conservative allowance per additional live seed: charge a full dynamics reverse's variable card term until
-#: separate seed peaks are available. The source windows for that term reached 25,039 MiB (120 km) and
-#: 76,418 MiB (60 km), see MEMORY above. At 240 km, 55 levels and 512 columns per chunk, the singleton check
-#: reached 15,470 MiB on a 16 GB card; the unbounded seed batch stopped allocating 135,168,000 bytes in FCT
-#: on its second lane (3 December 2026). Neither is an isolated measurement of an extra seed.
-BATCH_MIB_PER_CELL_LEVEL = MEMORY["tape_mib_per_cell_level"] * MEMORY["margin"]
+#: What one more seed lane holds on the card.  The lanes of a batch share the window's replay and tapes; each keeps
+#: its own gradients while a reverse phase runs (woof.hex.ad.compiled.engine reverse_many: one gradient map a lane).
+#: The largest map is the dynamics reverse's: ``cell_level_arrays`` arrays of cells x levels, one of the species
+#: (n_species x cells x levels), ``cell_interface_arrays`` of cells x (levels + 1) and ``edge_level_arrays`` of
+#: edges x levels, binary64, counted by size at each lane's read (adjoint-test, 240 km, 2 and 3 lanes): 198.0 MiB a
+#: lane there, and about as much again outside CuPy's pool while that reverse runs (the third lane added 198 MiB
+#: in the pool and 213 MiB outside it, 411 in all, priced 416 with the margin), so ``copies`` 2.  The physics
+#: reverse, where the window peaks at 240 km, held the same with 1, 2 and 3 lanes (largest holds 22,823, 22,786 and
+#: 22,796 MiB).  Only the dynamics' tape batch (AD_TAPE_BATCH lanes) is on the card at once.
+#: THE BREAKAGE THIS PREVENTS: the old allowance charged each lane a whole dynamics tape (4,850 MiB at 240 km, 12
+#: times what a lane holds), so once the price carried the reverse's stacks, adjoint-test at 240 km on a 32 GB card
+#: dropped from 3 seeds at a time to 2.  Before it, an unbounded seed batch on a 16 GB card stopped allocating in FCT
+#: on its second lane (3 December 2026); the window still halves a batch that runs out of card memory.
+LANE_GRADIENTS = {"cell_level_arrays": 29, "species_arrays": 1, "cell_interface_arrays": 4, "edge_level_arrays": 1,
+                  "word_bytes": 8, "copies": 2}
 #: The doors that take --check-all: each exported sensitivity field, or each multiplier with a gradient, checked
 #: alone against its own forward ladder (without it: the largest, and the rest are not offered).
 CHECK_ALL_DOORS = ("sensitivity", "param-grad")
 #: The size of a sensitivity field's own check direction at its peak at h = 1, as a share of the field's
 #: root-mean-square at the start: the theta check's 1 K at its peak is about 1/300 of theta_m.
 FIELD_STEP = 1.0 / 300.0
+#: The largest size a sensitivity field's own check may go to (h, in units of FIELD_STEP of the field's root-mean-square
+#: at its peak) when fewer than two sizes up to the ladder's first resolve the field: 30 is a tenth of the
+#: root-mean-square, for vapour about 0.5 g/kg, the latent heat of 1.3 K, the theta check's own size.
+#: THE BREAKAGE THIS PREVENTS: temperature carries a mean of 300 K, so 1/300 of its root-mean-square is a 1 K step;
+#: vapour and vertical momentum carry no such mean, and the same share is 0.02 g/kg and 2e-5 kg m-2 s-1. Surface
+#: pressure over a 300 km circle (120 km mesh, 3 steps) has a noise floor of 2.6e-3 Pa: vapour needed h 0.47 and 1.5
+#: to read two sizes and vertical momentum 3.9 and 12.4, and the sizes stopped at 1. Both fields read NOT JUDGEABLE,
+#: so a gradient whose temperature, density and wind fields all agreed was withheld whole and hillclimb's aim had no
+#: gradient to read.
+FIELD_REACH = 30.0
+#: sensitivity: the sizes at which the derivative is judged right or wrong, along one direction over every field, in the
+#: binary64 comparison forward, largest first; the third is run only when the first two do not decide. h = 1 is 1 K at the
+#: temperature gradient's peak, as in the full check. Small enough for GFS v17's boundary layer to be linear: alone in
+#: quadruple precision (120 km, 19 Dec 2026) its worst 25 columns met their derivative below 0.1 to 0.00001 K. Large enough to
+#: be read: on the 240 km window the forward, its cloud sub-columns and microphysics' switches held, gave 1.00002 to
+#: 1.00004 of the prediction from 1e-8 to 1e-5 K, and at 1e-4 K a switch elsewhere in the physics was crossed (2.50 up, 2.09 down).
+RIGHT_SIZES = (1.0e-5, 1.0e-6, 1.0e-7)
+#: param-grad's, as 1 +/- h on a multiplier. From 1e-5 up the forward with its switches held past their own state stopped (theta's
+#: and the vapour's multiplier, 240 km, 2 steps, 19 Dec 2026); at 1e-6 it gave 0.999962 and 1.000008 of the prediction
+MULTIPLIER_RIGHT_SIZES = (1.0e-6, 1.0e-7, 1.0e-8)
+#: the sizes at which --check one reads how far the gradient holds (gfs_v17_verdict.reach): the size of an edit, 1 K, and
+#: a third of it; along the temperature part alone, which is what an edit moves
+REACH_SIZES = (1.0, 10.0 ** -0.5)
+#: the share of the predicted change the temperature part carries in that direction (the edits of `hillclimb
+#: investigate` and of the aim are temperature edits); the other fields have the rest in equal parts, each at most at
+#: h = 1 of its own check
+ONE_CHECK_TEMPERATURE_SHARE = 0.6
+#: a field with less than this share of the predicted change is reported as not reached by the one direction: an error
+#: of a fifth in it would stay inside the bar
+ONE_CHECK_LEAST_SHARE = 0.05
 #: Columns in a physics chunk when --chunk-cols is not given: the size the measured rows ran.
 DEFAULT_CHUNK = 2048
 #: WOOF_HEX_GFS_V17_OFFLOAD: 1 keeps the dynamics' reverse on the host and in files whatever the card, 0 never does.
@@ -203,6 +338,14 @@ def refuse_words(args: argparse.Namespace, door: str) -> None:
         raise GfsV17DoorError(f"{door} --suite gfs_v17: --check-all is a word of " + " and ".join(CHECK_ALL_DOORS)
                               + f"; {door} " + ("checks every field it writes already" if door == "tangent"
                                                 else "writes no field") + ". Nothing ran")
+    if getattr(args, "check", "full") == "one":
+        # each of these asks for a fuller check than the one direction gives
+        more = [w for w, on in (("--proof", getattr(args, "proof", False)), ("--check-all", getattr(args, "check_all", False)),
+                                ("--taylor", getattr(args, "taylor", None))) if on]
+        if door != "sensitivity" or more:
+            raise GfsV17DoorError(f"{door} --suite gfs_v17: --check one is sensitivity's short check, one direction over every "
+                                  "field at two or three fixed sizes and the temperature at the size of an edit; " + (f"it does not go with {', '.join(more)}" if more else
+                                                                           f"{door} has no short check") + ". Nothing ran")
     if getattr(args, "dot_redraw", False):
         from .. import ad_doors as _doors
         from .. import dot_bar as _dot_bar
@@ -323,18 +466,97 @@ def whole_mesh_cell_area(area) -> bool:
 
 
 # ----------------------------------------------------------------------------------------------------- memory
+#: The window's card memory under the long-window stabilisation (WOOF_AD_STABILIZE, the 6h preset): its binary64
+#: gradient accumulation, its binary64 tracers in the carried pool and its trajectory weights raise both phases.
+#: Measured, 60 km x1.163842 L55, 2 steps, WOOF_AD_STAB_PRESET=6h, 96 GB card, 9 Dec 2026: priced 87,562 MiB with
+#: the tape on the card and admitted; the reverse of the first step stopped out of card memory with 94,661,163,520
+#: bytes held and 216,268,800 more asked (fct_horizontal_low_order_scale_elem_v841). THE BREAKAGE THIS PREVENTS: that
+#: run, after 32 minutes of build, forward and tangent; with the factor its tape goes to the host (host offload).
+STAB_MEMORY_FACTOR = 1.15
+
+
+def stab_memory_factor(env=None) -> float:
+    """STAB_MEMORY_FACTOR when the environment turns the stabilisation on (WOOF_AD_STABILIZE or a preset), else 1.0
+    (the price is unchanged)."""
+    try:
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+    except ImportError:
+        return 1.0
+    return STAB_MEMORY_FACTOR if AdStabilizationPolicy.from_env(env).enabled else 1.0
+
+
+def noahmp_adjoint_mib(chunk_cols: int) -> float:
+    """Card memory of the Noah-MP adjoint over one physics chunk of ``chunk_cols`` columns (MiB): NOAHMP_AD."""
+    m = NOAHMP_AD
+    cols = max(int(chunk_cols), 0)
+    sweep = min(cols, m["sweep_columns"])
+    threads = -(-sweep // m["block"]) * m["block"]
+    tape = threads * m["tape_nodes"] * (m["node_bytes"] + m["word_bytes"])
+    arrays = m["column_words"] * m["word_bytes"] * (m["chunk_copies"] * cols + m["sweep_copies"] * sweep)
+    return (tape + arrays) / 2**20
+
+
+def thread_stack_mib(threads: int | None = None, *, tangent: bool = False, reverse: bool = True) -> float:
+    """What the window's larger thread stacks hold on a card that keeps ``threads`` threads resident (MiB):
+    THREAD_STACK for a run with a tangent and/or a reverse; the measured card's count when ``threads`` is None."""
+    s = THREAD_STACK
+    frame = max(s["base_bytes"], s["reverse_bytes"] if reverse else 0, s["tangent_bytes"] if tangent else 0)
+    n = s["fallback_threads"] if not threads else int(threads)
+    return (frame - s["base_bytes"]) * n / 2**20
+
+
+def card_resident_threads(card: str) -> int | None:
+    """The card's SMs times the most threads an SM keeps resident (the threads CUDA keeps a stack for), or None when
+    the card cannot be read.  ``card`` is the door's card (counted inside CUDA_VISIBLE_DEVICES when one is set)."""
+    try:
+        import cupy as cp
+        visible = [c.strip() for c in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if c.strip()]
+        index = visible.index(str(card)) if visible else int(card)
+        p = cp.cuda.runtime.getDeviceProperties(index)
+        return int(p["multiProcessorCount"]) * int(p["maxThreadsPerMultiProcessor"])
+    except Exception:                                                  # noqa: BLE001 - priced with the fallback
+        return None
+
+
 def need_card_mib(cells: int, edges: int, levels: int, chunk_cols: int, offload: bool = False,
-                  tangent: bool = False) -> int:
-    """The card memory the window's reverse needs (MiB): the suite's tables and the larger of its two phases, which
-    never hold the card together: one physics chunk with its twins, or the dynamics' reverse of one step with its
-    tape on the card, or kept on the host and in files (``offload``)."""
+                  tangent: bool = False, stab: float = 1.0, reverse: bool = True, threads: int | None = None) -> int:
+    """The card memory the window needs (MiB): the suite's tables and the larger of its two phases: one physics chunk
+    with its twins (and, in a reverse, the Noah-MP adjoint: NOAHMP_AD), or the dynamics' reverse of one step with its
+    tape on the card, or kept on the host and in files (``offload``), beside what the physics' reverse of the step
+    after it still holds (MEMORY's kept_physics_mib_per_column); and the
+    derivative kernels' larger thread stacks, which stay through both phases (THREAD_STACK, for ``threads`` resident
+    threads).  ``reverse`` False is the tangent door, which runs no adjoint."""
+    m = MEMORY
+    dyn = dynamics_card_mib(cells, edges, levels, offload, tangent, stab)
+    cols = min(chunk_cols, cells)
+    phys = m["physics_mib_per_column"] * cols * stab + (noahmp_adjoint_mib(cols) if reverse else 0.0)
+    kept = m["kept_physics_mib_per_column"] * cols * stab if reverse else 0.0
+    stacks = thread_stack_mib(threads, tangent=tangent, reverse=reverse)
+    return int(math.ceil((m["fixed_mib"] + stacks + max(dyn + kept, phys)) * m["margin"]))
+
+
+def dynamics_card_mib(cells: int, edges: int, levels: int, offload: bool = False, tangent: bool = False,
+                      stab: float = 1.0) -> float:
+    """The dynamics' phase of need_card_mib (MiB, before the margin): what the reverse of one step holds on the card
+    over the suite's tables and the thread stacks, with the step's tape on the card or kept on the host and in files
+    (``offload``), or the tangent-linear run where that is larger (``tangent``), times the stabilisation factor."""
     m = MEMORY
     size = (cells + edges) * levels
     dyn = m["offload_mib_per_cell_level" if offload else "tape_mib_per_cell_level"] * size
     if tangent:   # the tangent-linear run of the dynamics, which has no host offload
         dyn = max(dyn, m["tangent_mib_per_cell_level"] * size)
-    phys = m["physics_mib_per_column"] * min(chunk_cols, cells)
-    return int(math.ceil((m["fixed_mib"] + max(dyn, phys)) * m["margin"]))
+    return dyn * stab
+
+
+def dynamics_free_bytes(cells: int, edges: int, levels: int, offload: bool = False, tangent: bool = False,
+                        stab: float = 1.0, lanes_mib: int = 0) -> int:
+    """The free card memory (bytes) the window wants before each dynamics reverse (gfs_v17_window.Window
+    ad_dynamics_bytes): the price's dynamics phase with its margin, and the extra seed lanes' gradients of a batched
+    reverse (``lanes_mib``, batch_card_extra_mib). The price takes the larger of the physics and the dynamics, never
+    both: the window gives back what the physics left warm on the card until this much is free. THE BREAKAGE THIS
+    PREVENTS: gfs_v17_window.physics_trim_floor (120 km, 2 steps, a 32 GB card, 18 Dec 2026)."""
+    mib = dynamics_card_mib(cells, edges, levels, offload, tangent, stab) * MEMORY["margin"] + int(lanes_mib)
+    return int(math.ceil(mib)) * 2**20
 
 
 def fast_ad_on(env=None) -> bool:
@@ -381,30 +603,39 @@ def fast_ad_refusal(door: str, mesh: str, card, need_mib: int, record_mib: int, 
             "size). Nothing ran")
 
 
-def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, asked: int | None) -> int:
+def choose_chunk(cells: int, edges: int, levels: int, free_mib: int | None, asked: int | None,
+                 reverse: bool = True, threads: int | None = None, tangent: bool = False, stab: float = 1.0) -> int:
     """Columns per physics chunk: --chunk-cols, else DEFAULT_CHUNK (the size the door's price was measured at),
-    halved while even the host-offload window would not fit the card's free memory, never under 512.
+    halved while even the host-offload window would not fit the card's free memory, never under 512. ``stab``: the damped
+    reverse's factor on the price; without it a 24 GB card was refused the 120 km window that fits it in smaller chunks.
     THE BREAKAGE THIS PREVENTS: the chunk was sized from a price nobody had measured, and on a large card the
     whole mesh became one chunk, whose twins' tapes do not fit any card (120 km as one chunk ran out of 32 GB)."""
     if asked:
         return min(int(asked), cells)
     chunk = min(cells, DEFAULT_CHUNK)
-    # a smaller chunk only while it lowers the price: where the dynamics' reverse is the larger term it does not
-    # (60 km on a 32 GB card went down to 512 columns, four times the physics time, for the same refusal)
-    while (free_mib is not None and chunk > 512 and need_card_mib(cells, edges, levels, chunk, True) > free_mib
-           and need_card_mib(cells, edges, levels, chunk // 2, True) < need_card_mib(cells, edges, levels, chunk, True)):
-        chunk //= 2
-    return chunk
+    def price(c):
+        return need_card_mib(cells, edges, levels, c, True, tangent, stab, reverse=reverse, threads=threads)
+    sizes = [chunk]
+    while sizes[-1] > 512:
+        sizes.append(sizes[-1] // 2)
+    for size in sizes:
+        if free_mib is None or price(size) <= free_mib:
+            return size
+    # none fits, and the door refuses: a smaller chunk only where the physics is the larger phase (60 km on a 32 GB
+    # card went down to 512 columns, four times the physics time, for the same refusal)
+    physics = MEMORY["physics_mib_per_column"] * chunk + (noahmp_adjoint_mib(chunk) if reverse else 0.0)
+    return sizes[-1] if physics > dynamics_card_mib(cells, edges, levels, True, tangent, stab) else chunk
 
 
 def plan_card(cells: int, edges: int, levels: int, free_mib: int | None, asked_chunk: int | None,
-              word: str | None = None, tangent: bool = False) -> dict:
+              word: str | None = None, tangent: bool = False, stab: float = 1.0, reverse: bool = True,
+              threads: int | None = None) -> dict:
     """How the window runs on the card: the physics chunk, whether the dynamics' reverse keeps its step on the host
     and in files (host offload), and the card memory that takes. The tape stays on the card when it fits what is
     free; else host offload; ``word`` (WOOF_HEX_GFS_V17_OFFLOAD) 1 or 0 decides it whatever the card."""
-    chunk = choose_chunk(cells, edges, levels, free_mib, asked_chunk)
-    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent)
-    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent)
+    chunk = choose_chunk(cells, edges, levels, free_mib, asked_chunk, reverse, threads, tangent, stab)
+    on_card = need_card_mib(cells, edges, levels, chunk, False, tangent, stab, reverse, threads)
+    on_host = need_card_mib(cells, edges, levels, chunk, True, tangent, stab, reverse, threads)
     if word in ("0", "1"):
         offload, why = word == "1", f"{OFFLOAD_ENV}={word}"
     elif free_mib is not None and on_card > free_mib:
@@ -414,6 +645,20 @@ def plan_card(cells: int, edges: int, levels: int, free_mib: int | None, asked_c
         offload, why = False, "the step's tape fits the card"
     return {"chunk_cols": chunk, "offload": offload, "why": why, "need_mib": on_host if offload else on_card,
             "need_tape_on_card_mib": on_card, "need_host_offload_mib": on_host}
+
+
+def parts_fit(cells: int, edges: int, levels: int, free_mib: int | None, threads: int | None = None) -> bool:
+    """Whether a dynamics step that does not fit the card whole is reversed in parts on it (gfs_v17_window
+    ad_in_parts): beside the suite's tables, the thread stacks and the reverse's own work area the card has room for
+    the operation that reads the most.  The physics' tapes are not on the card then (gfs_v17_window
+    _drop_convection_tape, _drop_radii_tape), so the whole window's price is not the measure.
+
+    THE BREAKAGE THIS PREVENTS (19 December 2026): measured against the whole price, a card with 24,100 MiB free was
+    told that the 120 km step goes through files and was asked for 25 GB of disk a step, where the window reverses it
+    in parts on the card and writes none."""
+    held = MEMORY["fixed_mib"] + thread_stack_mib(threads) + dynamics_card_mib(cells, edges, levels, True)
+    largest = PART_MIB_PER_CELL_LEVEL * (cells + edges) * levels
+    return free_mib is not None and free_mib >= held * MEMORY["margin"] + largest
 
 
 def spill_need_mib(cells: int, edges: int, levels: int) -> int:
@@ -437,16 +682,25 @@ def batch_host_extra_mib(cells: int, edges: int, levels: int, batch_lanes: int, 
     return int(math.ceil((lanes - 1) * (5.0 * state_mib + pool_mib) + state_mib))
 
 
-def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int) -> int:
+def lane_card_mib(cells: int, edges: int, levels: int, n_species: int = 10) -> float:
+    """What one more seed lane holds on the card (MiB): LANE_GRADIENTS."""
+    m = LANE_GRADIENTS
+    words = ((m["cell_level_arrays"] + m["species_arrays"] * int(n_species)) * cells * levels
+             + m["cell_interface_arrays"] * cells * (levels + 1) + m["edge_level_arrays"] * edges * levels)
+    return m["copies"] * words * m["word_bytes"] / 2**20
+
+
+def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int, n_species: int = 10) -> int:
     """Additional card memory for the independent gradients in the whole-state reverse sweep."""
     from .gfs_v17_window import AD_TAPE_BATCH
     extra = max(0, min(lanes, AD_TAPE_BATCH) - 1)
-    return math.ceil(extra * (cells + edges) * levels * BATCH_MIB_PER_CELL_LEVEL)
+    return math.ceil(extra * lane_card_mib(cells, edges, levels, n_species) * MEMORY["margin"])
 
 
 def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail_mib: int | None,
                           max_lanes: int = 15, n_species: int = 10, pool_bytes_per_column: float = 0.0, *,
-                          card_headroom_mib: int | None = None) -> int:
+                          card_headroom_mib: int | None = None, tape_card_mib: int | None = None,
+                          offload: bool = False) -> int:
     """Largest seed batch the host and card can hold. Card headroom is free memory minus the window price.
     A single window still goes through normal admission.
     THE BREAKAGE THIS PREVENTS: a host with room for all 15 seeds admitted them on a 16 GB card, which
@@ -456,21 +710,100 @@ def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail
     if avail_mib is None:
         cap = min(4, cap)
     for lanes in range(cap, 1, -1):
-        if card_headroom_mib is not None and batch_card_extra_mib(cells, edges, levels, lanes) > card_headroom_mib:
+        if (card_headroom_mib is not None
+                and batch_card_extra_mib(cells, edges, levels, lanes, n_species) > card_headroom_mib):
             continue
         if avail_mib is None or host_need_mib(cells, edges, levels, steps, pool_bytes_per_column,
-                                              batch_lanes=lanes, n_species=n_species) <= avail_mib:
+                                              batch_lanes=lanes, n_species=n_species, tape_card_mib=tape_card_mib,
+                                              offload=offload, door="adjoint-test") <= avail_mib:
             return lanes
     return 1
 
 
+def tape_card_share_mib(free_mib: int | None) -> int:
+    """The card share of the dynamics' reverse tape (MiB): TAPE_SHARE of the card's free memory when the door
+    started, at least TAPE_CARD_MIN_MIB; the rest of a step's tape is kept in pinned host memory. Where the free
+    memory is not known, the least share (the most host memory)."""
+    return max(TAPE_CARD_MIN_MIB, int(TAPE_SHARE * free_mib)) if free_mib else TAPE_CARD_MIN_MIB
+
+
+def host_parts_mib(cells: int, edges: int, levels: int, steps: int, pool_bytes_per_column: float = 0.0, *,
+                   batch_lanes: int = 1, n_species: int = 10, tape_card_mib: int | None = None,
+                   offload: bool = False, door: str = "param-grad") -> dict:
+    """The host memory of the window by part (MiB, before the margin; HOST), as the kernel counts it:
+    ``process`` (anonymous through the derivative run: the process, what the door keeps on the host a mesh cell, one
+    checkpoint a cell for each of steps + 1, and the states adjoint-test holds for its transpose), ``pinned`` (shared:
+    CUDA's pinned host buffers, and in a reverse the dynamics' tape past its card share ``tape_card_mib``, or the host
+    offload's step when ``offload``), ``check`` (the anonymous memory the check's comparison forwards hold over
+    ``process``), ``pinned_after`` (the pinned memory those forwards run beside: what stays once a reverse has given
+    its tape back, or all of it for the tangent door, which runs no reverse) and ``lanes`` (the extra seed lanes of a
+    batched adjoint-test, held in its reverse)."""
+    h, size = HOST, (cells + edges) * levels
+    reverse = door in REVERSE_DOORS
+    share = TAPE_CARD_MIN_MIB if tape_card_mib is None else int(tape_card_mib)
+    if not reverse:
+        tape = 0.0
+    elif offload:
+        tape = h["offload_mib_per_cell_level"] * size
+    else:
+        tape = max(0.0, h["tape_mib_per_cell_level"] * size - share)
+    pinned = h["pinned_fixed_mib"] + h["pinned_mib_per_cell"] * cells
+    return {"process": (h["fixed_mib"] + h["mib_per_cell"] * cells + h["mib_per_cell_step"] * cells * (steps + 1)
+                        + (h["states_mib_per_cell"] * cells if door == "adjoint-test" else 0.0)),
+            "pinned": pinned + tape,
+            "check": (h["check_mib_per_cell"] * cells
+                      + (h["held_mib_per_cell_step"] * cells * steps if door in ("sensitivity", "param-grad") else 0.0)),
+            "pinned_after": h["pinned_after_mib_per_cell"] * cells if reverse else pinned,
+            "lanes": float(batch_host_extra_mib(cells, edges, levels, batch_lanes, n_species, pool_bytes_per_column))}
+
+
+def host_peak_of(parts: dict) -> float:
+    """The window's host peak from its parts (MiB, before the margin): the reverse (its process, the pinned tape and
+    the seed lanes, held together) or the check's comparison forwards (the process, what they add and the pinned
+    memory they run beside), whichever is larger. Not a sum of the two: the reverse gives its tape back before the
+    forwards run (gfs_v17_window._gives_back_pinned_tape)."""
+    return max(parts["process"] + parts["pinned"] + parts["lanes"],
+               parts["process"] + parts["check"] + parts["pinned_after"])
+
+
 def host_need_mib(cells: int, edges: int, levels: int, steps: int, pool_bytes_per_column: float = 0.0, *,
-                  batch_lanes: int = 1, n_species: int = 10) -> int:
-    """Host memory of the window (MiB): what the process holds before any step and a checkpoint a step (the dycore
-    state, the tendency table, the column state and the carried GFS pool), plus multi-seed batch host buffers when
-    ``batch_lanes > 1``."""
-    base = int(math.ceil(HOST["fixed_mib"] + HOST["mib_per_cell_step"] * cells * (steps + 1)))
-    return base + batch_host_extra_mib(cells, edges, levels, batch_lanes, n_species, pool_bytes_per_column)
+                  batch_lanes: int = 1, n_species: int = 10, tape_card_mib: int | None = None,
+                  offload: bool = False, door: str = "param-grad") -> int:
+    """Host memory of the window (MiB), anonymous and shared (pinned) together at its peak, with the margin
+    (host_parts_mib, host_peak_of). ``tape_card_mib`` None prices the least card share of the tape (the most pinned
+    host memory)."""
+    parts = host_parts_mib(cells, edges, levels, steps, pool_bytes_per_column, batch_lanes=batch_lanes,
+                           n_species=n_species, tape_card_mib=tape_card_mib, offload=offload, door=door)
+    return int(math.ceil(host_peak_of(parts) * HOST["margin"]))
+
+
+def host_refusal(door: str, mesh: str, need_mib: int, avail_mib: int, parts: dict, steps: int,
+                 tape_card_mib: int | None, offload: bool, lanes: int = 1) -> str:
+    """The one-line refusal when the host has less memory available than the window needs, naming its parts."""
+    m = HOST["margin"]
+    mib = lambda v: f"{math.ceil(v * m):,} MiB"
+    reverse = door in REVERSE_DOORS
+    held = [f"{mib(parts['process'])} for the process and the window's {steps + 1} checkpoints",
+            f"{mib(parts['pinned'])} of pinned host memory"
+            + (" with the dynamics' reverse kept on the host (host offload)" if reverse and offload else
+               f" with the dynamics' reverse tape past its {int(tape_card_mib or TAPE_CARD_MIN_MIB):,} MiB card share"
+               if reverse else "")]
+    if parts.get("lanes"):
+        held.append(f"{mib(parts['lanes'])} for {lanes} adjoint seed lanes")
+    check = parts["process"] + parts["check"] + parts["pinned_after"]
+    return (f"{door} --suite gfs_v17 on {mesh}: the window needs about {need_mib:,} MiB of host memory at its peak "
+            f"({'in the reverse' if reverse else 'in the tangent run'}: " + ", ".join(held)
+            + f"; {mib(check)} in the check's comparison forwards); this host has {avail_mib:,} MiB available. A host "
+            "with more memory takes this window; fewer --steps, a coarser mesh or a card with more free memory (a "
+            "larger card share of the tape) needs less. Nothing ran")
+
+
+def card_room_mib(card: str) -> int | None:
+    """The card memory a window gets: what is free, or a card scheduler's share when that is less (MiB; None: not known)."""
+    free, share = card_free_mib(card), os.environ.get("WOOF_HEX_CARD_SHARE_MIB", "")
+    if not (share.isdigit() and int(share) > 0):
+        return free
+    return int(share) if free is None else min(free, int(share))
 
 
 def card_free_mib(card: str) -> int | None:
@@ -634,6 +967,12 @@ def tendency_dot(adjoint, tendency) -> float:
     return float(np.sum(host(adjoint) * host(tendency)))
 
 
+def stabilised(run) -> bool:
+    """woof's adjoint stabilisation is on for the run's window (WOOF_AD_STABILIZE=1)."""
+    pol = getattr(getattr(run, "window", None), "stabilize_policy", None)
+    return bool(getattr(pol, "enabled", False))
+
+
 def to_host(tree: dict) -> dict:
     import cupy as cp
     return {k: (cp.asnumpy(v) if isinstance(v, cp.ndarray) else np.asarray(v)) for k, v in tree.items()}
@@ -675,51 +1014,101 @@ class Run:
         self.steps = int(args.steps) if getattr(args, "steps", None) else DEFAULT_STEPS[door]
         if self.steps < 1:
             raise GfsV17DoorError(f"{door} --suite gfs_v17: --steps {self.steps}: at least one step")
+        ruled = getattr(args, "window_rule", False) and door in LONGEST_SHOWN   # the commands; a caller of Run in Python sets its own
+        facts = {"cells": self.cells, "metric": getattr(args, "metric", None) or "theta_m", "chunk": getattr(args, "chunk_cols", None)}
+        if ruled:
+            if not getattr(args, "steps", None):
+                self.steps = default_steps(door, self.dt, **facts)
+            set_window_rule(door, self.steps, self.dt, **facts)
         self.out = Path(args.out)
         self.out.mkdir(parents=True, exist_ok=True)
         D.refuse_no_local_gpu()
         self.card = D.card_of(args)
-        free = card_free_mib(self.card)
+        free = card_room_mib(self.card)
         total = D.total_mib(self.card)
         lease = os.environ.get("WOOF_HEX_CARD_SHARE_MIB", "")   # a card scheduler's share of a shared card, when it says
-        if lease.isdigit() and int(lease) > 0:
-            free = int(lease) if free is None else min(free, int(lease))
-        plan = plan_card(self.cells, self.edges, self.levels, free, getattr(args, "chunk_cols", None),
-                         os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"))
+        shown = None
+        if ruled:   # now with the card's memory: a small card's windows are shorter
+            if not getattr(args, "steps", None):
+                self.steps = default_steps(door, self.dt, card_mib=free, **facts)
+            set_window_rule(door, self.steps, self.dt, card_mib=free, **facts)
+            hours = self.steps * self.dt / 3600.0
+            if window_reverse(door, hours, card_mib=free, **facts)["by"] != "user":
+                shown = window_run(door, hours, card_mib=free, **facts)
+        self.stab_factor = stab_memory_factor()
+        self.card_threads = card_resident_threads(self.card)
+        plan = plan_card(self.cells, self.edges, self.levels, free, shown.chunk if shown else getattr(args, "chunk_cols", None),
+                         "1" if shown else os.environ.get(OFFLOAD_ENV), tangent=door in ("tangent", "adjoint-test"),
+                         stab=self.stab_factor, reverse=door in REVERSE_DOORS, threads=self.card_threads)
+        if shown:   # as it was run, on a larger card too
+            plan["why"] = f"as it was run: {shown.words}"
+            os.environ.setdefault(KEEP_TAPES_ENV, "0")
+            if free is not None:
+                free = min(free, RUN_CARD_MIB)
         self.chunk, self.offload, self.need_mib = plan["chunk_cols"], plan["offload"], plan["need_mib"]
         # the fast adjoint's copy of the window's start on the card (0 with the switch unset: the price is unchanged)
         self.fast_record_mib = fast_record_mib(self.cells, self.levels, self.steps, self.chunk, total, free)
         self.need_mib += self.fast_record_mib
         avail = D.host_available_mib()
+        # the dynamics' reverse tape: on the card up to this share of what is free now, the rest in pinned host
+        # memory (build sets it on the window; the host price counts the rest)
+        self.tape_card_mib = tape_card_share_mib(free)
         self.ad_batch_lanes = 1
         batch_mib = 0
         if door == "adjoint-test":
             self.ad_batch_lanes = choose_ad_batch_lanes(
                 self.cells, self.edges, self.levels, self.steps, avail,
-                card_headroom_mib=0 if free is None else free - self.need_mib)
+                card_headroom_mib=0 if free is None else free - self.need_mib, tape_card_mib=self.tape_card_mib,
+                offload=self.offload)
             batch_mib = batch_card_extra_mib(self.cells, self.edges, self.levels, self.ad_batch_lanes)
             self.need_mib += batch_mib
-        self.host_need = host_need_mib(self.cells, self.edges, self.levels, self.steps,
-                                       batch_lanes=self.ad_batch_lanes)
-        self.spill_need = spill_need_mib(self.cells, self.edges, self.levels) if self.offload else 0
+        host_words = {"batch_lanes": self.ad_batch_lanes, "tape_card_mib": self.tape_card_mib,
+                      "offload": self.offload, "door": door}
+        self.host_parts = host_parts_mib(self.cells, self.edges, self.levels, self.steps, **host_words)
+        self.host_need = host_need_mib(self.cells, self.edges, self.levels, self.steps, **host_words)
+        # The kernels a first run compiles ahead are other processes' memory, which HOST (read from this process) does
+        # not hold. They get what the host has free past this window, and the pool keeps to it.
+        from .. import compile_memory as CM
+        CM.hold_for_run(self.host_need)
+        self.compile_mib = CM.budget_mib(avail)
+        self.in_parts = self.offload and parts_fit(self.cells, self.edges, self.levels, free, self.card_threads)
+        self.spill_need = (spill_need_mib(self.cells, self.edges, self.levels)
+                           if self.offload and not self.in_parts else 0)
         self.price = {"card_need_mib": self.need_mib, "card_total_mib": total, "card_free_mib": free,
-                      "chunk_cols": self.chunk, "host_need_mib": self.host_need, "ad_batch_lanes": self.ad_batch_lanes,
+                      "chunk_cols": self.chunk, "host_need_mib": self.host_need,
+                      "host_parts_mib": {k: int(math.ceil(v * HOST["margin"])) for k, v in self.host_parts.items()},
+                      "host_kernel_compile_max_mib": self.compile_mib,
+                      "ad_tape_card_share_mib": self.tape_card_mib,
+                      "ad_batch_lanes": self.ad_batch_lanes,
                       **({"ad_batch_card_extra_mib": batch_mib} if door == "adjoint-test" else {}),
                       "host_offload": self.offload,
                       "host_offload_why": plan["why"], "need_tape_on_card_mib": plan["need_tape_on_card_mib"],
                       "need_host_offload_mib": plan["need_host_offload_mib"], "spill_need_mib": self.spill_need,
                       **({"fast_ad_record_mib": self.fast_record_mib} if self.fast_record_mib else {}),
-                      "rule": {**MEMORY, "host": dict(HOST), "spill_mib_per_cell_level": SPILL_MIB_PER_CELL_LEVEL},
+                      **({"stabilisation_memory_factor": self.stab_factor} if self.stab_factor != 1.0 else {}),
+                      "rule": {**MEMORY, "host": dict(HOST), "spill_mib_per_cell_level": SPILL_MIB_PER_CELL_LEVEL,
+                               **({"noahmp_adjoint": dict(NOAHMP_AD)} if door in REVERSE_DOORS else {}),
+                               **({"lane_gradients": dict(LANE_GRADIENTS)} if door == "adjoint-test" else {}),
+                               "thread_stack_mib": round(thread_stack_mib(
+                                   self.card_threads, tangent=door in ("tangent", "adjoint-test"),
+                                   reverse=door in REVERSE_DOORS), 1)},
                       "measured_from": MEASURED_FROM}
-        how = (f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
+        how = (f"; a step of the dynamics is reversed in parts on the card, each from a forward of its own "
+               f"({plan['why']})" if self.in_parts else
+               f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
                f"{self.spill_need:,} MiB of disk a step: {plan['why']})" if self.offload else "")
+        back = ", given back when the reverse ends" if door in REVERSE_DOORS else ""
         batch = (f"; up to {self.ad_batch_lanes} adjoint seed lane{'s' if self.ad_batch_lanes != 1 else ''}"
                  if door == "adjoint-test" else "")
         print(f"woof hex {door}: gfs_v17 window on {self.mesh['mesh']} ({self.cells:,} cells, {self.levels} levels), "
               f"{self.steps} steps of {self.dt:g} s from {self.case['start_time']:%Y-%m-%d %H:%M} UTC; physics in "
               f"chunks of {self.chunk:,} columns; card {self.card}: needs about {self.need_mib:,} MiB "
               f"({'free ' + format(free, ',') + ' MiB' if free is not None else 'free memory not readable'}), "
-              f"host about {self.host_need:,} MiB{how}{batch}", flush=True)
+              f"host about {self.host_need:,} MiB at its peak "
+              f"({math.ceil(self.host_parts['pinned'] * HOST['margin']):,} MiB of it pinned{back})"
+              + (f", and up to {self.compile_mib:,} MiB more while a first run compiles its kernels"
+                 if self.compile_mib else "") + f"{how}{batch}",
+              flush=True)
         refusal = fast_ad_refusal(door, self.mesh["mesh"], self.card, self.need_mib, self.fast_record_mib, total)
         if refusal:
             raise D.CardMemoryError(refusal)
@@ -739,6 +1128,10 @@ class Run:
                                        f"about {self.spill_need:,} MiB a step under {self.out / 'spill'} (the step's "
                                        f"tape does not fit this card) and {disk:,} MiB is free there. Another --out, "
                                        "or a card with more memory. Nothing ran")
+        # the host before the card: waiting for the card does not make the host larger
+        if avail is not None and self.host_need > avail:
+            raise D.HostMemoryError(host_refusal(door, self.mesh["mesh"], self.host_need, avail, self.host_parts,
+                                                 self.steps, self.tape_card_mib, self.offload, self.ad_batch_lanes))
         # Waiting for another process cannot enlarge the share the scheduler granted this window.
         if door == "adjoint-test" and lease.isdigit() and 0 < int(lease) < self.need_mib:
             raise D.CardMemoryError(f"{door} --suite gfs_v17: one seed needs about {self.need_mib:,} MiB of card "
@@ -746,10 +1139,6 @@ class Run:
         if free is not None and self.need_mib > free:
             waited = D.admit_card(self.card, self.need_mib, float(getattr(args, "wait_card", 0.0) or 0.0))
             self.price["admitted"] = waited
-        if avail is not None and self.host_need > avail:
-            raise D.HostMemoryError(f"{door} --suite gfs_v17: the window keeps {self.steps} steps of checkpoints on "
-                                    f"the host, about {self.host_need:,} MiB; {avail:,} MiB is available. Fewer "
-                                    "--steps, or a host with more memory. Nothing ran")
 
     def watch_card(self) -> None:
         """This process's own card memory, read every 2 s by nvidia-smi (other processes on a shared card are not
@@ -843,6 +1232,8 @@ class Run:
 
         self.physics = W.WindowPhysics(pool_for_columns=pool_for_columns, chunk_cols=self.chunk, start_time=when,
                                        land=land)
+        # the drag's vertical coordinate as the forecast takes it: from the vertical grid (woof.hex.gfs_v17_drag_coordinate)
+        self.physics.drag_rdzw = dycore.atmosphere.vertical.rdzw
         prec = "f32"   # the dynamics and its derivative are binary32 (the dycore's); the GFS physics twins binary64
         self.window = W.Window(dycore, pg, prg, names, self.physics, dt=self.dt, prec=prec)
         # the window's first step reads the diagnostics the start was loaded with, as the forecast's does
@@ -851,17 +1242,24 @@ class Run:
         # the host (a 24 GB card has no room for the coupled step's fixed 24 GiB beside the dycore)
         free = self.price.get("card_free_mib")
         if free:
-            self.window.ad_tape_bytes = max(2048, int(TAPE_SHARE * free)) * 2**20
+            self.window.ad_tape_bytes = tape_card_share_mib(free) * 2**20   # the share the host price counts past
             self.price["ad_tape_on_card_mib"] = int(self.window.ad_tape_bytes / 2**20)
+        # the dynamics' room of the price: before each dynamics reverse the window gives back what the physics' reverse
+        # left warm on the card until this much is free (the price holds the larger phase, never both)
+        self.window.ad_dynamics_bytes = dynamics_free_bytes(
+            self.cells, self.edges, self.levels, self.offload, self.door in ("tangent", "adjoint-test"),
+            self.stab_factor, int(self.price.get("ad_batch_card_extra_mib", 0)))
         # host offload (plan_card: the step's tape does not fit the card, or WOOF_HEX_GFS_V17_OFFLOAD=1): the
         # dynamics' reverse keeps its intermediates on the host and in files under OUT/spill
         if self.offload:
             self.window.ad_offload_dir = str(self.out / "spill")
             self.window.ad_offload_prep = True
-            self.price["ad_intermediates"] = f"host and files under {self.out / 'spill'} (removed after each step)"
+            self.price["ad_intermediates"] = (
+                "on the card, a part of the step at a time" if self.in_parts else
+                f"host and files under {self.out / 'spill'} (removed after each step)")
         self.precision = prec
         self.check_precision = str(getattr(self.args, "check_precision", None) or "f32")
-        self._f64_shadow = None
+        self._f64_shadow = self._f64_built = None
         self._f64_xN = None
         self.f64_parity = None
         self.x0 = {k: self.window.x0[k] for k in ("rho", "rho_theta", "rho_u", "rho_w", "scalars")}
@@ -870,6 +1268,17 @@ class Run:
             # THE BREAKAGE THIS PREVENTS: cloned after the recorded forward it stepped every word to NaN at its
             # first or second step (120 km, 2 Dec 2026), so no door gave a verdict with --check-precision f64
             self.f64_shadow()
+        elif (self.door in ("sensitivity", "param-grad") and not getattr(self.args, "proof", False)
+              and not (self.door == "param-grad" and getattr(self.args, "branch_judge", False))):
+            # is the derivative right (derivative_right, multipliers_right)
+            # is read in binary64 after the reverse: the window as built waits
+            # on the host, so the card holds no second copy of the dynamics through the reverse
+            from .f64_comparison import held_bytes, hold_window
+            t1 = time.monotonic()
+            self._f64_built = hold_window(self.window)
+            self.price["binary64_copy_on_host_mib"] = round(held_bytes(self._f64_built) / 2**20)
+            self.stage(f"the window as built kept on the host for the binary64 check "
+                       f"({self.price['binary64_copy_on_host_mib']:,} MiB)", t1)
         import cupy as cp
         rdzw = dycore.atmosphere.vertical.rdzw
         rdzw = cp.asnumpy(rdzw) if isinstance(rdzw, cp.ndarray) else np.asarray(rdzw)
@@ -893,7 +1302,11 @@ class Run:
         if self._f64_shadow is None:
             from .f64_comparison import F64ComparisonShadow
             t0 = time.monotonic()
-            self._f64_shadow = F64ComparisonShadow(self.window)
+            built, self._f64_built = self._f64_built, None
+            if built is not None:
+                from .gfs_v17_window import release_card
+                release_card()
+            self._f64_shadow = F64ComparisonShadow(self.window, built)
             self.stage("binary64 comparison shadow", t0)
         return self._f64_shadow
 
@@ -916,7 +1329,7 @@ class Run:
             print(f"woof hex {self.door}: gfs_v17 binary64 same-model parity: J0_f32={p['J0_f32']:.10f}, "
                   f"J0_f64={p['J0_f64']:.10f} (|diff|={p['abs_diff_J0']:.3e}, rel={p['rel_diff_J0']:.2e}, "
                   f"{p['roundings']:.3g} binary32 roundings of J0, bar {p['bar_roundings']:g}: "
-                  f"{'within' if p['within'] else 'NOT WITHIN: the comparison forward is not the window model, so the check is NOT JUDGEABLE'}); "
+                  f"{'within' if p['within'] else 'NOT WITHIN: it does not stand in for the window, so nothing is judged against it'}); "
                   + ", ".join(f"{k} rel_L2={v['rel_l2']:.2e}" for k, v in p["fields"].items()), flush=True)
         return jf(self._f64_xN), self._f64_xN
 
@@ -963,6 +1376,34 @@ class Run:
             return outs
         return [self.tangent(d) for d in dirs]
 
+    def exact_tangent(self, d: dict) -> dict:
+        """Under the stabilisation: the exact tangent of the same window along ``d``.  The window records its forward
+        and runs one tangent with the policy off (the derivative twins, phase two and the physics' pool are bound to
+        it when the forward is recorded), then has the stabilised policy back; the caller records its forward again
+        before any stabilised tangent or adjoint.  The forward itself is the same model either way."""
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+        t0 = time.monotonic()
+        win = self.window
+        op = win.physics_op
+        kept = (win.stabilize_policy, op.stabilize_policy, getattr(win, "phase2", None))
+        off = AdStabilizationPolicy.disabled(telemetry=False)
+        try:
+            win.stabilize_policy = off
+            op.stabilize_policy = off
+            if kept[2] is not None:
+                from woof.ad.tempo_gfs.phase2 import TempoPhase2
+                from . import tempo_sweep
+                nz = int(win.dycore.atmosphere.state.rho.shape[0])
+                inner = float(getattr(op, "tempo_inner_seconds", 0.0) or 0.0)
+                win.phase2 = tempo_sweep.install(TempoPhase2(nz, win.dt, inner_seconds=inner, stabilize_policy=off,
+                                                             runtime=tempo_sweep.shared_runtime(nz)))
+            win.record_forward(self.steps)
+            out = to_host(win.run_tl(d))
+        finally:
+            win.stabilize_policy, op.stabilize_policy, win.phase2 = kept
+        self.stage("exact tangent-linear (the stabilisation off, for the band)", t0)
+        return out
+
     def adjoint(self, seed: dict) -> dict:
         t0 = time.monotonic()
         out = to_host(self.window.run_ad(seed))
@@ -1005,13 +1446,27 @@ class Run:
             **({"check_precision": self.check_precision, "binary64_parity": self.f64_parity}
                if self.check_precision == "f64" else {}),
             "not_carried": not_carried(self.window),
+            **({"damped": {"chosen_by": (f"a window longer than {EXACT_WINDOW_H:g} h" if os.environ.get(DAMPED_BY_DOOR_ENV) else
+                                         "the environment"), "leaves_out": list(DAMPED_LEAVES_OUT)}} if stabilised(self) else {}),
+            **({"ad_preset": _preset_receipt(self.args)} if getattr(self.args, "ad_preset", None) else {}),
             **extra,
         }
+        words = not_run_words(self) if self.door in LONGEST_SHOWN else None
+        if words:
+            if isinstance(doc.get("check"), dict):   # beside its verdict
+                doc["check"] = {**doc["check"], "window_not_run_before": words}
+            print(f"woof hex {self.door}: gfs_v17: {words}. The check's verdict is all that is known of it", flush=True)
         for line in not_carried_lines(self.door, doc["not_carried"]):
             print(line, flush=True)
         path = self.out / "receipt.json"
         D._write_json(path, doc)
         return path
+
+
+def _preset_receipt(args) -> dict:
+    """The receipt's record of --ad-preset: its name and the policy the window's twins built from it."""
+    from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+    return {"name": args.ad_preset, "experimental": True, "policy": AdStabilizationPolicy.from_env().to_dict()}
 
 
 #: Kernels the window launches that have no derivative rule and need none: a check that writes a flag, and the
@@ -1085,6 +1540,12 @@ def judge_parity(parity: dict) -> dict:
     crossing switches), with every field finite. A base outside the bar makes every comparison of the door NOT
     JUDGEABLE (:func:`parity_refusal`).
 
+    Outside the bar without a fault (120 km, 2 steps, 20 Dec 2026, theta_m in 30 to 45 N, 100 to 80 W, levels 1 to 10): 7.19
+    roundings, where one step reads 0.03. One column of the box's 236 carries 95 % of it: rain evaporates there in the second
+    step by up to 6e-5 kg/kg more in binary64, after rounding alone changed the first step's rain. The window's own binary32
+    forward from a start moved by one rounding or none moves J by 0.6 to 7.1 roundings (six starts), the binary64 one by 4.6 to
+    6.6 (four); with that column and two more left out the two forwards read 0.19.
+
     THE BREAKAGE THIS PREVENTS: the parity was printed and recorded only, so a comparison forward whose theta map was
     3 per cent off (J0 3 per cent off) checked its own 3 per cent wrong tangent and printed PASS under --proof."""
     from .. import dot_bar as DB
@@ -1104,8 +1565,9 @@ def parity_refusal(run) -> str | None:
         return "the binary64 comparison forward's base was not compared with the window's binary32 base"
     if not p.get("within"):
         return (f"the binary64 comparison forward's base J0 {p['J0_f64']:.10g} is {p['roundings']:.3g} binary32 "
-                f"roundings from the window's binary32 base {p['J0_f32']:.10g} (bar {p['bar_roundings']:g}): it is "
-                "not the window's model, so no comparison against it judges the window's derivative")
+                f"roundings from the window's binary32 base {p['J0_f32']:.10g} (bar {p['bar_roundings']:g}): the two "
+                "forwards differ, or rounding alone moves this measure by as much, so no comparison against it judges the "
+                "window's derivative")
     return None
 
 
@@ -1563,6 +2025,14 @@ def _slot_dot(a_arr, b_arr) -> float:
     return float(np.sum(a * b))
 
 
+def _start_linearity_said(q: dict) -> str:
+    """The words after a start-species reading that was read against the tangent's linearity residual."""
+    lin = q.get("tangent_linearity")
+    if not isinstance(lin, dict) or lin.get("gap_over_floor") is None:
+        return ""
+    return f" ({lin['gap_over_floor']:.2f} of the tangent's own linearity residual)"
+
+
 def _squares_said(whole: list, sq_ok: bool) -> str:
     """What the adjoint-test line says after the squares pairs' worst reading: nothing when every gated pair passed,
     " (over the bar)" when one failed, else the pairs that could not be judged. THE BREAKAGE THIS PREVENTS: a pair
@@ -1580,6 +2050,62 @@ def _squares_said(whole: list, sq_ok: bool) -> str:
                 if isinstance(q, dict) and q.get("verdict") == V.NOT_JUDGEABLE and prefix + key not in names:
                     names.append(prefix + key)
     return " (NOT JUDGEABLE" + (f": {', '.join(names)}" if names else "") + ")"
+
+
+def _start_species_linearity(run, start_species: dict, start_over: dict, keys: list[str], scale: dict,
+                             tl_cap: int) -> None:
+    """Read each start-species pair that is over the bar against the tangent's own linearity residual on that pair,
+    as the random pair is read (``RANDOM_PAIR_FLOORS``, ``LINEARITY_FACTOR``), and mark it consistent with the
+    tangent's rounding when its gap is within that many residuals. Not under --proof (the caller skips it there).
+
+    WHY THE PAIR NEEDS IT: a start-species pair ``<w, M v_s>`` against ``<M* w, v_s>`` takes the same random end
+    weight ``w`` as the random pair, so ``<w, M v_s>`` is a sum of terms of both signs that cancel, and one rounding
+    of the binary32 rules the window's tangent keeps (the scalar transport and its limiter, kept binary32 so they
+    take the forward's branches, ``TANGENT_BINARY32_KERNELS``) is many roundings of that sum. At 120 km, two steps
+    (x1.40962, GFS 2024-05-21 00Z, woof hex 0.7.4's door D120d) start snow read +9.41 roundings (bar 4) while every
+    squares and end-species pair, whose weights are the tangent's own output and do not cancel, was inside the bar.
+    The residual is measured, not assumed: the tangent of ``LINEARITY_FACTOR v_s`` over the factor against the
+    tangent of ``v_s``, weighed as the random weight weighs it. A transpose fault larger than the tangent's rounding
+    (a reverse missing a term, a wrong coefficient) still reads FAIL: an exactly linear tangent has a residual of
+    binary64 rounding only, so its pairs keep the bar of 4 (tests/test_ad_gfs_v17_species_transpose.py)."""
+    names = list(start_over)
+    for b0 in range(0, len(names), max(1, int(tl_cap))):
+        part = names[b0:b0 + max(1, int(tl_cap))]
+        dirs = []
+        for sname in part:
+            idx, v_sl, _y, _gap = start_over[sname]
+            vs = {k: np.zeros(np.asarray(_y[k]).shape if k != "scalars" else np.asarray(_y["scalars"]).shape,
+                              np.float64) for k in keys}
+            vs["scalars"][idx] = LINEARITY_FACTOR * np.asarray(v_sl, np.float64)
+            dirs.append(_round_tl_direction(run, vs))
+        outs = _call_tangent_many(run, dirs)
+        del dirs
+        for pos, sname in enumerate(part):
+            idx, _v, y1, gap = start_over[sname]
+            q = start_species[sname]
+            y3 = outs[pos] if isinstance(outs, (list, tuple)) and pos < len(outs) else None
+            if y3 is None or not _tree_matches_shapes(y3, y1, keys):
+                q["tangent_linearity"] = {"factor": LINEARITY_FACTOR, "floor": None, "gap": _json_num(gap),
+                                          "floor_roundings": None, "gap_over_floor": None,
+                                          "allowed": RANDOM_PAIR_FLOORS, "consistent": False,
+                                          "why": "missing or shape-mismatched tangent output"}
+                continue
+            floor = float(math.sqrt(sum(
+                np.sum(((np.asarray(y3[k], np.float64) / LINEARITY_FACTOR - np.asarray(y1[k], np.float64))
+                        * scale[k]) ** 2) for k in keys)))
+            size = max(abs(q["lhs"] or 0.0), abs(q["rhs"] or 0.0), 1e-300)
+            ratio = abs(gap) / floor if floor > 0.0 else math.inf
+            ok = math.isfinite(floor) and math.isfinite(ratio) and ratio <= RANDOM_PAIR_FLOORS
+            from .. import dot_bar as DB
+            q["tangent_linearity"] = {"factor": LINEARITY_FACTOR, "floor": _json_num(floor), "gap": _json_num(gap),
+                                      "floor_roundings": _json_num(floor / size / DB.EPS32),
+                                      "gap_over_floor": _json_num(ratio), "allowed": RANDOM_PAIR_FLOORS,
+                                      "consistent": bool(ok)}
+            if ok:
+                q["consistent_with_tangent_rounding"] = True
+                q["pass"] = True
+                q["verdict"] = V.PASS
+        del outs
 
 
 def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bool = False,
@@ -1855,6 +2381,7 @@ def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bo
             x0_sc = np.asarray(x0_ref["scalars"], np.float64) if (x0_ref is not None and "scalars" in x0_ref) else None
             tl_dt = _tl_input_dtype(run)
             start_plan: list[tuple[int, str, np.ndarray]] = []
+            start_over: dict[str, tuple] = {}
             for idx, sname in enumerate(snames):
                 gi = g_sc[idx]
                 g_rms = _scaled_rms(gi)
@@ -1915,7 +2442,12 @@ def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bo
                             **_grade_pair(lp, rp, bar, [f"scalars:{sname}"], require_positive=True),
                             "index": idx, "species": sname, "status": "checked",
                         }
+                        if (not proof and start_species[sname]["verdict"] == V.FAIL
+                                and math.isfinite(lp) and math.isfinite(rp)):
+                            start_over[sname] = (idx, v_sl, seq_tl[pos], lp - rp)
                     del tl_outs, seq_tl
+                if start_over:
+                    _start_species_linearity(run, start_species, start_over, keys, scale, tl_cap)
 
     lhs = _safe_vdot(y, w_frozen, keys) if _tree_matches_shapes(y, w_frozen, keys) else math.nan
     rhs = _safe_vdot(d_rep, g, keys) if g is not None else math.nan
@@ -2123,14 +2655,211 @@ def refuse_fast_reverse(door: str, env=None) -> None:
             "checks and supports. The fast tangent (woof hex tangent) stays available. Nothing ran on a card")
 
 
+#: The engine's stabilisation preset setting --ad-preset writes (woof.ad.gfs_v17.stabilize.STAB_PRESETS).
+PRESET_ENV = "WOOF_AD_STAB_PRESET"
+DAMPED_ENV = "WOOF_AD_STABILIZE"
+#: set beside DAMPED_ENV when :func:`set_window_rule` chose it, so a later window in the same process chooses again.  A mark the
+#: door leaves for itself, not an option: its name keeps it out of the hill-climb's catalogue of GPUWM_* words
+DAMPED_BY_DOOR_ENV = "WOOF_HEX_DAMPED_BY_DOOR"
+
+#: The longest window (hours) whose exact reverse was shown to answer a 1 K edit: radiation is called once in it.  2, 3 and 5 steps at 120 km, 19 Dec 2026.
+EXACT_WINDOW_H = 1.0
+
+
+class WindowRun(NamedTuple):
+    """A gradient window that was run: ``door``, the mesh's ``cells``, the ``metrics`` (None: any), the window's ``hours``, the columns
+    of a physics ``chunk``, the least card memory it was run in (``card_mib``) and the run in ``words``.  Each ran with host offload."""
+    door: str
+    cells: int
+    metrics: tuple | None
+    hours: float
+    chunk: int
+    card_mib: int
+    words: str
+
+
+def _windows_run() -> tuple[WindowRun, ...]:
+    """data/gfs-v17-gradient-windows.v1.json: the gradient windows the commands and `investigate` offer, the one list that the refusals and the
+    guide's table read too.  A longer window, another mesh, quantity or card size is one more row there, with its run.
+    THE BREAKAGE THIS PREVENTS (20 Dec 2026): one limit in hours for every card offered a 24 GB card and a 48 GB card a 3 h window that
+    only a 32 GB card had run, each by another route."""
+    doc = json.loads((Path(__file__).resolve().parents[1] / "data" / "gfs-v17-gradient-windows.v1.json").read_text(encoding="utf-8"))
+    return tuple(WindowRun(r["door"], r["cells"], tuple(r["metrics"]) if r["metrics"] else None, r["steps"] * r["dt_s"] / 3600.0,
+                           r["chunk_cols"], r["card_free_mib"], r["run"]) for r in doc["runs"])
+
+
+WINDOWS_RUN = _windows_run()
+#: The card those windows ran on.  A larger one runs them as it did: the same share of the tape on the card (RUN_CARD_MIB) and each large
+#: tape given back once read (KEEP_TAPES_ENV).
+RUN_CARD_MIB = 32_149
+KEEP_TAPES_ENV = "WOOF_GFS_V17_KEEP_AD_GPU"
+
+
+def windows_run(door: str, *, cells: int | None = None, card_mib: int | None = None, metric: str | None = None,
+                chunk: int | None = None, offload: bool = True) -> list[WindowRun]:
+    """The rows of WINDOWS_RUN for these facts.  A fact left out (None) is not asked."""
+    return [r for r in WINDOWS_RUN if r.door == door and offload and cells in (None, r.cells) and chunk in (None, r.chunk)
+            and (card_mib is None or card_mib >= r.card_mib) and (metric is None or r.metrics is None or metric in r.metrics)]
+
+
+def window_run(door: str, hours: float, **facts) -> WindowRun | None:
+    """The first row a window of ``hours`` is inside, with :func:`windows_run`'s facts, or None."""
+    return next((r for r in windows_run(door, **facts) if hours <= r.hours + 1e-9), None)
+
+
+def longest_run(door: str, **facts) -> WindowRun | None:
+    """The row with the longest window, with :func:`windows_run`'s facts."""
+    return max(windows_run(door, **facts), key=lambda r: r.hours, default=None)
+
+
+#: (hours, run) of the longest window of each gradient door, on any mesh, card and quantity
+LONGEST_SHOWN = {door: (getattr(longest_run(door), "hours", 0.0), getattr(longest_run(door), "words", "none"))
+                 for door in ("sensitivity", "param-grad")}
+
+
+def longest_said(door: str, *, cells: int | None = None, card_mib: int | None = None, metric: str | None = None,
+                 chunk: int | None = None, offload: bool = True) -> str:
+    facts = {"cells": cells, "card_mib": card_mib, "metric": metric, "chunk": chunk, "offload": offload}
+    row = longest_run(door, **facts)
+    here = "".join(w for w in (f" for {metric}" if metric else "", f" on {cells:,} cells" if cells else "",
+                               f" in {card_mib:,} MiB of card memory" if card_mib is not None else "",
+                               f" in chunks of {chunk:,} columns" if chunk else "",
+                               "" if offload else f" with the step's tape on the card ({OFFLOAD_ENV}=0)") if w)
+    said = f"the longest shown{here} is {row.hours:g} h ({row.words})" if row else f"no window was shown{here}"
+    other = longest_run(door, metric=metric)
+    if other and (row is None or other.hours > row.hours + 1e-9):
+        said += f"; the longest{f' for {metric}' if metric else ''} is {other.hours:g} h ({other.words}), in {other.card_mib:,} MiB"
+    return said
+
+
+#: what the damped reverse leaves out of a gradient, for the receipt, the file and the guide
+DAMPED_LEAVES_OUT = ("what a change of cloud, ice or snow particle size does to the radiation (held)",
+                     "part of the steepest response of the microphysics, the convection and the boundary layer (held or damped)")
+
+
+def window_damped(window_h: float) -> bool:
+    """Whether a gradient's window takes the damped reverse when nobody says: longer than EXACT_WINDOW_H, radiation is called again
+    inside it.  THE BREAKAGE THIS PREVENTS (120 km, 15 steps, 19 Dec 2026): the exact reverse divides by the ice of cells that
+    have almost none each time radiation is called, and the forward gave a 1 K edit 0.003 of what that gradient predicted."""
+    return window_h > EXACT_WINDOW_H + 1e-9
+
+
+def window_reverse(door: str, window_h: float, env=None, *, cells: int | None = None, card_mib: int | None = None,
+                   metric: str | None = None, chunk: int | None = None) -> dict:
+    """What ``door`` (sensitivity or param-grad) does with a window of ``window_h`` hours, asked before anything runs; changes
+    nothing: {"reverse": "exact", "damped" or "refused", "by": "length" or "user", "fields": the only fields it can give, or None
+    for every field (each then judged by the check), "why"}.  Exact up to EXACT_WINDOW_H, damped past it, refused
+    where no run covers it (WINDOWS_RUN); WOOF_AD_STABILIZE (1 or 0) or a preset is the user's own choice, kept at any length.  Give
+    the mesh's ``cells``, the card memory free for it (``card_mib``) and the ``metric``: what is left out is not asked."""
+    env = os.environ if env is None else env
+    word = "" if env.get(DAMPED_BY_DOOR_ENV) else str(env.get(DAMPED_ENV) or "").strip().lower()
+    preset = str(env.get(PRESET_ENV) or "").strip()
+    only = ("dJ_dtheta_m",) if door == "sensitivity" else None
+    if word or preset:
+        damped = word not in ("0", "false", "no", "off")
+        return {"reverse": "damped" if damped else "exact", "by": "user", "fields": only if damped else None,
+                "why": f"{DAMPED_ENV}={word}" if word else f"{PRESET_ENV}={preset}"}
+    facts = {"cells": cells, "card_mib": card_mib, "metric": metric, "chunk": chunk, "offload": env.get(OFFLOAD_ENV) != "0"}
+    if door in LONGEST_SHOWN and window_run(door, window_h, **facts) is None:
+        return {"reverse": "refused", "by": "length", "fields": (), "why": longest_said(door, **facts)}
+    if door in LONGEST_SHOWN and window_damped(window_h):
+        return {"reverse": "damped", "by": "length", "fields": only,
+                "why": f"a window longer than {EXACT_WINDOW_H:g} h calls radiation more than once"}
+    return {"reverse": "exact", "by": "length", "fields": None, "why": f"a window of {EXACT_WINDOW_H:g} h or less"}
+
+
+def set_window_rule(door: str, steps: int, dt: float, env=None, **facts) -> dict | None:
+    """:func:`window_reverse`'s answer set for the engine before the window is priced, or its refusal.  THE BREAKAGE THIS PREVENTS:
+    a window of 3 h took 29 minutes of a card for a gradient its check then refused (19 Dec 2026)."""
+    env = os.environ if env is None else env
+    if env.pop(DAMPED_BY_DOOR_ENV, None):
+        env.pop(DAMPED_ENV, None)
+    hours = steps * dt / 3600.0
+    rule = window_reverse(door, hours, env, **facts)
+    if rule["reverse"] == "refused":
+        row = longest_run(door, offload=env.get(OFFLOAD_ENV) != "0", **facts)
+        most = int(row.hours * 3600.0 / dt + 1e-9) if row else 0
+        raise GfsV17DoorError(f"{door} --suite gfs_v17: a window of {hours:g} h ({steps} steps of {dt:g} s) is refused: "
+                              f"{rule['why']}. {f'Ask for --steps {most} or fewer, or set' if most else 'Set'} "
+                              f"{DAMPED_ENV}=1 to run it all the same and let its check say. Nothing ran on a card")
+    if rule["by"] == "user" or rule["reverse"] == "exact":
+        return None
+    env[DAMPED_ENV] = env[DAMPED_BY_DOOR_ENV] = "1"
+    print(f"woof hex {door}: gfs_v17: a window of {hours:g} h calls radiation more than once, so it takes the damped reverse. It "
+          f"leaves out {'; '.join(DAMPED_LEAVES_OUT)}. {DAMPED_ENV}=0 takes the exact one", flush=True)
+    return {"damped": True, "chosen_by": f"a window longer than {EXACT_WINDOW_H:g} h"}
+
+
+def not_run_words(run) -> str | None:
+    """What a window's receipt and output say beside its check's verdict when no window like it was run, or it was run with the other
+    reverse; None for one inside WINDOWS_RUN.  A user's WOOF_AD_STABILIZE reaches such a window, and so does a caller of Run in Python."""
+    hours = run.steps * run.dt / 3600.0
+    facts = {"cells": run.cells, "metric": getattr(run.args, "metric", None) or "theta_m", "chunk": run.chunk, "offload": run.offload,
+             "card_mib": run.price.get("card_free_mib")}
+    row = window_run(run.door, hours, **facts)
+    if row is None:
+        return f"no window like this one was run before ({longest_said(run.door, **facts)})"
+    if stabilised(run) != window_damped(hours):
+        return f"its run took the {'damped' if window_damped(hours) else 'exact'} reverse, this one the other ({row.words})"
+    return None
+
+
+def default_steps(door: str, dt: float, env=None, **facts) -> int:
+    """The window's steps when --steps is not given: DEFAULT_STEPS, or as many as were run here when that is fewer."""
+    row = None if window_reverse(door, 0.0, env, **facts)["by"] == "user" else longest_run(door, **facts)
+    return max(1, min(DEFAULT_STEPS[door], int(row.hours * 3600.0 / dt + 1e-9))) if row else DEFAULT_STEPS[door]
+
+
+def _engine_version() -> str:
+    try:
+        from importlib.metadata import version
+        return "woof " + version("recast-woof")
+    except Exception:
+        return "woof, version unknown"
+
+
+def apply_ad_preset(args: argparse.Namespace, door: str, env=None) -> str | None:
+    """--ad-preset NAME (experimental, off by default): the engine's named stabilisation preset, written to
+    WOOF_AD_STAB_PRESET before the restart so every twin of the window builds its policy from it; the name, or None
+    without the word (nothing is written then).  THE BREAKAGE THIS PREVENTS: a preset or WOOF_AD_STABILIZE=0 already
+    in the environment would run another setting under a receipt naming this one, and an engine without the preset
+    would fail after the window was built; each is refused by name before any card."""
+    name = getattr(args, "ad_preset", None)
+    if not name:
+        return None
+    target = os.environ if env is None else env
+    try:
+        from woof.ad.gfs_v17.stabilize import STAB_PRESETS
+    except ImportError:
+        STAB_PRESETS = {}
+    if name not in STAB_PRESETS or name == "default":
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: the installed woof ({_engine_version()}) "
+                              f"has no stabilisation preset {name} (WOOF_AD_STAB_PRESET); the preset is the engine's "
+                              "half of this option. Nothing ran on a card")
+    have = str(target.get(PRESET_ENV) or "").strip()
+    if have and have != name:
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: the environment sets {PRESET_ENV}={have}; "
+                              "unset it or drop --ad-preset. Nothing ran on a card")
+    if str(target.get("WOOF_AD_STABILIZE") or "").strip().lower() in ("0", "false", "no", "off"):
+        raise GfsV17DoorError(f"{door} --suite gfs_v17 --ad-preset {name}: WOOF_AD_STABILIZE turns the "
+                              "stabilisation off and the preset needs it on; unset it. Nothing ran on a card")
+    if not target.get(REEXEC_ENV):
+        print(f"woof hex {door}: gfs_v17: stabilisation preset {name} (experimental, off by default): the derivative "
+              "is of the held and damped model, not the exact one", flush=True)
+    target[PRESET_ENV] = name
+    return name
+
+
 def run(door: str, args: argparse.Namespace) -> int:
     if door not in DOORS:
         raise GfsV17DoorError(f"{door}: no gfs_v17 window door")
     refuse_words(args, door)   # a wrong word is refused before the process restarts
+    apply_ad_preset(args, door)   # before the restart, which carries the environment
     refuse_missing_samf_nvcc(door)
     refuse_fast_reverse(door)  # before the restart, so nothing is built or compiled for a refused run
     strict_process(door)
     refuse_uncovered(door)
+    args.window_rule = True
     r = Run(args, door)
     r.build()
     return {"tangent": _tangent, "adjoint-test": _adjoint_test, "sensitivity": _sensitivity,
@@ -2150,24 +2879,39 @@ def _adjoint_test(r: Run, args) -> int:
     metric = getattr(args, "metric", None) or "theta_m"
     w, where, levels = region_weights(r, args, "adjoint-test")
     d, dmeta = direction_bump(r, args)
+    d_in = _round_tl_direction(r, d)
+    # under the stabilisation (WOOF_AD_STABILIZE=1) the gradient is the derivative of the held and damped model: the
+    # exact tangent of the same window along the same direction says what the stabilisation changes (its slope over
+    # the stabilised one), and that sets the band the Taylor part is judged in (V.stabilised_band). THE BREAKAGE THIS
+    # PREVENTS: the stabilised check printed FAIL, exit 3, for the behaviour the stabilisation is (240 km, 1 step: a
+    # steady 0.954 to 0.968 at all 9 sizes), and its line did not say the stabilisation was on.
+    stab = stabilised(r)
+    exact_tl = r.exact_tangent(d_in) if stab else None
     xN = r.forward()
     jf = _jfun(metric, w, levels, r.column)
     j0 = jf(xN)
     seed = metric_seed(xN, metric, w, levels, r.column)
-    d_in = _round_tl_direction(r, d)
     tl = r.tangent(d_in)
     g = r.adjoint(seed)
     lhs, rhs = vdot(tl, seed), vdot(d_in, g)
     dot_rel = abs(lhs - rhs) / max(abs(lhs), abs(rhs), 1e-300)
+    band = V.stabilised_band(vdot(exact_tl, seed), rhs, b["taylor_best_err"]) if stab else None
+    scale = band["factor"] if band else 1.0
+    slope = rhs * scale
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
     at_ctx = None
     if getattr(args, "branch_judge", False) and w is not None:
         at_ctx = {"w": w, "metric": metric, "levels": levels, "column": r.column, "jf": jf,
                   "state_at": lambda h, branch_record=None: r.nudged(d_in, h, branch_record=branch_record),
-                  "smooth_deriv": lambda s_sm: vdot(tl, s_sm),
-                  "smooth_realised": lambda s_sm: realised_change(r, d_in, r.adjoint(s_sm))}
-    tay = ladder(r, args, lambda h: jf(r.nudged(d_in, h)), j0_cmp, rhs, seed, xN_cmp, b["taylor_best_err"], b["taylor_h"][0],
-                 realised=realised_change(r, d_in, g), **({"branch_ctx": at_ctx} if at_ctx is not None else {}))
+                  "smooth_deriv": lambda s_sm: scale * vdot(tl, s_sm),
+                  "smooth_realised": (lambda s_sm: (lambda f: (lambda h: scale * f(h)))(
+                      realised_change(r, d_in, r.adjoint(s_sm))))}
+    along = realised_change(r, d_in, g)
+    tay = ladder(r, args, lambda h: jf(r.nudged(d_in, h)), j0_cmp, slope, seed, xN_cmp, b["taylor_best_err"],
+                 b["taylor_h"][0], realised=(lambda h: scale * along(h)),
+                 **({"branch_ctx": at_ctx} if at_ctx is not None else {}))
+    if stab:
+        tay = V.stabilised_verdict(tay, band)
     zero = zero_check(r)
     # the transpose over the whole window state (--dot-directions N random directions from --seed, one by default):
     # pairs with no cancellation, one end field at a time, at the bar; and the random pair, read against the
@@ -2193,7 +2937,8 @@ def _adjoint_test(r: Run, args) -> int:
         if end_sp:
             sp_txt += "; end-species, roundings: " + ", ".join(f"{k} {read(q['roundings'])}" for k, q in end_sp.items())
         if start_sp:
-            sp_txt += "; start-species, roundings: " + ", ".join(f"{k} {read(q['roundings'])}" for k, q in start_sp.items())
+            sp_txt += "; start-species, roundings: " + ", ".join(
+                f"{k} {read(q['roundings'])}" + _start_linearity_said(q) for k, q in start_sp.items())
         fmt_e = lambda v: "not finite" if v is None else f"{v:.9e}"
         fmt_rel = lambda v: "not finite" if v is None else f"{v:.2e}"
         fmt_f2 = lambda v: "not finite" if v is None else f"{v:.2f}"
@@ -2258,7 +3003,10 @@ def _adjoint_test(r: Run, args) -> int:
         + list((x.get("end_species") or {}).values())
         + list((x.get("start_species") or {}).values())
     )]
-    worst_sq = max((abs(q["roundings"]) for q in sq if q["roundings"] is not None), default=0.0)
+    worst_sq = max((abs(q["roundings"]) for q in sq if q["roundings"] is not None
+                    and not q.get("consistent_with_tangent_rounding")), default=0.0)
+    by_lin = [(k, q) for x in whole for k, q in (x.get("start_species") or {}).items()
+              if q.get("consistent_with_tangent_rounding")]
     sq_ok = bool(whole) and all(x["squares_pass"] for x in whole)
     end_sp_ok = bool(whole) and all(x.get("end_species_pass", True) for x in whole)
     start_sp_ok = bool(whole) and all(x.get("start_species_pass", True) for x in whole)
@@ -2279,6 +3027,11 @@ def _adjoint_test(r: Run, args) -> int:
              f"whole-state transpose over {len(whole)} random direction{'s' if len(whole) != 1 else ''}: squares "
              f"pair{'s' if len(sq) != 1 else ''} worst {worst_sq:.2f} roundings over {len(sq)}"
              + _squares_said(whole, sq_ok)
+             + ("" if not by_lin else
+                "; start-species pair" + ("s" if len(by_lin) != 1 else "") + " over the bar within the binary32 "
+                "tangent's own linearity residual on that pair: " + ", ".join(
+                    f"{k} {read(q['roundings'])} ({q['tangent_linearity']['gap_over_floor']:.2f} of it)"
+                    for k, q in by_lin))
              + f"; random pair worst {worst:.2f} roundings" + said
              + ("" if rd is None else
                 (f"; --dot-redraw (diagnostic): {'PASS' if rd['pass'] else 'FAIL'} on this window's measured rounding, "
@@ -2286,6 +3039,8 @@ def _adjoint_test(r: Run, args) -> int:
                  else f"; --dot-redraw (diagnostic): not judged: {rd['why']}")),
              f"gradient against the forward from x0 +/- h d: {tay['verdict']}: {tay['reason']}",
              f"zero direction: {zero['nonzero_words']} nonzero words"]
+    if stab:
+        parts.insert(0, V.STABILISED_POLICY)
     V.print_rows("adjoint-test", tay)
     line = V.line("adjoint-test", verdict, parts)
     print(line, flush=True)
@@ -2452,6 +3207,15 @@ def field_checks(r, args, main: dict, probes: dict, seen: dict, xN_cmp: dict, ba
     return out
 
 
+def withheld_by(verdict: str, main: str, withheld: list[str]) -> list[str]:
+    """The words that lead the sensitivity door's line when the gradient's own ladder agrees and the result is
+    withheld for other fields, else nothing. THE BREAKAGE THIS PREVENTS: that line began with the temperature ladder's
+    sizes outside the bar, which do not withhold anything there, and was read as the cause (19 Dec 2026)."""
+    if V.is_offered(verdict) or not V.is_offered(main) or not withheld:
+        return []
+    return [f"withheld for {', '.join(withheld)}, not for the temperature gradient, whose own ladder reads {main}"]
+
+
 def fields_said(checks: dict) -> str:
     return "each field written checked itself: " + ", ".join(
         f"{f} {c['verdict'] or 'NOT CHECKED'}" for f, c in checks.items())
@@ -2508,6 +3272,12 @@ def _write_mesh_atomic(path: Path, fields: dict, attrs: dict, coords) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def unchecked_names(fields: dict, checks: dict) -> dict:
+    """``fields`` with each one's own words (its long_name in the file) led by what its check said of it."""
+    return {f: (data, units, f"not a checked derivative ({(checks.get(f) or {}).get('verdict') or 'not checked'}): {what}", grid)
+            for f, (data, units, what, grid) in fields.items()}
+
+
 def write_unchecked(r, door: str, fields: dict, checks: dict, attrs: dict) -> str | None:
     """The fields whose own check did not offer them are written apart, as NAME.UNCHECKED.nc, never under the
     door's verified name; the door names each and why. Removes any stale NAME.UNCHECKED.nc when none are withheld."""
@@ -2517,7 +3287,8 @@ def write_unchecked(r, door: str, fields: dict, checks: dict, attrs: dict) -> st
         if path.exists():
             path.unlink(missing_ok=True)
         return None
-    _write_mesh_atomic(path, fields, {**attrs, "checked": "no: these fields are not a checked derivative"},
+    _write_mesh_atomic(path, unchecked_names(fields, checks),
+                       {**attrs, "checked": "no: these fields are not a checked derivative"},
                        coords=D.mesh_coordinates(r.geometry))
     for f in fields:
         c = checks.get(f) or {}
@@ -2528,6 +3299,45 @@ def write_unchecked(r, door: str, fields: dict, checks: dict, attrs: dict) -> st
 
 #: Canonical full set of sensitivity fields the gfs_v17 sensitivity door is required to export and verify.
 EXPECTED_SENSITIVITY_FIELDS = ("dJ_dtheta_m", "dJ_dqv", "dJ_drho", "dJ_drho_u", "dJ_drho_w")
+#: the field the command draws, and what each one is a gradient by, in plain words
+LEAD_FIELD = "dJ_dtheta_m"
+FIELD_WORDS = {"dJ_dtheta_m": "temperature", "dJ_dqv": "water vapour", "dJ_drho": "density",
+               "dJ_drho_u": "horizontal momentum", "dJ_drho_w": "vertical momentum"}
+
+
+def in_plain_words(checks: dict, offered: list, verdict: str, files: dict, proof: bool = False, reach: dict | None = None) -> str:
+    """The sensitivity door's last line: which fields passed, which were not judged, which were found wrong, and the file each
+    is in. ``files``: {"offered": path, "kept": path, "unchecked": path, "maps": [paths]}, None for one not written. ``reach``:
+    what a 1 K edit gets, said where the model does not answer the temperature gradient in full."""
+    def named(fs) -> str:
+        return ", ".join(f"{f} ({FIELD_WORDS[f]})" if f in FIELD_WORDS else f for f in fs)
+    base = lambda p: Path(p).name if p else None
+    word = {f: c.get("verdict") for f, c in checks.items()}
+    wrong = [f for f in checks if word[f] == V.FAIL]
+    said = []
+    if verdict == V.FAIL:
+        said.append(f"found wrong: {named(wrong) or 'the gradient'}. One reverse run gives every field, so none of them is offered"
+                    + (f"; they are kept in {base(files.get('kept'))}" if files.get("kept") else ""))
+    else:
+        edits = [f for f in offered if word[f] == V.HOLDS]
+        passed = [f for f in offered if f not in edits]
+        left = [f for f in checks if f not in offered]
+        where = f", in {base(files.get('offered'))}" if files.get("offered") else ""
+        if passed:
+            said.append("passed: " + ", ".join(f"{named([f])} {word[f]}" for f in passed) + where)
+        if edits:
+            said.append(f"followed by the model at the size of an edit, not judged as an exact derivative: {named(edits)}{where}")
+        if word.get(LEAD_FIELD) in (V.RIGHT, V.HOLDS) and (reach or {}).get("words"):
+            said.append(reach["words"])
+        if left and proof:
+            said.append(f"--proof offers a result only where every field reads PASS, and these do not: {named(left)}")
+        elif left:
+            apart = [base(files.get(k)) for k in ("kept", "unchecked") if files.get(k)]
+            said.append(f"not judged: {named(left)}" + (f", kept apart in {' and '.join(apart)} and not to be used as a checked gradient"
+                                                        if apart else ""))
+    if files.get("maps"):
+        said.append(f"the map is of {named([LEAD_FIELD])}: {', '.join(base(p) for p in files['maps'])}")
+    return "woof hex sensitivity: " + ". ".join(x[0].upper() + x[1:] for x in said) + "."
 
 
 def _sensitivity_fields(r: Run, x0: dict, g: dict) -> dict:
@@ -2764,12 +3574,25 @@ def _validate_exported_payload(name: str, where, raw_g: dict, fields: dict) -> t
     return raw_t, None
 
 
+def field_ladder_top(slope: float, floor: float, bar: float, first: float) -> float:
+    """Where a sensitivity field's own full ladder (--check-all, --proof) begins: ``first``, or, when less than a
+    decade of sizes up to it is resolved (floor / (h |J'd|) under the bar), the size that gives a decade, at most
+    FIELD_REACH (whose note names the breakage)."""
+    need = 10.0 * float(floor) / (float(bar) * abs(float(slope))) if slope else 0.0
+    return float(first) if need <= first else min(FIELD_REACH, need * 1.001)
+
+
 def check_secondary_field(r, name: str, where, t: np.ndarray, jf, j0_cmp: float, seed: dict, xN_cmp: dict,
-                          bar: float, top: float) -> dict:
+                          bar: float, top: float, reach: float | None = None) -> dict:
     """Default directional check for a secondary sensitivity field (dJ_dqv, dJ_drho, dJ_drho_u, dJ_drho_w):
     two distinct represented resolved sizes on the sqrt(10) grid through h_f* = min(top, max(1e-4, 4*floor/(bar*S))),
     preflighted on the actual represented displacements without spending forwards, plus a third distinct resolved
-    grid size when the first two are ambiguous (e.g. a nonlinear coarse point or cubic cancellation)."""
+    grid size when the first two are ambiguous (e.g. a nonlinear coarse point or cubic cancellation).
+
+    ``reach`` (FIELD_REACH from the door): the cap used in place of ``top`` when fewer than two sizes up to ``top``
+    resolve the field. The bar, the two sizes, the steadiness and the asymmetry asked for are the same. A steady miss
+    read there is NOT JUDGEABLE, not FAIL: a forward that bends at a large step reads the same as a wrong derivative,
+    and no smaller size is resolved that could tell them apart."""
     refusal = parity_refusal(r)
     if refusal:
         return {"verdict": V.NOT_JUDGEABLE, "checked": False, "reason": refusal, "rows": []}
@@ -2798,24 +3621,23 @@ def check_secondary_field(r, name: str, where, t: np.ndarray, jf, j0_cmp: float,
         return {"verdict": V.NOT_JUDGEABLE, "checked": True, "rows": [], "noise_floor": floor,
                 "reason": f"computed directional slope for {name} underflowed or overflowed ({slope!r}): not judgeable"}
 
-    H = float(top)
-    h_star = min(H, max(1e-4, (4.0 * floor) / (bar * slope))) if floor > 0.0 else min(H, 1e-4)
     sqrt10 = math.sqrt(10.0)
 
-    # Strict sqrt(10) grid THROUGH h_star strictly bounded by <= H (never overshooting H).
-    up_pts: list[float] = []
-    c = h_star
-    for _ in range(25):
-        if c > H:
-            break
-        up_pts.append(c)
-        c *= sqrt10
-    down_pts = [h_star / (sqrt10 ** k) for k in range(1, 25)]
-    # Descending grid (largest <= H first); h_star sits at index k_star = len(up_pts) - 1.
-    grid = list(reversed(up_pts)) + down_pts
-    k_star = len(up_pts) - 1
+    def _grid(cap: float) -> tuple[float, list[float], int]:
+        star = min(cap, max(1e-4, (4.0 * floor) / (bar * slope))) if floor > 0.0 else min(cap, 1e-4)
+        # Strict sqrt(10) grid THROUGH star strictly bounded by <= cap (never overshooting it).
+        up_pts: list[float] = []
+        c = star
+        for _ in range(25):
+            if c > cap:
+                break
+            up_pts.append(c)
+            c *= sqrt10
+        down_pts = [star / (sqrt10 ** k) for k in range(1, 25)]
+        # Descending grid (largest <= cap first); star sits at index len(up_pts) - 1.
+        return star, list(reversed(up_pts)) + down_pts, len(up_pts) - 1
 
-    def _next_distinct(indices: list[int], seen_digests: set[str], seen_idx: set[int]):
+    def _next_distinct(grid: list[float], indices: list[int], seen_digests: set[str], seen_idx: set[int]):
         for idx in indices:
             if idx < 0 or idx >= len(grid) or idx in seen_idx:
                 continue
@@ -2824,8 +3646,27 @@ def check_secondary_field(r, name: str, where, t: np.ndarray, jf, j0_cmp: float,
                 return idx, pf
         return None, None
 
-    # Search upward from k_star toward H along the strict sqrt(10) grid for the first resolved size.
-    k1, pf1 = _next_distinct(list(range(k_star, -1, -1)), set(), set())
+    def _pair(grid: list[float], k_star: int):
+        # Search upward from k_star toward the cap along the strict sqrt(10) grid for the first resolved size, then
+        # prefer the next finer size (k1 + 1), else coarser on-grid sizes toward the cap.
+        k1, pf1 = _next_distinct(grid, list(range(k_star, -1, -1)), set(), set())
+        if pf1 is None:
+            return None, None, None, None
+        k2, pf2 = _next_distinct(grid, [k1 + 1] + list(range(k1 - 1, -1, -1)), {pf1["state_digest"]}, {k1})
+        return k1, pf1, k2, pf2
+
+    H = float(top)
+    h_star, grid, k_star = _grid(H)
+    k1, pf1, k2, pf2 = _pair(grid, k_star)
+    reached = False
+    if pf2 is None and reach is not None and float(reach) > H:
+        wide_star, wide_grid, wide_k = _grid(float(reach))
+        wide = _pair(wide_grid, wide_k)
+        if wide[3] is not None:
+            h_star, grid, k_star, reached = wide_star, wide_grid, wide_k, True
+            k1, pf1, k2, pf2 = wide
+        elif pf1 is None:
+            H = float(reach)
     if pf1 is None:
         return {"verdict": V.NOT_JUDGEABLE, "checked": True, "rows": [], "noise_floor": floor,
                 "h_star": _json_num(h_star), "direction": f"the field itself, {FIELD_STEP:.4g} of the variable's rms at its peak",
@@ -2858,8 +3699,6 @@ def check_secondary_field(r, name: str, where, t: np.ndarray, jf, j0_cmp: float,
 
     seen_digs = {pf1["state_digest"]}
     seen_idx = {k1}
-    # Prefer the next finer size on the strict sqrt(10) grid (k1 + 1), else coarser on-grid sizes toward H.
-    k2, pf2 = _next_distinct([k1 + 1] + list(range(k1 - 1, -1, -1)), seen_digs, seen_idx)
     rows = [_eval(pf1)]
     if pf2 is not None:
         seen_digs.add(pf2["state_digest"])
@@ -2871,12 +3710,23 @@ def check_secondary_field(r, name: str, where, t: np.ndarray, jf, j0_cmp: float,
     if doc["verdict"] == V.NOT_JUDGEABLE and len(rows) == 2:
         k_finest = max(seen_idx)
         k_coarsest = min(seen_idx)
-        k3, pf3 = _next_distinct([k_finest + 1] + list(range(k_coarsest - 1, -1, -1)), seen_digs, seen_idx)
+        k3, pf3 = _next_distinct(grid, [k_finest + 1] + list(range(k_coarsest - 1, -1, -1)), seen_digs, seen_idx)
         if pf3 is not None:
             rows.append(_eval(pf3))
             doc = V.directional_field_verdict(rows, bar)
+    said = {}
+    if reached:
+        said = {"reach": {"first_size": H, "cap": float(reach), "peak_step": FIELD_STEP * size * max(
+            float(row["h"]) for row in rows)}}
+        doc = {**doc, "reason": f"{doc['reason']}; fewer than two sizes up to h={H:g} resolve {name} above the noise "
+                                f"floor {floor:.3e}, so larger ones were read (at most {said['reach']['peak_step']:.3g} "
+                                "at the field's peak)"}
+        if doc["verdict"] == V.FAIL:
+            doc = {**doc, "verdict": V.NOT_JUDGEABLE,
+                   "reason": f"{doc['reason']}; a forward that bends at these sizes reads the same, and no smaller size "
+                             "is resolved to tell it from a wrong derivative"}
     return {
-        "verdict": doc["verdict"], "checked": True, "reason": doc["reason"],
+        "verdict": doc["verdict"], "checked": True, "reason": doc["reason"], **said,
         "mode": "directional", "rows": rows, "judged_sizes": doc.get("judged_sizes", []),
         **({"agreement": doc["agreement"]} if "agreement" in doc else {}),
         "noise_floor": _json_num(floor), "h_star": _json_num(h_star), "bar": bar,
@@ -2914,13 +3764,13 @@ def sensitivity_field_checks(r, args, fields: dict, g: dict, jf, j0_cmp: float, 
         where = FIELD_OF[name]
         t, err_doc = _validate_exported_payload(name, where, g, fields)
         if err_doc is not None:
-            out[name] = err_doc
+            out[name] = {**err_doc, "payload_refused": True}
             print(f"woof hex sensitivity: gfs_v17 check of {name} itself: {err_doc['verdict']}: {err_doc['reason']}",
                   flush=True)
             continue
         if not full_ladders:
             doc = check_secondary_field(r, name, where, t, jf, j0_cmp, seed, xN_cmp,
-                                        b["taylor_best_err"], b["taylor_h"][0])
+                                        b["taylor_best_err"], b["taylor_h"][0], reach=FIELD_REACH)
             out[name] = doc
             print(f"woof hex sensitivity: gfs_v17 check of {name} itself: {doc['verdict']}: {doc['reason']}",
                   flush=True)
@@ -2955,13 +3805,332 @@ def sensitivity_field_checks(r, args, fields: dict, g: dict, jf, j0_cmp: float, 
         how = "--proof" if proof and not getattr(args, "check_all", False) else "--check-all"
         print(f"woof hex sensitivity: gfs_v17 check of {name} itself ({how}): along the field, "
               f"{FIELD_STEP * size:.3e} at its peak at h 1", flush=True)
+        first = float(b["taylor_h"][0])
+        top = field_ladder_top(slope, floor, b["taylor_best_err"], first)
         doc = ladder(r, args, lambda h, d=d: jf(r.nudged(d, h)), j0_cmp, slope, seed, xN_cmp, b["taylor_best_err"],
-                     b["taylor_h"][0], realised=realised_change(r, d, gf))
+                     top, realised=realised_change(r, d, gf))
+        if top > first and doc["verdict"] == V.FAIL and not getattr(args, "taylor", None):
+            doc = {**doc, "verdict": V.NOT_JUDGEABLE,
+                   "reason": f"{doc['reason']}; under a decade of sizes up to h={first:g} is resolved above the noise "
+                             f"floor, so the ladder began at h={top:g}, where a forward that bends reads the same as a "
+                             "wrong derivative"}
         out[name] = {"verdict": doc["verdict"], "checked": True, "reason": doc["reason"], "ladder": doc,
                      "mode": "ladder", "direction": f"the field itself, {FIELD_STEP:.4g} of the variable's rms at its peak"}
         print(f"woof hex sensitivity: gfs_v17 check of {name} itself: {doc['verdict']}: {doc['reason']}",
               flush=True)
     return out
+
+
+def one_direction(r, fields: dict) -> dict:
+    """The one direction of ``sensitivity --check one``: every exported field moved along its own gradient at once, so
+    each adds to the predicted change and none can cancel another's part. {"d", "g", "slope", "shares", "scales"}."""
+    rho0 = np.asarray(r.x0["rho"], np.float64)
+    d = {k: np.zeros(np.asarray(v).shape, np.float64) for k, v in r.x0.items()}
+    g = {k: np.zeros(np.asarray(v).shape, np.float64) for k, v in r.x0.items()}
+    parts = {}
+    for name, entry in fields.items():
+        where = "theta_m" if name == "dJ_dtheta_m" else FIELD_OF.get(name)
+        t = np.asarray(entry[0], np.float64)
+        peak = float(np.max(np.abs(t))) if t.size else 0.0
+        if where is None or not (peak > 0.0 and math.isfinite(peak)):
+            continue
+        if where == "theta_m":
+            key, i, grad, step = "rho_theta", None, t / rho0, rho0 * (t / peak)
+        else:
+            size = _scaled_rms(_part(r.x0, where))
+            if not size:
+                continue
+            key, i = where
+            grad, step = t, (t / peak) * (FIELD_STEP * size)
+        slope = float(np.sum(grad * step))
+        if slope > 0.0 and math.isfinite(slope):
+            parts[name] = (key, i, grad, step, slope)
+    if not parts:
+        return {"d": d, "g": g, "slope": 0.0, "shares": {}, "scales": {}}
+    lead = parts.get("dJ_dtheta_m")
+    others = [n for n in parts if n != "dJ_dtheta_m"]
+    want = (lead[4] * (1.0 - ONE_CHECK_TEMPERATURE_SHARE) / ONE_CHECK_TEMPERATURE_SHARE / len(others)
+            if lead is not None and others else None)
+    scales = {n: 1.0 if n == "dJ_dtheta_m" or want is None else min(1.0, want / parts[n][4]) for n in parts}
+    total = sum(scales[n] * parts[n][4] for n in parts)
+    for n, (key, i, grad, step, _) in parts.items():
+        if i is None:
+            d[key] += scales[n] * step
+            g[key] += grad
+        else:
+            d[key][i] += scales[n] * step
+            g[key][i] += grad
+    return {"d": d, "g": g, "slope": total, "scales": scales,
+            "shares": {n: scales[n] * parts[n][4] / total for n in parts}}
+
+
+def _read_sizes(r, way: dict, sizes, jf, j0_cmp: float, floor: float, bar: float, what: str, until=None,
+                held: bool = False) -> list[dict]:
+    """The centred readings of one direction at ``sizes``, two forward runs each: dJ up and down, the gradient's own
+    prediction along the step the start really took, their ratio and their asymmetry. ``until(rows)`` true ends it early.
+    ``held``: the runs take the unmoved run's switches (:func:`_in_binary64`). A microphysics column that cannot follow them
+    takes its own and is counted in the size's row (``own_switches``); a forward that stops all the same leaves that size
+    unread, not the door."""
+    rows: list[dict] = []
+    switches = r.__dict__.get("_held_comparison", {}).get("switches") if held else None
+    for h in sizes:
+        pf = _preflight_step(r, way["d"], way["g"], h, floor, bar)
+        if not pf["admissible"]:
+            rows.append({"h": h, "resolved": False, "q": pf.get("q"), "ratio": None, "asymmetry": None})
+        else:
+            own = getattr(switches, "own", 0)
+            try:
+                up = float(jf(r.nudged(way["d"], h))) - j0_cmp
+                down = float(jf(r.nudged(way["d"], -h))) - j0_cmp
+            except FloatingPointError as stop:
+                if not held:
+                    raise
+                print(f"woof hex {r.door}: {what} h={h:g}: not read, the forward with its switches held stopped: {stop}",
+                      flush=True)
+                rows.append({"h": h, "resolved": False, "q": pf["q"], "ratio": None, "asymmetry": None, "stopped": str(stop)})
+                continue
+            p_plus, p_minus, D = pf["p_plus"], pf["p_minus"], pf["D"]
+            ratio = (up - down) / (2.0 * D)
+            asym = abs((up - p_plus) + (down - p_minus)) / (2.0 * abs(D))
+            rows.append({"h": h, "dJ_plus": _json_num(up), "dJ_minus": _json_num(down), "D": D, "q": pf["q"],
+                         "ratio": _json_num(ratio), "asymmetry": _json_num(asym),
+                         "resolved": math.isfinite(ratio) and math.isfinite(asym)})
+            own = getattr(switches, "own", 0) - own
+            if own:
+                rows[-1]["own_switches"] = own
+            print(f"woof hex {r.door}: {what} h={h:g}: dJ(+h)={up:.6e} dJ(-h)={down:.6e} predicted={D:.6e} "
+                  f"ratio={ratio:.6f} asymmetry={asym:.4f}"
+                  + (f"; {own} microphysics columns could not follow the held switches and took their own" if own else ""),
+                  flush=True)
+        if until is not None and until(rows):
+            break
+    return rows
+
+
+@contextmanager
+def _in_binary64(r):
+    """The comparison forwards in binary64 whatever --check-precision says, with the radiation's cloud sub-columns and the
+    microphysics' switches held as the first of them had them (f64_comparison.HeldCloudDraw, HeldSwitches), and the run's own
+    word and base back afterwards. Every use in one run shares them and the base run made with them."""
+    from .f64_comparison import HeldCloudDraw, HeldSwitches
+    kept = r.check_precision, getattr(r, "_f64_xN", None), getattr(r, "f64_parity", None)
+    held = r.__dict__.setdefault("_held_comparison", {"draw": HeldCloudDraw(), "switches": HeldSwitches(),
+                                                      "base": (None, None)})
+    r.check_precision = "f64"
+    r._f64_xN, r.f64_parity = held["base"]
+    try:
+        with held["draw"].kept(), held["switches"].kept():
+            yield
+    finally:
+        held["base"] = r._f64_xN, r.f64_parity
+        r.check_precision, r._f64_xN, r.f64_parity = kept
+
+
+def derivative_right(r, fields: dict, jf, j0: float, xN: dict, seed: dict, bar: float) -> dict:
+    """The first verdict: is the derivative right? The gradient against the window's own forward along
+    :func:`one_direction`, in binary64 at :data:`RIGHT_SIZES` (a base run and four forward runs, six when two sizes do not
+    decide). A field with too small a share of the change is named as not reached."""
+    way = one_direction(r, fields)
+    shares = way["shares"]
+    low = [n for n in fields if shares.get(n, 0.0) < ONE_CHECK_LEAST_SHARE]
+    doc = {"verdict": V.NOT_JUDGEABLE, "rows": [], "shares": shares, "scales": way["scales"], "not_reached": low, "bar": bar,
+           "mode": "one direction", "forward_runs": 0, "precision": "f64",
+           "direction": (f"every field along its own gradient at once, {100 * ONE_CHECK_TEMPERATURE_SHARE:g} % of the "
+                         "predicted change from the temperature, 1 K at its peak at h 1")}
+    if not way["slope"] > 0.0:
+        return {**doc, "reason": "the gradient is zero along every field it exports"}
+    with _in_binary64(r):
+        j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
+        refusal = parity_refusal(r)
+        if refusal:
+            return {**doc, "reason": refusal}
+        floor = V.noise_floor(seed, xN_cmp, "f64")
+        print(f"woof hex {r.door}: gfs_v17 check, is the derivative right: one direction over every field, in binary64 at "
+              f"{RIGHT_SIZES[0]:g} K and below ({2 * (len(RIGHT_SIZES) - 1)} forward runs of the window, {2 * len(RIGHT_SIZES)} "
+              "if they do not decide); share of the predicted change: "
+              + ", ".join(f"{n} {100 * s:.1f} %" for n, s in shares.items()) + f"; noise floor {floor:.3e}", flush=True)
+        rows = _read_sizes(r, way, RIGHT_SIZES, jf, j0_cmp, floor, bar, "right?", held=True,
+                           until=lambda seen: len(seen) > 1
+                           and V.one_direction_verdict(seen, bar)["verdict"] != V.NOT_JUDGEABLE)
+    doc.update(V.one_direction_verdict(rows, bar))
+    return {**doc, "noise_floor": _json_num(floor), "forward_runs": 2 * sum(1 for x in rows if x.get("ratio") is not None)}
+
+
+DAMPED_REASON = ("the gradient is damped: it leaves out " + "; ".join(DAMPED_LEAVES_OUT) + ", so it is not the model's exact "
+                 "derivative, and how the model answers a change is what judges it")
+
+
+def damped_reading(r, fields: dict, bar: float) -> dict:
+    """The first verdict of a damped gradient (:func:`stabilised`): not asked. It is the derivative of the model with its
+    steepest moist terms held or damped, so at small sizes it differs from the forward by what the damping takes out, and only
+    how the forward answers an edit (:func:`reach_check`) can say whether it is of use. THE BREAKAGE THIS PREVENTS: a window
+    short enough for the small sizes to be read would call every damped gradient wrong and refuse it."""
+    way = one_direction(r, fields)
+    return {"verdict": V.NOT_JUDGEABLE, "damped": True, "rows": [], "shares": way["shares"], "scales": way["scales"], "bar": bar,
+            "not_reached": [n for n in fields if n != "dJ_dtheta_m"], "mode": "damped", "forward_runs": 0, "precision": None,
+            "direction": "the temperature gradient's own pattern, 1 K at its peak",
+            "reason": DAMPED_REASON}
+
+
+def multipliers_right(r, names: list, slope: float, jf, j0: float, xN: dict, seed: dict, bar: float) -> dict:
+    """Is the derivative right, for the multipliers ``names`` moved together (one name: that one alone)? The gradient's ``slope``
+    against the window's own forward at 1 +/- h for h in :data:`MULTIPLIER_RIGHT_SIZES`, in binary64 with the model's switches
+    held (:func:`_in_binary64`): four forward runs, six when two sizes do not decide, and a base run the door's readings share."""
+    what = f"alpha_{names[0]}" if len(names) == 1 else "the judged multipliers together"
+    doc = {"verdict": V.NOT_JUDGEABLE, "rows": [], "bar": bar, "precision": "f64", "mode": "small sizes", "multipliers": list(names)}
+    if not slope:
+        return {**doc, "reason": f"{what}: the gradient is zero, so no ratio checks it"}
+    rows: list[dict] = []
+    with _in_binary64(r):
+        j0_cmp, xN_cmp = r.check_base(jf, j0, xN, cache_step0_phase1=True)
+        refusal = parity_refusal(r)
+        if refusal:
+            return {**doc, "reason": refusal}
+        floor = V.noise_floor(seed, xN_cmp, "f64")
+        only = names[0] if len(names) == 1 else None if set(names) == set(PARAMS) else names
+        for h in MULTIPLIER_RIGHT_SIZES:
+            row = {"h": h, "predicted": h * slope, "q": floor / abs(h * slope), "ratio": None, "asymmetry": None, "resolved": False}
+            rows.append(row)
+            try:
+                up, down = (float(jf(_forward_scaled(r, 1.0 + s * h, only=only))) - j0_cmp for s in (1, -1))
+            except FloatingPointError as stop:
+                row["stopped"] = str(stop)
+                print(f"woof hex {r.door}: right? {what} at 1+/-{h:g}: not read, the forward with its switches held stopped: {stop}",
+                      flush=True)
+                continue
+            ratio, uneven = (up - down) / (2.0 * h * slope), abs(up + down) / abs(2.0 * h * slope)
+            row.update({"dJ_plus": _json_num(up), "dJ_minus": _json_num(down), "centred": _json_num((up - down) / (2.0 * h)),
+                        "ratio": _json_num(ratio), "asymmetry": _json_num(uneven),
+                        "resolved": math.isfinite(ratio) and math.isfinite(uneven)})
+            print(f"woof hex {r.door}: right? {what} at 1+/-{h:g}: dJ(+h)={up:.6e} dJ(-h)={down:.6e} predicted={h * slope:.6e} "
+                  f"ratio={ratio:.6f} asymmetry={uneven:.4f}", flush=True)
+            if len(rows) > 1 and V.one_direction_verdict(rows, bar, what)["verdict"] != V.NOT_JUDGEABLE:
+                break
+    doc.update(V.one_direction_verdict(rows, bar, f"{what} in binary64"))
+    return {**doc, "noise_floor": _json_num(floor), "forward_runs": 2 * sum(1 for x in rows if x.get("ratio") is not None)}
+
+
+def temperature_direction(r, theta: np.ndarray) -> dict:
+    """The temperature gradient's own pattern, 1 K at its peak at h 1, the other fields held: {"d", "g", "slope"}."""
+    th, rho0 = np.asarray(theta, np.float64), np.asarray(r.x0["rho"], np.float64)
+    peak = float(np.max(np.abs(th))) if th.size else 0.0
+    d = {k: np.zeros(np.asarray(v).shape, np.float64) for k, v in r.x0.items()}
+    if peak > 0.0 and math.isfinite(peak):
+        d["rho_theta"] = rho0 * (th / peak)
+    g = {"rho_theta": th / rho0}
+    return {"d": d, "g": g, "slope": float(np.sum(d["rho_theta"] * g["rho_theta"]))}
+
+
+def reach_check(r, theta: np.ndarray, jf, j0_cmp: float, xN_cmp: dict, seed: dict, bar: float) -> dict:
+    """The second verdict: how far does it hold? The forward against the temperature gradient's prediction at
+    :data:`REACH_SIZES` (four forward runs), as the share a 1 K edit gets (gfs_v17_verdict.reach)."""
+    way = temperature_direction(r, theta)
+    if not way["slope"] > 0.0:
+        return V.reach([])
+    floor = V.noise_floor(seed, xN_cmp, "f64" if r.check_precision == "f64" else r.precision)
+    print(f"woof hex {r.door}: gfs_v17 check, how far it holds: the temperature gradient's own pattern at "
+          f"{' and '.join(f'{h:.3g}' for h in REACH_SIZES)} K ({2 * len(REACH_SIZES)} forward runs)", flush=True)
+    return V.reach(_read_sizes(r, way, REACH_SIZES, jf, j0_cmp, floor, bar, "holds?"))
+
+
+def reach_without_bends(r, theta: np.ndarray, atend: dict, far: dict, jf, j0_cmp: float, xN_cmp: dict, seed: dict,
+                        bar: float) -> dict:
+    """The reach with what bends named (gfs_v17_bends): the few columns that carry most of the first step's miss, and the
+    share a 1 K edit gets with them left out (four runs of one step, and two of the window when the columns are few)."""
+    way = temperature_direction(r, theta)
+    try:
+        where = BE.where_it_bends(r, way, atend, _in_binary64)
+    except FloatingPointError as stop:
+        print(f"woof hex {r.door}: where the model bends was not read, the forward with its switches held stopped: {stop}",
+              flush=True)
+        return far
+    if where["columns"]:
+        d = BE.without_columns(way["d"], where["columns"])
+        slope = vdot(d, way["g"])
+        where["their_part_of_the_prediction"] = 1.0 - slope / way["slope"]
+        floor = V.noise_floor(seed, xN_cmp, "f64" if r.check_precision == "f64" else r.precision)
+        row = _read_sizes(r, {"d": d, "g": way["g"], "slope": slope}, REACH_SIZES[:1], jf, j0_cmp, floor, bar,
+                          f"holds without {len(where['columns']):,} columns?")[0]
+        where["share_without"], where["asymmetry_without"] = row.get("ratio"), row.get("asymmetry")
+    return V.reach(far.get("rows") or [], where=where)
+
+
+def two_verdicts(right: dict, far: dict, bar: float) -> str:
+    """The door's one word from the two: wrong as the first says; not judged by the first, HOLDS where the forward follows the
+    gradient at the size of an edit (gfs_v17_verdict.holds), else unjudged; right and holding at the size of an edit within the
+    bar, AGREES TO FIRST ORDER; right and not holding there, RIGHT, with its reach beside it."""
+    if right["verdict"] == V.NOT_JUDGEABLE and (right.get("rows") or right.get("damped")) and V.holds(far):
+        return V.HOLDS
+    if right["verdict"] != V.AGREES:
+        return right["verdict"]
+    share = far.get("share")
+    return V.AGREES if share is not None and abs(share - 1.0) <= bar else V.RIGHT
+
+
+def one_direction_fields(one: dict, expected: list) -> dict:
+    """Each field's entry in the receipt after ``--check one``: the direction's verdict for the fields it reached; a
+    field it did not reach has none, so it is written apart as unchecked."""
+    missed = set(one["not_reached"]) | {f for f in expected if f not in one["shares"]}
+    return {f: ({"verdict": None, "checked": False, "mode": "one direction",
+                 "reason": ("the damped reverse gives the temperature gradient alone; no check reads this field"
+                            if one.get("mode") == "damped" else
+                            f"{100 * one['shares'].get(f, 0.0):.1f} % of the one direction's change is this field's, under "
+                            f"{100 * ONE_CHECK_LEAST_SHARE:g} %; the full check (no --check one) judges it on its own")}
+                if f in missed else
+                {"verdict": one["verdict"], "checked": True, "mode": "one direction", "share": one["shares"][f],
+                 "reason": one["reason"]}) for f in expected}
+
+
+def held_at_an_edit(checks: dict, small: dict | None, far: dict | None) -> dict:
+    """``checks`` with the temperature gradient's entry read at the size of an edit (HOLDS) where its ``small`` sizes could not
+    judge it (:func:`derivative_right`) and the forward follows it there (gfs_v17_verdict.holds); as they are otherwise."""
+    if not small or small["verdict"] != V.NOT_JUDGEABLE or not (small.get("rows") or small.get("damped")) or not V.holds(far):
+        return checks
+    was = checks.get("dJ_dtheta_m") or {}
+    return {**checks, "dJ_dtheta_m": {**was, "verdict": V.HOLDS, "checked": True, "at_its_own_sizes": was.get("verdict"),
+                                      "reason": f"{far['words']}; {unjudged_said(small)}"}}
+
+
+def unjudged_said(small: dict) -> str:
+    if small.get("damped"):
+        return small["reason"]
+    return (f"whether it is the exact derivative could not be judged at {RIGHT_SIZES[0]:g} K and below, where the model's own "
+            f"switches move the measure ({small['reason']})")
+
+
+def _judged_fields(fields: dict) -> dict:
+    return {f: fields[f] for f in EXPECTED_SENSITIVITY_FIELDS if f in fields}
+
+
+def settle_at_small_sizes(checks: dict, judge, names: list) -> tuple[dict, dict]:
+    """The full check's fields that failed or could not be judged, each judged again alone by ``judge(name)``
+    (:func:`derivative_right`): one whose derivative is right there reads RIGHT, every other keeps its own reading.
+    Stops at the first found wrong, as the gradient is then refused whatever the rest read. A field whose exported
+    array is not the gradient's (missing, misshapen, not finite) is refused as it stands. (checks, readings)"""
+    out, read = dict(checks), {}
+    if any(c.get("payload_refused") for c in checks.values()):
+        return out, read
+    for name in names:
+        held = checks.get(name) or {}
+        if held.get("verdict") not in (V.FAIL, V.NOT_JUDGEABLE):
+            continue
+        read[name] = judge(name)
+        if read[name]["verdict"] == V.FAIL:
+            break
+        if read[name]["verdict"] != V.AGREES:
+            continue
+        out[name] = {**held, "verdict": V.RIGHT, "at_its_own_sizes": held["verdict"],
+                     "reason": f"{read[name]['reason']}; at its own sizes: {held.get('reason')}"}
+    return out, read
+
+
+def small_sizes_said(settled: dict | None, verdict: str) -> list[str]:
+    """What the small sizes said of each field that went to them, the fields one reason holds for named together."""
+    same: dict[str, list[str]] = {}
+    for name, doc in (settled or {}).items():
+        why = (unjudged_said(doc) if verdict == V.HOLDS and name == LEAD_FIELD else f"at small sizes: {doc['reason']}")
+        same.setdefault(why, []).append(name)
+    return [f"{', '.join(names)} {why}" if why.startswith("at small") else why for why, names in same.items()]
 
 
 def _sensitivity(r: Run, args) -> int:
@@ -2973,7 +4142,8 @@ def _sensitivity(r: Run, args) -> int:
     jf = _jfun(metric, w, levels, r.column)
     j0 = jf(xN)
     seed = metric_seed(xN, metric, w, levels, r.column)
-    g = r.adjoint(seed)
+    with BE.first_tendency_adjoint(r) as first:
+        g = r.adjoint(seed)
     fields = _sensitivity_fields(r, r.x0, g)
     # Validate and check the actual exported f32 dJ_dtheta_m payload (rho held) BEFORE map rendering so malformed
     # shapes never abort with AxisError before canonical cleanup and failure receipt writing.
@@ -2993,8 +4163,15 @@ def _sensitivity(r: Run, args) -> int:
                     out_dir, r.geometry, th[lev], variable="dJ_dtheta_m",
                     title=f"gfs_v17 dJ/dtheta_m, level {lev + 1} ({metric}, {where})", units="J K-1", valid=valid))
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
+    one = far = settled = None
     if th_err is not None:
         tay = {"verdict": th_err["verdict"], "reason": th_err["reason"], "outcome": None, "rows": []}
+    elif getattr(args, "check", "full") == "one" or (stabilised(r) and not getattr(args, "proof", False)):
+        # the binary32 forwards first: the binary64 copy of the dynamics goes on the card after them
+        far = reach_check(r, th_exp, jf, j0_cmp, xN_cmp, seed, b["taylor_best_err"])
+        one = (damped_reading(r, _judged_fields(fields), b["taylor_best_err"]) if stabilised(r) else
+               derivative_right(r, _judged_fields(fields), jf, j0, xN, seed, b["taylor_best_err"]))
+        tay = {"verdict": one["verdict"], "reason": one["reason"], "outcome": None, "rows": []}
     else:
         peak = float(np.max(np.abs(th_exp))) or 1.0
         rho0 = np.asarray(r.x0["rho"], np.float64)
@@ -3006,24 +4183,59 @@ def _sensitivity(r: Run, args) -> int:
                      b["taylor_h"][0], realised=realised_change(r, d, g_th_exp))
     # Every required exported field is checked independently and aggregated strictly over EXPECTED_SENSITIVITY_FIELDS.
     proof = bool(getattr(args, "proof", False))
-    checks = {"dJ_dtheta_m": {"verdict": tay["verdict"], "checked": True, "reason": tay["reason"], "mode": "ladder",
-                              "direction": "the field itself, 1 K at its peak (the door's check)"}}
-    checks.update(sensitivity_field_checks(r, args, fields, g, jf, j0_cmp, seed, xN_cmp, b))
     expected_fields = list(EXPECTED_SENSITIVITY_FIELDS)
     for extra in fields:
         if extra not in expected_fields:
             expected_fields.append(extra)
-    fields_verdict, field_passed, field_withheld = V.sensitivity_fields_overall(
-        checks, required=expected_fields, proof=proof,
-    )
-    verdict = V.overall({"taylor": tay["verdict"], "fields": fields_verdict})
+    if one is None:
+        checks = {"dJ_dtheta_m": {"verdict": tay["verdict"], "checked": True, "reason": tay["reason"], "mode": "ladder",
+                                  "direction": "the field itself, 1 K at its peak (the door's check)"}}
+        checks.update(sensitivity_field_checks(r, args, fields, g, jf, j0_cmp, seed, xN_cmp, b))
+        fields_verdict, field_passed, field_withheld = V.sensitivity_fields_overall(
+            checks, required=expected_fields, proof=proof, lead=LEAD_FIELD,
+        )
+        verdict = V.overall({"taylor": tay["verdict"], "fields": fields_verdict})
+        if th_err is None:
+            far = V.reach(tay.get("rows") or [])
+        if field_withheld and th_err is None and not proof:
+            # sizes of 0.001 to 1 K in binary32 cannot tell a wrong derivative from a right one of a forward that bends
+            # there, so the small sizes decide before the gradient is called wrong
+            checks, settled = settle_at_small_sizes(
+                checks, lambda f: derivative_right(r, {f: fields[f]}, jf, j0, xN, seed, b["taylor_best_err"]), list(fields))
+            checks = held_at_an_edit(checks, settled.get("dJ_dtheta_m"), far)
+            fields_verdict, field_passed, field_withheld = V.sensitivity_fields_overall(
+                checks, required=expected_fields, lead=LEAD_FIELD)
+            verdict = V.overall({"fields": fields_verdict})
+    else:
+        checks = one_direction_fields(one, expected_fields)
+        verdict = two_verdicts(one, far or {}, b["taylor_best_err"])
+        if verdict == V.HOLDS:
+            checks = held_at_an_edit(checks, one, far)
+        field_passed = [f for f, c in checks.items() if V.is_offered(c["verdict"])]
+        field_withheld = [f for f in expected_fields if f not in field_passed]
+    if verdict in (V.RIGHT, V.HOLDS) and far and first:
+        far = reach_without_bends(r, th_exp, first, far, jf, j0_cmp, xN_cmp, seed, b["taylor_best_err"])
     attrs = {"suite": SUITE, "mesh": r.mesh["mesh"], "metric": metric, "region": where, "steps": r.steps,
-             "dt_s": r.dt}
+             "dt_s": r.dt, **({"damped_reverse_leaves_out": "; ".join(DAMPED_LEAVES_OUT)} if stabilised(r) else {})}
     coords = D.mesh_coordinates(r.geometry)
     canon_nc = r.out / "sensitivity.nc"
-    V.print_rows("sensitivity", tay, " K")
-    line = V.line("sensitivity", verdict, [f"gradient against the forward from x0 +/- h d: {tay['reason']}",
-                                           fields_said(checks)])
+    if one is None:
+        V.print_rows("sensitivity", tay, " K")
+        line = V.line("sensitivity", verdict, [*withheld_by(verdict, tay["verdict"], field_withheld),
+                                               *([f"for {', '.join(field_passed)}; not judged, so written apart and not offered: "
+                                                  f"{', '.join(field_withheld)}"]
+                                                 if V.is_offered(verdict) and field_withheld else []),
+                                               f"gradient against the forward from x0 +/- h d: {tay['reason']}",
+                                               *small_sizes_said(settled, verdict),
+                                               *([far["words"]] if far and verdict != V.FAIL else []),
+                                               fields_said(checks)])
+    else:
+        line = V.line("sensitivity", verdict, [f"gradient against the forward from x0 +/- h d: {tay['reason']}"
+                                               if verdict != V.HOLDS else unjudged_said(one),
+                                               "share of the change: " + (", ".join(
+                                                   f"{f} {100 * s:.1f} %" for f, s in one["shares"].items()) or "none"),
+                                               *([f"not reached by it: {', '.join(one['not_reached'])}"] if one["not_reached"] else []),
+                                               *([far["words"]] if far and verdict != V.FAIL else [])])
     print(line, flush=True)
     def _writable_fields(subset: dict) -> dict:
         valid = {}
@@ -3039,14 +4251,21 @@ def _sensitivity(r: Run, args) -> int:
     # Atomic serialized publication: lock out_dir across NetCDF publish/cleanup and receipt.json write so
     # concurrent runs never leave a PASS receipt pointing to a deleted sensitivity.nc; diagnostic write errors
     # on a failing run are captured so canonical cleanup and the failure receipt ALWAYS complete.
+    def offered_attrs(names: list) -> dict:
+        apart = [f for f in expected_fields if f not in names]
+        word = lambda f: (checks.get(f) or {}).get("verdict") or "not checked"
+        return {**attrs, "checked": "each field here by its own check: " + ", ".join(f"{f} {word(f)}" for f in names),
+                **({"not_in_this_file": "not judged: " + ", ".join(f"{f} {word(f)}" for f in apart)} if apart else {})}
+
     with _publish_lock(r.out):
-        diag_error = None
+        diag_error = passed_nc = None
         if verdict in V.OFFERED:
             offered_out = [f for f in field_passed if f in fields]
             withheld_out = [f for f in expected_fields if f not in offered_out]
             keep = {f: fields[f] for f in offered_out}
             if keep:
-                _write_mesh_atomic(canon_nc, keep, attrs, coords)
+                _write_mesh_atomic(canon_nc, keep, offered_attrs(offered_out), coords)
+                passed_nc = str(canon_nc)
             nc_out = str(canon_nc) if keep else None
             out_of = {f: fields[f] for f in fields if f not in keep}
             unchecked = write_unchecked(r, "sensitivity", out_of, checks, attrs)
@@ -3054,19 +4273,27 @@ def _sensitivity(r: Run, args) -> int:
         else:
             if canon_nc.exists():
                 canon_nc.unlink(missing_ok=True)
-            offered_out = []
-            withheld_out = list(expected_fields)
+            # the temperature's check could not judge it: a field whose own check passed still goes under its own name
+            passed = ({} if verdict != V.NOT_JUDGEABLE or proof or one is not None else
+                      _writable_fields({f: fields[f] for f in field_passed if f in fields}))
+            if passed:
+                _write_mesh_atomic(canon_nc, passed, offered_attrs(list(passed)), coords)
+                passed_nc = str(canon_nc)
+            offered_out = list(passed)
+            withheld_out = [f for f in expected_fields if f not in passed]
             mark = V.MARK[verdict]
             diag_path = r.out / f"sensitivity.{mark}.nc"
-            keep = _writable_fields({f: fields[f] for f in kept_fields(checks, field_passed, verdict) if f in fields})
+            keep = _writable_fields({f: fields[f] for f in kept_fields(checks, field_passed, verdict)
+                                     if f in fields and f not in passed})
             nc_out = None
             if keep:
                 try:
-                    _write_mesh_atomic(diag_path, keep, {**attrs, "checked": f"no: overall verdict {verdict}"}, coords)
+                    _write_mesh_atomic(diag_path, keep, {**attrs, "checked": f"no: overall verdict {verdict}; of each field: "
+                                                         + ", ".join(f"{f} {checks[f]['verdict']}" for f in keep)}, coords)
                     nc_out = str(diag_path)
                 except Exception as exc:
                     diag_error = f"{type(exc).__name__}: {exc}"
-            out_of = _writable_fields({f: fields[f] for f in fields if f not in keep})
+            out_of = _writable_fields({f: fields[f] for f in fields if f not in keep and f not in passed})
             try:
                 unchecked = write_unchecked(r, "sensitivity", out_of, checks, attrs)
             except Exception as exc:
@@ -3078,23 +4305,36 @@ def _sensitivity(r: Run, args) -> int:
                 map_out = []
                 diag_error = diag_error or f"{type(exc).__name__}: {exc}"
         r.receipt({"metric": {"name": metric, "region": where, "levels": _levels_meta(metric, levels), "J": _json_num(j0)},
-                   "outputs": {"sensitivity": nc_out, "fields": list(keep), "offered": offered_out,
+                   "outputs": {"sensitivity": nc_out, "fields": list(keep), "offered": offered_out, "passed": passed_nc,
                                "withheld": withheld_out, "field_passed": field_passed,
                                "unchecked": unchecked, "map": maps, "map_files": map_out,
                                **({"diagnostic_write_error": diag_error} if diag_error else {})},
-                   "check": {"verdict": verdict, "pass": verdict == V.PASS, "offered": verdict in V.OFFERED, "line": line, "taylor": tay,
+                   "check": {"verdict": verdict, "pass": verdict == V.PASS and not withheld_out, "offered": verdict in V.OFFERED,
+                             "line": line, "taylor": tay,
                              "fields": checks, "offered_fields": offered_out, "withheld_fields": withheld_out,
                              "field_passed": field_passed, "bars": _bars_doc(b),
-                             "direction": "the gradient's own theta part, 1 K at its peak"},
+                             "direction": "the gradient's own theta part, 1 K at its peak" if one is None else one["direction"],
+                             **({"one_direction": one} if one else {}), **({"small_sizes": settled} if settled else {}),
+                             **({"reach": far} if far and verdict != V.FAIL else {})},
                    "exit": V.EXIT[verdict]})
     print(f"woof hex sensitivity: J = {j0:.6f} {METRICS[metric][1]} ({METRICS[metric][0]}, {where}); fields "
           f"{nc_out}", flush=True)
+    print(in_plain_words(checks, offered_out, verdict, {"offered": passed_nc, "kept": None if nc_out == passed_nc else nc_out,
+                                                        "unchecked": unchecked, "maps": map_out}, proof, far), flush=True)
     return V.EXIT[verdict]
 
 
 def _param_grad(r: Run, args) -> int:
     """dJ/d(alpha_f) for one multiplier alpha_f on each tendency the physics hands the dynamics (alpha = 1 is the
     forecast): sum over steps of the adjoint of that tendency (the dynamics' reverse) times the tendency.
+
+    A multiplier those sizes cannot judge is read again at 1 +/- 1e-6 and 1e-7 in binary64 with the model's switches held
+    (:func:`multipliers_right`), and the offered ones are read so together. Where that cannot judge it either, it is offered if
+    the forward follows it at 1 +/- 0.3 and 0.1, up and down (woof.hex.ad.gfs_v17_verdict.multiplier_settled). With --proof,
+    --branch-judge or --check-precision f64 the checks are the ones before: three sizes alone and the centred ladder together.
+
+    A damped gradient (:func:`stabilised`) is not the exact derivative: it is read only at 1 +/- 0.3 and 0.1, as a change someone
+    makes, and the offered ones together at 0.1 (multiplier_holds).
 
     With --branch-judge (experimental, off by default) each comparison forward also records its discrete branch
     choices (woof.hex.ad.gfs_v17_branches); a multiplier whose +h and -h forwards switch branches in some columns is
@@ -3145,9 +4385,14 @@ def _param_grad(r: Run, args) -> int:
     refusal = parity_refusal(r)
     check_all = bool(getattr(args, "check_all", False))
     judge = bool(getattr(args, "branch_judge", False)) and w is not None and not refusal
+    small = not proof and not getattr(args, "branch_judge", False) and r.check_precision != "f64"   # the reading in binary64
+    damped = small and stabilised(r)
+    if damped:
+        hs = [h for h in hs if h >= V.MULTIPLIER_SIZES_FROM * (1.0 - 1.0e-9)]
     region_cells = norm_w = col0 = _smooth_grads_cached = None
+    cprec = "f64" if r.check_precision == "f64" else r.precision
+    floor_full = 0.0 if refusal else V.noise_floor(seed, xN_cmp, cprec)
     if judge:
-        cprec = "f64" if r.check_precision == "f64" else r.precision
         region_cells, norm_w, col0 = metric_columns(xN_cmp, metric, w, levels, r.column)
         smooth_grad_cache: dict[tuple[int, ...], dict[str, float]] = {}
 
@@ -3191,7 +4436,10 @@ def _param_grad(r: Run, args) -> int:
             print(f"woof hex param-grad: check alpha_{f} alone at 1+/-{h:g}: dJ(+h)={jp - j0_cmp:.6e} "
                   f"dJ(-h)={jm - j0_cmp:.6e} predicted/h={grads[f]:.6e} centred ratio={ratio:.6f}", flush=True)
         if not judge:
-            doc = V.multiplier_verdict(rows, bar, proof=proof)
+            doc = (V.multiplier_holds({"verdict": V.NOT_JUDGEABLE, "rows": rows, "reason": DAMPED_REASON}, grads[f]) if damped else
+                   V.multiplier_verdict(rows, bar, proof=proof, floor=floor_full))
+            if small and not damped and doc["verdict"] == V.NOT_JUDGEABLE:
+                doc = V.multiplier_settled(doc, multipliers_right(r, [f], grads[f], jf, j0, xN, seed, bar), grads[f])
             alone[f] = {**rows[-1], "predicted": grads[f], "pass": doc["verdict"] in V.OFFERED, **doc}
             print(f"woof hex param-grad: alpha_{f} alone: {doc['verdict']}: {doc['reason']}", flush=True)
             continue
@@ -3224,10 +4472,10 @@ def _param_grad(r: Run, args) -> int:
             doc = V.branch_judged_multiplier(
                 rows, sm_rows, br_sum, measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs_f,
                 floor_smooth=fl_sm, bar=bar, proof=proof, measure_value_share=_val_share(j_set_aside),
-                measure_value_set_aside=j_set_aside)
+                measure_value_set_aside=j_set_aside, floor_full=floor_full)
             V.print_side_by_side("param-grad", doc, label=f"alpha_{f}")
         else:
-            doc = V.multiplier_verdict(rows, bar, proof=proof)
+            doc = V.multiplier_verdict(rows, bar, proof=proof, floor=floor_full)
         is_sm_only = isinstance(doc["verdict"], str) and doc["verdict"].startswith(V.AGREES_SMOOTH_PREFIX)
         alone[f] = V.sanitize_json({**rows[-1], "predicted": grads[f], "full_gradient": grads[f],
                                     "smooth_gradient": gs_f, "pass": doc["verdict"] == V.PASS,
@@ -3235,6 +4483,9 @@ def _param_grad(r: Run, args) -> int:
         print(f"woof hex param-grad: alpha_{f} alone: {doc['verdict']}: {doc['reason']}", flush=True)
     alone_verdict, offered, withheld = V.multipliers_overall(alone)
     failing = [f for f in alone if alone[f]["verdict"] == V.FAIL]
+    # a multiplier whose derivative is right at 1 +/- 1e-6 and which the model does not follow at 0.1 and 0.3 is no term to act on:
+    # it keeps its verdict and goes with the ones not offered, its shares beside it (gfs_v17_verdict.follows_a_change)
+    unfollowed = [f for f in offered if not V.follows_a_change(alone[f])]
     # a multiplier not checked alone is not offered: its share of the gradient is not checked by the together
     # ladder, where errors of two multipliers cancel. THE BREAKAGE THIS PREVENTS: the four largest were checked
     # alone and every other one was offered; qc 3 per cent too large and qr 3 per cent too small cancelled in the
@@ -3251,7 +4502,17 @@ def _param_grad(r: Run, args) -> int:
     only_moved = moved if set(moved) != set(PARAMS) else None
     tg_col_cache: dict[str, Any] = {}
     tg_grads: dict[str, dict] = {}
-    if moved:
+    if moved and small:
+        # THE BREAKAGE THIS PREVENTS (240 km, 2 steps, 19 Dec 2026): the ladder in binary32 read 0.956, 1.016, 1.051, 1.022, 0.952 and
+        # 0.925 from 0.1 down and printed FAIL for four gradients that are right to 4e-5 each
+        together = ({"verdict": V.NOT_JUDGEABLE, "rows": [], "reason": DAMPED_REASON, "mode": "damped"} if damped else
+                    multipliers_right(r, moved, slope, jf, j0, xN, seed, bar))
+        if together["verdict"] == V.NOT_JUDGEABLE and slope:   # then one size of a change, as the forecast would run it
+            jp, jm = (jf(_forward_scaled(r, 1.0 + s * V.MULTIPLIER_SIZES_FROM, only=only_moved)) for s in (1, -1))
+            rows = [{"h": V.MULTIPLIER_SIZES_FROM, "dJ_plus": jp - j0_cmp, "dJ_minus": jm - j0_cmp}]
+            read = V.multiplier_holds({**together, "rows": rows}, slope, at_least=1)
+            together = {**read, "rows": [*rows, *together["rows"]]}
+    elif moved:
         tg_ctx = None
         if judge:
             def _tg_smooth_grads(s_sm):
@@ -3272,11 +4533,12 @@ def _param_grad(r: Run, args) -> int:
     verdicts = {"together": together["verdict"], "alone": alone_verdict}
     judged = _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
                                       alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp,
-                                      _smooth_grads_cached, verdicts)
+                                      _smooth_grads_cached, verdicts, floor_full)
     verdict = judged["verdict"] if judge else V.overall(verdicts)
-    V.print_rows("param-grad", together)
-    parts = [f"gradient against the forward run with the offered multipliers at 1 +/- h: {together['verdict']}: "
-             f"{together['reason']}"]
+    if together.get("mode") not in ("small sizes", "damped"):   # those were printed as they were read, or are few
+        V.print_rows("param-grad", together)
+    parts = [f"gradient against the forward run with the {'judged' if unfollowed else 'offered'} multipliers at 1 +/- h: "
+             f"{together['verdict']}: {together['reason']}"]
     if alone:
         def _ratio(row):   # 0.7.1's form without the word; a ratio the judge could not form reads "none"
             v = row.get("ratio")
@@ -3292,21 +4554,31 @@ def _param_grad(r: Run, args) -> int:
         parts.append(f"common smooth re-check ({c['smooth_columns']}/{c['total_columns']} cols): {verdicts['common_smooth']}")
     if smooth_only:
         parts.append("smooth-columns only: " + ", ".join(f"alpha_{f}" for f in smooth_only))
+    if unfollowed:
+        parts.append("right, and not offered to act on, as the model does not follow it at the size of a change: "
+                     + ", ".join(f"alpha_{f}" for f in unfollowed))
     if withheld:
         parts.append("not offered: " + ", ".join(f"alpha_{f}" for f in withheld))
     if unchecked:
         parts.append("not checked alone, not offered: " + ", ".join(f"alpha_{f}" for f in unchecked))
     line = V.line("param-grad", verdict, parts)
     print(line, flush=True)
+    why_unfollowed = {f: ("not a term to act on: its derivative is right, and the model does not follow it at the size of a change ("
+                          + ", ".join(f"1 + {x['h']:g} gets {100.0 * x['up']:.0f} % and 1 - {x['h']:g} {100.0 * x['down']:.0f} %"
+                                      for x in alone[f]["reach"]) + " of what it predicts)") for f in unfollowed}
+    for f in unfollowed:
+        print(f"woof hex param-grad: gfs_v17: dJ/d(alpha_{f}) is NOT OFFERED: {why_unfollowed[f]}", flush=True)
     for f in withheld:
         print(f"woof hex param-grad: gfs_v17: dJ/d(alpha_{f}) is NOT OFFERED: {alone[f]['reason']}", flush=True)
     for f in unchecked:
         print(f"woof hex param-grad: gfs_v17: dJ/d(alpha_{f}) is NOT OFFERED: {why_unchecked[f]}", flush=True)
+    offered = [f for f in offered if f not in unfollowed]
     not_offered = [f for f in PARAMS if f not in offered]
     check = {"verdict": verdict, "pass": verdict == V.PASS, "offered": verdict in V.OFFERED, "parts": verdicts,
              "taylor": together, "alone": alone, "failing": failing, "not_offered": withheld,
-             "not_checked_alone": unchecked, "moved_together": moved, "line": line, "bars": _bars_doc(b)}
-    why = {**why_unchecked, **{f: alone[f]["reason"] for f in alone}}
+             "not_checked_alone": unchecked, "not_followed": unfollowed, "moved_together": moved, "line": line,
+             "bars": _bars_doc(b)}
+    why = {**why_unchecked, **{f: alone[f]["reason"] for f in alone}, **why_unfollowed}
     params = {"what": "one multiplier on each tendency the GFS v17 physics hands the dynamics; 1 is the "
                       "forecast; offered only when checked alone",
               "gradient": {f: grads[f] for f in PARAMS if f in offered},
@@ -3329,12 +4601,25 @@ def _param_grad(r: Run, args) -> int:
         return V.exit_code(verdict)
     r.receipt({"metric": {"name": metric, "region": where, "levels": _levels_meta(metric, levels), "J": j0},
                "params": params, "check": check, "exit": V.EXIT[verdict]})
+    names = lambda fs: ", ".join(f"alpha_{f}" for f in fs)
+    act = sorted(offered, key=lambda f: -abs(grads[f])) if verdict in V.OFFERED else []
+    said = [("Checked and followed by the model at the size of a change, so offered: "
+             + ", ".join(f"alpha_{f} ({grads[f]:.4g} {METRICS[metric][1]})" for f in act)) if act else
+            ("Found wrong, so nothing is offered: " + names(failing)) if failing else "No multiplier is offered"]
+    if unfollowed:
+        said.append(f"Not to act on: {names(unfollowed)}, whose derivative is right and which the model does not follow at changes "
+                    "of 0.1 and 0.3")
+    if withheld:
+        said.append(f"Not judged: {names(withheld)}")
+    if unchecked:
+        said.append(f"Not checked: {names(unchecked)}")
+    print("woof hex param-grad: " + ". ".join(said) + ".", flush=True)
     return V.EXIT[verdict]
 
 
 def _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
                              alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp, smooth_grads_cached,
-                             verdicts) -> dict:
+                             verdicts, floor_full: float = 0.0) -> dict:
     """param-grad --branch-judge: one verdict over the multipliers checked alone and moved together when they set
     aside columns. The set-aside cells of every offered multiplier and of the together ladder are united; when the
     sets differ and the union is at most 5 per cent of the region, every offered multiplier and the together ladder
@@ -3391,7 +4676,7 @@ def _param_grad_branch_union(judge, proof, failing, together, alone, offered, mo
                 cdata["rows"], rows_c, {**summary, "by_size": [{"h": float(x["h"]), "changed_count": k_tot}
                                                                 for x in cdata["rows"]]},
                 measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs, floor_smooth=common_fl, bar=bar,
-                proof=proof, measure_value_share=val_share, measure_value_set_aside=j_sa)
+                proof=proof, measure_value_share=val_share, measure_value_set_aside=j_sa, floor_full=floor_full)
             re_alone[f] = {"verdict": doc["verdict"], "reason": doc["reason"], "smooth_gradient": gs,
                            "smooth_columns": doc["smooth_columns"]}
             re_verdicts[f"alone_{f}"] = doc["verdict"]

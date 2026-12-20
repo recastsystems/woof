@@ -20,7 +20,9 @@ kernel, one thread a column.  Experimental and opt-in: no existing suite calls i
 `f2cu_noahmp.py` transcribes the Fortran mechanically: every binary operation keeps Fortran's order and
 parenthesisation; `x**n` is gfortran's powi expansion; constant intrinsic calls are folded correctly rounded as
 gfortran folds them; option words become `NMP_OPT_*` macros from the option table; module tables live in one
-device struct.  Regenerate:
+device struct.  `LAND_HEAT` in the same file lists the engine's land heat correction as edits of the Fortran text
+made before it is parsed, under the option word `NMP_OPT_HEAT`: forecasts compile 1, and 0 is the source as
+written.  Regenerate (the sources by the hashes in `sources.json`):
 
     python f2cu_noahmp.py --lsm module_sf_noahmplsm.F90 --glacier module_sf_noahmp_glacier.F90 \
         --drv noahmpdrv.F90 --tables noahmp_tables.f90 --sfcdiff sfc_diff.f \
@@ -28,7 +30,12 @@ device struct.  Regenerate:
     python add_std.py noahmp_gfs_layout.json noahmpdrv.meta
     python table_map.py noahmp_tables.f90 > noahmp_gfs_table_map.json
 
+After a change regenerate the tangent-linear and adjoint too (`tools/ad/gfsv17/noahmp_twin.py`, then its
+`noahmp_twin_check.py` on real columns) and re-pin them (`python -m woof.ad.gfs_v17.pins --write noahmpdrv`).
+
 ## Reference test (1 Dec 2026)
+
+Made on the source as written (`NMP_OPT_HEAT=0`), which is what the Fortran runs.
 
 Reference: the reference harness's generated `noahmpdrv` driver (gfsv17/ref/gen/metagen.py) built with the UFS GNU
 flags (`-O2 -fdefault-real-8 -fdefault-double-8 -ffp-contract=off`), with two local fixes (2-D netCDF reads;

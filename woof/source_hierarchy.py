@@ -214,7 +214,7 @@ def _metadata_positions(snapshots) -> int | None:
     :func:`seal_regular_source_hierarchy` checks the rest
     (:func:`_validate_deferred_series`).  Breakage it prevents: a nested
     HRRR tree started while its cycle posted held its head in "Validate
-    hierarchy source metadata" until f048 posted (WOOF run_f530d559497471b8,
+    hierarchy source metadata" until f048 posted (a recorded run,
     2026-10-29, 88.6 s at the end of the window; up to an hour at its start).
     """
 

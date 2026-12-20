@@ -379,7 +379,7 @@ def test_each_member_draws_its_own_hours_while_its_group_integrates(tmp_path, mo
                 frame.write_bytes(b"frame")
                 with (folder / first_look.READY).open("a") as stream:
                     stream.write(json.dumps({"step": h, "path": str(frame)}) + "\n")
-        deadline = time.monotonic() + 5  # the forecast is still running while the looks draw
+        deadline = time.monotonic() + 120  # the forecast is still running while the looks draw
         while len(popens) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
         log.write_text("ok")

@@ -181,7 +181,7 @@ def test_auto_with_nothing_served_says_forcing_and_why_in_one_line(monkeypatch, 
 
 
 def test_a_forcing_run_says_so_without_touching_the_card(capsys):
-    _, receipt = obs.initialize_surface({}, SimpleNamespace(lake_state_source='forcing'),
+    _, receipt, _ = obs.initialize_surface({}, SimpleNamespace(lake_state_source='forcing'),
                                         valid_time=START, latitude=None, longitude=None)
     assert receipt['status'] == 'retained_forcing' and receipt['source'] == 'forcing'
     assert capsys.readouterr().err.strip() == 'lake state: forcing, because lake_state_source = "forcing"'
@@ -359,7 +359,7 @@ def test_the_run_says_why_it_binds_none_of_the_lake_cells_its_input_file_holds(m
         return obs.initialize_surface({'tsk': np.zeros((2, 3)), 'lakemask': lakemask}, cfg, **grid)
 
     file_mask = np.array([[0., 1., 1.], [1., 0., 0.]])
-    values, receipt = obs.knowing_input_lake_cells(file_mask, build)(np.zeros((2, 3)))
+    values, receipt, _ = obs.knowing_input_lake_cells(file_mask, build)(np.zeros((2, 3)))
     assert values is None and receipt == dict(
         schema='gpuwm.lake-init.v1', status='retained_forcing', source='forcing', requested='auto',
         analysis_fetch='none', input_lake_cells=3,
@@ -371,14 +371,14 @@ def test_the_run_says_why_it_binds_none_of_the_lake_cells_its_input_file_holds(m
     # A file with no lake cells, a file with no LAKEMASK, and a build no door wrapped: the plain answer.
     for wrapped in (obs.knowing_input_lake_cells(np.zeros((2, 3)), build),
                     obs.knowing_input_lake_cells(None, build), build):
-        _, receipt = wrapped(np.zeros((2, 3)))
+        _, receipt, _ = wrapped(np.zeros((2, 3)))
         assert receipt == dict(schema='gpuwm.lake-init.v1', status='no_lake_cells', requested='auto')
         assert capsys.readouterr().err.strip() == (
             'lake state: no lake cells in this domain; no lake analysis requested')
 
 
 def test_a_store_tile_buffer_binds_nothing_and_prints_nothing(capsys):
-    _, receipt = obs.initialize_surface({}, SimpleNamespace(lake_state_source='auto'), valid_time=START,
+    _, receipt, _ = obs.initialize_surface({}, SimpleNamespace(lake_state_source='auto'), valid_time=START,
                                         latitude=None, longitude=None, cold_start=False)
     assert receipt['status'] == 'store_buffer' and capsys.readouterr().err == ''
     assert obs.describe(receipt).startswith('lake state: gathered from the prepared store')
@@ -388,7 +388,7 @@ def test_a_resumed_run_records_that_its_lakes_came_from_the_checkpoint(capsys, t
     """Both runners build the driver, so initialize_surface binds afresh, and
     then restore the checkpoint over it, lake fields included.  The run record
     named that overwritten bind as what the lakes started from (item 5 review)."""
-    _, fresh = obs.initialize_surface({}, SimpleNamespace(lake_state_source='forcing'),
+    _, fresh, _ = obs.initialize_surface({}, SimpleNamespace(lake_state_source='forcing'),
                                       valid_time=START, latitude=None, longitude=None)
     bound = dict(schema='gpuwm.lake-init.v1', status='bound', source='glsea', requested='auto',
                  receipt_path=str(tmp_path / 'lake-init-x.json'))
@@ -427,7 +427,7 @@ def test_a_resume_fetches_no_lake_analysis_and_says_so(capsys, monkeypatch, tmp_
 
     @obs.skips_analysis_on_resume
     def runner(inputs, *, restart=None, initialization=None):
-        _, receipt = obs.initialize_surface(
+        _, receipt, _ = obs.initialize_surface(
             {}, SimpleNamespace(lake_state_source='auto'), valid_time=START,
             latitude=np.zeros((2, 2)), longitude=np.zeros((2, 2)))
         seen['built'] = receipt

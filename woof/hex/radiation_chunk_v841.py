@@ -24,6 +24,23 @@ ways at 30 km on 2 cards).
 
 ``WOOF_HEX_RADIATION_CHUNK``: ``auto`` (default) applies the rule above,
 ``engine`` leaves the engine's own width, a positive integer forces a width.
+
+The same seam's RTE+RRTMGP adapter (``woof.core.rrtmgp.RRTMGPRadiation``,
+the WOOF-ArWen route's rte-rrtmgp suites: the global ``morrison`` rows and
+``tempo_edmf``) is widened by ``WOOF_HEX_RRTMGP_CHUNK``, default ``auto``:
+on a card or pool share of 64 GiB and up, the widest 256-column multiple
+whose priced per-chunk transient (:func:`_rrtmgp_transient_bytes`) fits
+``RADIATION_CHUNK_BUDGET_FRACTION`` of it, never past the kernels' 32-bit
+index ceiling (``RRTMGP_INDEX_LIMIT``: columns x (layers + 1) x 256 g-points
+below 2**31) or the rank's columns; under 64 GiB the engine's own width
+(3,125 columns).  ``engine`` keeps the engine's width; a positive integer
+forces one, held under the ceiling and the column count.  An adapter that
+carries a preallocated chunk workspace keeps its width.  Per-column results
+are the same bit for bit at any width.  Measured on an RTX 5090, 120 km
+L127 tempo_edmf with a forced 32,768-column chunk: peak 19,292 MiB against
+up to 19,560 MiB at the engine width (device_admission.ARWEN_ROUTE_RUN_PEAKS).
+gfs_v17 does not run this adapter: its radiation is the engine's
+``GfsRadiation``, whose chunk the engine sets.
 """
 from __future__ import annotations
 

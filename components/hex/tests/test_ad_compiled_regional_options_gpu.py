@@ -39,7 +39,7 @@ HOISTED_BAR = 1e-4
 def test_every_option_on_through_the_door_passes_and_says_what_ran(tmp_path):
     # runs first: the door is a second process on the same card (see test_ad_compiled_regional_gpu.py)
     cp.get_default_memory_pool().free_all_blocks()
-    words = [sys.executable, "-m", "hexcore", "adjoint-test", "--reverse", "compiled", "--compiled-model",
+    words = [sys.executable, "-m", "woof.hex", "adjoint-test", "--reverse", "compiled", "--compiled-model",
              "regional-moist", "--grid", _GRID, "--init", _INIT, "--case", _CASE, "--steps", "5",
              "--levels", "1-20", "--compiled-dycore-kernels", "hoisted", "--compiled-tempo", "zero-tape",
              "--compiled-tempo-smooth", "--inner-physics", "simplified", "--out", str(tmp_path / "o")]

@@ -36,12 +36,13 @@ def transport_kernel():
     digest = hashlib.sha256(source.encode()).hexdigest()
     anchor = '#undef PD_SCALE\n#if GPUWM_WRF_EXACT_C_ADVECTION'
     signature = 'real* __restrict__ tend_out,      // (nz, ny, nx) +='
-    if source.count(anchor) != 1 or source.count(signature) != 1:
+    head, _, after = source.partition(anchor)
+    if source.count(anchor) != 1 or head.count(signature) != 1:
         raise ValueError('PD transport source anchor changed')
-    # The audited apply kernel is the final function in this source.
-    if not source.rstrip().endswith('tend_out[IDX3(k, j, i)] += t;\n#endif\n}'):
+    _, end, rest = after.partition('tend_out[IDX3(k, j, i)] += t;\n#endif\n}')  # then c4cb55d504's word-equal pair
+    if not end or rest.strip().partition('\n')[0] not in ('', '#if !GPUWM_WRF_EXACT_C_ADVECTION'):
         raise ValueError('PD transport source tail changed')
-    source = source.split(anchor)[0] + r'''
+    source = head.replace(signature, 'double* __restrict__ parts,') + r'''
 #undef PD_SCALE
     size_t id=IDX3(k,j,i), n=(size_t)nz*ny*nx;
     real m=has_msf?msft[(size_t)j*nx+i]:1.0f;
@@ -57,7 +58,6 @@ def transport_kernel():
     parts[id]=(double)tx; parts[n+id]=(double)ty; parts[2*n+id]=(double)tz;
 }
 '''
-    source = source.replace(signature, 'double* __restrict__ parts,')
     options = module_options('pd_advection')
     module = cp.RawModule(code=source, options=options)
     # The manifest records every image this process compiles

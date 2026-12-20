@@ -549,8 +549,11 @@ class MPASShortwave(CudaSW):
         ranks on this card (woof.hex.device_share names the breakage).
         """
         from woof.core.rrtmg_sw import sw_batched_vram_bytes
+        from .rrtmg_lw_v842 import radiation_wide_on
         cp = self.cp
-        quantum, cap = self.SUNLIT_CHUNK_QUANTUM, min(self.SUNLIT_CHUNK_CAP, 1024)
+        wide = radiation_wide_on()
+        quantum = self.SUNLIT_CHUNK_QUANTUM
+        cap = self.SUNLIT_CHUNK_CAP if wide else min(self.SUNLIT_CHUNK_CAP, 1024)
         wrapper_column = 4 * (8 * nl * 112 + 15 * nl + 2 * (nl + 1)
                               + (3 * 14 * nl if aerosol else 0) + 16 * (nl + 1))
         solver_bytes = sw_batched_vram_bytes(quantum, nl, mcica_layout="column")

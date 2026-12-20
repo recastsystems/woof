@@ -7,17 +7,17 @@
     "pci_bus_id": "0000:02:00.0",
     "compute_capability": "12.0",
     "cuda_driver_version": 13030,
-    "cuda_runtime_version": 13000,
-    "nvrtc_version": "13.3",
-    "cupy_version": "14.0.1",
-    "numpy_version": "2.5.2",
-    "python": "3.14.4",
-    "platform": "Linux-7.0.0-29-generic-x86_64-with-glibc2.43"
+    "cuda_runtime_version": 13020,
+    "nvrtc_version": "13.4",
+    "cupy_version": "14.2.0",
+    "numpy_version": "2.5.5",
+    "python": "3.13.15",
+    "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.43"
   },
   "cupy_ftz_append_site": {
     "found": true,
     "module": "cupy.cuda.compiler",
-    "line": 585,
+    "line": 667,
     "text": "options += ('-ftz=true',)",
     "appended": "-ftz=true"
   },
@@ -32,10 +32,10 @@
             "-std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+          "object_sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
           "source_sha256": "f871bedb13d80f562e373b21ecfd4b48592352c6562e3b35a269aebe9c9e0ff6"
         }
       ],
@@ -47,10 +47,10 @@
             "--ftz=true",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+          "object_sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
           "source_sha256": "f871bedb13d80f562e373b21ecfd4b48592352c6562e3b35a269aebe9c9e0ff6"
         }
       ],
@@ -64,7 +64,7 @@
           "include_path_count": 0,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+          "object_sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
           "source_sha256": "f871bedb13d80f562e373b21ecfd4b48592352c6562e3b35a269aebe9c9e0ff6"
         }
       ],
@@ -78,8 +78,22 @@
           "include_path_count": 0,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+          "object_sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
           "source_sha256": "f871bedb13d80f562e373b21ecfd4b48592352c6562e3b35a269aebe9c9e0ff6"
+        }
+      ],
+      "R6": [
+        {
+          "fired": true,
+          "effective_flags": [
+            "-std=c++17",
+            "--ftz=false"
+          ],
+          "include_path_count": 0,
+          "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
+          "object_format": "cubin",
+          "object_sha256": "e58352113c2f9217d8020043a8a0dbfcf2990226c1042791694945245136101d",
+          "source_sha256": "23a1565b5a6f8fe72394895e627e5f22a8a1fce12ab97caf41d1ffeef0b03805"
         }
       ],
       "R4": [
@@ -89,10 +103,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "8b6c3b1069f55567cefff79f9a710e6ddc42e5b6d82980749206f59923a32d0f",
+          "object_sha256": "febcfd97bf89e62232bf56955092b2c1161f8ed5c74bf16c7411aeddf3170516",
           "source_sha256": "d0e37f2c0e4a3234a85ee0a506d09b0ea99abcf3fd40fb3545f501a87acd763b"
         },
         {
@@ -101,10 +115,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "8177b6ddda3e333e42ee337c80a884a2c4f2a5b235caa49b0d4e639d3c54069e",
+          "object_sha256": "1ccc5fb102779dfb9d5e7526a20d8cb1a85b6796f6c46e9f21ecf0a5e2365d6a",
           "source_sha256": "4ea03eca3d40f35190b90ae6cbf271756686f793754b4263cd53a58b4b05bea8"
         },
         {
@@ -113,10 +127,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "397fc994d13cfd3715367ebd2e94b22589faac7c2e5fc7422e890ec11a134b5d",
+          "object_sha256": "e327031af8ad368933dc0aeb8fe9b91d559cedaaeef3c869f41e92659a6d86f0",
           "source_sha256": "a4459d785cb7f2abc955ba0f5f30693c2c8cf1f66055877c88b845aaf0f4cf0b"
         },
         {
@@ -125,10 +139,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "6f3ca8d707199ee13dc2685cc3dba1859b4351324a312c3b496f7d216c4e4534",
+          "object_sha256": "ea6af8878932b0d77eaf500620ce993482df18d627640913c13cf2039519c6c3",
           "source_sha256": "1101091d6d50a0b4151cabe61a81bbbd93d4c199dd1d65f38d3a8b9ee879bad9"
         },
         {
@@ -137,10 +151,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "50156fe726507c80078c36e9da549d2b847ddc82e859f7df54f01165ed23f4cb",
+          "object_sha256": "0c051449b8eb8956ffed8ca39b67f459ba37d60289d28c92d1f8efd7586de4c4",
           "source_sha256": "88951db87f505a4d14e6dc11b5c1f432db62edf701e7ae08957fa8b6705aad8c"
         },
         {
@@ -149,10 +163,10 @@
             "--std=c++17",
             "-ftz=true"
           ],
-          "include_path_count": 6,
+          "include_path_count": 5,
           "include_paths_omitted": "-I entries are this machine's toolkit layout, not part of the arithmetic contract",
           "object_format": "cubin",
-          "object_sha256": "6eaa334e72cbe605454fad3621e77bd5891706db6d2edd8d59eed11fed1a0ccd",
+          "object_sha256": "57ea428cfc82699d8aa3e092466267633981cfbe3748f6167d6d42f6d79a7793",
           "source_sha256": "6b4face2ad7c36eb2df08a7390b6da6939cdf1909dd16de1a6c8674d8a37a4e7"
         }
       ]
@@ -163,7 +177,7 @@
       "id": "R1",
       "label": "loader RawModule",
       "constructor": "woof.core.kernels.load_module",
-      "site": "woof/core/kernels/__init__.py:84",
+      "site": "woof/core/kernels/__init__.py:1568",
       "site_options": [
         "-std=c++17"
       ],
@@ -175,7 +189,7 @@
       "id": "R1-ftztrue",
       "label": "loader RawModule + explicit --ftz=true (control)",
       "constructor": "cupy.RawModule",
-      "site": "woof/core/kernels/__init__.py:84 + control flag",
+      "site": "woof/core/kernels/__init__.py:1568 + control flag",
       "site_options": [
         "-std=c++17"
       ],
@@ -188,7 +202,7 @@
       "id": "R2",
       "label": "direct NVRTC with the shortwave option tuple",
       "constructor": "cupy.cuda.compiler.compile_using_nvrtc",
-      "site": "woof/core/rrtmg_sw.py:2906",
+      "site": "woof/core/rrtmg_sw.py:3007",
       "site_options": [
         "-std=c++17",
         "--ftz=false"
@@ -202,7 +216,7 @@
       "id": "R3",
       "label": "direct NVRTC + cuda.function.Module",
       "constructor": "cupy.cuda.compiler.compile_using_nvrtc",
-      "site": "woof/core/rrtmg_lw.py:3733",
+      "site": "woof/core/rrtmg_lw.py:3847",
       "site_options": [
         "-std=c++17",
         "--ftz=false"
@@ -216,7 +230,7 @@
       "id": "R4",
       "label": "CuPy-generated ReductionKernel",
       "constructor": "cupy.ReductionKernel",
-      "site": "woof/core/mynn_pbl_gpu.py:296",
+      "site": "woof/core/mynn_pbl_gpu.py:302",
       "site_options": null,
       "arm_options": []
     },
@@ -224,12 +238,28 @@
       "id": "R5",
       "label": "inline PTX without .ftz",
       "constructor": "woof.core.kernels.load_module",
-      "site": "woof/core/kernels/__init__.py:84",
+      "site": "woof/core/kernels/__init__.py:1568",
       "site_options": [
         "-std=c++17"
       ],
       "arm_options": [
         "-std=c++17"
+      ]
+    },
+    "R6": {
+      "id": "R6",
+      "label": "unflushed column loader",
+      "constructor": "woof.core.kernels.load_module_unflushed",
+      "site": "woof/core/kernels/__init__.py:1703",
+      "site_options": [
+        "-std=c++17",
+        "--fmad=false",
+        "--ftz=false"
+      ],
+      "arm_options": [
+        "-std=c++17",
+        "--fmad=false",
+        "--ftz=false"
       ]
     }
   },
@@ -522,6 +552,42 @@
       "mechanism": "(float) cast",
       "verdict": "ieee-agreement",
       "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "plain-operator arithmetic",
+      "verdict": "ieee-agreement",
+      "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "__f*_rn intrinsic",
+      "verdict": "ieee-agreement",
+      "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "fminf/fmaxf",
+      "verdict": "ieee-agreement",
+      "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "float compare",
+      "verdict": "ieee-agreement",
+      "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "__double2float_rn",
+      "verdict": "ieee-agreement",
+      "input_count": 9
+    },
+    {
+      "route": "R6",
+      "mechanism": "(float) cast",
+      "verdict": "ieee-agreement",
+      "input_count": 9
     }
   ],
   "flag_sensitivity": {
@@ -531,7 +597,8 @@
       "R2": "373118f5890d8989cac4584908b0ebbb5b35239387000ca795ca5769a1ba9eec",
       "R3": "373118f5890d8989cac4584908b0ebbb5b35239387000ca795ca5769a1ba9eec",
       "R4": "86a1ebab2375ca705902535806e9d28129ce2db4812d6a3da723eaef0c8a5224",
-      "R5": "bec3d8f9c95a4ad0d3e04afd5ab7dc7cf8fdf9bfe0a2ebe11ab94206ca2fd86c"
+      "R5": "bec3d8f9c95a4ad0d3e04afd5ab7dc7cf8fdf9bfe0a2ebe11ab94206ca2fd86c",
+      "R6": "373118f5890d8989cac4584908b0ebbb5b35239387000ca795ca5769a1ba9eec"
     },
     "distinct_arm_bit_tables": 3,
     "arms_differ": true,
@@ -541,75 +608,81 @@
     "runs": 2,
     "byte_identical": true,
     "bit_table_sha256": [
-      "10f1674d3254722b652836f510808eac73e0ddd60dfa481485abe94f0a8cae68",
-      "10f1674d3254722b652836f510808eac73e0ddd60dfa481485abe94f0a8cae68"
+      "f6285412c26d068c8bc5e3ea0bcb4a5975606c6d1e1ac77158e062e372b3b3ca",
+      "f6285412c26d068c8bc5e3ea0bcb4a5975606c6d1e1ac77158e062e372b3b3ca"
     ]
   },
   "artifacts": {
     "bitpatterns.csv": {
-      "sha256": "10f1674d3254722b652836f510808eac73e0ddd60dfa481485abe94f0a8cae68",
+      "sha256": "f6285412c26d068c8bc5e3ea0bcb4a5975606c6d1e1ac77158e062e372b3b3ca",
       "provenance": "shipped-path",
       "description": "device bit table, both passes byte-identical"
     },
     "cubin/r1.cubin": {
-      "sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+      "sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R1's own compile"
     },
     "cubin/r1_ftztrue.cubin": {
-      "sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+      "sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R1-ftztrue's own compile"
     },
     "cubin/r2.cubin": {
-      "sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+      "sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R2's own compile"
     },
     "cubin/r3.cubin": {
-      "sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+      "sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R3's own compile"
     },
     "cubin/r4_0.cubin": {
-      "sha256": "8b6c3b1069f55567cefff79f9a710e6ddc42e5b6d82980749206f59923a32d0f",
+      "sha256": "febcfd97bf89e62232bf56955092b2c1161f8ed5c74bf16c7411aeddf3170516",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
     },
     "cubin/r4_1.cubin": {
-      "sha256": "8177b6ddda3e333e42ee337c80a884a2c4f2a5b235caa49b0d4e639d3c54069e",
+      "sha256": "1ccc5fb102779dfb9d5e7526a20d8cb1a85b6796f6c46e9f21ecf0a5e2365d6a",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
     },
     "cubin/r4_2.cubin": {
-      "sha256": "397fc994d13cfd3715367ebd2e94b22589faac7c2e5fc7422e890ec11a134b5d",
+      "sha256": "e327031af8ad368933dc0aeb8fe9b91d559cedaaeef3c869f41e92659a6d86f0",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
     },
     "cubin/r4_3.cubin": {
-      "sha256": "6f3ca8d707199ee13dc2685cc3dba1859b4351324a312c3b496f7d216c4e4534",
+      "sha256": "ea6af8878932b0d77eaf500620ce993482df18d627640913c13cf2039519c6c3",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
     },
     "cubin/r4_4.cubin": {
-      "sha256": "50156fe726507c80078c36e9da549d2b847ddc82e859f7df54f01165ed23f4cb",
+      "sha256": "0c051449b8eb8956ffed8ca39b67f459ba37d60289d28c92d1f8efd7586de4c4",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
     },
     "cubin/r4_5.cubin": {
-      "sha256": "6eaa334e72cbe605454fad3621e77bd5891706db6d2edd8d59eed11fed1a0ccd",
+      "sha256": "57ea428cfc82699d8aa3e092466267633981cfbe3748f6167d6d42f6d79a7793",
       "format": "cubin",
       "provenance": "shipped-path",
       "description": "the compiled object NVRTC returned during route R4's own compile"
+    },
+    "cubin/r6.cubin": {
+      "sha256": "e58352113c2f9217d8020043a8a0dbfcf2990226c1042791694945245136101d",
+      "format": "cubin",
+      "provenance": "shipped-path",
+      "description": "the compiled object NVRTC returned during route R6's own compile"
     },
     "cubin/r5": {
       "provenance": "shipped-path",
@@ -617,7 +690,7 @@
       "reason": "this route changes how the arithmetic is written, not how it is compiled; its kernels live in the module R1 compiled and are covered by that route's object"
     },
     "ptx/r1.ptx": {
-      "sha256": "3beaaa0fb57a43a00737ee69894387455f0ba2480f6052ff6c23e0b10cea27ea",
+      "sha256": "3873d311cac3a1f261ccc96ff01bdeb92a1f1ea9c513464462b1bca7cfd98fe3",
       "provenance": "mirror",
       "mirror_of": "R1",
       "description": "same source and same effective flags as the shipped compile, with CuPy's cubin target replaced by a PTX target so the instruction modifiers are readable",
@@ -632,14 +705,14 @@
           "cvt": 1,
           "min": 1,
           "mul": 1,
-          "selp": 2,
+          "selp": 1,
           "setp": 1
         },
-        "f32_instruction_count": 12
+        "f32_instruction_count": 11
       }
     },
     "ptx/r1_ftztrue.ptx": {
-      "sha256": "3beaaa0fb57a43a00737ee69894387455f0ba2480f6052ff6c23e0b10cea27ea",
+      "sha256": "3873d311cac3a1f261ccc96ff01bdeb92a1f1ea9c513464462b1bca7cfd98fe3",
       "provenance": "mirror",
       "mirror_of": "R1-ftztrue",
       "description": "same source and same effective flags as the shipped compile, with CuPy's cubin target replaced by a PTX target so the instruction modifiers are readable",
@@ -654,14 +727,14 @@
           "cvt": 1,
           "min": 1,
           "mul": 1,
-          "selp": 2,
+          "selp": 1,
           "setp": 1
         },
-        "f32_instruction_count": 12
+        "f32_instruction_count": 11
       }
     },
     "ptx/r2.ptx": {
-      "sha256": "205a681f736955ef4fdb9deaa070e3a8db9694ae8da9cbe0afcd4643e3f92896",
+      "sha256": "8ff9faea7b7b49f077b7291d8552a5ca02bd2f6934623aa2787a226d6c75a745",
       "provenance": "mirror",
       "mirror_of": "R2",
       "description": "same source and same effective flags as the shipped compile, with CuPy's cubin target replaced by a PTX target so the instruction modifiers are readable",
@@ -671,14 +744,14 @@
           "cvt": 3,
           "min": 2,
           "mul": 3,
-          "selp": 2,
+          "selp": 1,
           "setp": 2
         },
-        "f32_instruction_count": 12
+        "f32_instruction_count": 11
       }
     },
     "ptx/r3.ptx": {
-      "sha256": "205a681f736955ef4fdb9deaa070e3a8db9694ae8da9cbe0afcd4643e3f92896",
+      "sha256": "8ff9faea7b7b49f077b7291d8552a5ca02bd2f6934623aa2787a226d6c75a745",
       "provenance": "mirror",
       "mirror_of": "R3",
       "description": "same source and same effective flags as the shipped compile, with CuPy's cubin target replaced by a PTX target so the instruction modifiers are readable",
@@ -688,28 +761,45 @@
           "cvt": 3,
           "min": 2,
           "mul": 3,
-          "selp": 2,
+          "selp": 1,
           "setp": 2
         },
-        "f32_instruction_count": 12
+        "f32_instruction_count": 11
       }
     },
     "ptx/r4.ptx": {
       "provenance": "unavailable",
       "reason": "the CuPy-generated reduction source is built inside CuPy and is not reproducible from this tool without re-entering its kernel cache"
     },
+    "ptx/r6.ptx": {
+      "sha256": "8ff9faea7b7b49f077b7291d8552a5ca02bd2f6934623aa2787a226d6c75a745",
+      "provenance": "mirror",
+      "mirror_of": "R6",
+      "description": "same source and same effective flags as the shipped compile, with CuPy's cubin target replaced by a PTX target so the instruction modifiers are readable",
+      "ftz_modifiers": {
+        "with_ftz": {},
+        "without_ftz": {
+          "cvt": 3,
+          "min": 2,
+          "mul": 3,
+          "selp": 1,
+          "setp": 2
+        },
+        "f32_instruction_count": 11
+      }
+    },
     "sass/r1.sass": {
-      "sha256": "5d30faae8109e66ef3e1c07327bbcbeffbb03b02e6b46606f8e4861572dad40e",
+      "sha256": "fe29159013ce343bfaf578de1a869362cffd41b660eeb28ff2b31be23a941d28",
       "provenance": "shipped-path",
       "derived_from": "cubin/r1.cubin",
-      "derived_from_sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+      "derived_from_sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
         "with_ftz": {
           "FMNMX": 1,
           "FMUL": 2,
-          "FSET": 1
+          "FSETP": 1
         },
         "without_ftz": {
           "F2F": 3,
@@ -721,17 +811,17 @@
       }
     },
     "sass/r1_ftztrue.sass": {
-      "sha256": "5d30faae8109e66ef3e1c07327bbcbeffbb03b02e6b46606f8e4861572dad40e",
+      "sha256": "fe29159013ce343bfaf578de1a869362cffd41b660eeb28ff2b31be23a941d28",
       "provenance": "shipped-path",
       "derived_from": "cubin/r1_ftztrue.cubin",
-      "derived_from_sha256": "b1601a6ec2a28bec9bb4c8c722856e15cc1d43046b8a7d541b7778868bd389ed",
+      "derived_from_sha256": "864da8b461f31eeaafc0484f88ee59a4d81d7ae7a652f9d01876a059e9ec0d7b",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
         "with_ftz": {
           "FMNMX": 1,
           "FMUL": 2,
-          "FSET": 1
+          "FSETP": 1
         },
         "without_ftz": {
           "F2F": 3,
@@ -743,10 +833,10 @@
       }
     },
     "sass/r2.sass": {
-      "sha256": "dbae0827beecde337a28916aa0fe8f881d65f0bc58ddbac8cf748e8b7dd6bf9e",
+      "sha256": "3fe25d4a94c37faaf636f24dc034943f724e91d6fa64fca596abe1cb76c15867",
       "provenance": "shipped-path",
       "derived_from": "cubin/r2.cubin",
-      "derived_from_sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+      "derived_from_sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -755,16 +845,17 @@
           "F2F": 3,
           "FMNMX": 2,
           "FMUL": 3,
-          "FSET": 2
+          "FSET": 1,
+          "FSETP": 1
         },
         "float_instruction_count": 10
       }
     },
     "sass/r3.sass": {
-      "sha256": "dbae0827beecde337a28916aa0fe8f881d65f0bc58ddbac8cf748e8b7dd6bf9e",
+      "sha256": "3fe25d4a94c37faaf636f24dc034943f724e91d6fa64fca596abe1cb76c15867",
       "provenance": "shipped-path",
       "derived_from": "cubin/r3.cubin",
-      "derived_from_sha256": "8dcaaaa6e59ac5db90eb05480535b496a2c7194a43a454ebc474c3cba83de68e",
+      "derived_from_sha256": "9158c9cf522cc351135db3f59d1703db333346d39f9fc43beee56468d1b4967f",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -773,7 +864,8 @@
           "F2F": 3,
           "FMNMX": 2,
           "FMUL": 3,
-          "FSET": 2
+          "FSET": 1,
+          "FSETP": 1
         },
         "float_instruction_count": 10
       }
@@ -782,7 +874,7 @@
       "sha256": "45b27a93edeeb05300af6b0dbe08545ba2a074c4ef5d6c0abeb5ffa9265954bd",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_0.cubin",
-      "derived_from_sha256": "8b6c3b1069f55567cefff79f9a710e6ddc42e5b6d82980749206f59923a32d0f",
+      "derived_from_sha256": "febcfd97bf89e62232bf56955092b2c1161f8ed5c74bf16c7411aeddf3170516",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -799,7 +891,7 @@
       "sha256": "d5f09203d0652b1d8d68f6bb52290edd15a2cb1d5ce51f09cfb7caf7c180e9b9",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_1.cubin",
-      "derived_from_sha256": "8177b6ddda3e333e42ee337c80a884a2c4f2a5b235caa49b0d4e639d3c54069e",
+      "derived_from_sha256": "1ccc5fb102779dfb9d5e7526a20d8cb1a85b6796f6c46e9f21ecf0a5e2365d6a",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -816,7 +908,7 @@
       "sha256": "dc5fe320b14970db57dc371a26d64c967297f08a8b062d8a3c12183909c4e0df",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_2.cubin",
-      "derived_from_sha256": "397fc994d13cfd3715367ebd2e94b22589faac7c2e5fc7422e890ec11a134b5d",
+      "derived_from_sha256": "e327031af8ad368933dc0aeb8fe9b91d559cedaaeef3c869f41e92659a6d86f0",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -830,15 +922,15 @@
       }
     },
     "sass/r4_3.sass": {
-      "sha256": "0f78a49fd5ce85bd34b473a5ec3b5c8880c3db1bc673501787ed20ea4e126af4",
+      "sha256": "1a4bd43b4e63258035acc7e11c38666ad55a1d990c144f254d8ce48f0963aef8",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_3.cubin",
-      "derived_from_sha256": "6f3ca8d707199ee13dc2685cc3dba1859b4351324a312c3b496f7d216c4e4534",
+      "derived_from_sha256": "ea6af8878932b0d77eaf500620ce993482df18d627640913c13cf2039519c6c3",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
         "with_ftz": {
-          "FSET": 1
+          "FSETP": 1
         },
         "without_ftz": {
           "HFMA2": 3
@@ -847,10 +939,10 @@
       }
     },
     "sass/r4_4.sass": {
-      "sha256": "90fe57d96485d28afdb84f9542ddb8ac92d5aa770fdca0732c9160a3156e5328",
+      "sha256": "5017e094105feb3284bdedeeb072e2619993208f530e023fdc579d341a078744",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_4.cubin",
-      "derived_from_sha256": "50156fe726507c80078c36e9da549d2b847ddc82e859f7df54f01165ed23f4cb",
+      "derived_from_sha256": "0c051449b8eb8956ffed8ca39b67f459ba37d60289d28c92d1f8efd7586de4c4",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -864,10 +956,10 @@
       }
     },
     "sass/r4_5.sass": {
-      "sha256": "f7b6e3515565a6601b2b9355e821aebfac85a76fd0f4ba3f09f2afd000790f0d",
+      "sha256": "576e58ac4acbc4c4a84ad5a30690f9f95da402d42eed4c82ab9d46f0f455ee78",
       "provenance": "shipped-path",
       "derived_from": "cubin/r4_5.cubin",
-      "derived_from_sha256": "6eaa334e72cbe605454fad3621e77bd5891706db6d2edd8d59eed11fed1a0ccd",
+      "derived_from_sha256": "57ea428cfc82699d8aa3e092466267633981cfbe3748f6167d6d42f6d79a7793",
       "derivation": "nvdisasm (sections) over the committed object; no recompile",
       "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
       "ftz_modifiers": {
@@ -880,10 +972,29 @@
         "float_instruction_count": 5
       }
     },
+    "sass/r6.sass": {
+      "sha256": "3fe25d4a94c37faaf636f24dc034943f724e91d6fa64fca596abe1cb76c15867",
+      "provenance": "shipped-path",
+      "derived_from": "cubin/r6.cubin",
+      "derived_from_sha256": "e58352113c2f9217d8020043a8a0dbfcf2990226c1042791694945245136101d",
+      "derivation": "nvdisasm (sections) over the committed object; no recompile",
+      "description": "the instructions the device executes, disassembled from the exact object the route's own compile returned",
+      "ftz_modifiers": {
+        "with_ftz": {},
+        "without_ftz": {
+          "F2F": 3,
+          "FMNMX": 2,
+          "FMUL": 3,
+          "FSET": 1,
+          "FSETP": 1
+        },
+        "float_instruction_count": 10
+      }
+    },
     "sass": {
       "provenance": "shipped-path",
       "policy": "best-effort per [D-20]",
-      "disassembler": "Cuda compilation tools, release 13.0, V13.0.39",
+      "disassembler": "Cuda compilation tools, release 13.4, V13.4.92",
       "objects": {
         "r1": {
           "cubin": "cubin/r1.cubin",
@@ -1010,9 +1121,27 @@
             "ftz_probe_r4_cast"
           ],
           "artifact": "sass/r4_5.sass"
+        },
+        "r6": {
+          "cubin": "cubin/r6.cubin",
+          "available": true,
+          "method": "sections",
+          "kernels": [
+            "ftz_probe_ptx_cvt",
+            "ftz_probe_ptx_setp",
+            "ftz_probe_ptx_min",
+            "ftz_probe_ptx_mul",
+            "ftz_probe_cast",
+            "ftz_probe_d2f_rn",
+            "ftz_probe_compare",
+            "ftz_probe_minmax",
+            "ftz_probe_mul_rn",
+            "ftz_probe_mul_op"
+          ],
+          "artifact": "sass/r6.sass"
         }
       },
-      "produced": 10,
+      "produced": 11,
       "reason": "this record is the tier summary and has no digest of its own; the disassembly files are the artifacts, one per object, listed under `objects` and hashed individually"
     }
   }

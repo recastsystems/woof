@@ -188,8 +188,8 @@ def test_seeded_radiation_gas_arrays_match_frozen_base(monkeypatch):
     original = kernels.get_kernel
     reference = original("rrtmgp_gas", "rrtmgp_gas_optics_reference")
     checked = []
-    def lookup(module, entry):
-        fun = original(module, entry)
+    def lookup(module, entry, *shape):
+        fun = original(module, entry, *shape)
         if entry != "rrtmgp_gas_optics": return fun
         def launch(grid, block, args, **kw):
             fun(grid, block, args, **kw)

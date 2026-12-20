@@ -11,13 +11,13 @@
   ],
   "documents": [
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
       },
       "steps": [
         {
@@ -61,13 +61,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.provenance.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
       },
       "steps": [
         {
@@ -80,13 +80,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
       },
       "steps": [
         {
@@ -130,13 +130,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.composition.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.composition.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
       },
       "steps": [
         {
@@ -163,19 +163,19 @@
             "mapping_sha256"
           ],
           "value": {
-            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json"
+            "$sha256_of": "woof/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json"
           }
         }
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.provenance.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
       },
       "steps": [
         {
@@ -196,13 +196,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-ak-grib2.members.json",
+      "output": "woof/authorities/rw-wps-rrfs-ops-subset-ak-grib2.members.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+        "path": "woof/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
       },
       "steps": [
         {
@@ -249,13 +249,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
       },
       "steps": [
         {
@@ -299,13 +299,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.provenance.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
       },
       "steps": [
         {
@@ -318,13 +318,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
       },
       "steps": [
         {
@@ -368,13 +368,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.composition.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.composition.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
       },
       "steps": [
         {
@@ -401,19 +401,19 @@
             "mapping_sha256"
           ],
           "value": {
-            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json"
+            "$sha256_of": "woof/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json"
           }
         }
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.provenance.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
       },
       "steps": [
         {
@@ -434,13 +434,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-hi-grib2.members.json",
+      "output": "woof/authorities/rw-wps-rrfs-ops-subset-hi-grib2.members.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+        "path": "woof/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
       },
       "steps": [
         {
@@ -487,13 +487,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
       },
       "steps": [
         {
@@ -537,13 +537,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.provenance.json",
       "format": {
         "indent": 1
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
       },
       "steps": [
         {
@@ -556,13 +556,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
       },
       "steps": [
         {
@@ -606,13 +606,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.composition.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.composition.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
       },
       "steps": [
         {
@@ -639,19 +639,19 @@
             "mapping_sha256"
           ],
           "value": {
-            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json"
+            "$sha256_of": "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json"
           }
         }
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.provenance.json",
+      "output": "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.provenance.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+        "path": "woof/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
       },
       "steps": [
         {
@@ -672,13 +672,13 @@
       ]
     },
     {
-      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-pr-grib2.members.json",
+      "output": "woof/authorities/rw-wps-rrfs-ops-subset-pr-grib2.members.json",
       "format": {
         "indent": 2
       },
       "base": {
         "kind": "file",
-        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+        "path": "woof/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
       },
       "steps": [
         {

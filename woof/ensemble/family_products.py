@@ -285,7 +285,10 @@ def _read_history(path):
     with open_dataset(path) as dataset:
         names = dataset.variables
         result = {}
-        for field, candidates in {"refl": ("REFD_MAX", "REFL_10CM"),
+        # refl: the frame's own volume, as the run's collector takes it and as the MRMS composite it is scored against
+        # is; REFD_MAX (the lowest level's maximum since the last frame, zero at the first) only where a history holds
+        # no volume.
+        for field, candidates in {"refl": ("REFL_10CM", "REFD_MAX"),
                 "uh": ("UH", "UP_HELI_MAX"), "uh01": ("UP_HELI_MAX01",), "uh02": ("UP_HELI_MAX02",),
                 "uh03": ("UP_HELI_MAX03",), "rain_total": ("RAINNC",)}.items():
             for name in candidates:
@@ -410,6 +413,12 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                   "render": "Rust Rayon", "verification": "Rust Rayon"})
     caches = {}
     rain_origin = {}
+    # Where each domain's rain_total counts from, so its maps name their period as the run's own collector's do. THE
+    # BREAKAGE THIS PREVENTS: family rain maps read "total precipitation" with no period. A branched set's rows name their
+    # branch. Histories are counted from the earliest retained instant (below); packs hold the run's own count, so that
+    # instant is named only when every one of them is still dry there.
+    from woof.ensemble.batch_product_output import totals_stamp
+    totals_from = {}
     with ThreadPoolExecutor(max_workers=available_cpu_count()) as readers:
         # History precipitation accumulates from the run's earliest retained
         # instant even when a later hour alone is requested for rendering.
@@ -417,6 +426,15 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
             first_key = min(key for key in frames if key[0] == domain)
             first = frames[first_key]
             history_ids = [identity for identity in order if identity in first and first[identity][0] == "history"]
+            named = {frame.get("totals_since") for member in members for frame in member.get("frames") or ()
+                     if f'd{frame["grid_id"]:02d}-episode-{frame["episode"]:03d}' == domain}
+            if named:
+                if len(named) == 1 and None not in named:
+                    totals_from[domain] = totals_stamp(named.pop())
+            else:
+                packed = [first[identity] for identity in order if identity in first and identity not in history_ids]
+                if not any(np.any(array.get("rain_total", 0) > 0) for array in readers.map(_read_input, packed)):
+                    totals_from[domain] = totals_stamp(first_key[1])
             for identity, array in zip(history_ids, readers.map(_read_input, [first[i] for i in history_ids])):
                 if "rain_total" in array:
                     baseline = cp.asarray(array["rain_total"], dtype=cp.float32)
@@ -482,6 +500,8 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                     if request.field == "rain_total":
                         attrs["precipitation_baseline"] = json.dumps({str(i): rain_origin[(domain, i)][1]
                             for i in order if (domain, i) in rain_origin})
+                    if domain in totals_from:
+                        attrs["totals_since"] = totals_from[domain]
                     write_product_frame(path, products, valid_time=valid, latitude=lat, longitude=lon,
                                         global_attrs=dict(attrs, input_receipt=str(source.resolve())))
                     paths.setdefault(name, {})[request.field] = str(path)
@@ -492,7 +512,7 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                                 forecasts[(name, statistic)] = cp.asnumpy(products.outputs[f"refl:{statistic}"])
                         drawn, _ = rustwx.run_ensemble_product_renderer(renderer, path, out_dir=out / "maps" / name,
                             domain=domain, fields=(request.field,), products=render_slugs,
-                            width=1000, height=700, source_label=(f"{name} mass {roster['family_weights'][name]:g}"
+                            source_label=(f"{name} mass {roster['family_weights'][name]:g}"
                                 if name != "combined" else "combined; masses in receipt"))
                         if request.field == "refl":
                             maps[name] = [str(p) for p in drawn]
@@ -556,7 +576,7 @@ def render_comparison(out, domain, valid, maps, observed, valid_mask, latitude, 
     write_product_frame(path, products, valid_time=valid, latitude=latitude, longitude=longitude,
                         global_attrs={"observation_source": "MRMS composite reflectivity"})
     panels, _ = rustwx.run_ensemble_product_renderer(renderer, path, out_dir=out / "maps" / "mrms",
-        domain=domain, fields=("refl",), products=("mean",), width=1000, height=700,
+        domain=domain, fields=("refl",), products=("mean",),
         source_label="MRMS observation")
     rows = []
     names = [name for name in sorted(maps) if name != "combined"] + ["combined"]
@@ -642,6 +662,11 @@ def _run(args):
 def register_cli(subparsers):
     parser = subparsers.add_parser("ensemble-products", help="GPU family products and MRMS scores from an existing ensemble run")
     add_arguments(parser)
+    # EXPERIMENTAL (3.0.15): `--members LIST.json --out DIR [--hour VALID]` is the pooled collector over member pool
+    # folders (woof.ensemble.pool); woof.cli hands such a call there before this parser reads it, so the entry
+    # names that door in --help (docs/public/ENSEMBLE.md passes it).
+    parser.add_argument("--members", default=None, metavar="LIST.json",
+                        help="EXPERIMENTAL: pool the members a LIST.json names (woof.ensemble.pool) into --out")
     parser.set_defaults(func=_run)
 
 

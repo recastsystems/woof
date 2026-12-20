@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 import importlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,11 @@ import numpy as np
 from ..device_memory_release import phase_release
 from ..physics_suites import load_table
 from .driver_v842 import Backend
+
+
+def _upload_on_card():
+    """WOOF_HEX_POOL_UPLOAD_ON_CARD=0 restores the host-side C layout of first-bound Fortran-ordered fields."""
+    return os.environ.get("WOOF_HEX_POOL_UPLOAD_ON_CARD", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 class NativeDevicePoolViews(Mapping):
@@ -103,9 +109,21 @@ class NativeDevicePoolViews(Mapping):
         self._before_resident_allocation()
         # ascontiguousarray promotes rank-zero arrays to length one. Registry
         # scalars must keep rank zero through publication and scheme bindings.
-        # Choose the device layout during the host upload. Uploading in host
-        # order first can leave both a Fortran copy and a C copy on the card.
-        packed=self.cp.asarray(selected, order='C').reshape(selected.shape)
+        # The card keeps one copy, in C order: a host-order staging copy (below)
+        # is a temporary freed before the next field is bound.
+        if (_upload_on_card() and selected.ndim >= 2 and selected.flags.f_contiguous
+                and not selected.flags.c_contiguous):
+            # THE WAIT THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB card,
+            # 16 Dec 2026): each first binding laid the Fortran-ordered host storage out in C order on one host core
+            # before its upload, about 70 ms per 7.6 M-word field and about 5 s of the first step while the card
+            # waited.  A Fortran-contiguous selection now goes up in host order (one contiguous copy) and is laid out
+            # in C order on the card: the same words (a copy), and the host-order device copy is freed at once.
+            # WOOF_HEX_POOL_UPLOAD_ON_CARD=0 lays it out on the host as before.
+            staged=self.cp.asarray(selected)
+            packed=self.cp.ascontiguousarray(staged)
+            del staged
+        else:
+            packed=self.cp.asarray(selected, order='C').reshape(selected.shape)
         self.buffers[key]=(host,packed,selection)
         if self.resident:
             self.resident_buffers[key] = self.buffers[key]

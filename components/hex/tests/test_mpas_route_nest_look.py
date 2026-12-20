@@ -112,7 +112,7 @@ class FakeDycoreSources:
 
 
 def test_a_w_only_look_reads_the_dycore_and_never_asks_the_microphysics_for_reflectivity():
-    """run_9948508bd7cfdee3 (2026-10-29): 'wmax >= -1000' was refused after the box was rented."""
+    """the recorded run (2026-10-29): 'wmax >= -1000' was refused after the box was rented."""
     trigger = SourcesTrigger(["w"])
     look = look_mod.NestLook(trigger, np, owned_cells=5, dycore_sources=FakeDycoreSources())
     look.begin(2)

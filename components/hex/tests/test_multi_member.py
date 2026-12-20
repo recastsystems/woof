@@ -224,6 +224,7 @@ def test_member_ledger_ids_remain_distinct_on_one_card(tmp_path, monkeypatch):
                                  ("forecast.first_step", "begin"), ("forecast.first_step", "end"),
                                  ("forecast.integrate", "begin"), ("forecast.integrate", "end")):
                 time_ledger.emit(stage, phase)
+        time_ledger.flush()             # rows are appended by a background writer (WOOF_HEX_LEDGER_BACKGROUND)
         return [json.loads(line) for line in (out / "timeline.jsonl").read_text().splitlines()]
     with ThreadPoolExecutor(2) as pool:
         rows = list(pool.map(worker, ["left", "right"]))

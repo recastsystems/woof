@@ -120,13 +120,19 @@ const OPTIONAL_HYBRID_SPECS: [HybridSpec; 2] = [
 /// kg-1 on the 50 hybrid levels).  An HRRR start that carries HRRR's mass
 /// but diagnoses the numbers from it is not HRRR's state; the names are the
 /// WPS names the RRFS fork's case 7/9 read (mpas_init_atm_cases.F:5007-5009).
-const EXTRA_SPECS: [HybridSpec; 6] = [
+///
+/// OMEGA is HRRR's own vertical velocity (VVEL 0/2/8, Pa s-1, signed) on the
+/// 50 hybrid levels.  WRF's real leaves W at zero; an HRRR start without it
+/// begins with no vertical motion anywhere (gpuwm.ingest.real
+/// CARRIED_VERTICAL_VELOCITY_POLICY carries it as W).
+const EXTRA_SPECS: [HybridSpec; 7] = [
     HybridSpec { name: "MASSDEN", parameter: Parameter { discipline: 0, category: 20, number: 0 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
     HybridSpec { name: "PMTF", parameter: Parameter { discipline: 0, category: 13, number: 193 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
     HybridSpec { name: "PMTC", parameter: Parameter { discipline: 0, category: 13, number: 192 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
     HybridSpec { name: "QNC", parameter: Parameter { discipline: 0, category: 6, number: 28 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
     HybridSpec { name: "QNI", parameter: Parameter { discipline: 0, category: 6, number: 29 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
     HybridSpec { name: "QNR", parameter: Parameter { discipline: 0, category: 1, number: 100 }, earlier_parameters: &[], nonnegative: true, require_any_positive: false },
+    HybridSpec { name: "OMEGA", parameter: Parameter { discipline: 0, category: 2, number: 8 }, earlier_parameters: &[], nonnegative: false, require_any_positive: false },
 ];
 
 /// Optional single-level records, requested through the same --extras list.
@@ -2502,8 +2508,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let cancelled = AtomicBool::new(false);
         let errors = Mutex::new(Vec::<String>::new());
         std::thread::scope(|scope| {
+            let mut handles = Vec::new();
             for _ in 0..decode_workers.min(inputs.len()) {
-                scope.spawn(|| loop {
+                handles.push(scope.spawn(|| loop {
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
@@ -2598,8 +2605,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                         errors.lock().unwrap().push(format!("f{hour:02}: {error}"));
                         break;
                     }
-                });
+                }));
             }
+            gpuwm_preprocess_cpu::parallel::join_all(handles);
         });
         let errors = errors.into_inner().unwrap();
         if !errors.is_empty() {
@@ -3710,6 +3718,16 @@ mod tests {
         assert!(requested_extra_sets("RH2,RH2").is_err());
         assert!(requested_extra_sets("QNC,RH3").is_err());
         assert!(requested_extras("RH2").is_err());
+    }
+
+    #[test]
+    fn hrrr_vertical_velocity_is_a_signed_requestable_extra() {
+        let specs = requested_extras("QNR,OMEGA,QNC,QNI").unwrap();
+        assert_eq!(specs.iter().map(|spec| spec.name).collect::<Vec<_>>(), vec!["OMEGA", "QNC", "QNI", "QNR"]);
+        assert_eq!(specs[0].parameter, Parameter { discipline: 0, category: 2, number: 8 });
+        assert!(!specs[0].nonnegative && !specs[0].require_any_positive);
+        assert!(requested_extras("OMEGA,OMEGA").is_err());
+        assert!(requested_extras("VVEL").is_err());
     }
 
     #[test]

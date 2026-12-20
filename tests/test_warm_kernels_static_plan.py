@@ -133,7 +133,7 @@ def test_go_spawns_the_kernel_prewarm_and_joins_it_before_the_forecast(monkeypat
 
 def test_go_stops_a_late_prewarm_and_keeps_its_stacks(monkeypatch, tmp_path):
     """A pre-warm child with no result must not hold the forecast (WOOF gates 2026-10-26:
-    run_7598e0f80ef30547 and run_9b996f4a5cad6e89 waited the old 300 s bound)."""
+    two recorded runs waited the old 300 s bound)."""
     from woof import go_cli
 
     log = open(tmp_path / "kernel-prewarm.log", "w", encoding="utf-8")

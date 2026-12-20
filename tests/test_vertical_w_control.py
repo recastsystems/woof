@@ -40,3 +40,11 @@ def test_native_join_requires_complete_inventory_and_exact_hashes():
         match_gpu_receipt(proof, altered)
     with pytest.raises(ValueError, match="inventories differ"):
         match_gpu_receipt(proof, {"cases": {}})
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

@@ -395,7 +395,14 @@ def test_packaged_mapped_source_waits_for_mesh_before_decoding(tmp_path, monkeyp
     value = door.plan(args)
     assert value["source"]["intermediate_row"] == "gem-hrdps"
     monkeypatch.setattr(door, "_start_table_decode", lambda *a: pytest.fail("mapped decode needs the mesh"))
+    from woof.hex import card_fit
+    started = []
+    joined = {"returncode": 0, "wall_seconds": 0.0, "cpu_seconds": 0.0, "average_cpu_cores": 0.0, "log": "x"}
+    monkeypatch.setattr(card_fit, "start_stage",
+                        lambda argv, **kw: started.append(list(argv)) or SimpleNamespace(finish=lambda: joined))
     door._start_source_prefetch(args, value, SimpleNamespace(note=lambda *a: None))
+    # Only its download runs beside the mesh (0.7.9); the compose reads the mesh's support and waits for it.
+    assert [argv[argv.index("--prefetch-source") + 1] for argv in started] == ["gem-hrdps"]
     monkeypatch.setattr(door, "_generated", lambda v: {"_path": "generated-plan.json"})
     seen = []
     monkeypatch.setattr(door, "_cli", lambda argv, status: seen.append(argv) or 0)

@@ -288,6 +288,16 @@ def test_a_publish_refused_once_as_windows_refuses_it_still_publishes_the_table(
             raise PermissionError(13, "Access is denied")
         return real_replace(src, dst)
 
+    # On Windows replace_file_with_retry renames with POSIX semantics first and reaches os.replace only when that
+    # rename is refused. On the hosted runner the first rename succeeded, so nothing was refused and this test
+    # failed (public ci 48251380541, cpu windows-2025). It is refused here too, so the retry runs on every platform.
+    from woof import filesystem_paths
+
+    def refuse_posix_rename(source, destination):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(filesystem_paths, "_windows_posix_replace", refuse_posix_rename)
+
     class Body(io.BytesIO):
         def __exit__(self, *a):
             return False

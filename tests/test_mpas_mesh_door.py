@@ -1037,3 +1037,47 @@ def test_the_real_binary_plans_geometry_2_and_refuses_an_unknown_word(tmp_path):
         capture_output=True, text=True, errors="replace", timeout=120)
     assert result.returncode != 0
     assert "does not know the option --geometery" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# 13. the edge-ratio floor: on by default in the generator, named here only
+#     when the caller names it, and the reading printed
+# ---------------------------------------------------------------------------
+
+def test_the_default_request_names_no_edge_ratio_floor(generate_argv):
+    assert "--edge-ratio-floor" not in generate_argv()[0]
+    assert mpas_mesh.edge_ratio_words() == []
+
+
+def test_an_edge_ratio_floor_passes_through_and_is_bounded(generate_argv):
+    argv = generate_argv(edge_ratio=mpas_mesh.edge_ratio_words(0.2))[0]
+    assert float(argv[argv.index("--edge-ratio-floor") + 1]) == 0.2
+    for floor in (-0.1, 0.5):
+        with pytest.raises(mpas_mesh.MeshRequestError) as caught:
+            mpas_mesh.edge_ratio_words(floor)
+        assert "twelve pentagons" in str(caught.value)
+    args = mpas_mesh.build_parser().parse_args(
+        ["--out", "g.nc", "--background-km", "120", "--cells", "2562"])
+    assert args.edge_ratio_floor is None
+
+
+def test_the_door_prints_the_smallest_edge_ratio():
+    """THE BREAKAGE: a 2.39 million cell globe was handed out at 0.040 and
+    the door printed nothing about it."""
+
+    repaired = {"receipt": {
+        "mesh": {"min_dv_over_dc": 0.1545},
+        "edge_ratio": {"cells_moved": 3893, "min_dv_over_dc_before": 0.0401,
+                       "edges_below_floor_before": 929,
+                       "edges_below_floor_after": 0, "floor": 0.15}}}
+    line = mpas_mesh.edge_ratio_report(repaired)
+    assert "0.1545" in line and "0.0401" in line and "3,893 cells" in line
+    assert "still" not in line
+    untouched = {"receipt": {"mesh": {"min_dv_over_dc": 0.3945},
+                             "edge_ratio": {"cells_moved": 0}}}
+    assert mpas_mesh.edge_ratio_report(untouched) == (
+        "smallest dvEdge/dcEdge 0.3945")
+    short = json.loads(json.dumps(repaired))
+    short["receipt"]["edge_ratio"]["edges_below_floor_after"] = 2
+    assert "2 edges are still under 0.15" in mpas_mesh.edge_ratio_report(short)
+    assert mpas_mesh.edge_ratio_report({"receipt": {}}) is None

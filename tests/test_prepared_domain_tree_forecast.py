@@ -642,6 +642,20 @@ def test_single_domain_config_hits_the_designed_two_domain_floor(
         )
 
 
+def test_the_fused_kernels_are_refused_for_a_tree_by_name(tmp_path, monkeypatch):
+    """The breakage: this door turned ARWEN_PLUS=1 on and never asked what it runs. Its fused TEMPO takes thb + thp as
+    dry theta, so a use_theta_m = 1 tree would have been heated by the vapour factor on every step."""
+    prepared, receipt, config = _synthetic_prepared_tree(tmp_path, monkeypatch)
+    monkeypatch.setenv("ARWEN_PLUS", "1")
+    with pytest.raises(ValueError, match=r"ARWEN_PLUS=1 does not run this forecast: 2 domains"):
+        runner.preflight_prepared_tree(
+            prepared_root=prepared,
+            preparation_receipt_sha256=_sha(receipt),
+            experiment_config=config,
+            experiment_config_sha256=_sha(config),
+        )
+
+
 def test_preflight_refuses_an_unrecognized_hierarchy_document(tmp_path, monkeypatch):
     prepared, receipt, config = _synthetic_prepared_tree(tmp_path, monkeypatch)
     preparation = json.loads(receipt.read_text(encoding="utf-8"))

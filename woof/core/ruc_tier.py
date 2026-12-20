@@ -21,6 +21,9 @@ for the same reason (its ``import cupy`` calls are inside the loaders).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+
 from woof.core.kernels import (get_kernel, get_kernel_int_defines,
                                 module_source, module_source_int_defines)
 from woof.core.ruc_contract import (NUM_SOIL_LAYERS,
@@ -106,11 +109,28 @@ RUC_QVG_COLD_START_DEFAULT = "wrf"
 #: percent of land stable) it lowers T2 by 0.33 to 0.36 K, which moves the
 #: mean from -0.03 / +0.03 / +0.04 K to -0.39 / -0.32 / -0.29 K at f01 to
 #: f03, and moves the 2 m dewpoint by -0.008 to -0.011 K; on a 21Z start it
-#: lowers T2 by 0.06 / 0.14 K and leaves Q2 unchanged.  Either the
-#: operational files' 2 m values do not come from this block as ported or
-#: the port differs from the branch elsewhere. Generic forecasts keep the
-#: flux default; the operational namelist importer and configuration recipe
-#: explicitly select log_profile to reproduce the fork diagnostic block.
+#: lowers T2 by 0.06 / 0.14 K and leaves Q2 unchanged.
+#: MEASURED from the operational files alone (HRRR 14 Dec 2026 15Z, f00 to
+#: f03, off and over Washington and Oregon): this block, fed HRRR's own
+#: skin, lowest-level temperature and lowest mass level height, gives
+#: HRRR's own TMP:2 m to a median within 0.01 K over the sea and 0.025 K
+#: over land, counted where the lowest level is warmer than the skin
+#: (5,298-5,393 of 5,705 sea cells and 6,776-9,926 of 10,165 land cells
+#: per lead; elsewhere the block leaves T2 as the flux form wrote it;
+#: tests/test_ruc_2m_log_profile_matches_hrrr.py repeats it on 24
+#: columns).  So HRRR's 2 m temperature is this block, and the match
+#: above is between our flux-form T2 and HRRR's on a different land
+#: state.  The flux default stands on station
+#: evidence from two cases around Portland, Oregon, run on an unreleased
+#: 3.0.15-based tree (not a product claim): with everything else the same,
+#: log_profile scored T2 RMSE 1.54 against 1.50 K (106-112 stations, HRRR
+#: 14 Dec 2026 15Z start, 2 km, +1 to +6 h) and 1.09 against 1.01 K (41-45
+#: stations, HRRR 11 Dec 2026 12Z night start, 1 km), the night bias -0.26
+#: against -0.05 K, and about even against 11 moored buoys (0.71 against
+#: 0.69 K); 2 m dewpoint within 0.01 K.  Generic forecasts
+#: keep the flux default; the operational namelist importer and
+#: configuration recipe explicitly select log_profile to reproduce the
+#: fork diagnostic block.
 RUC_2M_DIAGNOSTIC_FORMS = ("flux", "log_profile")
 RUC_2M_DIAGNOSTIC_DEFAULT = "flux"
 
@@ -193,6 +213,72 @@ def ruc_2m_diagnostic_form(value) -> int:
     return int(value == "log_profile")
 
 
+#: Experimental, opt-in (``RunConfig.ruc_snow_closure``): the RUC snow
+#: energy closure.  Off, the RUC unit compiles exactly the WRF transcription
+#: (no define).  On, ``GPUWM_RUC_SNOW_CLOSURE`` compiles the closure arms of
+#: ``ruc.cu`` and ``ruc_fused_sfctmp.cuh``: one thermodynamic skin under
+#: fractional snow optics (no snow mosaic), a coupled finite-volume snow and
+#: soil temperature solve whose skin cannot exceed the melting point while
+#: snow is on the ground, melt energy taken from the surface balance, the
+#: canopy interception budget in binary64, and a second word of SWE
+#: (``ruc_swe_lo``) so the pack's mass closes step by step.  The RUC step
+#: sets it for its own duration (:func:`ruc_snow_closure_scope`); every
+#: compiled module is keyed by it through :func:`ruc_module_defines`.
+_RUC_SNOW_CLOSURE = contextvars.ContextVar("gpuwm_ruc_snow_closure",
+                                           default=False)
+
+
+def ruc_snow_closure_active() -> bool:
+    """Whether the RUC step running now takes the snow energy closure."""
+    return bool(_RUC_SNOW_CLOSURE.get())
+
+
+@contextlib.contextmanager
+def ruc_snow_closure_scope(on: bool):
+    """Compile and run RUC with the snow energy closure while inside."""
+    token = _RUC_SNOW_CLOSURE.set(bool(on))
+    try:
+        yield
+    finally:
+        _RUC_SNOW_CLOSURE.reset(token)
+
+
+#: ``0`` keeps WRF's canopy drip in a fast run, ``1`` asks for the closed one
+#: outside an ArWen door.
+CANOPY_DRIP_ENV = "GPUWM_RUC_CANOPY_DRIP"
+
+
+def canopy_drip_closed() -> bool:
+    """Whether RUC keeps the water a full canopy sheds over snow.
+
+    ``module_sf_ruclsm.F`` :1553-1598 takes a quarter of the rain the canopy
+    covers out of the infiltrating water and, once the canopy is full, calls
+    the surplus drip.  With fresh snow on partial cover it then adds that
+    depth (m) to a rate (m/s), which at a 20 s step returns 20 times the
+    water; with no fresh snow on a pack it drops the drip.  On by default in
+    a fast-numerics process that entered one of WOOF-ArWen's doors: the drip
+    reaches the ground once (``GPUWM_RUC_CANOPY_DRIP`` in kernels/ruc.cu).
+    Strict numerics, ``GPUWM_WRF_EXACT=1`` and the regional adjoint's tape
+    keep WRF's words.
+    """
+    import os
+    from woof.core import regional_speed
+
+    raw = os.environ.get(CANOPY_DRIP_ENV, "").strip()
+    exact = (regional_speed.wrf_exact_requested()
+             or regional_speed._mode_now() == "strict")
+    if raw not in ("", "0", "1"):
+        raise ValueError(f"{CANOPY_DRIP_ENV} takes 1 or 0, got {raw!r}")
+    if raw == "1" and exact:
+        raise ValueError(f"{CANOPY_DRIP_ENV}=1 is refused under strict numerics "
+                         "and WRF-exact: those runs are WRF's RUC word for word")
+    if raw:
+        return raw == "1"
+    if not os.environ.get(regional_speed.FAST_DEFAULTS_ENV, "").strip():
+        return False
+    return not (exact or regional_speed._adjoint_attached())
+
+
 def ruc_module_defines(nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
                        snow: str = RUC_SNOW_DEFAULT,
                        ) -> tuple[tuple[str, int], ...]:
@@ -212,9 +298,49 @@ def ruc_module_defines(nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
                else (("GPUWM_SOILPROP_WRF461", 1),))
     lineage += (() if ruc_snow_form(snow) == "wrf_45"
                 else (("GPUWM_SNOW_WRF461", 1),))
+    if _RUC_SNOW_CLOSURE.get():
+        lineage += (("GPUWM_RUC_SNOW_CLOSURE", 1),)
+    if canopy_drip_closed():
+        lineage += (("GPUWM_RUC_CANOPY_DRIP", 1),)
     if nzs == NUM_SOIL_LAYERS:
         return lineage
     return (("RUC_NZS", nzs),) + lineage
+
+
+def resolve_ruc_guards(text: str) -> str:
+    """``text`` with the arm this process runs of each RUC guard, and no guard.
+
+    ruc.cu and ruc_fused_sfctmp.cuh hold both arms of
+    ``GPUWM_RUC_SNOW_CLOSURE`` and ``GPUWM_RUC_CANOPY_DRIP``.  The arms are
+    chosen here, before any consumer reads the text, so a run with neither on
+    compiles the string it compiled before the guards existed, word for word
+    (tests/test_mp8_frozen.py pins it).  Two arms of one ``if`` also open more
+    braces than they close, and the audit that the packed ensemble RUC keeps
+    every body of the ordinary source (tests/test_ensemble_batch_ruc.py) reads
+    them by matching braces.  Every ``#else`` and ``#endif`` of theirs names
+    its guard; any other conditional passes through.
+    """
+    for guard, on in (("GPUWM_RUC_CANOPY_DRIP", canopy_drip_closed()),
+                      ("GPUWM_RUC_SNOW_CLOSURE", ruc_snow_closure_active())):
+        if guard not in text:
+            continue
+        kept, keep = [], None
+        for line in text.splitlines(keepends=True):
+            word = line.strip()
+            if word in (f"#ifdef {guard}", f"#ifndef {guard}"):
+                if keep is not None:
+                    raise ValueError(f"nested {guard}")
+                keep = on == word.startswith("#ifdef")
+            elif word == f"#else /* {guard} */":
+                keep = not keep
+            elif word in (f"#endif /* {guard} */", f"#endif /* ! {guard} */"):
+                keep = None
+            elif keep is not False:
+                kept.append(line)
+        if keep is not None:
+            raise ValueError(f"unterminated {guard}")
+        text = "".join(kept)
+    return text
 
 
 def ruc_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
@@ -311,9 +437,10 @@ def ruc_fused_source(nzs: int, *, kernel_dir=None,
              (kdir / "glibc_trig_flt32.cuh").read_text(encoding=_ENCODING),
              fast_defines,
              _RUC_AS_DEVICE_OPEN,
-             (kdir / f"{RUC_MODULE}.cu").read_text(encoding=_ENCODING),
+             resolve_ruc_guards(
+                 (kdir / f"{RUC_MODULE}.cu").read_text(encoding=_ENCODING)),
              _RUC_AS_DEVICE_CLOSE]
-    parts += [(kdir / name).read_text(encoding=_ENCODING)
+    parts += [resolve_ruc_guards((kdir / name).read_text(encoding=_ENCODING))
               for name in RUC_FUSED_SOURCES]
     return "".join(parts)
 
@@ -332,7 +459,7 @@ def _ruc_fused_module_key(nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
     return key
 
 
-_RUC_FUSED_MODULES: dict[tuple[int, int, str, str, bool], object] = {}
+_RUC_FUSED_MODULES: dict[tuple[int, int, str, str, bool, bool, bool, bool], object] = {}
 
 
 def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
@@ -349,7 +476,12 @@ def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
     soilprop = ruc_soilprop_form(soilprop)
     snow = ruc_snow_form(snow)
     fast_libm = regional_speed.fast_libm_enabled()
-    owner = (int(cp.cuda.Device().id), nzs, soilprop, snow, fast_libm)
+    # ARWEN_PLUS (experimental, opt-in): the same source at half the registers, so more columns run at once.
+    from woof.core import arwen_plus
+    narrow = arwen_plus.on("ARWEN_PLUS_LAND")
+    options = ("-std=c++17", *(("--maxrregcount=128",) if narrow else ()))
+    owner = (int(cp.cuda.Device().id), nzs, soilprop, snow, fast_libm,
+             ruc_snow_closure_active(), canopy_drip_closed(), narrow)
     module = _RUC_FUSED_MODULES.get(owner)
     if module is None:
         import cupy as cp
@@ -360,10 +492,12 @@ def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
         source = ruc_fused_source(nzs, soilprop=soilprop, snow=snow,
                                   fast_libm=fast_libm)
         key = _ruc_fused_module_key(nzs, soilprop, snow, fast_libm=fast_libm)
-        module = cp.RawModule(code=source, options=("-std=c++17",),
+        if narrow:
+            key += ":arwen_plus"
+        module = cp.RawModule(code=source, options=options,
                               name_expressions=None)
         _compile_observed(module, key)
-        record_module(key, source=source, options=("-std=c++17",),
+        record_module(key, source=source, options=options,
                       module=module)
         _RUC_FUSED_MODULES[owner] = module
     return module.get_function(func)

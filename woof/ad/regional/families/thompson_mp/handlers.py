@@ -14,58 +14,118 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 from typing import Any, Callable
 
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import AD_SINGLE_PREAMBLE, W, single_source
+
 _HERE = pathlib.Path(__file__).resolve().parent
-_CU_PATH = _HERE / "generated" / "thompson_ad_generated.cu"
-_MANIFEST_PATH = _HERE / "generated" / "thompson_ad_manifest.json"
+#: The limiter the forward compiled (woof.core.thompson_closed) -> its generated derivative and manifest
+#: (tools/ad/regional/gen_thompson.py writes both forms).
+_FORMS = {
+    "wrf": (_HERE / "generated" / "thompson_ad_generated.cu", _HERE / "generated" / "thompson_ad_manifest.json"),
+    "closed": (_HERE / "generated" / "thompson_ad_generated_closed.cu",
+               _HERE / "generated" / "thompson_ad_manifest_closed.json"),
+}
+_CU_PATH, _MANIFEST_PATH = _FORMS["wrf"]
 _RUST_AD_CUDA_DIR = _HERE.parents[2] / "headers"
 
-# Reusable 512 MB scratch tape pool (16M nodes * 32 B/node = 512 MB, well below 10 GB)
+# Reusable scratch tape pool: 16M nodes, 32 B a node in double (512 MB), 20 B in single
 _TOTAL_NODE_BUDGET = 16 * 1024 * 1024
-_REV_NODE_F64_BYTES = 24  # sizeof(ad::RevNode<double>)
+#: The same in single precision: 64M nodes (1.3 GB).  A sedimentation column's tape is up to 16,384 nodes, so the
+#: smaller pool ran 1,024 columns a launch, under a hundredth of the threads the card holds.
+_TOTAL_NODE_BUDGET_SINGLE = 64 * 1024 * 1024
 
-_MODULE: cp.RawModule | None = None
-_MANIFEST: dict[str, dict[str, Any]] | None = None
+
+def _node_budget() -> int:
+    return _TOTAL_NODE_BUDGET if W.name == "f64" else _TOTAL_NODE_BUDGET_SINGLE
+
+_MODULE: dict = {}
+_MANIFEST: dict[str, dict[str, dict[str, Any]]] = {}
 _TAPE_POOL: dict[str, Any] = {}
 _LAST_PEAK_NODES: dict[str, int] = {}
 
 
+def _form() -> str:
+    """The limiter Thompson's forward compiles in this process, whose derivative the handlers take: ``closed``
+    (the default of fast numerics at WOOF-ArWen's doors) or ``wrf`` (strict numerics, ``WOOF_THOMPSON_CLOSED=0``,
+    a process outside the doors).  woof.core.thompson_closed decides it for the forward and the tape alike.
+
+    THE BREAKAGE THIS PREVENTS (3.0.16 cut): the tape kept WRF's limiter while the forecast ran the closed
+    one, so the adjoint's forward was not the user's (G1 failed for every Thompson case).  Now the forward
+    runs the same limiter with and without the tape, and the derivative is of the limiter it ran.
+    ``WOOF_MICRO_W30=1`` (experimental) rewrites Thompson further and has no derivative: refused by name."""
+    from woof.core import micro_w30, thompson_closed
+    if micro_w30.enabled():
+        raise RuntimeError(f"{micro_w30.ENV}=1 (experimental) rewrites Thompson's limiting beyond the closed "
+                           "limiter, and the regional adjoint has no derivative of it: unset it to record")
+    return "closed" if thompson_closed.enabled() else "wrf"
+
+
 def _load_manifest() -> dict[str, dict[str, Any]]:
-    global _MANIFEST
-    if _MANIFEST is None:
-        _MANIFEST = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
-    return _MANIFEST
+    form = _form()
+    man = _MANIFEST.get(form)
+    if man is None:
+        man = _MANIFEST[form] = json.loads(_FORMS[form][1].read_text(encoding="utf-8"))
+    return man
+
+
+#: What becomes single precision in the single build of the generated source: the derivative types and the
+#: arrays of values, tangents and cotangents (their names start ``_ad_``).  The scheme's own double-precision
+#: lookup tables and the double-precision decade index of the rain intercept stay as the forward has them.
+_ACTIVE_DOUBLE = re.compile(r"(?<=ad::Dual<)double(?=>)|(?<=ad::RevVar<)double(?=>)|(?<=ad::RevNode<)double(?=>)"
+                            r"|(?<=ad::RevTape<)double(?=>)|(?<=ad::RevSweepGuard<)double(?=>)"
+                            r"|\bdouble(?=\s*\*\s*(?:__restrict__\s+)?_ad_)")
+_SUPPORT_INCLUDE = '#include "thompson_ad_support.cuh"'
+
+
+def _unit_text(form: str = "wrf") -> str:
+    """The generated source of ``form`` for the arithmetic in force (in single, with its support header built in
+    single too)."""
+    code = _FORMS[form][0].read_text(encoding="utf-8")
+    if W.name == "f64":
+        return code
+    if code.count(_SUPPORT_INCLUDE) != 1:
+        raise RuntimeError("the generated Thompson adjoint no longer includes thompson_ad_support.cuh once")
+    header = single_source((_HERE / "thompson_ad_support.cuh").read_text(encoding="utf-8"),
+                           name="thompson_ad_support.cuh").replace("#pragma once", "")
+    return AD_SINGLE_PREAMBLE + _ACTIVE_DOUBLE.sub("float", code).replace(_SUPPORT_INCLUDE, header)
 
 
 def _get_module() -> cp.RawModule:
-    global _MODULE
-    if _MODULE is None:
-        code = _CU_PATH.read_text(encoding="utf-8")
+    form = _form()
+    mod = _MODULE.get((W.name, form))
+    if mod is None:
+        from woof.certify.kernel_manifest import record_module
+        code = _unit_text(form)
         opts = (
             "-std=c++17",
             f"-I{_RUST_AD_CUDA_DIR}",
             f"-I{_HERE}",
-            "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1",
+            "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1", *W.ad_options,
         )
-        _MODULE = cp.RawModule(code=code, options=opts, backend="nvrtc")
+        mod = cp.RawModule(code=code, options=opts, backend="nvrtc")
         # Trigger compilation eagerly for clean error reporting
-        _MODULE.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:thompson_ad_generated", source=code, options=opts, module=_MODULE)
-    return _MODULE
+        mod.compile()
+        record_module("woof.ad.regional:thompson_ad_generated" + ("_closed" if form == "closed" else "") + W.suffix,
+                      source=code, options=opts, module=mod)
+        _MODULE[(W.name, form)] = mod
+    return mod
 
 
 def _get_tape_pool(max_threads: int) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
-    if "nodes" not in _TAPE_POOL:
-        _TAPE_POOL["nodes"] = cp.empty(_TOTAL_NODE_BUDGET * _REV_NODE_F64_BYTES, dtype=cp.uint8)
-        _TAPE_POOL["adj"] = cp.empty(_TOTAL_NODE_BUDGET, dtype=cp.float64)
+    if _TAPE_POOL.get("real") != W.name:
+        # one pool for the arithmetic in force: the other's is let go first
+        _TAPE_POOL.clear()
+        _TAPE_POOL["nodes"] = cp.empty(_node_budget() * W.node_bytes, dtype=cp.uint8)
+        _TAPE_POOL["adj"] = cp.empty(_node_budget(), dtype=W.dtype)
         _TAPE_POOL["overflow"] = cp.zeros(1, dtype=cp.int32)
         _TAPE_POOL["peak"] = cp.zeros(1, dtype=cp.uint32)
         _TAPE_POOL["thread_n"] = cp.empty(max(max_threads, 65536), dtype=cp.uint32)
+        _TAPE_POOL["real"] = W.name
     if _TAPE_POOL["thread_n"].size < max_threads:
         _TAPE_POOL["thread_n"] = cp.empty(max_threads, dtype=cp.uint32)
     return (
@@ -88,6 +148,24 @@ def _total_threads(entry: dict[str, Any], pre_args: tuple) -> int:
     return 0
 
 
+#: Kernels whose only inputs two threads both read are read by threads of different levels of one column: kernel ->
+#: the argument that holds the points of a level.  Run one level at a time their leaf adjoints are added directly,
+#: in the order the serial scatter adds them (a level's words before the next level's), so the bytes are the same
+#: and the launch takes a millisecond instead of the half second the scatter's one thread per array takes.
+_LEVEL_AT_A_TIME = {"thompson_adapter_prepare": 22}
+
+
+def _level_size(func_name: str, entry: dict, pre_args: tuple, grads_in) -> int:
+    """The points of one level where the launch can go level by level, else 0 (a 1-D input shared by a whole
+    level has its gradient asked for)."""
+    idx = _LEVEL_AT_A_TIME.get(func_name)
+    if idx is None or any(a["role"] == "in_1d" and pre_args[a["orig_idx"]].ndim == 1
+                          and a["orig_idx"] in grads_in and grads_in[a["orig_idx"]] is not None
+                          for a in entry["args"]):
+        return 0
+    return int(pre_args[idx])
+
+
 def _as_f32_contig(arr: cp.ndarray) -> cp.ndarray:
     if arr.dtype == cp.float32 and arr.flags.c_contiguous:
         return arr
@@ -95,9 +173,9 @@ def _as_f32_contig(arr: cp.ndarray) -> cp.ndarray:
 
 
 def _as_f64_contig(arr: cp.ndarray) -> cp.ndarray:
-    if arr.dtype == cp.float64 and arr.flags.c_contiguous:
+    if arr.dtype == W.dtype and arr.flags.c_contiguous:
         return arr
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _as_f64_table(arr: cp.ndarray) -> cp.ndarray:
@@ -126,9 +204,9 @@ def _make_noop_jvp(func_name: str) -> Callable:
         # Return zeros for mutated mask outputs if present in meta_launch
         if func_name == "thompson_adapter_masks":
             for oi in (3, 4):
-                out[oi] = cp.zeros(pre_args[oi].shape, dtype=cp.float64)
+                out[oi] = cp.zeros(pre_args[oi].shape, dtype=W.dtype)
         elif func_name == "thompson_hydrometeor_column_mask":
-            out[1] = cp.zeros(pre_args[1].shape, dtype=cp.float64)
+            out[1] = cp.zeros(pre_args[1].shape, dtype=W.dtype)
         return out
     _jvp.__name__ = f"{func_name}_jvp"
     return _jvp
@@ -169,7 +247,7 @@ def _make_bwd_handler(func_name: str) -> Callable:
                 keepalive.append(vin)
                 base_args.append(vin)
                 if oidx in grads_in and grads_in[oidx] is not None:
-                    gx = cp.zeros(val.shape, dtype=cp.float64)
+                    gx = cp.zeros(val.shape, dtype=W.dtype)
                     gx_temps[oidx] = gx
                     base_args.append(gx)
                     grad_array_ptrs.append(int(gx.data.ptr))
@@ -183,7 +261,7 @@ def _make_bwd_handler(func_name: str) -> Callable:
                 gy = gy_map.get(oidx)
                 base_args.append(gy if gy is not None else null_ptr)
                 if oidx in grads_in and grads_in[oidx] is not None:
-                    gx = cp.zeros(val.shape, dtype=cp.float64)
+                    gx = cp.zeros(val.shape, dtype=W.dtype)
                     gx_temps[oidx] = gx
                     base_args.append(gx)
                     grad_array_ptrs.append(int(gx.data.ptr))
@@ -213,17 +291,22 @@ def _make_bwd_handler(func_name: str) -> Callable:
             else:
                 raise ValueError(f"Unknown role {role}")
 
-        shared_reads = bool(entry["shared_reads"])
+        level = _level_size(func_name, entry, pre_args, grads_in)
+        shared_reads = bool(entry["shared_reads"]) and not level
         use_atomic = np.int32(2 if shared_reads else 0)
         grad_ptrs_dev = (
             cp.asarray(grad_array_ptrs, dtype=cp.uint64) if shared_reads and grad_array_ptrs else None
         )
 
         max_nodes = int(entry.get("default_max_nodes", 2048))
+        if W.name == "f32" and func_name in _LAST_PEAK_NODES:
+            # sized by what this kernel's longest tape last held, with room: more threads fit the pool, and a longer
+            # tape than that sets the overflow flag and the launch is repeated below, as a first one's would be
+            max_nodes = min(max_nodes, max(64, (_LAST_PEAK_NODES[func_name] * 5 // 4 + 63) // 64 * 64))
         block_x = 128 if entry["mode"] == "col" else 256
 
         while True:
-            chunk_cap = max(1, min(total_n, _TOTAL_NODE_BUDGET // max_nodes))
+            chunk_cap = max(1, min(total_n, _node_budget() // max_nodes))
             nodes_buf, adj_buf, overflow_flag, thread_n_buf, peak_buf = _get_tape_pool(chunk_cap)
             overflow_flag.fill(0)
             peak_buf.fill(0)
@@ -233,6 +316,8 @@ def _make_bwd_handler(func_name: str) -> Callable:
             offset = 0
             while offset < total_n:
                 cur = min(chunk_cap, total_n - offset)
+                if level:
+                    cur = min(cur, level - offset % level)
                 grid_x = (cur + block_x - 1) // block_x
                 launch_args = tuple(base_args) + (
                     np.int32(offset),
@@ -268,13 +353,13 @@ def _make_bwd_handler(func_name: str) -> Callable:
                 _LAST_PEAK_NODES[func_name] = int(peak_buf[0].item())
                 break
             max_nodes *= 2
-            if max_nodes > _TOTAL_NODE_BUDGET:
+            if max_nodes > _node_budget():
                 raise RuntimeError(f"Tape overflow in {func_name} even at max_nodes={max_nodes}")
 
         # Accumulate into caller's grads_in
         for oidx, gx in gx_temps.items():
             target = grads_in[oidx]
-            if target.dtype == cp.float64:
+            if target.dtype == W.dtype:
                 target += gx
             else:
                 target += gx.astype(target.dtype)
@@ -315,14 +400,14 @@ def _make_jvp_handler(func_name: str) -> Callable:
                 base_args.append(vin)
                 din = din_map.get(oidx)
                 base_args.append(din if din is not None else null_ptr)
-                dout = din.copy() if din is not None else cp.zeros(val.shape, dtype=cp.float64)
+                dout = din.copy() if din is not None else cp.zeros(val.shape, dtype=W.dtype)
                 dout_map[oidx] = dout
                 base_args.append(dout)
             elif role in ("out_3d", "out_2d", "out_2d_sub"):
                 vin = _as_f32_contig(val)
                 keepalive.append(vin)
                 base_args.append(vin)
-                dout = cp.zeros(val.shape, dtype=cp.float64)
+                dout = cp.zeros(val.shape, dtype=W.dtype)
                 dout_map[oidx] = dout
                 base_args.append(dout)
             elif role in ("passive_in", "passive_out"):

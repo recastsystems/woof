@@ -7,13 +7,18 @@ import argparse, hashlib, json, subprocess, sys
 from pathlib import Path
 from cloud_records import Records
 
+# Banks recaptured 12 Dec 2026 on a development machine from the fork 1d6e370e built GNU strict, single precision, with the
+# clean-room Noah-MP licence stub (atmosphere_model ee7e3f7a, stub 2a59f66b): x1.2562, one step, MPI1, the same deck.
+# The earlier banks came from 0b822cc7, a build that compiled Noah-MP v5.0; that binary is retired.
+NATIVE_BINARY_SHA256='ee7e3f7a568053be68d2f18e3fad2a2c2f4fea51e5a7b3e0571d3bbf14177294'
+
 
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def authenticate(bank):
     manifest=json.loads((bank/'manifest.json').read_text())
-    if manifest['model_commit']!='1d6e370e7b43a332074809f170532a216c2212fb' or manifest['native_binary_sha256']!='0b822cc7e2d76455a056f8914609cdc740b10ec5722fe0b7a22a3955f8087739' or manifest['process_count']!=1:
+    if manifest['model_commit']!='1d6e370e7b43a332074809f170532a216c2212fb' or manifest['native_binary_sha256']!=NATIVE_BINARY_SHA256 or manifest['process_count']!=1:
         raise ValueError('Pristine native fork/binary/rank authority changed')
     if digest(bank/'passivity.json')!=manifest['observer_passivity_sha256']: raise ValueError('Passivity receipt changed')
     passive=json.loads((bank/'passivity.json').read_text())

@@ -225,7 +225,7 @@ def test_sparse_budget_chooses_nonprefix_adjacent_floats_without_relaxing_tolera
 
 
 def test_heavy_quantum_overshoot_closes_within_one_float_per_value():
-    # run_0bd003fbf0fc2910 (2026-10-26): a sparse hydrometeor over fine cells and a few coarse
+    # the recorded run (2026-10-26): a sparse hydrometeor over fine cells and a few coarse
     # background cells; the index-order prefix stopped on a heavy quantum and overshot by twice
     # the tolerance. Seed 2 of this shape refused on hex 0.4.6.
     rng = np.random.default_rng(2)

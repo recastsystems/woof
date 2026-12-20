@@ -1,14 +1,14 @@
 {
   "boundary_interval_seconds": 21600,
   "boundary_stream": {
-    "head_sha256": "5d0deb467acf78a09cc1032075eee48a3bda8bd0eafdda5a5cf0fdb93909b5dd"
+    "head_sha256": "39398150609792ad176289e6f19443e6a245c01fb93417c9289467a297ba74b1"
   },
   "execution_inputs": {
     "decoders": {
       "gpuwm_mapped_engine": {
-        "bytes": 5945928,
+        "bytes": 7674304,
         "path": "${REPO_ROOT}/tools/rw_wps/target/release/gpuwm_mapped_engine",
-        "sha256": "c1235c932944d4544f1876451eee081f3b5053243ed34f66c0537becf61f3dd2"
+        "sha256": "b2e42d15f053107bf5eee1d997247ce8ab0023edbd2ec91d8199e1cd01cf3a68"
       }
     },
     "experiment_config": {
@@ -22,9 +22,9 @@
       "lai": "${GEOG_ROOT}/lai_modis_10m",
       "landuse": "${GEOG_ROOT}/modis_landuse_20class_30s_with_lakes",
       "snow_albedo": "${GEOG_ROOT}/maxsnowalb_modis",
-      "soil_bottom": "${GEOG_ROOT}/soiltype_bot_30s",
-      "soil_temperature": "${GEOG_ROOT}/soiltemp_1deg",
-      "soil_top": "${GEOG_ROOT}/soiltype_top_30s",
+      "soil_bottom": "${GEOG_ROOT}/soilgrids/texture_bot",
+      "soil_temperature": "${GEOG_ROOT}/soiltemp_era5_1deg",
+      "soil_top": "${GEOG_ROOT}/soilgrids/texture_top",
       "terrain": "${GEOG_ROOT}/topo_gmted2010_30s"
     },
     "geog_resolution_tokens": [
@@ -53,23 +53,31 @@
     },
     "files": {
       "wrfbdy_d01": {
-        "bytes": 4387744,
-        "sha256": "12a8b0f8469e24c29bda9bcefb621176fee678ed280f3898505392211f210920"
+        "bytes": 4387964,
+        "sha256": "ff5421185a8bbd3294cda7ec4206d85db36a3eda9dfaf53a6088ddae350bd371"
       },
       "wrfinput_d01": {
         "bytes": 11270504,
-        "sha256": "e27eba8b93b5494c2e7f7223fa77bbc2f36395d868f1bf71864516ee447a8833"
+        "sha256": "abcf75e89cf774b8daaa6dcd780ff6ee3797e090da972021c911ef6b6cd1dba5"
       }
     },
     "forcing_hours": [
       0,
       6
     ],
+    "lbc_hydrometeors": {
+      "envelope_km": null,
+      "not_carried": [],
+      "radius_columns": 0,
+      "statement": "hydrometeor LBC arrays are not carried (zero): the prepared boundary holds water vapour only, so the forecast's ring gives cloud, rain, ice, snow and graupel a flow-dependent boundary",
+      "wrfbdy_fields": []
+    },
     "limitations": [
       "single specified projected domain only (lambert stock-WRF-gated; mercator/polar exports oracle-gated, not yet stock-WRF-gated)",
       "hash-bound experiment-config suite initialized state contract",
       "T_INIT is bound to final dry theta and is diagnostic-only",
-      "hydrometeor/W/HT_SHAD/PC external LBC arrays are zero",
+      "W/HT_SHAD/PC external LBC arrays are zero",
+      "hydrometeor LBC arrays are not carried (zero): the prepared boundary holds water vapour only, so the forecast's ring gives cloud, rain, ice, snow and graupel a flow-dependent boundary",
       "forcing must be uniformly spaced and begin at f00"
     ],
     "next_boundary_time": "2026-08-17_06:00:00",
@@ -111,19 +119,468 @@
         }
       },
       "profile": null,
-      "registry_sha256": "ce43d0f1cb9a2f64c53bbb586d68cf838e26ac59450fbefb844e1a71e585de0a",
+      "registry_physics": {
+        "parts": {
+          "components.cumulus": "b4070e4f04588e7f9c2e132fd6b75d27c3174df7592a1912078764228ae9d416",
+          "components.cumulus.options.off": "9b7d63fd13b0a533b55c00c7d027203a9b15ef2b4e416512726bfbca5e0c63ea",
+          "components.land_surface": "e93d4e33439691d81a6360adc82586828ea2aca96ed70c84b301cfb678faf545",
+          "components.land_surface.options.noah": "0e3689e2270988422106c9fc57941b1df429107ef5d6ced62388b29c99472c0f",
+          "components.microphysics": "bca190d9697c3ba8e3483d0a075e703c985bc85bac940e160bec356c5eec0653",
+          "components.microphysics.options.wsm6-mp6": "e5b01d087c17d05543e9a40ae1d71c6b403dcaece24cba118a210cafc15097a6",
+          "components.pbl": "f6dbf2261b0595c1642f91832f0020e034e585d528b10b8aadac90a829afec24",
+          "components.pbl.options.ysu": "e2f661d342382efda1d158a4305b47308bd3f6fbbfcececa5607896aeab7c5a3",
+          "components.radiation": "b95f2c5a29e3dc7c653c21aa9f8018b8a84db6bbe8478aa23bff6df53430fb11",
+          "components.radiation.options.rte-rrtmgp": "7e301ab73fcff1154e5be33f7c9afe1b8e52fc313465673f8d509350c4e1c51f",
+          "components.surface_layer": "e31e96442180769748e76f91d595cc3e30c78ae9f79b5905c1e0b2bca97b7a26",
+          "components.surface_layer.options.classic-mm5": "6a60549ebd665555107f33a3c2159729d2b053da38f5f03792b1546448ca90b6",
+          "components.turbulence": "70b88533b6e5e3171804916bab11731120b3be84abb3c62ea68e05bb4a0bea3f",
+          "components.turbulence.options.smagorinsky-2d": "8f7e4ecdda9c471b95e676cf30a113fff3680446029a6f06063512f8e8a20938",
+          "components.urban": "4f899b0e19bf63191617f39dc770c9e1ab37a3a8fe04625a2dd7c076e1881c5a",
+          "components.urban.options.none": "bbf71cc2df5291b0e9ca6248c2e47e983f31555ea89972f2a3e7f7e570c0a51d",
+          "document": "9fab170b274b83718b3c46a8b55cc268592621d4ab83bc61692ce947fbe98994",
+          "parameters.acc_phy_tend": "c2723c385a49b6af544b23e0b126a62d4a38529a35e9de787ddbb44346720aa5",
+          "parameters.accum_mode": "3f98c209ca258a36a875e54194c0e7156e005342a6359d8f1d28a5c91d626afc",
+          "parameters.aer_angexp_opt": "a958a0131bdb3c93bca4296756f56aa27b07185645e2d6d09eb62d561b02ceb5",
+          "parameters.aer_angexp_val": "a03afeb7fbc7a59153559dbb4fcc5d93c2edfe9e161c41d6787043949785a6c5",
+          "parameters.aer_aod550_opt": "a44b2e38e45f6a158cee0bde37c82658e990429c5665e66a9499a0aea6656990",
+          "parameters.aer_aod550_val": "80ee39d39e0169be77a482da7d6672bc085c35eb69439850dec30b20f8562f62",
+          "parameters.aer_asy_opt": "a958a0131bdb3c93bca4296756f56aa27b07185645e2d6d09eb62d561b02ceb5",
+          "parameters.aer_asy_val": "3aca1cb11f0015515fe96bacd9c682e1f1a467b5b9600c82a473652a1c7790af",
+          "parameters.aer_auxinput15": "eab08eb3ce953aaa15158a588f351e997f55451e7e13f7d3c19528ba1192f669",
+          "parameters.aer_auxinput15_interval": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.aer_init_opt": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.aer_opt": "5765bb15e4953ace620f30e9b7d6ea086cbe5e6a27b0bdb1e4f2edc11a893745",
+          "parameters.aer_ssa_opt": "a958a0131bdb3c93bca4296756f56aa27b07185645e2d6d09eb62d561b02ceb5",
+          "parameters.aer_ssa_val": "93c94ec1eba11d58e609820dd9661ba02bd8a6795b5ce98a299bbd25e93dc1d6",
+          "parameters.aer_type": "a958a0131bdb3c93bca4296756f56aa27b07185645e2d6d09eb62d561b02ceb5",
+          "parameters.aercu_fct": "9a4bd0f33e257b52df14c9c25e1b8f42d397b6ccc7c331ec9a50cc351bdfe3b3",
+          "parameters.aercu_opt": "2b31402766e7c278159c133778cf5b62c43398dacf683b8fa415a1f5928c87cb",
+          "parameters.afwa_bad_data_check": "ea0ed621d7466824772ff03ac8820d912040b609bb697d07f7eee74c557ec4c7",
+          "parameters.afwa_buoy_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_diag_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_icing_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_ptype_ccn_tmp": "cc528ff7631492d63d185b23dc487f7419703f8151bd471d719a3c861ea486cf",
+          "parameters.afwa_ptype_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_ptype_tot_melt": "765d7c1be6ba75ac7f79c1fccf116795eb1765f5d65260fc4f0f77c7f7bac3a4",
+          "parameters.afwa_radar_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_severe_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_therm_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_vil_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.afwa_vis_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.aitken_mode": "42bf0f1c9c1ea19dffd9a8eae7d92679c81af07c1be6171cb096f51d9e54e37d",
+          "parameters.alb_sol": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.auxhist22_begin_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist22_end_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist22_interval_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist22_outname": "5b048259023f9e3022894521bc882f1c9e7bc8dd6cf5d9443d775159c10040bf",
+          "parameters.auxhist23_begin_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist23_end_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist23_interval_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.auxhist23_outname": "fe5d144abe5df2dbfafcee2bd57cd74e644324e515cdcf364dd21f3526beba45",
+          "parameters.auxhist3_interval": "f69b14744e096a5041883545ecc8a7c572e7d721852dec0aa87c28bace1fcab6",
+          "parameters.base_temp": "36ef57c5dce879880211847b6f0cc162781b31461814277507eb40b1b4cf7a29",
+          "parameters.bl_mynn_closure": "e26208b1d2d4c7075e66d6bf89aed7a5793ab6d38260bf9c9b32c6669c476a82",
+          "parameters.bl_mynn_cloud_tendency_form": "dc829aa6ad983d60cb10b1eef0699c9a7e925a4937fe7eacf522a3b7f6440313",
+          "parameters.bl_mynn_cloudmix": "c423a2a6a21444c32b6748f2dfba6a6456c45adb30d484577380922109a2462c",
+          "parameters.bl_mynn_cloudpdf": "54a81978945bf0e4efe41d42e39c84a867be294b519dff9de7185436b6faa1eb",
+          "parameters.bl_mynn_edmf": "c423a2a6a21444c32b6748f2dfba6a6456c45adb30d484577380922109a2462c",
+          "parameters.bl_mynn_edmf_mom": "c423a2a6a21444c32b6748f2dfba6a6456c45adb30d484577380922109a2462c",
+          "parameters.bl_mynn_edmf_tke": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.bl_mynn_gsd41_unsquared_qtke": "b5bc97b4e3556f530ce7393005d9d6437fbe6a363f1f19380a45b9b8cbb28a42",
+          "parameters.bl_mynn_mixqt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.bl_mynn_mixscalars": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.bl_mynn_output": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.bl_mynn_version": "4528b783001447bd52a43e32c39654fb90e222c918766d2b40f96df9b5369825",
+          "parameters.bldt": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.blend_width": "27c55a06c64edfe76ab1260b0e8e3a57ccb2b55b29e3f4438bceceb32e8a150b",
+          "parameters.bucket_j": "4248c1ee2f65604b932a5ccc7175ad9eea52734c69b8a83ef29059d11252e3d5",
+          "parameters.bucket_mm": "69f7dd722182998865a9d6941b4e6c4aae9746cef86e972cdd29568c35ee42fa",
+          "parameters.c_s": "ccf205296a8577a4a21baaa2e06126aff4f83756d7e52038b14d1e2b058fd2c1",
+          "parameters.cellcount_method": "da06b3967f33575a98d470d00434c2c318507706495a2b1ec5bad17ad4535efe",
+          "parameters.cldtop_adjustment": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.clos_choice": "a2963f60d067399c8b4e7b1d8f8f5f035ebefd1d44bea0dc69704318e6efe77e",
+          "parameters.co2_vmr": "12c23ebacef79e322705d0309c9a0e6fc797d5456decbb13237b952ed706202c",
+          "parameters.coarse_mode": "1eee6276a8cdb569ca5041013b5f2879acaaf0b34eb5ed8119be24c4f827b459",
+          "parameters.couple_farms": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.cu_rad_feedback": "b8cd8f31b00fd4cb3c5be31392a594a1fd4e0bc44ed3ec0dc61a376bea429929",
+          "parameters.cudt_minutes": "f4a34a37af6bb39cb5b84a9be6d751b3646d80d4b5f7333d58103b96d1df7343",
+          "parameters.cycling": "12d7e0b11fa0632f0fb9f36f93418b967eb23c3a326cd2f1c4c8c9862dafb683",
+          "parameters.damp_opt": "8048e4cdd16ba680b7aa89b2dec6ff405b0c649fb4c3f7a1db2b0b466e316d52",
+          "parameters.dampcoef": "1a004edcb3e54789ddef1d9c132fec76ae444106f8df709cc314fbd1cec25987",
+          "parameters.dfi_bckstop_seconds": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.dfi_constant_bc": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.dfi_cutoff_seconds": "6a22263017bc3121d3bc7972efbfe357ed10ebd0772aec65f9d055bc70ef031c",
+          "parameters.dfi_fwdstop_seconds": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.dfi_nfilter": "25ef6350b1f7f3be00887af269d9cbde24a8ba882fb6942e0ebc66674b1d6153",
+          "parameters.dfi_opt": "ddb8df05496a189e37e77ce3d1d104f2806f684a3386c754684952fe6d006c05",
+          "parameters.dfi_savehydmeteors": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.dfi_time_dim": "036985546248795e7939defcc2f7f69c4865fd93039049e968da0f116a39629e",
+          "parameters.dfi_write_dfi_history": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.dfi_write_filtered_input": "e7fc61679cfae15c25c6df7b811c5b4a593a0a81ac0c91f5e801988482e30634",
+          "parameters.diag_print": "a1e31e0f656fd6fe20af8b51bbcb2916c4fc2315abf349e7b4094354d7e06657",
+          "parameters.diff_6th_factor": "58dd71e3abf253d70f69eadd20d6762304bd0c0b967ea27a42fdb470548a30a7",
+          "parameters.diff_6th_factor2": "ea7ea711de2d49ee16302f317f7cf7f037872d731ad0fd6165f0b9d5ea61f01e",
+          "parameters.diff_6th_form": "4726696fc8605196fa3151ed880355d71a14b1c314ffccca619f20f56b8b87d1",
+          "parameters.diff_6th_opt": "da06b3967f33575a98d470d00434c2c318507706495a2b1ec5bad17ad4535efe",
+          "parameters.diff_6th_slopeopt": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.diff_6th_thresh": "befc975958974fecf8c8b01068d9a1086f31837a07bbcbb09ca1888303780116",
+          "parameters.diff_opt": "d056ee355eff3b1212fe582877f67415ebec9fc6546ed5e48915af7f1c5e292b",
+          "parameters.diurnal_diag": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.dm_has_traj": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.do_avgflx_cugd": "a65159239c6bc8e2cfd5acaafa2002c097f964d3ce2725b6011fa8df233b770c",
+          "parameters.do_avgflx_em": "f6b2d6e06be7e9ccd8b4dd0d4fc821d964994466013967f2c0adc7d4421ba279",
+          "parameters.do_radar_ref": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.dveg": "b3de3b242acb4852ca64e987a7685a764a42523afc37095f04696db3151d7d07",
+          "parameters.emdiv": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.epssm": "048c43be5efab23b5a43786e60102713a54d820743be7e6d393441049248cc7e",
+          "parameters.etac": "7c0bcf1e899ae7b427eafffd015ceba83fce827e85577ea3e56ff21be21cf59a",
+          "parameters.extrap_below_grnd": "23a8fa89dc0817d298e784b0b72115c5f7b1e75e4e7408ddaa7db1e93e9dc439",
+          "parameters.fdda_end": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.fdda_start": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.feedback": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.flag_sm_adj": "eb90c8d7711f21a7043ee6da72ace101a6ad7b00d846d91a1751f788dcb94b9b",
+          "parameters.flashrate_factor": "e392eeaa9967584f3f600f4fc1cb4658a839a06610061096b8956497c0da1a5e",
+          "parameters.frames_per_auxhist22": "39b210ee1b7713e375b89cfd4b3e2bb7ccd94823ff9053bba6e853930e9d87c2",
+          "parameters.frames_per_auxhist23": "39b210ee1b7713e375b89cfd4b3e2bb7ccd94823ff9053bba6e853930e9d87c2",
+          "parameters.grav_settling": "8bc8c24d72e57599bc6a8e88303cd6030579b549456a7bc369a19dc9e5c14706",
+          "parameters.gsfcgce_2ice": "ddb8df05496a189e37e77ce3d1d104f2806f684a3386c754684952fe6d006c05",
+          "parameters.gsfcgce_hail": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.gwd_opt": "0241252dfacfa2330d91d081f3339672b2cb7ae930637218f5a9318ab6e03d4b",
+          "parameters.h_mom_adv_order": "9d50071092b1733b8c334627250a62dd1e79e071e4a8817363a15c0dc49c4f44",
+          "parameters.h_sca_adv_order": "9e1e118191f10c462ac6134fc6ec43a127e628af65c05f6940bf273afa839f48",
+          "parameters.hailcast_opt": "281603443b01d32547017c6f9a644885c2882ce6bada07c2a9ada65f67845823",
+          "parameters.hailcast_version": "b5422f1a306aa280043f3c30471277dc43e63354e38adf8c89dfc246e4879f6b",
+          "parameters.haildt": "17c5c12ce08129ecc38704084f6dab46e5397a47d7932e0325011faf5728fb43",
+          "parameters.hybrid_opt": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.hypsometric_opt": "a44b2e38e45f6a158cee0bde37c82658e990429c5665e66a9499a0aea6656990",
+          "parameters.iccg_method": "8cd6ff8a5ad907685bad9bcef6435fd152971f2c0a73053f84151ded6b8b1380",
+          "parameters.iccg_prescribed_den": "e392eeaa9967584f3f600f4fc1cb4658a839a06610061096b8956497c0da1a5e",
+          "parameters.iccg_prescribed_num": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.icloud": "c3f7f18d31df09582dd715ae85587a6a479d39d79356f0de832ce08af9769199",
+          "parameters.icloud_bl": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.irr_daily_amount": "7565354aa0e184c40a7766741fa5ed47c0676b356f53282e0bb0e94f2e8f299f",
+          "parameters.irr_end_julianday": "11d8ce68f2a82a1db0534e1f3cc0f5ab67772a75e3e70a385cf62177b37fa7f8",
+          "parameters.irr_freq": "e8d41e3725872f74c2da71eb30d981f5ccacaf3a37ed058d088fdee2e4cbc2be",
+          "parameters.irr_num_hours": "11d8ce68f2a82a1db0534e1f3cc0f5ab67772a75e3e70a385cf62177b37fa7f8",
+          "parameters.irr_ph": "11d8ce68f2a82a1db0534e1f3cc0f5ab67772a75e3e70a385cf62177b37fa7f8",
+          "parameters.irr_start_hour": "11d8ce68f2a82a1db0534e1f3cc0f5ab67772a75e3e70a385cf62177b37fa7f8",
+          "parameters.irr_start_julianday": "11d8ce68f2a82a1db0534e1f3cc0f5ab67772a75e3e70a385cf62177b37fa7f8",
+          "parameters.isfflx": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.isftcflx": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.ishallow": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.iz0tlnd": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.kf_edrates": "e3a9860329934a674919382d5726be4ef12a81b7d3410a6daf9998d8f70afb97",
+          "parameters.kfeta_trigger": "46b9a87c65871d9b0505492d61f4d5d3667434e8ff91b107204ce1ee2c50da56",
+          "parameters.khdif": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.kvdif": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.lagday": "0d8ff12f953a0c85e8372ce809b718832f35c39f10d7df9cd47caf1514357941",
+          "parameters.lake_min_elev": "974974d1ed5a57ab1ad7b0bcb8eba497fae9534d30d097df2f240d3f30f812fb",
+          "parameters.lakedepth_default": "d098f3e17c0721202b59dac4457578fba913d81586ff6b3c1de1d21945c18311",
+          "parameters.lightning_dt": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.lightning_option": "1ad84ef5c76eae0aa915043c8a68e8deea93a5f1c0e3e7289ff33627b5489c30",
+          "parameters.lightning_start_seconds": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.m_opt": "2999f2209d17ea9e50d8dad279eec20e4127b49e88900e538a83aef5e73c3b7c",
+          "parameters.madwrf_cldinit": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.madwrf_dt_nudge": "7a6775cb445d880512139fe2feb380f48cde20fb1134e1da4be39fc99950d8be",
+          "parameters.madwrf_dt_relax": "6fcf43045feb9ea439e1121568b4ca2db3887d2de125348525aa40e199136e01",
+          "parameters.madwrf_opt": "5a2253678e46a48757303f9dbb4992c549721380f6e71b879a0d7905a2b0fb65",
+          "parameters.map_proj": "ddb8df05496a189e37e77ce3d1d104f2806f684a3386c754684952fe6d006c05",
+          "parameters.max_obs": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.max_ts_level": "5f12ddc3548c75b34f1cbcf8524da2318201c6a839a0348c132dd01a31b97339",
+          "parameters.max_ts_locs": "27c55a06c64edfe76ab1260b0e8e3a57ccb2b55b29e3f4438bceceb32e8a150b",
+          "parameters.mean_diag": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.mean_freq": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.mean_interval": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.mindeepfreq": "cbe3982242c480d4c9809ece5cb52c976cd26b7061d0f350d9f34857d5ff06af",
+          "parameters.minshallowfreq": "cbe3982242c480d4c9809ece5cb52c976cd26b7061d0f350d9f34857d5ff06af",
+          "parameters.mix_full_fields": "d7309b150b6330965b92bc4187567282f119c14610b85d60421d963fe43bb000",
+          "parameters.moist": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.moist_adv_dfi_opt": "da06b3967f33575a98d470d00434c2c318507706495a2b1ec5bad17ad4535efe",
+          "parameters.moist_adv_opt": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.moist_cq": "a95ee3f50be554fade961d3a50b83519755280d64b401daf0ee6d70658ae9cd2",
+          "parameters.moist_mix6_off": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.momentum_adv_opt": "5d47c58f799cd52d5f59218937624210b0480e9841d4f051850f396af2fb28cd",
+          "parameters.morr_rimed_ice": "c423a2a6a21444c32b6748f2dfba6a6456c45adb30d484577380922109a2462c",
+          "parameters.mosaic_cat": "5bcc0cb7df42c4e2fe29d7de5cfe9eb4baf9e9f2f6819ccee8eb1ca44e599b2d",
+          "parameters.mosaic_urban_canopy": "beb435305f025e18190b020e5d37e5fbccf0441efe50e95a107e78c89bc0ac52",
+          "parameters.mp28_aerosol_source": "5fc2c4639f6a4b6b7f70c0c3c963b7b7a6ee8ede7b993a4b3739711678363de4",
+          "parameters.mp_tend_lim": "aad0bda6ab88d45522baf52e7ad212a38f71280ed44cff781f847ce172c60b36",
+          "parameters.mp_zero_out": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.mp_zero_out_all": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.mp_zero_out_thresh": "8d100095af50221f4d0a3b8317569ed9c3229b1d10b88d68b675fb50b9c0f24b",
+          "parameters.nest_microphysics_transition": "ce3957753f62a743b80b2e7f66fb110b4d1abf089def3c42b0101cc8660621ed",
+          "parameters.no_mp_heating": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.noahmp_acc_dt": "66a7d550e8baedd5bd6058c49f3bec7398b40e948495987852406c8c4d7ef8f2",
+          "parameters.noahmp_output": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.noahmp_snow_age": "d4d336e86552cdde4b3a06af92d273c8b2a7d29a589df14dac10d3255968ac8e",
+          "parameters.nssl_2moment_on": "12e2628e3f79f81136df73461b15e80875129bbefdd7af801fab17c863035411",
+          "parameters.nssl_alphah": "879af583f4efa49defb3291a4574a35471f4c3232355ad9a054fbb6081dfd14e",
+          "parameters.nssl_alphahl": "0f74e0b5cd3a75bd9775d31cd7830c68e9239ae8817f264e97bb7157b4bdad6a",
+          "parameters.nssl_cccn": "c550afa4fcbf7b8bc2a59ddb0e90fd0422077923cba05a2a7e99ebbc00db46de",
+          "parameters.nssl_ccn_on": "12e2628e3f79f81136df73461b15e80875129bbefdd7af801fab17c863035411",
+          "parameters.nssl_density_on": "8ebf3a425660c5a4b403c04d0efe1e20d9a958150ef9dccb0a67f2c3838d248f",
+          "parameters.nssl_hail_on": "8ebf3a425660c5a4b403c04d0efe1e20d9a958150ef9dccb0a67f2c3838d248f",
+          "parameters.nssl_icdx": "8f19893b62ea568bca76b25844da71fc60a57a11056f7afc4b1591ef1b05417f",
+          "parameters.nssl_icdxhl": "8f19893b62ea568bca76b25844da71fc60a57a11056f7afc4b1591ef1b05417f",
+          "parameters.ntu_ccnty": "05a7e535b90eaa5999c2b9d379a9d19e22560688a142e5f3f7809549df0b05b6",
+          "parameters.ntu_version": "4ea29b89633772603a1df960c7598f80f982744d0a865558e7775e51b8b34380",
+          "parameters.num_soil_layers": "3812e1de9062e982c8a9d1f09c104ad5f063d889838df88e23f2a717d04e9538",
+          "parameters.num_traj": "68156997ef50fa2071dc0255d03e27364af3fc92c8c5b89f22215868d5c8a46b",
+          "parameters.numbins": "0f5cb116cc4d3fecea905af540eec7339c4633da4eea71d2ef3892d4cc5b0ecc",
+          "parameters.nwp_diagnostics": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.o3input": "ec165016db4aa1abfbdd587f66a7d3aad3b757517e9367fd4868ed21a69fefcc",
+          "parameters.obs_coef_mois": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_coef_pstr": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_coef_temp": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_coef_wind": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_domain_id": "39b210ee1b7713e375b89cfd4b3e2bb7ccd94823ff9053bba6e853930e9d87c2",
+          "parameters.obs_dpsmx": "63dae8b6cc3d9f61576a4664e9395ff7c7b2de71c3e28b7facfc596bee2a39e3",
+          "parameters.obs_dtramp": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_idynin": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_inputfile": "253abd5f660e250fefbe18bf0ee84d1d28a169f6cd125cb604f59649d83a62d5",
+          "parameters.obs_ionf": "39b210ee1b7713e375b89cfd4b3e2bb7ccd94823ff9053bba6e853930e9d87c2",
+          "parameters.obs_ipf_errob": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.obs_ipf_in4dob": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.obs_ipf_init": "a95ee3f50be554fade961d3a50b83519755280d64b401daf0ee6d70658ae9cd2",
+          "parameters.obs_ipf_nudob": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.obs_levelidn": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_max_sndng_gap": "8746415bd31ca170a6ab67e86f1b7349a46c1263ede4102f80605225447f9c18",
+          "parameters.obs_no_pbl_nudge_q": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_no_pbl_nudge_t": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_no_pbl_nudge_uv": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_npfi": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_nudge_mois": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_nudge_opt": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.obs_nudge_pstr": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_nudge_temp": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_nudge_wind": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_nudgezfullmin": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr1_q": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr1_t": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr1_uv": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr2_q": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr2_t": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr2_uv": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezfullr4_q": "7842cde03c26542bd7070c2c487b402c7471cd0d317e5e958b2e51b19b77cfe7",
+          "parameters.obs_nudgezfullr4_t": "7842cde03c26542bd7070c2c487b402c7471cd0d317e5e958b2e51b19b77cfe7",
+          "parameters.obs_nudgezfullr4_uv": "7842cde03c26542bd7070c2c487b402c7471cd0d317e5e958b2e51b19b77cfe7",
+          "parameters.obs_nudgezmax": "16c87be39fe75c6c31cc19d03bb340e3db7a3d3c78b8b61b61c877aae6a5865a",
+          "parameters.obs_nudgezrampmin": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr1_q": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr1_t": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr1_uv": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr2_q": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr2_t": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr2_uv": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr4_q": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr4_t": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_nudgezrampr4_uv": "95618da7715641231c993bf7d66beac55e4a5bed0c7e01f4c96bd669dc8fad9b",
+          "parameters.obs_parent_grid_ratio": "39b210ee1b7713e375b89cfd4b3e2bb7ccd94823ff9053bba6e853930e9d87c2",
+          "parameters.obs_prt_freq": "d237d8097434e0a3ca87b4dbca24a697c181d43016b6b3411a29812de79a8c45",
+          "parameters.obs_prt_max": "d237d8097434e0a3ca87b4dbca24a697c181d43016b6b3411a29812de79a8c45",
+          "parameters.obs_rinsig": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_rinxy": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_scl_neg_qv_innov": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_sfc_scheme_horiz": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_sfc_scheme_vert": "975c278a9747794f4ff5fb8b01d5500c2a75bf2f224f7c5ef6edb5335bfad4ba",
+          "parameters.obs_sfcfacr": "e392eeaa9967584f3f600f4fc1cb4658a839a06610061096b8956497c0da1a5e",
+          "parameters.obs_sfcfact": "e392eeaa9967584f3f600f4fc1cb4658a839a06610061096b8956497c0da1a5e",
+          "parameters.obs_stand_lon": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_truelat1": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_truelat2": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.obs_twindo": "14eb5ade7ac1691dff16dd327b946f0e9a6a50630bbfcd217fb93a5e61775fa6",
+          "parameters.ocean_analysis": "ef0b393db3fdb47f301f8915f27a9424c92c3b0048b2048a690dfd3b66916e70",
+          "parameters.ocean_analysis_source": "a35d697a938fb373b5288018c2e76dcb3f6cd3d7ddcf9856d3039d9680d0f7c8",
+          "parameters.ocean_levels": "f535c15fac8ac619c88a4fcb7d5b3561499f4e460e71f84dcb6f20b33f104e23",
+          "parameters.ocean_mld_climatology": "ffad4b2b91b3b0f7828dae8cb9f5254b0e65d9c86fb10f326c4e7ee1b17a323e",
+          "parameters.ocean_s": "5432a0bd8e0b5830833726c9677315f37e7dd6059d19d0c0d8bbcf62a1368f6a",
+          "parameters.ocean_t": "5432a0bd8e0b5830833726c9677315f37e7dd6059d19d0c0d8bbcf62a1368f6a",
+          "parameters.ocean_z": "5432a0bd8e0b5830833726c9677315f37e7dd6059d19d0c0d8bbcf62a1368f6a",
+          "parameters.omdt": "31e92e93c122cb37c2d89a41c7e689a64fa970f5a5e6a202c7972bdfb4fe68d6",
+          "parameters.oml_gamma": "9ee0d0bb31fcd2fbf343f1583a4c928125f366b5e169e4bf6d07438c9e4fcc86",
+          "parameters.oml_hml0": "117e24f8163a2ea3855e8d260d023f624d097a9996f319b4fc8f823ad08f4fe9",
+          "parameters.oml_relaxation_time": "c8d6c10f3e9d4366a30ff790ce50bf1da8811c302fc52eec2f7a9b5cc089c917",
+          "parameters.open_x": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.open_y": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.opt_alb": "6dc2eb2699e0b63876200f409d4fb70b578f3cf43c009a6e5e832423e23efa2e",
+          "parameters.opt_btr": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_crop": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.opt_crs": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_frz": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_gla": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_inf": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_infdv": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.opt_irr": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.opt_irrm": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.opt_pedo": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_rad": "71e1238426a4db8bcad0745c583c35803916e0ae400b0fb9afc7f72274524e49",
+          "parameters.opt_rsf": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_run": "71e1238426a4db8bcad0745c583c35803916e0ae400b0fb9afc7f72274524e49",
+          "parameters.opt_runsrf": "8fdc598185e07afaf2bd5fba7b87052c2161242c0fd2b7066e8f42d4d866f67e",
+          "parameters.opt_runsub": "8fdc598185e07afaf2bd5fba7b87052c2161242c0fd2b7066e8f42d4d866f67e",
+          "parameters.opt_sfc": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_snf": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_snow_compact": "a44b2e38e45f6a158cee0bde37c82658e990429c5665e66a9499a0aea6656990",
+          "parameters.opt_soil": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_stc": "469aeffd200da179c48dda4627afec891dc8b2281ce58624006b595e95015bdd",
+          "parameters.opt_tbot": "6dc2eb2699e0b63876200f409d4fb70b578f3cf43c009a6e5e832423e23efa2e",
+          "parameters.opt_tdrn": "9cf322c196fc2e27de3ffbe5a14df7b7d246b1aa857d67e2054b09abc4445a99",
+          "parameters.opt_thcnd": "a44b2e38e45f6a158cee0bde37c82658e990429c5665e66a9499a0aea6656990",
+          "parameters.opt_tksno": "a3d41f818cb37e775f18cfb14e70210340f180711d16ebdfd2fb736d5c006de7",
+          "parameters.p_lev_diags": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.p_lev_diags_dfi": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.p_lev_interval_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.p_lev_missing": "b5a285674e579d79fcf2b56c0f134c77d8a09f99da79fabe6446ef9d787e2992",
+          "parameters.p_top": "12c23ebacef79e322705d0309c9a0e6fc797d5456decbb13237b952ed706202c",
+          "parameters.prec_acc_dt": "df1ab9461c1535cfb940ccac4d25cc710663d9fc95e04995832b138c76047932",
+          "parameters.press_levels": "246a34197f6b300c85b60c39037da9a42e17dce05ea37310e0f9fd5861b9a90a",
+          "parameters.pxlsm_modis_veg": "dcbdce364bc3825086944a9dc67dccba47406b10679de7fb7728a64ea51ecc10",
+          "parameters.pxlsm_smois_init": "764577335ac24e47a033ebf4cf9852f6b26e2e0bf17d2f48a888dd92a81ace4d",
+          "parameters.pxlsm_soil_nudge": "8aaaa0fcbd30e7c990b39731ebb80acb1695de9be6f8759fd0067e785dd27291",
+          "parameters.ra_call_offset": "d10b15ddf8b3484a0f67644e17aa49b5dba76ebb4920dbc1d597c23f0cf4ef2a",
+          "parameters.ra_physics": "7300aa47bd77133b68e5eb0b166817c3aaa931724fcd804a5e936d5df1ac407f",
+          "parameters.ra_rrtmg_variant": "1c2b3472b55b6f2a986f3c068ce9ce03edd37aa0e52b655e68d41dd8832b0f48",
+          "parameters.ra_sw_eclipse": "fdac89597c64479875c3405cfe0376eb3a1fc902e70c64034810b811c71f7390",
+          "parameters.radt": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.radt_minutes": "3d8642460960432b9d32d1a9f8f927b7d6088a28090a2ecef5321c08b7494479",
+          "parameters.rbinsize": "3f65f149084be25cf053f6c8675843759ef51c7e1f2de96108c8fbb441217634",
+          "parameters.rdlai2d": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.rdmaxalb": "e7fc61679cfae15c25c6df7b811c5b4a593a0a81ac0c91f5e801988482e30634",
+          "parameters.relax_zone": "57247149e335f84aa3d0c20d7bdb9e0bc1036c74e0de810be792ff56ee5bf11b",
+          "parameters.rk_ord": "7d050ece84efc5d66e1250d4cd091c4dbe32497c5b7f1ef37bb0c3fc7e1ab73b",
+          "parameters.rrtmg_aer3_source": "a3bf85a6440ea55a96b8235833121f4c7c0429270978a7056136f051e8e36b18",
+          "parameters.rrtmg_aer3_type_source": "6632ebc3259cbff27f4fb3f2ffad229d50315317e23ddfe81be72a223773c81b",
+          "parameters.rrtmg_cloud_optics_form": "6e8f1b3f47bdec7c0275ede119d83accbb8546fdf7ae36548e5724652c1aa95c",
+          "parameters.rrtmg_smoke_manifest": "867a52086d3195ee3a6b65684047ce086c8c8bb437a32533add9262b579276c3",
+          "parameters.scalar_adv_opt": "61dd0d907235b617f52d7d9249e0ed188f0c0b6ebb99b9d13a0ef33c43eded5e",
+          "parameters.seaice_albedo_default": "58436422163acb3565afbcdcaaf2e9a58867f9c97ecc6e0fece5fc658a3d8440",
+          "parameters.seaice_albedo_opt": "3791ee235cd4156682facc203f2cd3081ec6940373cabc37e3620df2752a80c7",
+          "parameters.seaice_initial_thickness": "9645d17a25e68e6da3daa12d1b9d33824b8bab1f43339a1aba155d561afa3baa",
+          "parameters.seaice_new_ice_thickness": "2bc6e96b412badcce9c9845966df237cf05089fc991ea6a0f806c3bb9f467bfd",
+          "parameters.seaice_ocean_heat_flux": "8fdf7a1104d2e6dcdae4842f068b17c4fc7e5c88828e931be85de82a0b26cd85",
+          "parameters.seaice_prognostic": "d706caf20c9e7bb107029cea997da55798339860281fd8e69c7c40a40bf98e4f",
+          "parameters.seaice_snowdepth_max": "09ec776f8a226e3d65b5a84db006335eaff6bec652740a1962781bfeba8d92f2",
+          "parameters.seaice_snowdepth_min": "473b9c47bd876ca7ca024744528cd9fc9552081b3da3388dde6fb9fa613cc88b",
+          "parameters.seaice_snowdepth_opt": "9438ad526fd233f09ed824d49291aa1dceb1a6b7f7632a1bc2c5770a58d771d6",
+          "parameters.seaice_thickness_default": "0215fa9c866f04a7e9a78f5e30b68f5f7c888479a875c91b9fe79844b34800f7",
+          "parameters.seaice_thickness_opt": "9438ad526fd233f09ed824d49291aa1dceb1a6b7f7632a1bc2c5770a58d771d6",
+          "parameters.seaice_threshold": "d19842ad9cae22583045d779018dbe2c1faf9ccf0ffa392a0daa71a32a62310b",
+          "parameters.sf_ocean_physics": "2e6de2afffe0053b1fd69f8ab6613f08f8c33d1202eb92f8dc0b4fb96262c03c",
+          "parameters.sf_surf_irr_scheme": "e392f2a41f31f9b036c6fd047f732e86e687f6a800a01f66c831377ce7060a1a",
+          "parameters.sf_surface_mosaic": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.sfs_opt": "2128e011ccf770118ef9f3ac3daade1ecb3ff249d00d1c98682948305c2adb95",
+          "parameters.sgfdda_interval_m": "2ab93aaa49c1eb2268ef40baed9aed9a9a138ebb28518df7992f80ec47e9e4e9",
+          "parameters.shalconv": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.shallowcu_forced_ra": "df755f46b59c5902f4a9e7347237f33ddb49b1180b97e9f8738689f28d607664",
+          "parameters.shcu_physics": "92c076c0c80b65f010bf5639b0f1363d6610bf2172c618833bb1116061c46930",
+          "parameters.slope_rad": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.smdiv": "befc975958974fecf8c8b01068d9a1086f31837a07bbcbb09ca1888303780116",
+          "parameters.smooth_option": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.snicar_bandnumber_opt": "6367b990b18250c94dbebf3cd86963d5b8ba4775abd15e928fb0c540b3eb21b6",
+          "parameters.snicar_dust_optics_opt": "ddb8df05496a189e37e77ce3d1d104f2806f684a3386c754684952fe6d006c05",
+          "parameters.snicar_ice_ri_opt": "f37e69557dc1d493aa7f4c210a05eb4dd08cbca01b6636166aa934620ca280bb",
+          "parameters.snicar_lap_opt": "9ea0f08531f4cc7f36077de9545d3f6e0bf15ca237d08916012744a8fb2261ce",
+          "parameters.snicar_solarspec_opt": "5c113f9dc606a8a0f1da29ff8461477cdcdac8f1477ae2d961c3a8839a093933",
+          "parameters.snicar_solver_opt": "a44b2e38e45f6a158cee0bde37c82658e990429c5665e66a9499a0aea6656990",
+          "parameters.soiltstep": "66a7d550e8baedd5bd6058c49f3bec7398b40e948495987852406c8c4d7ef8f2",
+          "parameters.solar_diagnostics": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.solar_generation": "84580a23d253ca63dd70d3bda18dd19c9a43e5a1f8de4802fe6df84882366e13",
+          "parameters.spec_bdy_width": "fa89c4b7395eaa07c53adebfeb2b7196f9a8be890ca2264ee493bbc2f48f5321",
+          "parameters.spec_exp": "b40dbe39ef01cf9c7da38b951941e0732d18c61ddaef0c1512441426c036f6f9",
+          "parameters.spec_zone": "adfa7cc7e13c1e3d1d213088aa850826f75ff8ee8e708e2a6c5557f6b9519e88",
+          "parameters.specified": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.spp_conv": "4afee4711f2456713b3d55362c58033dc3006ac63ddd38ed92627ca504cffd6d",
+          "parameters.spp_lsm": "eb90c8d7711f21a7043ee6da72ace101a6ad7b00d846d91a1751f788dcb94b9b",
+          "parameters.spp_pbl": "4afee4711f2456713b3d55362c58033dc3006ac63ddd38ed92627ca504cffd6d",
+          "parameters.sst_skin": "e9a03f1facc658042136c288009bdd5271af9a44b0244c3037ed78d972a4d73e",
+          "parameters.sst_update": "5195eaf06cace4482d5155f1b9b96d7fff9295bacf779811f1f28e338e2c84a5",
+          "parameters.surface_analysis": "c123a7f3d54da0c564413cfe3a1998f54f1bd437ba33ba477d3669bd8bcbd70e",
+          "parameters.swint_opt": "cc09c00b7719f5d9c984cf381c3999d18219ac75ec7b9973e270a7305e642109",
+          "parameters.swrad_scat": "9e7aaf7fc3980a59b5935ced197b32721dd69d38f43685254f6026bafa78ddea",
+          "parameters.td_cutinspeed": "fd65335eaf6a3e319e2cf0659f00ceda9b5e108590df83b1eebffa0c1be4c7f7",
+          "parameters.td_cutoutspeed": "feb2f71493cffb5cdc7da2a7d7e9f7e4e3da9a93dca9208b8b7e2fd1f333e22f",
+          "parameters.td_diameter": "d963c01f27b3242e7f981033d06ec9e7cd13b79036856ce016322366eb3995db",
+          "parameters.td_ewfx": "fb8b1de50f08eb913445b942d9fd3bd37ef5e05e511ab8b55cc8ec0ec344ab0f",
+          "parameters.td_ewfy": "fb8b1de50f08eb913445b942d9fd3bd37ef5e05e511ab8b55cc8ec0ec344ab0f",
+          "parameters.td_hubheight": "d4a9a1f7e2d832b4956c8f43e98a081efcaf0d1fa4ca402f12d2381592d53bce",
+          "parameters.td_power": "dce00f37b7da0b8044903f1dbd39fdaaec8115788cfce4977bf813f7cfd980c6",
+          "parameters.td_pwfx": "ce036eecf09b331e61881c64efa93ad000c1ecc52366c335875a390b9fe813b2",
+          "parameters.td_pwfy": "ce036eecf09b331e61881c64efa93ad000c1ecc52366c335875a390b9fe813b2",
+          "parameters.td_stdthrcoef": "ec9e3665e9be32514c64f0a478ffeb19c107b33999992654fa43a1e3cae66ab6",
+          "parameters.td_turbgridid": "288c9b24526f2995f72358b77026eeb25829b630534621624e67427ae5a15b22",
+          "parameters.td_turbpercell": "548a6c1d9c875263dbd901e880d4bbfaf6f1debfea73f670fb322b626338755b",
+          "parameters.terrain_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.thbinsize": "3f65f149084be25cf053f6c8675843759ef51c7e1f2de96108c8fbb441217634",
+          "parameters.time_step_dfi": "e1720e9b6ebe1eb2bfcfbcf5aa5b2ca62c36386e3be4a55888b414b1ca9efe28",
+          "parameters.time_step_sound": "4a8641e526e9adfe73969fa4a94519b88d6874cdfed696c34ccb2ec45e13eaff",
+          "parameters.tke_adv_opt": "3bcd622bd4f5ba144ff5bc27c7ba519387f6463cedad0d18422c4c2b1d437449",
+          "parameters.tke_mix2_off": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.tke_mix6_off": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.tmn_update": "18cd3ad75823af8c9d858e430a4b72314dc59f52eb0c9b0c759487e57628cf10",
+          "parameters.top_lid": "e7fc61679cfae15c25c6df7b811c5b4a593a0a81ac0c91f5e801988482e30634",
+          "parameters.topo_shading": "50a62ec0f6c5a92cd45685d10a1ad42b73eb4d07b2931672e04e88972f0aa5c1",
+          "parameters.topo_wind": "da06b3967f33575a98d470d00434c2c318507706495a2b1ec5bad17ad4535efe",
+          "parameters.tracer_adv_opt": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.tracer_mix2_off": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.tracer_mix6_off": "d911471ce55cfc305d431785b07d2689fbd1e3fac3cd29e0d67ecc5fe8860b3c",
+          "parameters.tracer_opt": "4dc54e25043e7989c2d0d2890f1cb2725243c9566c024f172dafb68213180693",
+          "parameters.tracer_pblmix": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.traj_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.trajectory_input": "253abd5f660e250fefbe18bf0ee84d1d28a169f6cd125cb604f59649d83a62d5",
+          "parameters.ts_buf_size": "5b0016e3fffc0cb9b4067c6a7c45edd59c83a69881560aafc172f9169c720101",
+          "parameters.tslist": "eab08eb3ce953aaa15158a588f351e997f55451e7e13f7d3c19528ba1192f669",
+          "parameters.tslist_unstagger_winds": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.ua_phys": "c3e450cc7d6c6bceab503f43dcc5c4bdeb255a2b183a04bb91d9bc0bcae579b8",
+          "parameters.udm_version": "5a10c910f573a6b6b1fb9e26e64c967b784f46a5917185838d4f06c6ec9ff234",
+          "parameters.upper_wind_limiter_form": "805dc890bfdb6026f0ab9a885fa969b8830327d73a4d232a614e2a75af4237e6",
+          "parameters.urban_table_dir": "582a976d221b5f63743a61834ff0b59b2dd3698bbaddb8a0e5d273a1417f6541",
+          "parameters.urban_water_balance": "ffcdf76f930bfd5791176001e00a1abb4ea86268d648aed397622a7f2c49837c",
+          "parameters.use_lakedepth": "06b1f722e34580d4da221fa2d57c38ef6c5c4c257004b5c5b96e159996646ff9",
+          "parameters.use_mp_re": "c6569b9e91ac5dab6dcd9a92c1ea46b32134da6e0388c3935b120622e920f7a5",
+          "parameters.use_rap_aero_icbc": "2bba74ff5767f1d80dfb9ca751f7a5ee252baf03eef41b41997dd38309dc3283",
+          "parameters.use_theta_m": "7e74d7112146611fb0323edc4b0c2fc6522d8de033000f0510302f494dc3ceee",
+          "parameters.use_tot_or_hyd_p": "f5aaa187752a930479bd39336782b9fcd8b56d87c903cbeb304b6084066a82d3",
+          "parameters.usemonalb": "dc98a133f5e5e55f9c09ab312b3e7fe825aa91ee06e74611014667fa25884c23",
+          "parameters.v_mom_adv_order": "828c32cdfc224c03216b15dbb97d1c656bd3eb3347c2b5491206370e7ad3664b",
+          "parameters.v_sca_adv_order": "a7f22725158c65c9db921b70501ae34612ca5f255e659d99c81b4268b49e1797",
+          "parameters.w_damping": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.wif_input_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.windfarm_deg": "049288965721899e1dfdc8a6416d120f03eaeff8d55c1a8ce850bf56d03ce78e",
+          "parameters.windfarm_ij": "bd891aed2b234b44cbc82cff4e2470673d8bad7f57dd2ec8749fdf7eac286612",
+          "parameters.windfarm_induction": "4f7b6f2c5305ec79500eb8add0db4596a3765f88c21e2236876f04933c75d0b9",
+          "parameters.windfarm_overlap_method": "b46d207cad20b0c13e3aa6d3fe3d6e8ea17f95d38074e5bbd742770ae082c1eb",
+          "parameters.windfarm_wake_model": "4c2fcb2d6b2c271f741030838a8e01c4139550f694b894d58088e75dc3f3af1c",
+          "parameters.windturbines_spec": "6b1e82243f87b0b10d4f29d40eafb94c14cf5b7f1e12885795e73f2e1af5330a",
+          "parameters.wrf_rrtmg_compatibility": "f8fc0c8539618781bc0719e1473c8543cea1f9e730d43931850c2f193ae5f009",
+          "parameters.wsm6_hail_opt": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.ysu_topdown_pblmix": "c423a2a6a21444c32b6748f2dfba6a6456c45adb30d484577380922109a2462c",
+          "parameters.ysu_version": "8511103bfff0903912b5361b249a1a4c6a598fdf72618910533b450b90696c95",
+          "parameters.z_lev_diags": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.z_lev_diags_dfi": "f9fb6112bb3fd06c4a0b096a226e7dcc086b5b844b55cfb330daf60d9ce6a61c",
+          "parameters.z_lev_interval_s": "02ca6d4c8ecde0868877af4561624b9c5d3e306a7f770d7afac10d1f61fe6e56",
+          "parameters.z_lev_missing": "b5a285674e579d79fcf2b56c0f134c77d8a09f99da79fabe6446ef9d787e2992",
+          "parameters.z_levels": "246a34197f6b300c85b60c39037da9a42e17dce05ea37310e0f9fd5861b9a90a",
+          "parameters.zadvect_implicit": "a983c04f8431f92713b1be7fe9d01878aeaf4a35d1e683b51d8c69dc996a72b9",
+          "parameters.zadvect_implicit_variant": "4f1fa0dfadede586f3a991e26882611ebe1614f947b0d989831635ce1886537d",
+          "parameters.zdamp": "609a8d41df8f56bb69c8bc564f7746e12be9d2f5a6e0a7130f085620b0e0c88e",
+          "transitions": "ac7d6b7f8560f428d71cf870b1cd3e69f920ff4b77a44af0fad1df410287a3bd"
+        },
+        "schema": "gpuwm-physics-registry-parts-v4"
+      },
+      "registry_sha256": "8707b5dc3e772e3b291247eae62a544ec2d61939cdfbe9407f13f6b2f57a7985",
       "schema": "gpuwm-front-door-physics-selection-multi-domain-v1"
     },
     "schema": "gpuwm-native-direct-wrf-export-v3",
     "source": {
       "contract_sha256": "3dc8f753e09932971f253f29bce61e254235edd55342c2e89e74ce026ae9bd02",
-      "geometry_receipt_sha256": "d5781bb416e9224470748ef823af25b357a88335c27268b4e10c51776a1d04a4",
-      "prepared_content_sha256": "2f7f7cf96411ded4db64dc877f55b639d91573cacbfb56a09f8969f4d71032ab",
-      "prepared_header_sha256": "4549e8df21d30f39fbb011b28f9386e6013f68614c886056e1a2dd7ace915bc6",
+      "geometry_receipt_sha256": "5bb0c985e71bbd11f6cce8a1f1d148131b1f0d1689394e90a407d63d877955b6",
+      "prepared_content_sha256": "95fb1121fd81f5c195bad4998fcd73646006445b4ec708ac9ab6ed1783782865",
+      "prepared_header_sha256": "94f81a45607233eb95328159e02a7c025b674303726c7b8cc06d0491ccbfe3fa",
       "resolved_physics_contract_sha256": "f486395516ca9746d8b259f06ccb5913a23210515f3cd0328348f09695cb1366",
-      "static_cache_sha256": "44f756ab7ebf82ea8808b8072e9cfec627d18a6ddca79cbd406157f8d4a33d17"
+      "static_cache_sha256": "7fe1f2e389027feae36a70dfb1ac789e833cac181948282ad945a2186a0c92f1"
     },
     "status": "READY",
+    "use_theta_m": 0,
     "valid_time": "2026-08-17_00:00:00"
   },
   "forcing_hours": [
@@ -138,7 +595,7 @@
     "cache": {
       "bytes": 2085978,
       "path": "native-static.npz",
-      "sha256": "44f756ab7ebf82ea8808b8072e9cfec627d18a6ddca79cbd406157f8d4a33d17"
+      "sha256": "7fe1f2e389027feae36a70dfb1ac789e833cac181948282ad945a2186a0c92f1"
     },
     "geometry": {
       "center_lat": 40.0,
@@ -203,10 +660,10 @@
     "schema": "gpuwm-initialization-moisture-floors-v1"
   },
   "prepared_cache": {
-    "array_count": 106,
-    "content_sha256": "2f7f7cf96411ded4db64dc877f55b639d91573cacbfb56a09f8969f4d71032ab",
+    "array_count": 109,
+    "content_sha256": "95fb1121fd81f5c195bad4998fcd73646006445b4ec708ac9ab6ed1783782865",
     "path": "prepared-cache",
-    "payload_bytes": 17293992,
+    "payload_bytes": 17323992,
     "schema": "gpuwm-prepared-real-cache-v1",
     "status": "BUILT"
   },
@@ -216,9 +673,16 @@
       "abi_version": 1,
       "name": "libgpuwm_preprocess_cpu.so",
       "required_abi_version": 1,
-      "sha256": "2aca62887c132596ad69f867fcb84815501de785bce092ca5c77c2f3e3939ab7"
+      "sha256": "c661b5b4f865a5832a740351bd1690959734704ff790a1ea0352668b018b87c1"
     },
     "contracts": {
+      "model_level_column_assembly": {
+        "exact_mode": "zap_close_levels_pa 500.0, force_sfc_in_vinterp 1",
+        "force_sfc_in_vinterp": 0,
+        "model_levels": "some level's PRES spreads by more than 1 Pa",
+        "surface_level": "at least half the source's own lowest-level gap below the lowest level, else that gap",
+        "zap_close_levels_pa": 0.0
+      },
       "surface_pressure_mapping": {
         "output_dtype": "float32",
         "policy": "canonical-f32-coordinate-f64-bilinear-single-round-v1"
@@ -226,70 +690,121 @@
       "vertical_stencil": {
         "policy": "wrf-v4.6.1-strict-fp32-zap-close-levels-v1",
         "predicate": "separation < zap_close_levels",
+        "top_endpoint_policy": "native-pressure-top-colocation-relative-2pow-16-v2",
+        "top_endpoint_relative_tolerance": 1.52587890625e-05,
         "zap_close_levels_pa": 500.0
       }
     },
-    "host_cpu_count": 24,
-    "implementation": "rust-scoped-threads-fp32-v1",
+    "implementation": "rust-parallel-fp32-v1",
     "implementation_tree": {
       "files": {
+        "woof/core/diagnostics.py": {
+          "bytes": 12046,
+          "sha256": "332c1fdd9cab806a70daac3573609be0941fa23aad6facc8d840d6c26f6b0ef2"
+        },
+        "woof/core/host_libm.py": {
+          "bytes": 7287,
+          "sha256": "61ae69da9d5d655867c53281a7f6e3a240093f7ba860dfa823d930226fb4abbc"
+        },
+        "woof/core/kernels/soil_points.cu": {
+          "bytes": 796,
+          "sha256": "50ec337be67c7f2d15bd031608622ccb72c503523cc8eeeb0040243eb31b888b"
+        },
+        "woof/core/nest_interp.py": {
+          "bytes": 61682,
+          "sha256": "1b42e9ec6d7a5bba6c326c563f73fb1517dee9db49a3e4871f25161174377e05"
+        },
+        "woof/core/noahmp_libm.py": {
+          "bytes": 64241,
+          "sha256": "399457c0ecce1134a89f0032f4752533dbae36825cee4c26fbb713537cf2d8c3"
+        },
+        "woof/core/state.py": {
+          "bytes": 94360,
+          "sha256": "50319dd7e825c0092573a454745b907f3c9b31bbeff9e996cee2cd9ba831a42d"
+        },
+        "woof/core/thompson_entry.py": {
+          "bytes": 35703,
+          "sha256": "3aa40561b746060df89f8b7b7e21d51f9cfcbe7ee6d7496a70d5e95cbe57b018"
+        },
         "woof/ingest/atmospheric_window.py": {
-          "bytes": 10659,
-          "sha256": "2bd674f105db513b0cfacc9c7881447f4a805354bef9e42f0d9f90ec65b16acd"
+          "bytes": 11076,
+          "sha256": "798b8b38175a35ffcdd40cfd21f9a0242baed48006bc13d46d831a81cbc33c2c"
+        },
+        "woof/ingest/cold_start_cpu.py": {
+          "bytes": 12536,
+          "sha256": "44a4b0db1b4ac00d83cde6e95a3a3d6466a73e89aad7fa402b1e119ef85a655f"
         },
         "woof/ingest/cpu_backend.py": {
-          "bytes": 82972,
-          "sha256": "961d9d4e7f7b05a360ecd17d5b8248a39bbf70033516ff00972d5f3f4c744c95"
+          "bytes": 107175,
+          "sha256": "02bc8f7f038aaa6508e92152d6942dc3f2412e2a59d729ebf61440e3b82383b0"
         },
         "woof/ingest/horiz.py": {
-          "bytes": 109477,
-          "sha256": "1eff61ef52e79bdbd212dff7dd118bebe03134388a3bc4b5ad76ae8af25bae3d"
+          "bytes": 158249,
+          "sha256": "989c81a51d2d9d47054ced89846d2d32f4d4676c810aedb53ccf7d21a4ee83ff"
+        },
+        "woof/ingest/host_arrays.py": {
+          "bytes": 10494,
+          "sha256": "9701bb62c7dd2d53e8ca3b178def3493b980d72019ff2f65f174afb01c8f0862"
         },
         "woof/ingest/interpolation_support.py": {
           "bytes": 2554,
           "sha256": "432895a05af865b2138c6ba109d13e39fe61c83a4f66eaea62196f5348875fe3"
         },
         "woof/ingest/lake_temperature.py": {
-          "bytes": 8908,
-          "sha256": "250a97b710e696c650f817be01cad3459495cc1ab20e7e509580c223f6c4a177"
+          "bytes": 14311,
+          "sha256": "62979fd8c9caef197d1a88b72ef50b4d35089b3d71423bf89652373e55a4af63"
+        },
+        "woof/ingest/nest_init.py": {
+          "bytes": 120607,
+          "sha256": "bf7759596a735aa5d7446a670e244c069a19bfadebedfc4a8bd36ea000f5dd31"
+        },
+        "woof/ingest/preparation_fingerprints.py": {
+          "bytes": 4055,
+          "sha256": "63a1727a6f0e5c6ef45b1baffd719d868b1420c8babed939554082b4a4da901a"
         },
         "woof/ingest/preprocess_backend.py": {
-          "bytes": 57936,
-          "sha256": "1ce60d3ccd547d9c90a5efa4c84b8f22c6baf925dc49d002527947f4915d2645"
+          "bytes": 91654,
+          "sha256": "1c36b7d0f93ef1ca74088a680497f06bc31567af32673c6d002765400a6a844d"
         },
         "woof/ingest/real.py": {
-          "bytes": 250606,
-          "sha256": "8eb3989f1860705cea4df3657413acaa7002aa0dd2267c30d1f29b4719bda1b5"
+          "bytes": 368706,
+          "sha256": "7b90f455358e01a8a7798b90973631ebd704e362e337bf8f0daed85e29fd29fa"
+        },
+        "woof/ingest/soil_points.py": {
+          "bytes": 2047,
+          "sha256": "1cbfd65878c288d9eb03903622c83461ee5839f5852943af18c58e347b54edcf"
         },
         "woof/ingest/vert.py": {
-          "bytes": 18000,
-          "sha256": "bf3d77e20d7e3a2ab4c5fdd651c38e06e26b6e057b4ac139e28bf859704c0c80"
+          "bytes": 22605,
+          "sha256": "e1c3b53ecc86788e41065bcc761ad536eed5cb7208ddeaa7d358880c6971b1c9"
         },
         "woof/ingest/water_temperature.py": {
-          "bytes": 42305,
-          "sha256": "d7d3c29d09dea0103149999dbc96225abbcce6a19bebd551477d5f6a5f308f19"
+          "bytes": 47883,
+          "sha256": "c7c0b37d891ea86e3406a32a70e642f71dfd3f3058ed1fdb4d623e5243b05bfe"
+        },
+        "woof/numerics.py": {
+          "bytes": 11347,
+          "sha256": "20cc28a8c54f1d9b40a1d73e6d73030cdc0bdb6bd866d3bcf4fa33573bb9755f"
         }
       },
       "schema": "gpuwm-preprocess-source-tree-v1",
-      "sha256": "aeb389cbf2db1b0922d51141d4638ed812ace8217b42b7bd689914eac5b76f8e"
+      "sha256": "8c4efa138cee9f232340bdaf42745e84615e6cd9b230696e22c7b1f86644790a"
     },
     "masked_surface_chain": {
       "bridge": {
         "abi_version": 1,
         "name": "libgpuwm_preprocess_cpu.so",
-        "sha256": "2aca62887c132596ad69f867fcb84815501de785bce092ca5c77c2f3e3939ab7"
+        "sha256": "c661b5b4f865a5832a740351bd1690959734704ff790a1ea0352668b018b87c1"
       },
       "entry": "gpuwm_wps_masked_chain_f64",
-      "implementation": "rust-wps-masked-chain-f64-v2",
+      "implementation": "rust-wps-masked-chain-f64-v3",
       "stencil_entry": "gpuwm_masked_bilinear_stencil_f64",
-      "stencil_implementation": "rust-masked-bilinear-stencil-f64-v1",
-      "workers": "auto"
+      "stencil_implementation": "rust-masked-bilinear-stencil-f64-v1"
     },
     "schema": "gpuwm-preprocess-implementation-v2",
     "selection": {
       "backend": "cpu",
-      "reason": "named by the caller",
-      "requested": "cpu"
+      "requested": "auto"
     },
     "vertical_interpolation": [
       {
@@ -299,10 +814,9 @@
         "reason": "the CPU preprocessing backend was selected",
         "source_levels": 13
       }
-    ],
-    "workers": "auto"
+    ]
   },
-  "proof_content_sha256": "98ab62b140aac1b2b4d4561b042fff0b057c967982ee8f0b21c74c2de48a54d1",
+  "proof_content_sha256": "ca52bc206a8feedd268c4eebf59768e74bbbbfd9061fdd9a74138eea8dd2a023",
   "schema": "gpuwm-mapped-direct-wrf-proof-v1",
   "soil_texture_downscale": {
     "advisory": false,
@@ -359,7 +873,10 @@
       ],
       "field_subset_sha256": {
         "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
+        "sea_ice_fraction": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
         "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
+        "snow_depth": "e65338f820f0381b2a306f5bb8b331ce11e38c08751fdf43e32b6ed070eb986a",
+        "snow_water_equivalent": "17aed9dcf3fb2c731e49ffff5841381fa3aebaed9d4ae56a78a54fccdaa10beb",
         "soil_temperature": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
         "specific_humidity_2m": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
         "terrain_height": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd",
@@ -367,7 +884,10 @@
       },
       "fields": [
         "land_fraction",
+        "sea_ice_fraction",
         "skin_temperature",
+        "snow_depth",
+        "snow_water_equivalent",
         "soil_temperature",
         "specific_humidity_2m",
         "terrain_height",
@@ -397,7 +917,7 @@
     },
     "composition": {
       "path": "${REPO_ROOT}/gpuwm/authorities/rw-wps-aigefs-member-hybrid-grib2.composition.json",
-      "sha256": "9965904c92f08cd71323e2565d7a663863c8ca061f3e991b813b52ad2a6a5d10"
+      "sha256": "00e66475aad21fbe9da4b2782991a1a7ed8d080735e04829d72f248b82e1b97a"
     },
     "contributing_sources": [
       {
@@ -420,7 +940,10 @@
           ],
           "field_subset_sha256": {
             "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
+            "sea_ice_fraction": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
             "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
+            "snow_depth": "e65338f820f0381b2a306f5bb8b331ce11e38c08751fdf43e32b6ed070eb986a",
+            "snow_water_equivalent": "17aed9dcf3fb2c731e49ffff5841381fa3aebaed9d4ae56a78a54fccdaa10beb",
             "soil_temperature": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
             "specific_humidity_2m": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
             "terrain_height": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd",
@@ -428,7 +951,10 @@
           },
           "fields": [
             "land_fraction",
+            "sea_ice_fraction",
             "skin_temperature",
+            "snow_depth",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity_2m",
             "terrain_height",
@@ -465,7 +991,10 @@
         ],
         "fields": [
           "land_fraction",
+          "sea_ice_fraction",
           "skin_temperature",
+          "snow_depth",
+          "snow_water_equivalent",
           "soil_temperature",
           "specific_humidity_2m",
           "terrain_height",
@@ -473,11 +1002,11 @@
         ],
         "mapping": {
           "path": "${REPO_ROOT}/gpuwm/authorities/rw-wps-gdas-pgrb2-donor.mapping.json",
-          "sha256": "35e0d4e2895b38a2702952fabc97fb9f53594b41dbb2d511e39a13458f72f8cf"
+          "sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd"
         },
         "provenance": {
           "path": "${REPO_ROOT}/gpuwm/authorities/rw-wps-aigefs-member-hybrid-grib2.provenance.json",
-          "sha256": "4050afea573ffa3b590deb6ef0f0e2a86f2d6feca25423b38cd31f4e025b6bb2"
+          "sha256": "7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779"
         },
         "source_id": "gdas-pgrb2-0p25-analysis-donor-grib2-native"
       }
@@ -485,31 +1014,31 @@
     "decoders": {
       "gpuwm_mapped_engine": {
         "path": "${REPO_ROOT}/tools/rw_wps/target/release/gpuwm_mapped_engine",
-        "sha256": "c1235c932944d4544f1876451eee081f3b5053243ed34f66c0537becf61f3dd2"
+        "sha256": "b2e42d15f053107bf5eee1d997247ce8ab0023edbd2ec91d8199e1cd01cf3a68"
       }
     },
     "frame_count": 2,
     "frames": [
       {
-        "field_count": 17,
-        "header_sha256": "65dbab69264348f1753c1562222c49b2dcec689f5facae63d546b93f3cab079f",
+        "field_count": 20,
+        "header_sha256": "4f3b5dda0bd14561c388e104690978e5c5f42be53383a4fa9c880e88182044bb",
         "terrain_sha256": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd"
       },
       {
-        "field_count": 17,
-        "header_sha256": "23e9c5eee5f1c5c29646e2b3593916d1342cd285d22639ac9b788c5147e7f63a",
+        "field_count": 20,
+        "header_sha256": "0d4a34040aff539652555807ed5a551a28f62aa7e7e5e987a4a74d56d8074d23",
         "terrain_sha256": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd"
       }
     ],
     "input_manifest": {
       "path": "${TMPDIR}/mem001-inputs.json",
-      "sha256": "b8c4ff124d15bc32e8c2420a20dd53d7d8dba2527d1ca06cea303dee2e713a56"
+      "sha256": "0760a0e5ecacdbe426371cfe79ae6a949bf24bc465eda3c613322d8889aac178"
     },
     "mapping": {
       "path": "${REPO_ROOT}/gpuwm/authorities/rw-wps-aigefs-member-hybrid-grib2.mapping.json",
-      "sha256": "d34ff39693af3a6cef6d4f3d83a72c7bff1d710470518d986724eae368bde623"
+      "sha256": "c41e43271ba2243d23504e5da1ac7e29bc567dfcf86b0760954595def9e345b8"
     },
-    "receipt_content_sha256": "1dd7288bdc6e5c6f0576fb4f6c134bf7847f2ad165c4b6499ae58ca5cd025170",
+    "receipt_content_sha256": "7983a8c04a6822d9ba6e861c9db02fc83703bf29831c3e3d34d0796f655cc948",
     "schema": "gpuwm-mapped-composition-receipt-v1",
     "soil_layers": {
       "depth_units": "m",
@@ -679,7 +1208,7 @@
     ],
     "terrain_provenance": {
       "provenance_path": "${REPO_ROOT}/gpuwm/authorities/rw-wps-aigefs-member-hybrid-grib2.provenance.json",
-      "provenance_sha256": "4050afea573ffa3b590deb6ef0f0e2a86f2d6feca25423b38cd31f4e025b6bb2"
+      "provenance_sha256": "7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779"
     },
     "valid_times": [
       "2026-08-17T00:00:00",
@@ -712,17 +1241,17 @@
       "TMN"
     ],
     "path": "native-static.npz",
-    "sha256": "44f756ab7ebf82ea8808b8072e9cfec627d18a6ddca79cbd406157f8d4a33d17"
+    "sha256": "7fe1f2e389027feae36a70dfb1ac789e833cac181948282ad945a2186a0c92f1"
   },
   "status": "READY_NOT_YET_STOCK_WRF_GATED",
   "stock_wrf_export": "optional",
   "timing_seconds": {
-    "decode_and_compose": 4.96526814205572,
-    "direct_wrf_export": 4.4529051900608465,
-    "initialize_all_times": 2.412525148014538,
-    "static": 9.327103109098971,
-    "total": 27.489207473001443,
-    "write_prepared_cache": 0.04337423504330218
+    "decode_and_compose": 2.379832860082388,
+    "direct_wrf_export": 0.2781962207518518,
+    "initialize_all_times": 1.9076693058013916,
+    "static": 1.2727306131273508,
+    "total": 6.417189083062112,
+    "write_prepared_cache": 0.16671344498172402
   },
   "vertical_coordinate": {
     "derivation": {

@@ -62,6 +62,8 @@ import os
 import re
 from pathlib import Path
 
+from woof.core import arwen_plus
+
 MASTER_ENV = "GPUWM_FWD_SPEED"
 
 FAST_LIBM_ENV = "WOOF_REGIONAL_FAST_LIBM"
@@ -204,7 +206,8 @@ def arwen_door_scope() -> None:
     its forecasts changed under a new engine with nothing asked.  They now apply only in a process
     that entered one of WOOF-ArWen's doors: the ``woof`` command (every subcommand, so also
     ``python -m woof``), the two prepared runners' command lines (``regional_speed.door``), and the
-    library entry points ``run_prepared_forecast`` and ``run_prepared_tree``.  The mark is
+    library entry points ``run_prepared_forecast``, ``run_prepared_tree`` and the regional adjoint's
+    ``woof.ad.regional.attach`` (so also the PyTorch front on ``arwen-regional``).  The mark is
     ``WOOF_FAST_DEFAULTS=1`` in the environment, so the processes a run starts inherit it, and a
     process that entered stays entered: forecasts sharing a process never see the defaults change
     under them.  A ``WOOF_FAST_DEFAULTS`` already set (``0`` restores the 3.0.12 default path) is
@@ -271,6 +274,10 @@ def requested_by(env: str) -> str | None:
 # What a run records about its experimental switches, and their door under strict numerics.
 # ---------------------------------------------------------------------------
 
+#: The MYNN boundary layer's two experimental forms (woof.core.mynn_w30, woof.core.mynn_radiation;
+#: docs/regional-fast.md), recorded and refused under strict numerics like this page's.
+MYNN_EXPERIMENTAL_ENVS = ("WOOF_MYNN_W30", "GPUWM_MYNN_RADIATION_CLOUD")
+
 #: The gfs_v17 suite's experimental switches (docs/gfs-v17.md), recorded like this page's.
 GFS_V17_EXPERIMENTAL_ENVS = (
     "WOOF_GFS_V17_FP32_POOL",
@@ -280,15 +287,48 @@ GFS_V17_EXPERIMENTAL_ENVS = (
     "WOOF_SAS_FAST_FLOAT",
     "WOOF_GFS_V17_START_FAST",
     "WOOF_GFS_V17_RAD_LID_LAYERS",
+    "WOOF_GFS_RRTMGP_W30",
+    "WOOF_GFS_V17_NOAHMP_OPTIONS",
 )
 
+#: Experimental dynamics switches that are not speed switches, so no umbrella turns them on:
+#: ``GPUWM_OPEN_PD_FCT`` (woof/core/open_pd_fct.py).  Recorded and refused under strict numerics
+#: like the rest.
+DYCORE_EXPERIMENTAL_ENVS = ("GPUWM_OPEN_PD_FCT",)
+
+#: Defect fixes on by default in fast numerics at ArWen's doors whose name set to ``0`` keeps the
+#: scheme's old arithmetic (woof.core.mynn_surface.zolri_solve_enabled,
+#: woof.core.ruc_tier.canopy_drip_closed, woof.core.thompson_closed), and the gfs_v17 suite's land
+#: heat correction (woof.core.noahmp_gfs.land_heat).  A run that sets one to 0 records it.
+FIXES_ON_BY_DEFAULT_ENVS = ("WOOF_MYNN_ZOLRI_SOLVE", "GPUWM_RUC_CANOPY_DRIP", "WOOF_THOMPSON_CLOSED",
+                            "WOOF_GFS_V17_LAND_HEAT")
+
+#: The wave-30 microphysics rewrite (woof.core.micro_w30): experimental, opt-in, recorded and
+#: refused under strict numerics like this page's.
+MICROPHYSICS_EXPERIMENTAL_ENVS = ("WOOF_MICRO_W30",)
+
+#: ArWen+ (woof.core.arwen_plus, docs/arwen-plus.md): the switch and its parts, recorded and refused under
+#: strict numerics like this page's.
+ARWEN_PLUS_ENVS = ("ARWEN_PLUS", *arwen_plus.PARTS)
+
 #: Every switch a run records when one of them is set: the umbrella, its members, the
-#: GPUWM_FWD_SPEED group and the gfs_v17 suite's.  A default run sets none and records none of
+#: GPUWM_FWD_SPEED group, the gfs_v17 suite's, the dynamics switches and the microphysics rewrite.  A default run sets
+#: none and records none of
 #: these (it records its fast defaults under their own key, :func:`fast_defaults_record`).
-RECORDED_ENVS = (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *GFS_V17_EXPERIMENTAL_ENVS)
+RECORDED_ENVS = (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *GFS_V17_EXPERIMENTAL_ENVS,
+                 *DYCORE_EXPERIMENTAL_ENVS, *MYNN_EXPERIMENTAL_ENVS,
+                 *MICROPHYSICS_EXPERIMENTAL_ENVS, *ARWEN_PLUS_ENVS)
 
 #: The history global attribute that names them, as set (``NAME=value`` words).
 WRFOUT_ATTR = "GPUWM_EXPERIMENTAL_SWITCHES"
+
+#: Recorded switches whose default is a word, not 0: that word set by name is a default run.
+DEFAULT_WORDS = {"GPUWM_MYNN_RADIATION_CLOUD": "wrf"}
+
+
+def _is_default_value(name: str, value: str) -> bool:
+    v = value.strip().lower()
+    return v in _FALSY or v == DEFAULT_WORDS.get(name)
 
 _NOT_READ: dict[str, str] = {}
 _ANNOUNCED: set[str] = set()
@@ -312,7 +352,9 @@ def strict_requested(environ=None) -> bool:
 def switches_set(environ=None) -> dict[str, str]:
     """``{name: value}`` of every recorded switch the environment sets, when at least one is on.
 
-    ``{}`` when none is on (a ``0`` alone is a default run).  Under strict numerics the three
+    ``{}`` when none is on (a ``0``, or a default word of :data:`DEFAULT_WORDS`, alone is a
+    default run) and no fix of
+    :data:`FIXES_ON_BY_DEFAULT_ENVS` is turned off.  Under strict numerics the three
     switches it ignores (:data:`INERT_UNDER_STRICT`) are left out: they do not run.
     """
     env = os.environ if environ is None else environ
@@ -322,9 +364,11 @@ def switches_set(environ=None) -> dict[str, str]:
         value = env.get(name, "").strip()
         if value and not (strict and name in INERT_UNDER_STRICT):
             found[name] = value
-    if not any(value.lower() not in _FALSY for value in found.values()):
+    off = {name: env.get(name, "").strip() for name in FIXES_ON_BY_DEFAULT_ENVS
+           if not strict and env.get(name, "").strip().lower() in _FALSY}
+    if not off and all(_is_default_value(name, value) for name, value in found.items()):
         return {}
-    return found
+    return {**found, **off}
 
 
 def switches_line(environ=None) -> str:
@@ -380,7 +424,11 @@ def record(environ=None) -> dict:
     found = switches_set(environ)
     if not found:
         return {}
-    return {"set": found, **({"not_read": dict(_NOT_READ)} if _NOT_READ else {})}
+    import sys
+    mynn_w30 = sys.modules.get("woof.core.mynn_w30")
+    limits = mynn_w30.limits_record() if mynn_w30 is not None else {}
+    return {"set": found, **({"not_read": dict(_NOT_READ)} if _NOT_READ else {}),
+            **({"mynn_w30_tke_limits": limits} if limits else {})}
 
 
 def report_fields() -> dict:
@@ -402,12 +450,19 @@ def wrfout_global_attrs() -> dict[str, str]:
 
 
 def refused_under_strict(environ=None) -> list[str]:
-    """The switches of docs/regional-fast.md set on, as ``NAME=value``, that strict numerics refuses."""
+    """The switches of docs/regional-fast.md and :data:`DYCORE_EXPERIMENTAL_ENVS` set on, as
+    ``NAME=value``, that strict numerics refuses."""
     env = os.environ if environ is None else environ
     refused = []
-    for name in (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS):
+    for name in (ALL_FAST_ENV, *ALL_FAST_MEMBERS, *ALL_SUBSWITCH_ENVS, *DYCORE_EXPERIMENTAL_ENVS,
+                 *MICROPHYSICS_EXPERIMENTAL_ENVS, *ARWEN_PLUS_ENVS,
+                 *FIXES_ON_BY_DEFAULT_ENVS):
         value = env.get(name, "").strip()
         if value.lower() in _TRUTHY and name not in INERT_UNDER_STRICT:
+            refused.append(f"{name}={value}")
+    for name, on in zip(MYNN_EXPERIMENTAL_ENVS, ("1", "preserve")):
+        value = env.get(name, "").strip()
+        if value.lower() == on:
             refused.append(f"{name}={value}")
     return refused
 
@@ -424,6 +479,9 @@ def door(environ=None) -> None:
     """
     if environ is None:
         arwen_door_scope()
+        if not strict_requested():
+            arwen_plus.activate()
+    arwen_plus.refuse_conflicts(environ)
     if strict_requested(environ):
         refused = refused_under_strict(environ)
         if refused:
@@ -816,10 +874,21 @@ def rewrite_mynn_pbl_fast_libm(source: str) -> str:
     """MYNN PBL's binary64 glibc libm bodies as CUDA's binary32 libm, and (3.0.12) its fast
     form (kernels/fast/mynn_pbl.cu.diff), its binary64 intermediates (AD_WIDE) and
     ``mynn_glibc_atanf`` in binary32."""
-    out = apply_fast_diff("mynn_pbl.cu", source)
+    from woof.core import mynn_w30
+    if mynn_w30.enabled():
+        # WOOF_MYNN_W30=1 (experimental, opt-in): its own transport and plume kernels.
+        out = mynn_w30.fast_source(source)
+    else:
+        out = apply_fast_diff("mynn_pbl.cu", source)
     for fn_name, repl in _MYNN_PBL_REPLACEMENTS:
         out = _replace_device_function(out, fn_name, repl, required=True)
-    return _replace_exact(out, _WIDE_TO_FLOAT, "mynn_pbl")
+    out = _replace_exact(out, _WIDE_TO_FLOAT, "mynn_pbl")
+    from woof.core import arwen_plus
+    if arwen_plus.on("ARWEN_PLUS_MYNN"):
+        # ARWEN_PLUS (experimental, opt-in): its gsd_41 bodies, behind their own define.
+        from woof.core.arwen_plus_mynn import fast_source as arwen_plus_source
+        out = arwen_plus_source(out)
+    return out
 
 
 # ---------------------------------------------------------------------------

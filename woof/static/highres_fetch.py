@@ -18,6 +18,9 @@ Contract:
   VRT (its tile index) is cached whole and only the rows of the tiles
   the window covers are range-read; the WCS windowing service, the
   pilot's route, stays as the second source (:data:`SOILGRIDS_SOURCES`).
+  A copy of ISRIC's published layers named by ``WOOF_SOILGRIDS_MIRROR``
+  is asked before both, its whole tiles checked against ISRIC's SHA-256
+  (:func:`soilgrids_sources`).
 - Land-cover sources are table rows (:data:`LANDCOVER_SOURCES`): the
   fetch kind, the crosswalk into WRF's MODIS 21 categories, the water
   rule and the reference years are data, so another collection is a row,
@@ -49,6 +52,7 @@ import http.client
 import json
 import math
 import os
+import posixpath
 import re
 import secrets
 import shutil
@@ -188,6 +192,43 @@ SOILGRIDS_SOURCES: tuple[SoilgridsSource, ...] = (
     SoilgridsSource("isric-wcs", "wcs-window", SOILGRIDS_WCS_URL,
                     "ISRIC WCS (GetCoverage windows)"),
 )
+
+#: A copy of ISRIC's published SoilGrids layers, named by this environment
+#: variable: a local folder, an ``https://`` prefix, or
+#: ``s3://bucket/prefix`` (read with this machine's own AWS credentials
+#: through boto3).  The copy keeps ISRIC's file-server layout under that
+#: root: ``<component>/<component>_<depth>_Q0.5.vrt`` and the tile folders
+#: the VRT names, each folder with ISRIC's own ``checksum.sha256.txt``.
+#: When it is set the copy is the first SoilGrids row
+#: (:func:`soilgrids_sources`): a window is painted from the copy's whole
+#: tiles by the same Rust plan and painter as the file-server row, every
+#: tile checked against ISRIC's SHA-256 before it is used, and a window the
+#: copy cannot give goes to ISRIC's own rows, with a log line saying so.
+#: The breakage it prevents: a grid at 600 m or finer reads fifteen
+#: SoilGrids windows while the run waits, and ISRIC's servers are its only
+#: source.  On 2026-11-19 the WCS timed out and one 0.5 km grid's static
+#: step took 499 s against about 50; on 2026-11-29 and 30 it answered HTTP
+#: 400 to every request; and with both ISRIC hosts unreachable every such
+#: grid stops at preparation.  A copy kept beside the machines that
+#: prepare does not depend on ISRIC's servers being up.
+SOILGRIDS_COPY_ENV = "WOOF_SOILGRIDS_MIRROR"
+#: How a window or index read from the copy is recorded: the ISRIC file it
+#: is a copy of, never the copy's own root.
+_SOILGRIDS_COPY_RECORD = "copy of "
+
+
+def soilgrids_sources() -> tuple[SoilgridsSource, ...]:
+    """The SoilGrids rows a preparation asks, in order:
+    :data:`SOILGRIDS_SOURCES`, behind the copy :data:`SOILGRIDS_COPY_ENV`
+    names when it is set."""
+    root = os.environ.get(SOILGRIDS_COPY_ENV, "").strip().rstrip("/")
+    if not root:
+        return SOILGRIDS_SOURCES
+    return (SoilgridsSource(
+        "copy", "copy-tiles", root,
+        f"copy of ISRIC's published layers ({SOILGRIDS_COPY_ENV}; whole "
+        "tiles checked against ISRIC's SHA-256)"),) + SOILGRIDS_SOURCES
+
 
 #: Fetch margin around the model footprint, metres on the IGH plane.
 _SOILGRIDS_MARGIN_M = 2000.0
@@ -1290,19 +1331,70 @@ def fetch_file(url: str, path: Path, *, urlopen=None,
 TILE_FETCH_WORKERS = 32
 
 
-def _fetch_tile_set(tiles, url_for, path_for, *, urlopen=None
+def absent_marker(path: Path) -> Path:
+    """The file that remembers ``path``'s tile is not published."""
+    path = Path(path)
+    return path.with_name(path.name + ".absent.json")
+
+
+def _remembered_absent(path: Path, url: str) -> bool:
+    """True when an earlier fetch was told ``url`` is not published."""
+    try:
+        record = json.loads(absent_marker(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("url") == url
+
+
+def _remember_absent(path: Path, url: str, reason: str) -> None:
+    """Writes the marker (atomically; a marker that cannot be written only
+    means the next run asks the host again)."""
+    marker = absent_marker(path)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        staging = marker.with_name(f"{marker.name}.{secrets.token_hex(4)}.tmp")
+        staging.write_text(json.dumps({
+            "url": url, "answer": reason,
+            "asked_utc": datetime.now(timezone.utc).isoformat()},
+            indent=1), encoding="utf-8")
+        os.replace(staging, marker)
+    except OSError:
+        pass
+
+
+def _fetch_tile_set(tiles, url_for, path_for, *, urlopen=None,
+                    remember_absent: bool = False
                     ) -> tuple[tuple[FetchedFile, ...], tuple[str, ...]]:
     """Fetch ``tiles`` (``url_for(tile)`` into ``path_for(tile)``),
     :data:`TILE_FETCH_WORKERS` at a time; return ``(fetched, absent)`` in
     tile order.  The first failure (other than an unpublished tile) is
     raised after the tiles already being fetched finish; queued tiles are
-    not started."""
+    not started.
+
+    ``remember_absent`` (sources whose tile set is a closed release): a tile
+    the host answers as not published is remembered beside where it would
+    be cached (:func:`absent_marker`), and a later fetch takes it as absent
+    without asking the host again.  Breakage it closes: the all-sea tiles of
+    a coastal domain were asked for at every preparation, so a domain whose
+    published tiles were all cached still needed the internet, and a 1 km
+    downscaled child prefetched hours earlier stopped at its start when the
+    connection was down then.  Deleting the marker asks again."""
     order = list(tiles)
 
     def one(tile):
+        url, path = url_for(tile), path_for(tile)
+        if remember_absent and not Path(path).is_file() \
+                and _remembered_absent(path, url):
+            return None
         try:
-            return fetch_file(url_for(tile), path_for(tile), urlopen=urlopen)
-        except SourceAbsent:
+            return fetch_file(url, path, urlopen=urlopen)
+        except SourceAbsent as error:
+            # Only a 404 is the host's own "no such tile" (the Copernicus
+            # bucket answers an unpublished tile so).  A 403 is also what a
+            # proxy or a blocked address answers for every tile, and kept it
+            # would leave this domain on the baseline terrain for good.
+            if remember_absent and str(error).endswith("HTTP 404"):
+                _remember_absent(path, url, str(error))
             return None
 
     workers = max(1, min(int(TILE_FETCH_WORKERS), len(order)))
@@ -1441,7 +1533,8 @@ def fetch_srtm_gl1_tiles(bbox: FootprintBBox, cache_root: Path, *,
     cache = Path(cache_root) / "srtm_gl1"
     return _fetch_tile_set(
         srtm_tile_ids(bbox), lambda tile: SRTM_GL1_TILE_URL.format(tile=tile),
-        lambda tile: cache / f"{tile}.tif", urlopen=urlopen)
+        lambda tile: cache / f"{tile}.tif", urlopen=urlopen,
+        remember_absent=True)   # SRTMGL1 v3: a closed 2013 release
 
 
 def fetch_copernicus_dem_tiles(bbox: FootprintBBox, cache_root: Path, *,
@@ -1462,7 +1555,8 @@ def fetch_copernicus_dem_tiles(bbox: FootprintBBox, cache_root: Path, *,
         copernicus_dem_tile_ids(bbox),
         lambda tile: COPERNICUS_DEM_TILE_URL.format(tile=tile),
         lambda tile: cache / f"Copernicus_DSM_COG_10_{tile}_DEM.tif",
-        urlopen=urlopen)
+        urlopen=urlopen,
+        remember_absent=True)   # GLO-30: a fixed release; all-water tiles never appear
 
 
 #: Second way out of :func:`_require_cut_frame_window`, valid for both
@@ -2218,6 +2312,8 @@ class SoilgridsWindows(dict):
 
 def _soilgrids_source_of(url: str) -> str:
     """The :data:`SOILGRIDS_SOURCES` row a recorded window URL names."""
+    if str(url).startswith(_SOILGRIDS_COPY_RECORD):
+        return "copy"
     host = urllib.parse.urlsplit(str(url)).netloc
     for row in SOILGRIDS_SOURCES:
         if urllib.parse.urlsplit(row.url).netloc == host:
@@ -2361,11 +2457,13 @@ def _prefetch_soilgrids_indexes(source: SoilgridsSource, layers, cache: Path,
     fetched one after another they were most of a first preparation's soil
     time.  A layer whose VRT fails here is asked again, and refused with
     its own words, by the layer's own fetch."""
+    index = _SOILGRIDS_INDEXERS[source.fetch]
+
     def one(layer):
         component, depth = layer
         try:
-            _soilgrids_index(source, component, depth, cache,
-                             urlopen=urlopen, windows=windows)
+            index(source, component, depth, cache,
+                  urlopen=urlopen, windows=windows)
         except (HighresFetchRefusal, SourceAbsent, ValueError,
                 http.client.HTTPException):
             pass
@@ -2490,8 +2588,212 @@ def _soilgrids_wcs_window(source: SoilgridsSource, component: str,
     return item
 
 
+class _S3Reply:
+    """A boto3 ``get_object`` answer read the way :func:`_transfer` reads
+    a urllib response (status, Content-Length, Content-Range, read)."""
+
+    def __init__(self, reply: dict, ranged: bool):
+        self.status = 206 if ranged else 200
+        self.headers = {"Content-Length": str(reply["ContentLength"])}
+        if ranged and reply.get("ContentRange"):
+            self.headers["Content-Range"] = reply["ContentRange"]
+        self._body = reply["Body"]
+
+    def read(self, size: int = -1) -> bytes:
+        return self._body.read(size if size is not None and size >= 0
+                               else None)
+
+    def close(self) -> None:
+        self._body.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+#: One boto3 S3 client per process, made on first use.
+_S3_CLIENTS: list = []
+
+
+def _s3_urlopen(url: str, offset: int, length: int | None = None):
+    """:func:`fetch_file`'s opener for ``s3://bucket/key``, with this
+    machine's own AWS credentials; a missing key is :class:`SourceAbsent`."""
+    if not _S3_CLIENTS:
+        try:
+            import boto3
+        except ImportError as exc:
+            raise ValueError(f"{SOILGRIDS_COPY_ENV} names an s3:// copy and "
+                             "boto3 is not installed here") from exc
+        _S3_CLIENTS.append(boto3.session.Session().client("s3"))
+    client = _S3_CLIENTS[0]
+    bucket, _, key = url[len("s3://"):].partition("/")
+    extra = {}
+    if length is not None:
+        extra["Range"] = f"bytes={offset}-{offset + length - 1}"
+    elif offset:
+        extra["Range"] = f"bytes={offset}-"
+    try:
+        reply = client.get_object(Bucket=bucket, Key=key, **extra)
+    except client.exceptions.NoSuchKey as error:
+        raise SourceAbsent(f"{url} -> NoSuchKey") from error
+    return _S3Reply(reply, bool(extra))
+
+
+@contextmanager
+def _copy_faults():
+    """Any failure reading the copy (an unreadable folder, a cloud error)
+    is the copy row's refusal, so ISRIC's rows are asked next."""
+    try:
+        yield
+    except (SourceAbsent, ValueError, HighresFetchRefusal,
+            http.client.HTTPException):
+        raise
+    except Exception as error:  # noqa: BLE001 - said in the row's refusal
+        raise ValueError(f"the copy could not be read: "
+                         f"{type(error).__name__}: {error}") from error
+
+
+def _soilgrids_copy_file(root: str, rel: str, cache: Path, *,
+                         urlopen=None, expected_sha256: str | None = None
+                         ) -> tuple[Path, int]:
+    """``(path, bytes moved)`` of the file ``rel`` of the copy at ``root``.
+
+    A local copy is read in place (checked when a digest is given); an
+    s3:// or https:// copy is fetched whole into ``cache`` by
+    :func:`fetch_file` (cached, resumable, checked).
+    """
+    if rel.startswith("/") or rel == ".." or rel.startswith("../"):
+        raise ValueError(f"{rel} lies outside the copy")
+    if root.startswith(("s3://", "https://", "http://")):
+        item = fetch_file(f"{root}/{rel}", cache / rel,
+                          expected_sha256=expected_sha256,
+                          urlopen=(_s3_urlopen if root.startswith("s3://")
+                                   else urlopen))
+        return item.path, (0 if item.cache_hit else item.bytes)
+    path = Path(root) / rel
+    if not path.is_file():
+        raise SourceAbsent(f"{rel} is not in the copy")
+    if (expected_sha256 is not None
+            and _verified_digest(path, "sha256") != expected_sha256):
+        raise ValueError(f"{rel} in the copy does not hash to ISRIC's "
+                         f"SHA-256 {expected_sha256}")
+    return path, 0
+
+
+def _soilgrids_copy_index(source: SoilgridsSource, component: str,
+                          depth: str, cache: Path, *, urlopen,
+                          windows: SoilgridsWindows) -> FetchedFile:
+    """One layer's VRT from the copy, recorded as the ISRIC VRT it copies."""
+    layer = f"{component}_{depth}"
+    key = f"{source.source_id}:{layer}"
+    index = windows.index_files.get(key)
+    if index is None:
+        with _copy_faults():
+            path, moved = _soilgrids_copy_file(
+                source.url, f"{component}/{component}_{depth}_Q0.5.vrt",
+                cache / "copy", urlopen=urlopen)
+            index = FetchedFile(
+                path=path,
+                url=_SOILGRIDS_COPY_RECORD + SOILGRIDS_FILES_VRT_URL.format(
+                    component=component, depth=depth),
+                sha256=_verified_digest(path, "sha256"),
+                bytes=path.stat().st_size, fetched_utc="",
+                cache_hit=not moved)
+        windows.index_files[key] = index
+        if moved:
+            windows.moved(source.source_id, requests=1, bytes_=moved)
+        windows.indexes.setdefault(layer, index.receipt())
+    return index
+
+
+def _soilgrids_copy_window(source: SoilgridsSource, component: str,
+                           depth: str, window_m, path: Path, cache: Path, *,
+                           urlopen, windows: SoilgridsWindows) -> FetchedFile:
+    """One layer's window from the copy (``copy-tiles`` rows).
+
+    The Rust static-fields library plans the window on the copy's VRT and
+    paints it, as for the file-server row; here every tile the plan names
+    is a whole file of the copy, checked against the SHA-256 ISRIC
+    publishes beside it (``checksum.sha256.txt``) before it is read.  The
+    window is written on the WCS window's grid with unmapped pixels as
+    :data:`SOILGRIDS_NODATA`, so it holds what the other rows deliver.
+    """
+    x0, x1, y0, y1 = window_m
+    record_url = (_SOILGRIDS_COPY_RECORD + SOILGRIDS_FILES_VRT_URL.format(
+        component=component, depth=depth)
+        + f"#window=x{x0:.0f}_{x1:.0f}_y{y0:.0f}_{y1:.0f}")
+    bridge = _static_rust("SoilGrids copy window")
+    if bridge is None:
+        raise ValueError("the copy is painted by the Rust static-fields "
+                         "library, which is not loadable here")
+    index = _soilgrids_copy_index(source, component, depth, cache,
+                                  urlopen=urlopen, windows=windows)
+    files = cache / "copy"
+    with _copy_faults(), _derivation_writer(path) as partial:
+        cached = _read_sidecar(path)
+        if cached is not None:
+            return FetchedFile(
+                path=path, url=str(cached.get("url", record_url)),
+                sha256=cached["sha256"], bytes=int(cached["bytes"]),
+                fetched_utc=str(cached.get("fetched_utc", "")),
+                cache_hit=True)
+        plan = bridge.highres_derive_window({
+            "kind": "vrt-plan", "source": str(index.path),
+            "window_m": [x0, x1, y0, y1]})
+        tiles: dict[str, str] = {}
+        for read in plan["reads"]:
+            if not read.get("relative", True):
+                raise ValueError(f"the copy's VRT names {read['file']} by "
+                                 "an absolute path")
+            tiles[read["file"]] = posixpath.normpath(
+                posixpath.join(component, read["file"]))
+        sums: dict[str, str] = {}
+        for folder in sorted({posixpath.dirname(rel)
+                              for rel in tiles.values()}):
+            listing, moved = _soilgrids_copy_file(
+                source.url, f"{folder}/checksum.sha256.txt", files,
+                urlopen=urlopen)
+            if moved:
+                windows.moved(source.source_id, requests=1, bytes_=moved)
+            for line in listing.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    digest, name = line.split(None, 1)
+                    name = name.strip().lstrip("*")
+                    sums[posixpath.normpath(posixpath.join(folder, name))] = (
+                        digest.lower())
+
+        def one(item):
+            name, rel = item
+            if rel not in sums:
+                raise ValueError(f"ISRIC's checksum.sha256.txt beside {rel} "
+                                 "names no SHA-256 for it")
+            tile, moved = _soilgrids_copy_file(
+                source.url, rel, files, urlopen=urlopen,
+                expected_sha256=sums[rel])
+            return name, tile, moved
+
+        workers = max(1, min(int(TILE_FETCH_WORKERS), len(tiles)))
+        with ThreadPoolExecutor(workers, thread_name_prefix="soil-copy") as pool:
+            results = list(pool.map(one, tiles.items()))
+        for _name, _tile, moved in results:
+            if moved:
+                windows.moved(source.source_id, requests=1, bytes_=moved)
+        bridge.highres_derive_window({
+            "kind": "vrt-window", "source": str(index.path),
+            "window_m": [x0, x1, y0, y1],
+            "replicas": {name: str(tile) for name, tile, _ in results},
+            "nodata_as": SOILGRIDS_NODATA, "out_path": str(partial)})
+        return _publish_partial(partial, path, url=record_url)
+
+
 _SOILGRIDS_FETCHERS = {"vrt-ranges": _soilgrids_files_window,
-                       "wcs-window": _soilgrids_wcs_window}
+                       "wcs-window": _soilgrids_wcs_window,
+                       "copy-tiles": _soilgrids_copy_window}
+#: The rows whose layer VRTs are fetched side by side before the windows.
+_SOILGRIDS_INDEXERS = {"vrt-ranges": _soilgrids_index,
+                       "copy-tiles": _soilgrids_copy_index}
 
 
 def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
@@ -2509,7 +2811,7 @@ def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
     :class:`HighresFetchRefusal`.  There is no fall-back to the
     30-arc-second soil here.
     """
-    rows = SOILGRIDS_SOURCES if sources is None else tuple(sources)
+    rows = soilgrids_sources() if sources is None else tuple(sources)
     window_m = _soilgrids_window_m(bbox)
     x0, x1, y0, y1 = window_m
     key = f"x{x0:.0f}_{x1:.0f}_y{y0:.0f}_{y1:.0f}"
@@ -2520,7 +2822,7 @@ def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
                 for depth in SOILGRIDS_DEPTHS
                 if _cache_hit(cache / f"{component}_{depth}_Q0.5_{key}.tif",
                               "") is None]
-    if uncached and rows and rows[0].fetch == "vrt-ranges":
+    if uncached and rows and rows[0].fetch in _SOILGRIDS_INDEXERS:
         _prefetch_soilgrids_indexes(rows[0], uncached, cache,
                                     urlopen=urlopen, windows=out)
     for component in SOILGRIDS_COMPONENTS:
@@ -2553,6 +2855,14 @@ def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
                     refused[row.source_id] = (f"refused {layer}: {text}")
                     out.refusals[row.source_id] = refused[row.source_id]
                     answers.append((row, text, False))
+                    if row.source_id == "copy":
+                        # Said where the preparation's log shows it: the
+                        # copy is not asked again in this preparation, and
+                        # ISRIC's rows serve the rest.
+                        print(f"[static.highres] SoilGrids: the copy named "
+                              f"by {SOILGRIDS_COPY_ENV} {refused['copy']}; "
+                              "asking ISRIC for this and the remaining "
+                              "layers", file=sys.stderr, flush=True)
                     continue
                 out[(component, depth)] = item
                 out.sources[layer] = row.source_id
@@ -2568,6 +2878,12 @@ def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
                 raise HighresFetchRefusal(
                     "[static.highres] " + message,
                     remedy=soilgrids_fetch_remedy(cache), folders=(cache,))
+    if rows and rows[0].source_id == "copy":
+        served = sorted(set(out.sources.values()))
+        print(f"[static.highres] SoilGrids window {key}: "
+              + ", ".join(f"{sum(1 for s in out.sources.values() if s == row)}"
+                          f" from {row}" for row in served),
+              file=sys.stderr, flush=True)
     return out
 
 
@@ -2871,6 +3187,7 @@ __all__ = [
     "CoverageError", "FETCH_ATTEMPTS", "FetchedFile", "FootprintBBox",
     "HIGHRES_FETCH_REMEDY", "HighresFetchRefusal", "LANDCOVER_SOURCES",
     "SOILGRIDS_COMPONENTS", "SOILGRIDS_CRS", "SOILGRIDS_DEPTHS",
+    "SOILGRIDS_COPY_ENV",
     "SOILGRIDS_FILES_NODATA", "SOILGRIDS_FILES_VRT_URL", "SOILGRIDS_NODATA",
     "SOILGRIDS_SCALE", "SOILGRIDS_SOURCES", "SoilgridsSource",
     "SoilgridsWindows", "SRTM_GL1_LICENSE",
@@ -2883,6 +3200,6 @@ __all__ = [
     "derive_landcover_window", "derive_terrain_window", "domain_footprint",
     "fetch_annual_nlcd", "fetch_copernicus_dem_tiles", "fetch_file",
     "fetch_soilgrids", "fetch_three_dep_tiles", "nlcd_year_for",
-    "record_local_artifact", "soilgrids_fetch_remedy",
+    "record_local_artifact", "soilgrids_fetch_remedy", "soilgrids_sources",
     "terrain_source_coverage", "three_dep_tile_ids",
 ]

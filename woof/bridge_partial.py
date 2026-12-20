@@ -75,6 +75,9 @@ def fetch_partial(pins, bundle, dest: Path, artifacts=None, *, progress=print, u
     # The five compatibility launchers cannot run without the shared binary.
     if wanted & {"rw_ensbatch", "rw_compare", "rw_verify", "rw_scorecard", "rw_nowcast_frames"}:
         wanted.add("rw_wrfbatch")
+    # The NBM ratio step moves its records with rw_fetch found beside it.
+    if "rw_nbm_slr" in wanted:
+        wanted.add("rw_fetch")
     selected = [pin for pin in bundle.binaries if pin.artifact in wanted]
     missing = [pin for pin in selected if not assets.matches_pin(dest / pin.filename, pin)]
     if not missing:

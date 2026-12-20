@@ -3,7 +3,7 @@
 The runner emits protocol-only bytes, never weather. Queue entries are already
 processed/evicted so this test cannot invoke a renderer or another viewer worker.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -119,7 +119,7 @@ if prepared:
     events[-1]["emitted_unix_ms"] = _steady_unix_ms()
 (root / "events.jsonl").write_text("".join(json.dumps(row)+"\n" for row in events))
 with socket.socket(socket.AF_UNIX) as ready:
-    ready.connect(sys.argv[2])
+    ready.connect("\0" + sys.argv[2])
     ready.sendall(b"R")
     assert ready.recv(1) == b"X"
 raise SystemExit(int(sys.argv[3]))
@@ -207,17 +207,18 @@ def transition(tmp_path, monkeypatch):
     monkeypatch.setattr(rw, "_now", steady_now)
     processes, descriptors, sockets = [], [], []
     directory, output, config, plan = job_inputs(tmp_path, "completion-fixture")
-    # Short socket path: pytest's own tmp_path may exceed AF_UNIX's 108 bytes.
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="arwen-completion-") as socket_dir:
-        socket_path = str(Path(socket_dir) / "runner.sock")
+    # The runner's barrier socket is named in Linux's abstract namespace (this module runs on
+    # Linux only), so no directory decides its length: a path under tmp_path or TMPDIR passes
+    # AF_UNIX's 108-byte limit whenever the suite's scratch sits deep, and every case here then
+    # failed at setup (OSError: AF_UNIX path too long; 77 errors, 3.0.16 run of 15 Dec 2026).
+    with nullcontext("arwen-completion-" + secrets.token_hex(8)) as socket_name:
         listener = socket.socket(socket.AF_UNIX)
         sockets.append(listener)
-        listener.bind(socket_path)
+        listener.bind("\0" + socket_name)
         listener.listen(1)
         listener.settimeout(WATCHDOG)
         record = job_record(tmp_path, directory, output, config, plan,
-            [sys.executable, "-c", RUNNER, str(directory), socket_path, "0", "experiment"])
+            [sys.executable, "-c", RUNNER, str(directory), socket_name, "0", "experiment"])
         c = SimpleNamespace(workspace=tmp_path, directory=directory, record=record,
                             output=output, config=config, plan=plan, processes=processes)
 
@@ -1173,12 +1174,19 @@ def stamped(path, value):
         (root / "publish-stamp.json").write_text(
             '{"published_monotonic_ns": %d}' % time.monotonic_ns())
 rw._write = stamped
+walk_seconds = float(sys.argv[2])
+if walk_seconds:
+    # A loaded node: every walk of /proc for the job's processes is slow.
+    walk = rw._owned_processes
+    rw._owned_processes = lambda token, **kw: time.sleep(walk_seconds) or walk(token, **kw)
 raise SystemExit(rw.run_worker(Path(sys.argv[1]), os.environ[rw.TOKEN_ENV]))
 '''
 
 
-@pytest.mark.parametrize("mode,floor", [("prompt", 0.0), ("descendants", 5.0)], ids=["prompt", "full-ladder"])
-def test_measured_wrapper_settlement_fits_the_completion_budget(tmp_path, mode, floor):
+@pytest.mark.parametrize("mode,walk_seconds,floor", [
+    ("prompt", 0, 0.0), ("descendants", 0, 5.0), ("descendants", 2, 15.0)],
+    ids=["prompt", "full-ladder", "full-ladder-slow-walks"])
+def test_measured_wrapper_settlement_fits_the_completion_budget(tmp_path, mode, walk_seconds, floor):
     """Observe the interval COMPLETION_SECONDS budgets, on the real clock.
 
     Measures the interval between the runner's last instruction and the
@@ -1202,7 +1210,10 @@ def test_measured_wrapper_settlement_fits_the_completion_budget(tmp_path, mode, 
     SIGTERM, which is the worst case the budget exists for: three cleanup
     stages of three seconds plus a one second child wait. The floor proves that
     worst case was really paid, so it may only be compared against a clock that
-    cannot step.
+    cannot step. The slow-walks case is the same ladder on a loaded node, where
+    each walk of /proc for the job's processes takes seconds: here 2 s each, so
+    the ladder takes over 16 s however fast the host is, past the 15 s budget
+    this used to have.
     """
     directory, output, config, plan = job_inputs(tmp_path, "settle-fixture")
     record = job_record(tmp_path, directory, output, config, plan,
@@ -1211,7 +1222,7 @@ def test_measured_wrapper_settlement_fits_the_completion_budget(tmp_path, mode, 
                    "PYTHONPATH": str(Path(rw.__file__).resolve().parents[1])}
     log = (directory / "test-wrapper.log").open("wb")
     try:
-        wrapper = subprocess.Popen([sys.executable, "-c", PLAIN_WRAPPER, str(directory)],
+        wrapper = subprocess.Popen([sys.executable, "-c", PLAIN_WRAPPER, str(directory), str(walk_seconds)],
             env=environment, stdout=log, stderr=log, start_new_session=True)
     finally:
         log.close()

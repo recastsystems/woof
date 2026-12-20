@@ -65,8 +65,8 @@ run, because an opt-in route is a workaround and says so.  Nothing is
 kept here that the Rust route cannot do: ``--domain dNN`` is passed to
 the engine as the nest choice and a member directory holding several
 nests is refused once, in the same sentence whichever engine was asked
-for, and ``--dpi`` is the same picture on both routes, scaled from the
-engine's 1200x900 at the default ``--dpi 150`` (:func:`panel_pixels`).
+for, and ``--dpi`` scales the picture on both routes from its standard size at
+the default ``--dpi 150`` (:func:`layout_scale`).
 MEASURED 2026-08-17: five real tile-streamed members, all five products
 through the real executable at the default engine.
 """
@@ -949,40 +949,27 @@ def ensemble_token(product: str, *, threshold: float | None = None,
     raise ValueError(f"unknown ensemble product {product!r}")
 
 
-#: The pixel size the rust ensemble engine draws at by default, and the
-#: ``--dpi`` that is the same picture on the matplotlib route.  The pair
-#: is the anchor :func:`panel_pixels` scales from, so at the default the
-#: two routes agree byte for byte with every earlier release.
-_ENGINE_PANEL_PIXELS = (1200, 900)
+#: The ``--dpi`` at which each map is drawn at its standard size on both
+#: routes.
 _REFERENCE_DPI = 150.0
 
-#: The smallest panel worth drawing, the same floor
-#: ``woof.render.parse_size`` applies to a pixel request.
-_MIN_PANEL_PIXELS = (320, 240)
 
+def layout_scale(dpi: float) -> float | None:
+    """``--dpi`` on the Rust route: how much larger or smaller than its
+    standard size each planned canvas is drawn, ``None`` at the default.
 
-def panel_pixels(dpi: float) -> tuple[int, int]:
-    """``--dpi`` as the pixel size both engines draw, one meaning.
-
-    ``--dpi`` used to mean a figure resolution on one route and nothing
-    at all on the other, where it was accepted and dropped with a
-    warning.  A user's request had an implementation and no door.
-
-    The mapping is anchored on the pair the two defaults already assert
-    are the same picture: ``--dpi 150`` and the engine's 1200x900.  At
-    that dpi the output is byte-identical to every earlier release;
-    above and below it scales linearly, and the floor is named when it
-    bites rather than silently applied.
+    The canvas follows the members' grid, so a domain of any shape fills its
+    map at every ``--dpi``.  The engine draws a quarter to four times the
+    standard size; a ``--dpi`` past that is drawn at the limit, named.
     """
 
-    scale = float(dpi) / _REFERENCE_DPI
-    width = max(_MIN_PANEL_PIXELS[0], round(_ENGINE_PANEL_PIXELS[0] * scale))
-    height = max(_MIN_PANEL_PIXELS[1], round(_ENGINE_PANEL_PIXELS[1] * scale))
-    if (width, height) == _MIN_PANEL_PIXELS and scale * _ENGINE_PANEL_PIXELS[0] < _MIN_PANEL_PIXELS[0]:
-        warn(f"--dpi {float(dpi):g} asks for a panel smaller than "
-             f"{_MIN_PANEL_PIXELS[0]}x{_MIN_PANEL_PIXELS[1]} px, which is "
-             "the floor this tree draws at; the panels are that size.")
-    return width, height
+    asked = float(dpi) / _REFERENCE_DPI
+    scale = min(4.0, max(0.25, asked))
+    if scale != asked:
+        warn(f"--dpi {float(dpi):g} is outside the engine's "
+             f"{0.25 * _REFERENCE_DPI:g} to {4.0 * _REFERENCE_DPI:g}; the "
+             f"panels are drawn at --dpi {scale * _REFERENCE_DPI:g}")
+    return None if scale == 1.0 else scale
 
 
 def delivered_segments(field_name: str, token: str, domain: str,
@@ -1774,7 +1761,13 @@ class MemberFrames:
 
 
 def _wrfout_candidates(directory: Path) -> list[Path]:
-    return sorted(p for p in directory.rglob("wrfout*") if p.is_file())
+    # A member resumed from a checkpoint writes the frames after it again
+    # in its own segment folder; the resumed copy is the forecast.
+    from woof.stage_reuse import drop_superseded_frames
+
+    return sorted(drop_superseded_frames(directory, (
+        p for p in directory.rglob("wrfout*") if p.is_file())),
+        key=lambda p: (p.name, str(p)))
 
 
 def index_member_frames(member: EnsembleMember, *, wrf,
@@ -2728,19 +2721,18 @@ def enprod_main(args: argparse.Namespace) -> int:
                 print(f"enprod: {problem}", file=sys.stderr)
                 return 2
     if engine == "rust":
-        width, height = panel_pixels(args.dpi)
-        if (width, height) != _ENGINE_PANEL_PIXELS:
-            print(f"enprod: --dpi {args.dpi:g} renders {width}x{height} px, "
-                  f"scaled from the engine's "
-                  f"{_ENGINE_PANEL_PIXELS[0]}x{_ENGINE_PANEL_PIXELS[1]} at "
-                  f"the default --dpi {_REFERENCE_DPI:g}")
+        scale = layout_scale(args.dpi)
+        if scale is not None:
+            print(f"enprod: --dpi {args.dpi:g} draws each map's canvas at "
+                  f"{scale:g} times the size it has at the default "
+                  f"--dpi {_REFERENCE_DPI:g}")
         return run_suite_rust(
             args.ens_root, fields=fields, products=products,
             thresholds=thresholds, radii=radii, timeidx=timeidx,
             outdir=args.out, source_label=args.source_label,
             accept_status=accept_status, nan_policy=args.nan_policy,
             tie_rule=args.pmm_tie_rule, domain=args.domain,
-            width=width, height=height, specs=specs)
+            layout_scale=scale, specs=specs)
     provenance: dict = {}
     try:
         written, failures = run_suite(
@@ -2881,8 +2873,12 @@ def _rust_delivery_facts(manifest, *, domain: str | None,
 def run_suite_rust(ens_root, *, fields, products, thresholds, radii,
                    timeidx, outdir, source_label, accept_status,
                    nan_policy, tie_rule, domain: str | None = None,
-                   width: int = 1200, height: int = 900, specs=None) -> int:
+                   width: int | None = None, height: int | None = None,
+                   layout_scale: float | None = None, specs=None) -> int:
     """Drive ``rw_ensbatch`` once per (field, threshold, radius).
+
+    With no ``width``/``height`` every canvas is planned from the members'
+    grid, ``layout_scale`` times its standard size.
 
     The roster gate stays in the engine, which reads the same manifest
     this module reads and refuses the same statuses; what this function
@@ -2958,7 +2954,8 @@ def run_suite_rust(ens_root, *, fields, products, thresholds, radii,
                             nan_policy=nan_policy, pmm_tie_rule=tie_rule,
                             accept_status=",".join(accept_status),
                             source_label=source_label, domain=domain,
-                            width=width, height=height))
+                            width=width, height=height,
+                            layout_scale=layout_scale))
                     for product, path in _rendered_pairs(report, paths):
                         try:
                             ensemble_key = ensemble_token(

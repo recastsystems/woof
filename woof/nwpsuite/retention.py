@@ -67,9 +67,32 @@ def register(root, path, kind, *, row, cycle, protected=False):
 
 
 def prune(root, policy, *, now=None, ledger=None):
+    """Delete expired artifacts, then completed receipts, oldest first, until the suite is under its receipt cap.
+
+    A pass counts before it deletes and the report counts after, and an active worker may write between the two.
+    While the later count is over the cap and a completed receipt is left to delete, another pass runs. Breakage it
+    prevents (gpuwm 3.0.16's release gate): a job that wrote its first file in that moment was halted for
+    receipt_cap_exceeded although deleting one old receipt would have met the cap.
+    """
+    cap = bytes_limit(policy.get("receipt_cap", "500MB"))
+    deleted = []
+    while True:
+        removed, retained = _prune_pass(root, policy, cap, now=time.time() if now is None else now)
+        deleted.extend(removed)
+        if ledger and removed:
+            ledger.append("retained", deleted=removed)
+        # The inventory and deletion record themselves occupy receipt space.
+        receipt_total = receipt_bytes(Path(root).resolve(), retained)
+        if receipt_total <= cap or not any(item["kind"] == "receipts" and not item.get("protected")
+                                           for item in retained):
+            return {"deleted": deleted, "receipt_bytes": receipt_total, "receipt_cap_bytes": cap,
+                    "cap_unmet": receipt_total > cap}
+
+
+def _prune_pass(root, policy, cap, *, now):
+    """One pass under the artifacts lock: (what it deleted, what the inventory still holds)."""
     import json
     root = Path(root).resolve()
-    now = time.time() if now is None else now
     deleted = []
     with _os_lock(root / "artifacts.mutex"):
         manifest = root / "artifacts.json"
@@ -79,7 +102,6 @@ def prune(root, policy, *, now=None, ledger=None):
             if item["kind"] == "checkpoints":
                 latest[item["row"]] = max(latest.get(item["row"], ""), item["cycle"])
         receipt_total = receipt_bytes(root, items)
-        cap = bytes_limit(policy.get("receipt_cap", "500MB"))
         retained = []
         for item in sorted(items, key=lambda x: x["created"]):
             path = Path(item["path"])
@@ -101,9 +123,4 @@ def prune(root, policy, *, now=None, ledger=None):
             else:
                 retained.append(item)
         write_receipt_atomically(manifest, retained)
-    if ledger and deleted:
-        ledger.append("retained", deleted=deleted)
-    # The inventory and deletion record themselves occupy receipt space.
-    receipt_total = receipt_bytes(root, retained)
-    return {"deleted": deleted, "receipt_bytes": receipt_total, "receipt_cap_bytes": cap,
-            "cap_unmet": receipt_total > cap}
+    return deleted, retained

@@ -1,0 +1,188 @@
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 0cd7bec3240c7bd9d6949561d14c23bf423e77de..94df78590e95db3979aa7640e70b179d5a0e74ba 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -2718,6 +2718,52 @@ fn subtitle_right_width(available: u32, has_left: bool, right: &str, scale: u32)
+     }
+ }
+ 
++/// The source-label wrap's marker in a built renderer: a host that composes long source labels for the fixed canvases
++/// reads it to know this renderer keeps them whole (the map service checks it).
++static SOURCE_LABEL_WRAP_MARKER: [u8; 27] = *b"rustwx.source-label-wrap.v1";
++
++/// A source label too long for its share of the subtitle row (`subtitle_right_width`), split at its " · "
++/// separators into `(head, tail)`: the tail, the longest run of its last segments that fits that share, stays on the
++/// subtitle row whole; the head moves to the free right of the title row (`title_free` pixels), shortened with "..."
++/// when it must be, and dropped (said once) when not even that fits. `None` -- the label is drawn exactly as before --
++/// when it fits, has no separator, or its last segment alone does not fit.
++///
++/// THE BREAKAGE THIS PREVENTS (WOOF, 10 Dec 2026): a map from Environment and Climate Change Canada's GEM data must
++/// carry its 50-character licence line ("Data Source: Environment and Climate Change Canada"); on the fixed canvases
++/// (hub-height and ensemble maps at 1200 x 900, the hex maps at 1400 x 1000) the source slot is half the subtitle row,
++/// so the start data's name ("Init HRDPS 2026-12-10 00Z") could stand beside the credit only by cutting the credit.
++fn wrap_source_label(
++    right: &str,
++    available: u32,
++    has_left: bool,
++    title_free: u32,
++    scale: u32,
++) -> Option<(String, String)> {
++    std::hint::black_box(SOURCE_LABEL_WRAP_MARKER.as_ptr());
++    let right = right.trim();
++    let fits = |text: &str| {
++        measure_text_width(text, scale, false)
++            <= subtitle_right_width(available, has_left, text, scale).max(1)
++    };
++    if right.is_empty() || fits(right) {
++        return None;
++    }
++    let parts: Vec<&str> = right.split(" · ").collect();
++    let split = (1..parts.len()).find(|&k| fits(&parts[k..].join(" · ")))?;
++    let head = parts[..split].join(" · ");
++    let tail = parts[split..].join(" · ");
++    let ellipsis_fits = measure_text_width("...", scale, false) < title_free;
++    let fitted = if ellipsis_fits {
++        ellipsize_text_to_width(&head, title_free.max(1), scale, false)
++    } else {
++        String::new()
++    };
++    if fitted != head {
++        warn_subtitle_truncated("right", &head, &fitted);
++    }
++    Some((fitted, tail))
++}
++
+ fn joined_subtitle_metadata(opts: &RenderOpts) -> Option<String> {
+     let mut parts = Vec::with_capacity(3);
+     if let Some(text) = opts
+@@ -5348,16 +5394,36 @@ fn draw_chrome_and_colorbar(
+     let subtitle_color = opts.presentation.chrome.subtitle_color;
+     let row_width = chrome_right.saturating_sub(chrome_left).max(1);
+     if opts.presentation.plot_style.uses_operational_presentation() {
+-        if let Some(title) = opts
++        let subtitle_available = row_width.saturating_sub(18u32.saturating_mul(layout.text_scale));
++        let fitted_title = opts
+             .title
+             .as_deref()
+             .map(str::trim)
+             .filter(|text| !text.is_empty())
+-        {
+-            let fitted = ellipsize_text_to_width(title, row_width, layout.text_scale, true);
++            .map(|title| ellipsize_text_to_width(title, row_width, layout.text_scale, true));
++        // A source label too long for its half of the subtitle row keeps its tail there and moves its head to the
++        // free right of the title row (wrap_source_label); a label that fits is drawn exactly as before.
++        let wrapped = opts.subtitle_right.as_deref().and_then(|right| {
++            let title_w = fitted_title
++                .as_deref()
++                .map(|title| measure_text_width(title, layout.text_scale, true))
++                .unwrap_or(0);
++            wrap_source_label(
++                right,
++                subtitle_available,
++                opts.subtitle_left.is_some(),
++                row_width.saturating_sub(title_w.saturating_add(12u32.saturating_mul(layout.text_scale))),
++                layout.text_scale,
++            )
++        });
++        let subtitle_right = match &wrapped {
++            Some((_, tail)) => Some(tail.as_str()),
++            None => opts.subtitle_right.as_deref(),
++        };
++        if let Some(fitted) = fitted_title.as_deref() {
+             text::draw_text_bold_with_factor(
+                 img,
+-                &fitted,
++                fitted,
+                 chrome_left as i32,
+                 title_y as i32,
+                 title_color,
+@@ -5365,7 +5431,19 @@ fn draw_chrome_and_colorbar(
+                 layout.title_factor,
+             );
+         }
+-        let subtitle_available = row_width.saturating_sub(18u32.saturating_mul(layout.text_scale));
++        if let Some((head, _)) = wrapped.as_ref().filter(|(head, _)| !head.is_empty()) {
++            let below = text::bold_line_height(layout.text_scale)
++                .saturating_sub(text::regular_line_height(layout.text_scale));
++            text::draw_text_right_with_factor(
++                img,
++                head,
++                chrome_right as i32,
++                title_y.saturating_add(below) as i32,
++                subtitle_color,
++                layout.text_scale,
++                layout.label_factor,
++            );
++        }
+         if let Some(left) = opts
+             .subtitle_left
+             .as_deref()
+@@ -5374,7 +5452,7 @@ fn draw_chrome_and_colorbar(
+         {
+             let left_width = subtitle_left_width(
+                 subtitle_available,
+-                opts.subtitle_right.as_deref(),
++                subtitle_right,
+                 layout.text_scale,
+                 6u32.saturating_mul(layout.text_scale),
+             );
+@@ -5414,9 +5492,7 @@ fn draw_chrome_and_colorbar(
+                 layout.label_factor,
+             );
+         }
+-        if let Some(right) = opts
+-            .subtitle_right
+-            .as_deref()
++        if let Some(right) = subtitle_right
+             .map(str::trim)
+             .filter(|text| !text.is_empty())
+         {
+@@ -6487,3 +6563,48 @@ fn projected_pixel_cache_miss_count_for_tests() -> usize {
+ 
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(test)]
++mod source_label_wrap_tests {
++    use super::*;
++
++    const CREDIT: &str = "Data Source: Environment and Climate Change Canada";
++
++    /// A subtitle row whose right share is just wider than the credit.
++    fn row_for_credit() -> u32 {
++        2 * measure_text_width(CREDIT, 1, false) + 40
++    }
++
++    #[test]
++    fn a_label_that_fits_its_share_is_left_alone() {
++        assert_eq!(wrap_source_label(CREDIT, row_for_credit(), true, 400, 1), None);
++        assert_eq!(wrap_source_label("  ", row_for_credit(), true, 400, 1), None);
++    }
++
++    #[test]
++    fn the_credit_stays_whole_on_the_subtitle_row_and_the_start_moves_up() {
++        let label = format!("Sample WOOF · Init HRDPS 2026-12-10 00Z · {CREDIT}");
++        let (head, tail) = wrap_source_label(&label, row_for_credit(), true, 2000, 1).expect("wrapped");
++        assert_eq!(head, "Sample WOOF · Init HRDPS 2026-12-10 00Z");
++        assert_eq!(tail, CREDIT);
++        // A title row with little room shortens our words, never the credit; with none it drops them.
++        let (short, tail) = wrap_source_label(&label, row_for_credit(), true, 60, 1).expect("wrapped");
++        assert!(short.ends_with("...") && short.len() < head.len(), "{short}");
++        assert_eq!(tail, CREDIT);
++        let (none, tail) = wrap_source_label(&label, row_for_credit(), true, 0, 1).expect("wrapped");
++        assert_eq!((none.as_str(), tail.as_str()), ("", CREDIT));
++    }
++
++    #[test]
++    fn a_label_with_no_separator_or_a_last_segment_too_long_is_drawn_as_before() {
++        let one = CREDIT.repeat(2);
++        assert_eq!(wrap_source_label(&one, row_for_credit(), true, 2000, 1), None);
++        let long_tail = format!("Init HRDPS 00Z · {one}");
++        assert_eq!(wrap_source_label(&long_tail, row_for_credit(), true, 2000, 1), None);
++    }
++
++    #[test]
++    fn the_marker_is_the_one_hosts_read() {
++        assert_eq!(&SOURCE_LABEL_WRAP_MARKER, b"rustwx.source-label-wrap.v1");
++    }
++}

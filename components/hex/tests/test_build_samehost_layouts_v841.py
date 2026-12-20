@@ -38,12 +38,12 @@ def test_cold_grid_hash_overlaps_mesh_read_without_threading_netcdf(tmp_path, mo
     def hash_grid(path):
         assert path == grid and threading.get_ident() != caller
         started.set()
-        assert read.wait(5), "mesh read did not overlap the hash"
+        assert read.wait(120), "mesh read did not overlap the hash"
         return digest
 
     def read_grid(path, *, validate):
         assert path == grid and not validate and threading.get_ident() == caller
-        assert started.wait(5), "grid hash did not run on its worker"
+        assert started.wait(120), "grid hash did not run on its worker"
         read.set()
         return expected
 

@@ -277,7 +277,10 @@ def forecast_plan(exp):
 def construction_plan(settings, *, physics, state, mode):
     shape = tuple(getattr(getattr(state, "thp", None), "shape", ()))
     interval = physics.bldt_seconds if mode == "coupled" else settings["interval_seconds"]
-    return plan(settings, context=MemoryContext(mode, settings["numerics"], float(interval), shape))
+    # Same default as the driver identity prepare() builds (assembly.py): a table without
+    # numerics runs fast. Resolved settings always carry it; direct prepare() callers may not.
+    return plan(settings, context=MemoryContext(mode, settings.get("numerics", "fast"),
+                                                float(interval), shape))
 
 
 def _device_scope(device_id):

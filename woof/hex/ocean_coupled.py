@@ -1,6 +1,6 @@
 """woof hex coupled to the dynamic ocean (experimental, opt-in: ``--ocean-mode coupled``).
 
-The atmosphere is hex on its MPAS mesh; the ocean is woof global's dynamic ocean
+The atmosphere is hex on its MPAS mesh; the ocean is gpuwm-global's dynamic ocean
 (``arwen_global.ocean_dyn``: the 1440 x 1080 x 75 Murray tripolar grid at the GFSv17 class's
 900 s step, or the 1 degree grid), reached through pip install 'gpuwm-hex[ocean]' in an environment of its own (ArWen Global's ocean cannot share an environment with recast-woof). The
 exchange between them is the shared one in ``arwen_global.ocean_dyn.exchange`` (conservative
@@ -134,7 +134,7 @@ def options(environ=os.environ) -> dict:
     if not raw:
         raise CoupledOceanRefusal(
             "--ocean-mode coupled needs the ocean: --coupled-ocean-grid GRID.npz and --coupled-ocean-init INIT.npz "
-            "(woof global ocean build-grid / build-init)")
+            "(gpuwm-global ocean build-grid / build-init)")
     value = json.loads(raw)
     if not isinstance(value, dict) or set(value) - set(OPTION_KEYS):
         raise CoupledOceanRefusal(f"{ENV} must be an object of {', '.join(OPTION_KEYS)}")
@@ -272,15 +272,15 @@ def _exchange_module():
         from woof.globe.ocean_dyn import exchange
     except ImportError as error:
         raise CoupledOceanRefusal(
-            f"--ocean-mode coupled steps woof global's dynamic ocean, which is not installed ({error}); "
+            f"--ocean-mode coupled steps gpuwm-global's dynamic ocean, which is not installed ({error}); "
             f"install it with: {INSTALL}") from error
     return exchange
 
 
 def exchange_api_missing(X) -> list:
-    """What the coupler calls in woof global's ocean exchange that ``X`` lacks (an empty list when it has it all).
+    """What the coupler calls in gpuwm-global's ocean exchange that ``X`` lacks (an empty list when it has it all).
 
-    THE BREAKAGE THIS PREVENTS: with woof global 0.5.1 installed (the ocean extra allowed 0.5.0 and up), a coupled
+    THE BREAKAGE THIS PREVENTS: with gpuwm-global 0.5.1 installed (the ocean extra allowed 0.5.0 and up), a coupled
     run stopped at its start on a bare TypeError from coupled_params(sea_ice=) and never said which ocean it needs."""
     import inspect
 
@@ -311,9 +311,9 @@ def door_preflight(opts: dict | None = None, *, dt_seconds: float | None = None)
     missing = exchange_api_missing(X)
     if missing:
         raise CoupledOceanRefusal(
-            "--ocean-mode coupled needs woof global 0.5.2 or later (its ocean exchange with the coastline spread, "
+            "--ocean-mode coupled needs gpuwm-global 0.5.2 or later (its ocean exchange with the coastline spread, "
             "the sea-ice option, vector rotation onto the ocean grid, runoff routing and gross-flux books); the "
-            f"installed woof global lacks {', '.join(missing)}; install it with: {INSTALL}")
+            f"installed gpuwm-global lacks {', '.join(missing)}; install it with: {INSTALL}")
     from woof.globe.ocean_dyn.grid import OceanGrid
     from woof.globe.ocean_dyn.init import OceanInit
 
@@ -823,7 +823,45 @@ def _raw_runoff_increment_noahmp(service, f, cp):
     return inc
 
 
-class CoupledOcean:
+#: The mEVP ice surface temperature (K) the atmosphere's sea ice reads (woof.hex.arwen_seaice, ``ocean.array("ice_temp")``),
+#: kept where the coupled ocean owns its ice. THE BREAKAGE THIS PREVENTS (woof hex 0.7.7, ``--ocean-mode coupled
+#: --coupled-ocean-sea-ice mevp``): the reader asked for ``coupled_ice_temp`` and the coupled ocean registered no such
+#: field, so the run stopped with KeyError 'coupled_ice_temp' at its first surface-layer call. Registered only with mEVP
+#: ice, so a restart of any other coupled run keeps its inventory.
+ICE_TEMP_KEY = PREFIX + "ice_temp"
+#: Sea water's freezing point, the ice temperature a cell holds until the ice model first reports one.
+ICE_TEMP_START_K = 271.35
+
+
+def register_ice_temp(service) -> None:
+    """Give the surface service the coupled ice temperature (float64, one value a cell), starting at the freezing point."""
+
+    service.owned[ICE_TEMP_KEY] = np.full_like(service.owned["sst"].reshape(-1), ICE_TEMP_START_K, dtype=np.float64)
+
+
+def publish_ice_temp(service, ice_atm) -> None:
+    """Copy the ice model's surface temperature into the registered field, held to 210-273.15 K as the GFS write-back is."""
+
+    if ice_atm is None or service is None or ICE_TEMP_KEY not in getattr(service, "owned", {}):
+        return
+    service.owned[ICE_TEMP_KEY][...] = np.clip(ice_atm["ice_tsfc_k"], 210.0, 273.15)
+
+
+class _IceAtmosphereState:
+    """The ice state the atmosphere reads after each coupling (``_ice_atm``); setting it also publishes the ice
+    temperature into the surface service, on every path that sets it (start, update, restart, every rank)."""
+
+    @property
+    def _ice_atm(self):
+        return self.__dict__.get("_ice_atm_now")
+
+    @_ice_atm.setter
+    def _ice_atm(self, value):
+        self.__dict__["_ice_atm_now"] = value
+        publish_ice_temp(self.__dict__.get("service"), value)
+
+
+class CoupledOcean(_IceAtmosphereState):
     """The dynamic ocean on the ArWen-route surface service (``service.ocean``).
 
     On a single-rank run, rank 0 owns the whole mesh directly. On a multi-rank same-host run,
@@ -997,7 +1035,7 @@ class CoupledOcean:
         import inspect
         ex_params = inspect.signature(X.Exchange).parameters
         if "atm_area_m2" not in ex_params:
-            raise CoupledOceanRefusal("--ocean-mode coupled needs woof global's ocean exchange with the coastline "
+            raise CoupledOceanRefusal("--ocean-mode coupled needs gpuwm-global's ocean exchange with the coastline "
                                       f"spread (Exchange(atm_area_m2=)); install it with: {INSTALL}")
         ex_kw = {"atm_area_m2": own_area}
         if "grid" in ex_params:
@@ -1029,6 +1067,8 @@ class CoupledOcean:
         service.owned[PREFIX + "v_ocn_atm"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "runoff_prev"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "initial_sst"] = service.owned["sst"].astype(cp.float32).copy()
+        if self.owns_ice:
+            register_ice_temp(service)
         self.books: list[dict] = []
         self._cum_books = {
             "heat_atm_j": 0.0, "heat_ocean_j": 0.0, "heat_gross_j": 0.0,
@@ -1682,16 +1722,34 @@ class CoupledOcean:
                 if gfs_host is not None and hasattr(gfs_host, "invalidate_masks"):
                     gfs_host.invalidate_masks("coupled_ocean")
             # The gfs-sfcf stream's icec / icetk rows read the ice the physics runs on (gfs_history
-            # COUPLED_ICE_SOURCES), not the history frame's start-of-run xice.
-            drv = getattr(getattr(getattr(s, "backend", None), "_seam", None), "_driver", None)
-            if drv is not None:
-                published = getattr(drv, "gfs_diagnostics", None)
+            # COUPLED_ICE_SOURCES), not the history frame's start-of-run xice.  The mapping lives on hex's
+            # seam, never on woof's PhysicsDriver: woof's restart manifest requires every driver attribute
+            # to be classified, and the history capture builds that manifest at the first step.
+            # THE BREAKAGE THIS PREVENTS (published woof hex 0.7.8 with gpuwm 3.0.16, 120 km gfs_v17 globe,
+            # --ocean-mode=coupled --coupled-ocean-sea-ice=mevp): the run stopped at its first step with
+            # "PhysicsDriver attribute 'gfs_diagnostics' is not classified in the restart manifest".
+            seam = getattr(getattr(s, "backend", None), "_seam", None)
+            if seam is not None:
+                published = getattr(seam, "gfs_diagnostics", None)
                 if published is None:
                     published = {}
-                    drv.gfs_diagnostics = published
+                    seam.gfs_diagnostics = published
                 published["coupled_sea_ice_fraction"] = gf["sea_ice_area_fraction_of_sea_area_fraction"]
                 if "sea_ice_thickness" in gf:
                     published["coupled_sea_ice_thickness"] = gf["sea_ice_thickness"]
+            # The history frame's ``xice`` is the same ice at the same moment.  woof copies the pool's fraction into
+            # the driver's ``xice`` during the physics step (mpas_column_suite ``_GFS_SURFACE_PUBLISH``), before this
+            # coupling writes mEVP's new ice, so a frame taken after a coupling step showed the ice that step ran on
+            # in ``xice`` and the ice after the coupling in gfs-sfcf ``icec``.  The values go into the driver's own
+            # ``xice`` array (no new attribute); woof's next publish writes the same values.
+            # THE BREAKAGE THIS PREVENTS (published 0.7.8 with this branch's manifest fix, 120 km gfs_v17 globe,
+            # 1 degree ocean, mEVP, 1 h): at 01Z the two files of one frame differed in 1,902 cells (by up to 0.003),
+            # with 1,932 cells of ice.
+            drv = getattr(seam, "_driver", None) if seam is not None else None
+            xice = (getattr(drv, "fields", None) or {}).get("xice") if drv is not None else None
+            if xice is not None:
+                frac = gf["sea_ice_area_fraction_of_sea_area_fraction"]
+                xice[...] = frac.reshape(xice.shape).astype(xice.dtype)
         return new_skin
 
     def array(self, key):
@@ -1750,14 +1808,14 @@ class CoupledOcean:
             sea_ice=("5-category mEVP coupled sea ice (arwen_global.ocean_dyn.sea_ice_mevp)"
                      if self.sea_ice_opt == "mevp"
                      else "hex's own (held ice cover); the ocean takes the leads' fluxes under ice"),
-            scope="experimental: hex on its MPAS mesh coupled every window to woof global's dynamic ocean; "
+            scope="experimental: hex on its MPAS mesh coupled every window to gpuwm-global's dynamic ocean; "
                   "3D tangent-vector wind-stress rotation into Murray tripolar coordinates; conservative coastal "
                   "runoff routing; gross-flux conservation gate; restoring off in the ocean",
         )
 
 
 
-class CoupledOceanRankPeer:
+class CoupledOceanRankPeer(_IceAtmosphereState):
     """Peer rank (rank > 0) side of multi-rank coupled ocean on the ArWen-physics route.
 
     Holds zero ocean state or exchange weights; accumulates local 2D surface fluxes on its card
@@ -1802,6 +1860,8 @@ class CoupledOceanRankPeer:
         service.owned[PREFIX + "v_ocn_atm"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "runoff_prev"] = cp.zeros(self.n, dtype=cp.float64)
         service.owned[PREFIX + "initial_sst"] = service.owned["sst"].astype(cp.float32).copy()
+        if self.owns_ice:
+            register_ice_temp(service)
 
     def _active_acc_keys(self) -> tuple[str, ...]:
         return ACCUMULATORS if self.sea_ice_opt == "mevp" else ACCUMULATORS[:10]

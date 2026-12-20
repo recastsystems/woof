@@ -742,10 +742,18 @@ void small_step_init_column_bwd(
         double al = -(al1 + al2) / cht;
 
         double p1 = al0 * ths;
+#ifdef AD_SINGLE
+        // thpp - al0 ths is cht (thp0 - thp): taken as that, not as a difference of column masses times temperatures
+        double dth = (double)thp0[h] - (double)thp[h];
+        double p2 = cht * dth;
+        double p4 = cht * ths;
+        double p5 = alt_v * dth / ths;
+#else
         double p2 = thpp - p1;
         double p3 = alt_v * p2;
         double p4 = cht * ths;
         double p5 = p3 / p4;
+#endif
         double p6 = p5 - al;
 
         double g_pnew = cot_p_pp[h] + cot_p_pp_old[h];
@@ -1451,10 +1459,25 @@ void slow_pgf_bwd_col(
 // ============================================================================
 // 14. dycore.cu :: slow_geopotential_bwd (5 zero-atomic gather passes)
 // ============================================================================
+#ifdef AD_SINGLE
+// Single precision: the total geopotential as its two parts, so that the difference between two columns is taken part
+// by part.  Summed first, a base value of 1e5 leaves the difference between neighbours three digits.
+struct PhTot {
+    double base, pert;
+    __device__ __forceinline__ operator double() const { return base + pert; }
+};
+static __device__ __forceinline__
+double operator-(const PhTot& a, const PhTot& b) { return (a.base - b.base) + (a.pert - b.pert); }
+static __device__ __forceinline__
+PhTot ph_tot_d(const float* php, const float* phb, int k, size_t c, size_t st, int base3d) {
+    return {base_val(phb, k, c, st, base3d), (double)php[(size_t)k * st + c]};
+}
+#else
 static __device__ __forceinline__
 double ph_tot_d(const float* php, const float* phb, int k, size_t c, size_t st, int base3d) {
     return base_val(phb, k, c, st, base3d) + (double)php[(size_t)k * st + c];
 }
+#endif
 
 static __device__ __forceinline__
 double fcx_val_d(int face, int j, int k, int ny, int nx,

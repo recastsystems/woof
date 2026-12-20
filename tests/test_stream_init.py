@@ -679,5 +679,8 @@ def test_the_operational_output_carriers_are_priced_in_the_store():
                   output_diagnostics=0)
     cells = run.nx * run.ny * run.nz
     on_fp, off_fp = autoplan.footprint_for(run), autoplan.footprint_for(off)
-    assert on_fp.store_bytes_per_cell - off_fp.store_bytes_per_cell == pytest.approx(carried / cells)
+    # Without the GSD maxima the driver keeps a refd_max plane of its
+    # own, which the store price counts by name; with them it is one of theirs.
+    own = 4 * run.nx * run.ny
+    assert on_fp.store_bytes_per_cell - off_fp.store_bytes_per_cell == pytest.approx((carried - own) / cells)
     assert on_fp.bytes_per_cell - off_fp.bytes_per_cell == pytest.approx(carried / cells)

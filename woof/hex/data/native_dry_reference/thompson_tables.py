@@ -105,7 +105,8 @@ def build_thompson_aero_auxiliary(cache: Path, tables: Path, ccn_activate: Path,
     the pinned sources; ``tables`` holds the four strict MP_THOMPSON_*.DBL the
     initialisation reads.
     """
-    from .thompson_aero_v842 import AUXILIARY_SHA256
+    # Absolute: referee_builder loads this file by path, with no parent package (tests/test_referee_tool_imports.py).
+    from woof.hex.mpasphys.thompson_aero_v842 import AUXILIARY_SHA256
     final = cache / "thompson-strict" / "aerosol" / "auxiliary.bin"
     if final.is_file() and sha256_file(final) == AUXILIARY_SHA256:
         return final

@@ -32,7 +32,7 @@ use crate::error::{MpasError, MpasResult};
 use crate::mesh::density::{Coverage, DensityField, fibonacci_point, predicted_cells_of};
 use crate::mesh::derive::Rings;
 use crate::mesh::geom::{V3, add, scale, sub, unit};
-use crate::mesh::hull::{SplitMix, delaunay_rings, delaunay_triangulation, repair_or_rebuild};
+use crate::mesh::hull::{SplitMix, delaunay_rings, delaunay_triangulation, repair_rings};
 use crate::mesh::polish::{TriangleCensus, triangle_census};
 
 /// How the construction is driven.
@@ -313,8 +313,7 @@ fn relax_level<F: DensityField + Sync>(
                     unit(add(*p, scale(sub(*c, *p), w))).unwrap_or(*c)
                 };
             });
-        repair_or_rebuild(points, &mut tri)?;
-        rings = tri.rings()?;
+        repair_rings(points, &mut tri, &mut rings)?;
         sweeps = sweep;
         if mean < tolerance {
             break;

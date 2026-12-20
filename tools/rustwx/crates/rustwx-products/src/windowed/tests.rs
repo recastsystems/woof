@@ -545,7 +545,11 @@ fn windowed_product_scale_matches_the_kernel_families() {
             let ColorScale::Discrete(scale) = scale else {
                 panic!("{}: QPF must use a discrete scale", product.slug());
             };
-            assert_eq!(scale.levels, crate::windowed_decoder::qpf_scale().levels);
+            let expected = match crate::windowed_decoder::qpf_window_hours(product) {
+                Some(hours) => crate::qpf::qpf_window_inches_scale(hours),
+                None => crate::qpf::qpf_total_inches_scale(),
+            };
+            assert_eq!(scale, expected, "{}: the window's one scale", product.slug());
         } else if product.is_wind10m() {
             let ColorScale::Discrete(scale) = scale else {
                 panic!("{}: wind must use a discrete scale", product.slug());

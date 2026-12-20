@@ -156,12 +156,31 @@ def mesh_block(fine_km=3.0, background_km=None, fine_radius_km=200.0, geometry=N
                 fine_transition_km=18*fine, rings=rings)
 
 
+def read_static_zones(path):
+    """``--static-zones FILE``: a JSON list of mesh-ask zones, or a mesh-ask row (its ``zones``).
+
+    A row that names its own ``background_km`` or ``generator`` is read for its zones only, and those words are
+    checked against the case when it is authored (:func:`author_case`)."""
+    try:
+        document = json.loads(Path(path).expanduser().read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise MovingCaseError(f'cannot read static zones {path}: {error}') from None
+    words = {}
+    if isinstance(document, dict):
+        words = {k: document[k] for k in ('background_km', 'generator') if k in document}
+        document = document.get('zones')
+    if not isinstance(document, list) or not document or not all(isinstance(z, dict) for z in document):
+        raise MovingCaseError(f'{path}: static zones are a list of mesh-ask zones ({{"shape": ..., "fine_dx_m": ...}}) '
+                              'or a mesh-ask row with zones')
+    return document, words
+
+
 def author_case(path, *, track=None, cycle, storm=None, best_track=False, template=None,
                 fine_km=3.0, background_km=None, fine_radius_km=200.0, geometry=None, ramp_onset=None,
                 hours=12.0, source='gfs', dt_seconds=None, physics_args=None,
                 target='tc', point=None, user_path=None, segment=None, boundary_field='dewpoint',
                 object_field=None, object_threshold=None, check_minutes=None, lead_hours=0,
-                from_last_hour=False, target_config=None, member=None):
+                from_last_hour=False, target_config=None, member=None, static_zones=None):
     """Seed from an exact analysis position and earlier fixes, never future observations.
 
     ``target`` picks what the fine region follows: ``tc`` (a tropical cyclone from a track position), or a
@@ -169,7 +188,14 @@ def author_case(path, *, track=None, cycle, storm=None, best_track=False, templa
     ``low``, ``cape_shear``, ``boundary`` (with ``segment``), ``path`` (``user_path``: not a tracker) or
     ``object`` (a thresholded field such as reflectivity). ``lead_hours`` / ``from_last_hour`` start from the
     source's forecast at that lead (the run begins at cycle + lead); beyond the source's last hour the run is a
-    free run, and the case says so."""
+    free run, and the case says so.
+
+    ``static_zones`` (experimental, ask E4): a path to mesh-ask zones the user has drawn (:func:`read_static_zones`),
+    written as the case's ``mesh.static_zones``; every member's spec carries them unchanged
+    (:func:`woof.hex.moving_case.spec`) while the fine region follows its target."""
+    zones = None
+    if static_zones is not None:
+        zones, zone_words = read_static_zones(static_zones)
     from .init_sources import load_table, resolve_source
     target = str(target).replace('-', '_')
     if target not in TARGETS:
@@ -248,6 +274,20 @@ def author_case(path, *, track=None, cycle, storm=None, best_track=False, templa
                         core_margin_km=min(50.0, (radius-18*fine)/3), check_minutes=30.0,
                         min_move_km=min(60.0, (radius-18*fine)/2), max_move_km=2*(radius-18*fine),
                         max_dwell_minutes=180.0, follow='continuous')), physics_args=[])
+    if zones is not None:
+        mesh = case['mesh']
+        if 'background_km' in zone_words and float(zone_words['background_km']) != float(mesh['background_km']):
+            raise MovingCaseError(
+                f"the static zones' row names background_km {float(zone_words['background_km']):g} and the moving "
+                f"case's background is {float(mesh['background_km']):g} km; one globe has one background "
+                "(give --background-km or drop it from the row)")
+        if 'generator' in zone_words and dict(zone_words['generator'] or {}) != dict(mesh.get('generator') or {}):
+            raise MovingCaseError(
+                f"the static zones' row names generator {zone_words['generator']} and the moving case is built with "
+                f"{mesh.get('generator') or {'geometry': 1}}; one globe is built under one generator geometry")
+        mesh['static_zones'] = zones
+        from .moving_case import static_regions
+        static_regions(case)      # refuses here, before the case is written
     tracker = case.setdefault('tracker', {})
     tracker['mode'] = target
     if check_minutes is not None:

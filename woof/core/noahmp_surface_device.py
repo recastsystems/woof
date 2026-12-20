@@ -183,6 +183,21 @@ def compacts(params):
             and not getattr(params, "surface_footprints_rotate", False))
 
 
+def forget_compact_layout(params):
+    """Drop the compacted land list ``params`` built for the footprint it
+    last stepped.  tilestream's [tiles] road calls it on every buffer before
+    the run binds its tiles: a buffer built with a warm-up step compacted its
+    own neutral surface, and a lent buffer compacted another plan's tile, so
+    the list names neither this run's land columns.  The next call builds it
+    again from the gathered surface (or keeps the full grid, :func:`compacts`).
+
+    BREAKAGE IT PREVENTS: the run's geography walk refused every Noah-MP
+    [tiles] run whose buffers held one (GeographyNotGatherable on
+    ``_compact_surface_layout``, 3.0.12 to 3.0.15), and a buffer serving one
+    tile would keep the stale list until the identity check refused."""
+    params.__dict__.pop(_COMPACT_CACHE, None)
+
+
 def _identity_changed(arrays, copies):
     """One device flag: does any identity word differ from the copy taken
     when the compacted layout was built (bit patterns, so NaN or -0.0 count

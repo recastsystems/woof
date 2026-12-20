@@ -31,7 +31,8 @@ fn run() -> nextgen_hydrofabric::Result<()> {
         Some("prepare-render-map") => println!("{}", serde_json::to_string_pretty(
             &nextgen_hydrofabric::render_map::prepare(
                 std::path::Path::new(args.get(2).ok_or("missing routing manifest")?),
-                std::path::Path::new(args.get(3).ok_or("missing fresh map directory")?))?)?),
+                std::path::Path::new(args.get(3).ok_or("missing fresh map directory")?),
+                args.get(4).map(std::path::Path::new))?)?),
         Some("prepare") => println!(
             "{}",
             serde_json::to_string_pretty(&nextgen_hydrofabric::bundle::prepare(

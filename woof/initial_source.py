@@ -17,7 +17,15 @@ REQUEST_SCHEMA = "gpuwm-initial-source-v1"
 RECEIPT_SCHEMA = "gpuwm-initial-source-receipt-v1"
 
 PAIRING_KEYS = frozenset({"initial_source", "boundary_cycle_offset_hours",
-                          "boundary_lead_offset_hours"})
+                          "boundary_lead_offset_hours", "boundary_cycle_fixed"})
+
+
+def initial_source_inside(name):
+    """The packaged mapped source an ``initial_source`` value reads: itself,
+    or a blend row's inside source (:mod:`woof.initial_blend`)."""
+    from woof.initial_blend import blend_row
+    row = blend_row(name)
+    return row["inside"] if row is not None else name
 
 
 def boundary_fetch_request(table):
@@ -25,21 +33,37 @@ def boundary_fetch_request(table):
 
     Offsets are metadata, applied once before constructing fetch arguments or
     cache identities. Duration remains a duration after the first boundary lead.
+
+    ``boundary_cycle_fixed = true`` makes the offset the boundary run itself
+    (``woof domain --boundary-cycle``): the covering-lag search does not move
+    it, and a run it does not reach is refused by name.  Breakage it prevents:
+    a start credited "GFS 12Z" whose boundaries the search had quietly taken
+    from the 18Z run, because 18Z also reached the end of the run.
     """
     from datetime import timedelta
     from woof.fetch import parse_cycle
     request = dict(table)
     cycle_offset = request.pop("boundary_cycle_offset_hours", 0)
     lead_offset = request.pop("boundary_lead_offset_hours", 0)
+    fixed = request.pop("boundary_cycle_fixed", False)
     initial = request.pop("initial_source", None)
+    # A roster member's anomaly changes the preparation, never the download;
+    # the analysis' member and a local analysis inventory name the start only.
+    request.pop("anomaly", None)
+    request.pop("initial_member", None)
+    request.pop("initial_inputs", None)
     for name, value in (("boundary_cycle_offset_hours", cycle_offset),
                         ("boundary_lead_offset_hours", lead_offset)):
         if type(value) is not int:
             raise ValueError(f"[fetch].{name} must be an integer number of hours")
+    if type(fixed) is not bool:
+        raise ValueError("[fetch].boundary_cycle_fixed must be true or false")
     if initial is not None:
         from woof.source_adapters import get_source_adapter
-        if not isinstance(initial, str) or get_source_adapter(initial).packaged_profile is None:
-            raise ValueError("[fetch].initial_source needs a packaged mapped source")
+        if (not isinstance(initial, str)
+                or get_source_adapter(initial_source_inside(initial)).packaged_profile is None):
+            raise ValueError("[fetch].initial_source needs a packaged mapped source "
+                             "or a blended start row (woof/data/initial-blends.v1.json)")
     if cycle_offset or lead_offset:
         lead = request.get("forecast_start_hour", 0)
         if type(lead) is not int or lead + lead_offset < 0:
@@ -49,10 +73,36 @@ def boundary_fetch_request(table):
         lag = -cycle_offset
         if request.get("cycle") and request["cycle"] != "latest":
             moment = parse_cycle(str(request["cycle"]), request["source"])
-            lag = _covering_lag(request, moment, lead, lag)
+            lag = (_named_lag(request, moment, lead, lag) if fixed
+                   else _covering_lag(request, moment, lead, lag))
             request["cycle"] = (moment - timedelta(hours=lag)).strftime("%Y-%m-%dT%H")
         request["forecast_start_hour"] = lead + lag
     return request
+
+
+def _named_lag(request, moment, lead, lag):
+    """The named boundary run's lag, refused by name when that run does not
+    publish this cycle or does not reach the end of the run."""
+    from datetime import timedelta
+    hours = request.get("hours")
+    cycle = moment - timedelta(hours=lag)
+    source = request["source"]
+    from woof.fetch_routes import ladder_for, route_for
+    from woof.source_adapters import source_for_cycle
+    try:
+        ladder = ladder_for(route_for(source_for_cycle(source, cycle)), cycle)
+    except (KeyError, ValueError) as error:
+        raise ValueError(
+            f"the named boundary run {cycle:%Y-%m-%dT%H}Z of {source} is not a run "
+            f"{source} publishes ({error}). Next: name one of its cycles with "
+            "--boundary-cycle.") from None
+    if isinstance(hours, int) and not isinstance(hours, bool) and lead + lag + hours > ladder[-1]:
+        raise ValueError(
+            f"the named boundary run {cycle:%Y-%m-%dT%H}Z of {source} reaches "
+            f"f{ladder[-1]:03d}; this run needs f{lead + lag + hours:03d} (the start "
+            f"is its f{lead + lag:03d}, then {hours} h). Next: name a later {source} "
+            "run with --boundary-cycle, or shorten the run.")
+    return lag
 
 
 def _covering_lag(request, moment, lead, most):
@@ -87,17 +137,75 @@ def initial_fetch_request(table):
     """The separately named analysis, at the forecast's start valid time."""
     from datetime import timedelta
     from woof.fetch import parse_cycle
-    if not table.get("initial_source"):
+    if not table.get("initial_source") or table.get("initial_inputs"):
+        # A local analysis inventory (initial_inputs) is read, not fetched.
         return None
     boundary_fetch_request(table)  # shared metadata validation
     moment = parse_cycle(str(table["cycle"]), table["source"]) + timedelta(
         hours=table.get("forecast_start_hour", 0))
-    return {"source": table["initial_source"],
-            "cycle": moment.strftime("%Y-%m-%dT%H"), "hours": 0,
-            "as_posted": False}
+    # A blended start fetches its inside source's analysis; the boundary
+    # source's own start is already the first time of the boundary window.
+    source = initial_source_inside(table["initial_source"])
+    cycle, lead = _start_cycle(source, moment)
+    return {"source": source,
+            "cycle": cycle.strftime("%Y-%m-%dT%H"), "hours": 0,
+            "as_posted": False,
+            # A producer that does not run at the start hour (RRFS runs every 3 h) starts from
+            # its latest cycle's forecast valid at the start.
+            **({"forecast_start_hour": lead} if lead else {}),
+            # One member of an ensemble analysis (refs-gfs: an rrfs-ens member inside).
+            **({"member": table["initial_member"]} if table.get("initial_member") is not None else {})}
 
 
-def initial_inputs_from_fetch(source, folder, destination):
+def _start_cycle(source, moment):
+    """The latest cycle SOURCE runs at or before MOMENT, and the lead from it to MOMENT.
+
+    Breakage it prevents: an RRFS start at 04Z was asked as the 04Z cycle's
+    analysis, which RRFS does not run ("04Z is not a cycle this producer
+    runs"), so every RRFS start without a local inventory was refused at the
+    door; the start is the 03Z cycle's one-hour forecast.  A source with no
+    route row keeps the start hour as its cycle, as before.
+    """
+    from datetime import timedelta
+    from woof import fetch_routes
+    try:
+        route = fetch_routes.table_route(source) or fetch_routes.route_for(source)
+        hours = tuple(route.cycle_hours or ())
+    except (KeyError, ValueError):
+        return moment, 0
+    if not hours:
+        return moment, 0
+    for lead in range(24):
+        if (moment - timedelta(hours=lead)).hour in hours:
+            return moment - timedelta(hours=lead), lead
+    return moment, 0
+
+
+def write_initial_inputs(source, files, destination, *, supplements=None):
+    """A ``gpuwm-initial-source-v1`` inventory of local analysis files (a roster ``analysis`` start).
+
+    ``supplements`` maps a role of the source's packaged profile to files (a hex-global export frame is its
+    own in-band surface).  Checked by :func:`read_initial_inputs` as every inventory is.
+    """
+    doc = _request_document({"schema": REQUEST_SCHEMA, "source": source,
+                             "input_files": [str(Path(path).resolve()) for path in files],
+                             "supplements": {role: [str(Path(path).resolve()) for path in paths]
+                                             for role, paths in (supplements or {}).items()}})
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    read_initial_inputs(destination)
+    return destination
+
+
+def initial_blend_name(table):
+    """The blend row a ``[fetch]`` table's ``initial_source`` names, or None."""
+    from woof.initial_blend import blend_row
+    name = (table or {}).get("initial_source")
+    return name if blend_row(name) is not None else None
+
+
+def initial_inputs_from_fetch(source, folder, destination, *, blend=None):
     """Translate the source table's acquisition handoff to the existing IC door."""
     import argparse
     from woof.prep_handoff import preparation_arguments_from_directory
@@ -119,7 +227,7 @@ def initial_inputs_from_fetch(source, folder, destination):
         supplements.setdefault(role, []).append(str(Path(path).resolve()))
     doc = _request_document({"schema": REQUEST_SCHEMA, "source": source,
         "input_files": [str(Path(path).resolve()) for path in inputs],
-        "supplements": supplements})
+        "supplements": supplements, **({"blend": blend} if blend else {})})
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
@@ -146,14 +254,77 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# A start reads more of the operational file than its boundary rows do: the
+# start profile adds the five pressure-level condensates (CLMR, ICMR, RWMR,
+# SNMR, GRLE) and 2 m RH. The adapter row keeps the boundary profile, so RRFS
+# edge rows carry water vapour only, as in 3.0.14. Breakage it prevents: the
+# old start silently dropped five species the file carries, and putting the
+# state profile on the adapter row also put the five on every boundary row.
+# RAP's wrfprs carries the same five on its 39 levels (3.0.16, rap13).
+# A REFS member (rrfs-ens, CONUS) publishes no condensate at all: its start
+# takes the same cycle's deterministic RRFS companion's five, level for level
+# (3.0.17).  Breakage it prevents: every ArWen REFS start, own or blended
+# (refs-gfs), began with no cloud or rain, so the first map was empty under
+# the storms and the first one to two hours were lost (17 Dec 2026 winter
+# case: FSS20 27 km at +1 h 0.10 against 0.51 for the RRFS start).  The
+# Alaska, Hawaii and Puerto Rico member rows have no condensate profile and
+# keep their own.
+_INITIAL_STATE_PROFILES = {"rrfs": "rrfs-prslev-2dfld-state-grib2-v1",
+                           "rap13": "rap-wrfprs-state-grib2-v1",
+                           "rrfs-ens": "rrfs-ens-member-companion-condensate-grib2-v1"}
+
+
+def initial_state_profile(source):
+    """The packaged profile a separate start of SOURCE reads by default; None keeps the adapter's own."""
+    from woof.source_adapters import get_source_adapter
+    try:
+        return _INITIAL_STATE_PROFILES.get(get_source_adapter(str(source)).source_id)
+    except ValueError:
+        return None
+
+
+def own_start_request(hints):
+    """The start fetch of a run whose boundary source is also its start (no initial_source).
+
+    A source with a state profile (RRFS) starts from its boundary run's own
+    first lead, the same file read with the state profile, so the start
+    carries the five condensates while the boundary rows keep the adapter's
+    profile. None for every other source, and for a cycle not yet named
+    ("latest"), whose start stays the boundary window's first frame.
+    """
+    if not initial_state_profile(hints.get("source")):
+        return None
+    if str(hints.get("cycle") or "latest") == "latest":
+        return None
+    request = boundary_fetch_request(hints)
+    lead = request.get("forecast_start_hour", 0)
+    return {"source": request["source"], "cycle": request["cycle"], "hours": 0,
+            "as_posted": False, **({"forecast_start_hour": lead} if lead else {}),
+            **({"transport": request["transport"]} if request.get("transport") else {}),
+            # An ensemble member's start is that member's own first lead (REFS
+            # m002 starts from m002).  Breakage it prevents: the start fetch
+            # took the route's default member, so every REFS member but m001
+            # would have started from m001 under its own edges.
+            **({"member": request["member"]} if request.get("member") is not None else {})}
+
+
 def _request_document(doc):
     """Validate declaration shape without requiring the original data files."""
     if (not isinstance(doc, dict)
-            or set(doc) != {"schema", "source", "input_files", "supplements"}
+            or set(doc) - {"blend", "initial_profile"} != {"schema", "source", "input_files", "supplements"}
             or doc["schema"] != REQUEST_SCHEMA):
         raise ValueError("initial inputs must declare schema, source, input_files and supplements")
     if not isinstance(doc["source"], str):
         raise ValueError("initial source must name a packaged source")
+    if "initial_profile" in doc and (
+            doc["source"] not in _INITIAL_STATE_PROFILES
+            or doc["initial_profile"] != _INITIAL_STATE_PROFILES[doc["source"]]):
+        raise ValueError("initial profile is not packaged for this source")
+    if "blend" in doc:
+        from woof.initial_blend import blend_row
+        row = blend_row(doc["blend"])
+        if row is None or row["inside"] != doc["source"]:
+            raise ValueError("initial inputs name a blend row that does not read this source")
     if (not isinstance(doc["supplements"], dict)
             or any(not isinstance(k, str) or not k for k in doc["supplements"])):
         raise ValueError("initial supplements must map role names to path lists")
@@ -213,10 +384,16 @@ def read_initial_inputs(path):
                 raise ValueError(f"initial source file is missing: {value}")
         return result
 
+    # The layout variant (e.g. a hex export from a RUC run carries nine soil nodes) is chosen by the files, as the
+    # full-source route does (source_cli._layout_variant); the initial-source route used the base profile only, so a
+    # hex-global start from an hrrrv5 run was refused on soil_layers_stag (2026-12-10).
+    from woof.source_authorities import packaged_variant_for_inputs
+    primary = paths(doc["input_files"])
+    profile = doc.get("initial_profile", _INITIAL_STATE_PROFILES.get(adapter.source_id, adapter.packaged_profile))
     return {
         "path": path, "payload": payload, "source": adapter.source_id,
-        "profile": adapter.packaged_profile,
-        "primary": paths(doc["input_files"]),
+        "profile": packaged_variant_for_inputs(profile, primary), "blend": doc.get("blend"),
+        "primary": primary,
         "supplements": {role: paths(values) for role, values in doc["supplements"].items()},
     }
 
@@ -232,7 +409,7 @@ class InitialAnalysis:
 
 @contextmanager
 def decode_initial_analysis(request, *, output_parent, grids, valid_time,
-                            workers=None, decoders=None):
+                            workers=None, decoders=None, gfs_snow_convention="wps"):
     """Decode exactly one valid time and retain its portable authorities."""
     from woof.mapped_authoring import author_input_manifest
     from woof.mapped_composition import decode_composed_source, mapped_composition_receipt
@@ -270,6 +447,8 @@ def decode_initial_analysis(request, *, output_parent, grids, valid_time,
             snapshots = bundle.regular_snapshots()
             if hasattr(snapshots, "for_grids"):
                 snapshots = snapshots.for_grids(grids)
+            if hasattr(snapshots, "with_gfs_snow_convention"):
+                snapshots = snapshots.with_gfs_snow_convention(gfs_snow_convention)
             times = getattr(snapshots, "valid_times", None)
             if times is None:
                 times = tuple(s.valid_time for s in snapshots)
@@ -323,7 +502,7 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
     required_receipt = {"schema", "source", "valid_time", "evidence", "aerosol_source"}
     if (not isinstance(receipt, dict)
             or not required_receipt <= set(receipt)
-            or set(receipt) - required_receipt - {"boundary_head_preprocessing"}
+            or set(receipt) - required_receipt - {"boundary_head_preprocessing", "blend"}
             or receipt["schema"] != RECEIPT_SCHEMA
             or receipt["valid_time"] != valid_time
             or not isinstance(receipt["source"], str)
@@ -339,10 +518,31 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
             json.dumps(phase, allow_nan=False, sort_keys=True)
         except (TypeError, ValueError) as error:
             raise ValueError("initial analysis boundary-head preprocessing contains invalid metadata") from error
+    if "blend" in receipt:
+        from woof.initial_blend import RECEIPT_SCHEMA as BLEND_RECEIPT, blend_row
+        blend = receipt["blend"]
+        row = blend_row(blend.get("blend")) if isinstance(blend, dict) else None
+        if (row is None or blend.get("schema") != BLEND_RECEIPT
+                or row["inside"] != get_source_adapter(receipt["source"]).source_id):
+            raise ValueError("initial analysis blend receipt names no blend row of this source")
     adapter = get_source_adapter(receipt["source"])
     if adapter.packaged_profile is None:
         raise ValueError("initial analysis receipt does not name a packaged mapping")
-    pins = packaged_authority_sha256(adapter.packaged_profile)
+    # The layout variant the preparation decoded with (read_initial_inputs picks it from the files) is named by the
+    # composition the evidence carries; pin against that member of the family, as the full-source route does.
+    from woof.source_authorities import packaged_variant_for_composition
+    _evidence = receipt.get("evidence")
+    profile_id = adapter.packaged_profile
+    if isinstance(_evidence, dict) and isinstance(_evidence.get("composition.json"), str):
+        profile_id = packaged_variant_for_composition(profile_id, _evidence["composition.json"])
+    # A start decoded with the state profile (the default since 3.0.15, or
+    # named on request before it) is pinned against that profile; one made
+    # with the adapter's own profile still verifies against that.
+    state = _INITIAL_STATE_PROFILES.get(adapter.source_id)
+    if (state and isinstance(_evidence, dict)
+            and _evidence.get("composition.json") == packaged_authority_sha256(state)["composition"]):
+        profile_id = state
+    pins = packaged_authority_sha256(profile_id)
     prepared = Path(prepared_root).resolve()
     root = (prepared / "source-evidence" / "initial").resolve()
     if not root.is_relative_to(prepared):
@@ -351,7 +551,7 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
     required = {"request.json", "mapping.json", "composition.json", "provenance.json",
                 "input-manifest.json", "composition-receipt.json"}
     contributing = {f"contributing-{index}.json": digest for index, (_, digest)
-                    in enumerate(sorted(packaged_contributing_sha256(adapter.packaged_profile).items()))}
+                    in enumerate(sorted(packaged_contributing_sha256(profile_id).items()))}
     required.update(contributing)
     # A contributor that carries its own provenance document is pinned to its
     # packaged bytes exactly as the primary one is. Breakage prevented: a
@@ -359,7 +559,7 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
     # match passed this check, attributing the start to evidence nobody shipped.
     contributor_provenance = {
         f"{role}.json": digest for role, digest
-        in sorted(packaged_contributing_provenance_sha256(adapter.packaged_profile).items())}
+        in sorted(packaged_contributing_provenance_sha256(profile_id).items())}
     required.update(contributor_provenance)
     if not isinstance(files, dict) or not required <= set(files):
         raise ValueError("initial analysis evidence inventory is incomplete")
@@ -381,7 +581,7 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
            for role in ("mapping", "composition")):
         raise ValueError("initial analysis input manifest binds different authorities")
     provenance = manifest.get("provenance")
-    provenance_role = str(packaged_profile(adapter.packaged_profile)["provenance_role"])
+    provenance_role = str(packaged_profile(profile_id)["provenance_role"])
     provenance_row = provenance.get(provenance_role) if isinstance(provenance, dict) else None
     if not isinstance(provenance_row, dict) or provenance_row.get("sha256") != files["provenance.json"]:
         raise ValueError("initial analysis input manifest binds different provenance")
@@ -408,6 +608,8 @@ def validate_initial_evidence(prepared_root, receipt, *, valid_time):
     request = _request_document(json.loads((root / "request.json").read_bytes()))
     if get_source_adapter(request["source"]).source_id != adapter.source_id:
         raise ValueError("initial analysis declaration names another source")
+    if "initial_profile" in request and request["initial_profile"] != profile_id:
+        raise ValueError("initial profile differs from the declared source evidence")
     primary = manifest.get("primary_files")
     if (manifest.get("schema") != INPUT_MANIFEST_SCHEMA
             or not isinstance(primary, list) or not primary

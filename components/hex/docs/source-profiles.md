@@ -1,6 +1,6 @@
 # Source profiles
 
-`src/hexcore/data/profiles/source-profiles.v1.json` pins the outside model
+`woof/hex/data/profiles/source-profiles.v1.json` pins the outside model
 configurations hex is measured against. `woof.hex.source_profiles` loads and
 validates it. A row is a record, not a code path: nothing selects a kernel by
 row id, and adding or re-pinning a configuration is an edit to the table plus

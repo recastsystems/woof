@@ -296,7 +296,7 @@ pub(crate) fn run_hrrr_batch_from_loaded(
                 .ok_or_else(|| io::Error::other("missing projected map for HRRR batch render"))?;
 
             pending.push_back(
-                scope.spawn(move || -> Result<HrrrRenderedProduct, io::Error> {
+                rustwx_render::threads::spawn_scoped(scope, move || -> Result<HrrrRenderedProduct, io::Error> {
                     let render_start = Instant::now();
                     render_two_by_four_weather_panel(
                         &output_path,

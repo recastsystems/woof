@@ -71,8 +71,8 @@ The binding numerical oracle is the following pinned instrumented build,
 not an arbitrary executable produced from the WRF v4.6.1 tree:
 
 - **Source/build recipe**: the source tree above, copied read-only into the
-  disposable WSL build tree and built by
-  `docs/internal/sdd/codex/wrf-build-spike-report.md`.  The environment is
+  disposable WSL build tree and built there by WRF's own `configure` and
+  `compile`.  The environment is
   WSL `Ubuntu-24.04` (recorded as Ubuntu 24.04.4 LTS), GNU Fortran/GCC
   13.3.0, netCDF-Fortran 4.5.4 (netCDF-C 4.9.2), WRF's serial/STUBMPI
   execution (no MPI processes), no OpenMP (the generated OMP flags are
@@ -158,99 +158,107 @@ bytes are outside the numerical oracle.
   use round-to-nearest-even.  FP32 subnormal handling is not one policy: it
   differs between the compile routes this codebase uses, so it is recorded
   per route, as measured on NVIDIA GeForce RTX 5090 (compute capability
-  12.0, driver 13.3 (13030), NVRTC 13.3,
-  CuPy 14.0.1) by `tools/ftz_receipt/probe.py` over
+  12.0, driver 13.3 (13030), NVRTC 13.4,
+  CuPy 14.2.0) by `tools/ftz_receipt/probe.py` over
   6 arithmetic mechanisms:
-  - `R1` loader RawModule (`woof/core/kernels/__init__.py:84`,
+  - `R1` loader RawModule (`woof/core/kernels/__init__.py:1568`,
     woof.core.kernels.load_module), effective NVRTC options `-std=c++17`
     `-ftz=true`: `flush-to-zero` on 6 of 6 mechanisms [disassembly
     `tools/ftz_receipt/receipt/sass/r1.sass`]
   - `R1-ftztrue` loader RawModule + explicit --ftz=true (control)
-    (`woof/core/kernels/__init__.py:84 + control flag`, cupy.RawModule),
+    (`woof/core/kernels/__init__.py:1568 + control flag`, cupy.RawModule),
     effective NVRTC options `-std=c++17` `--ftz=true` `-ftz=true`:
     `flush-to-zero` on 6 of 6 mechanisms [disassembly
     `tools/ftz_receipt/receipt/sass/r1_ftztrue.sass`]
   - `R2` direct NVRTC with the shortwave option tuple
-    (`woof/core/rrtmg_sw.py:2906`, cupy.cuda.compiler.compile_using_nvrtc),
+    (`woof/core/rrtmg_sw.py:3007`, cupy.cuda.compiler.compile_using_nvrtc),
     effective NVRTC options `-std=c++17` `--ftz=false`: `ieee-agreement` on
     6 of 6 mechanisms [disassembly `tools/ftz_receipt/receipt/sass/r2.sass`]
-  - `R3` direct NVRTC + cuda.function.Module (`woof/core/rrtmg_lw.py:3733`,
+  - `R3` direct NVRTC + cuda.function.Module (`woof/core/rrtmg_lw.py:3847`,
     cupy.cuda.compiler.compile_using_nvrtc), effective NVRTC options
     `-std=c++17` `--ftz=false`: `ieee-agreement` on 6 of 6 mechanisms
     [disassembly `tools/ftz_receipt/receipt/sass/r3.sass`]
-  - `R4` CuPy-generated ReductionKernel (`woof/core/mynn_pbl_gpu.py:296`,
+  - `R4` CuPy-generated ReductionKernel (`woof/core/mynn_pbl_gpu.py:302`,
     cupy.ReductionKernel), effective NVRTC options `--std=c++17`
     `-ftz=true`: `flush-to-zero` on 6 of 6 mechanisms [disassembly of 6
     objects, `tools/ftz_receipt/receipt/sass/r4_0.sass` and siblings]
-  - `R5` inline PTX without .ftz (`woof/core/kernels/__init__.py:84`,
+  - `R5` inline PTX without .ftz (`woof/core/kernels/__init__.py:1568`,
     woof.core.kernels.load_module), effective NVRTC options `-std=c++17`
     `-ftz=true` (this route rides `R1`'s compile): `ieee-agreement` on 4 of
     6 mechanisms; `not-applicable` on 2 of 6 mechanisms [disassembly
     `tools/ftz_receipt/receipt/sass/r1.sass`, the object `R1` compiled]
+  - `R6` unflushed column loader (`woof/core/kernels/__init__.py:1703`,
+    woof.core.kernels.load_module_unflushed), effective NVRTC options
+    `-std=c++17` `--ftz=false`: `ieee-agreement` on 6 of 6 mechanisms
+    [disassembly `tools/ftz_receipt/receipt/sass/r6.sass`]
   The option tuple each row names is the tuple NVRTC received, captured by
   wrapping the compiler entry point rather than re-deriving it: CuPy appends
   `-ftz=true` to whatever the caller passed, at
-  `cupy.cuda.compiler` line 585 (`options += ('-ftz=true',)`), after the
+  `cupy.cuda.compiler` line 667 (`options += ('-ftz=true',)`), after the
   caller's options, and NVRTC honours the last occurrence.
-  The inventory records 22 distinct caller-supplied option tuples, and 247
-  sites whose options are computed at run time, across the 415 compile sites
+  The inventory records 21 distinct caller-supplied option tuples, and 252
+  sites whose options are computed at run time, across the 425 compile sites
   in the shipped package, each listed here with a site that supplies it:
   - options computed at run time, not a literal tuple --
-    `woof/ad/gfs_v17/analytical/rrtmgp_ad_fast.py:744` (self.cp.RawModule),
-    and 246 other site(s)
-  - no caller options -- `woof/core/attribute_tracking.py:99`
-    (xp.ElementwiseKernel), and 76 other site(s)
-  - `--std=c++17` -- `woof/ensemble/batch_perturbation.py:51`
-    (xp.RawModule), and 20 other site(s)
-  - `-std=c++17` -- `woof/core/acoustic_fusion.py:405` (cp.RawModule), and
-    18 other site(s)
-  - `-std=c++17` `--ftz=false` -- `woof/core/chem_plumerise_cache.py:37`
+    `woof/ad/gfs_v17/analytical/rrtmgp_ad_fast.py::RrtmgpAnalyticalF32Twin.__init__#0`
+    (cp.RawModule), and 251 other site(s)
+  - no caller options -- `woof/core/attribute_tracking.py::_float64_layer#0`
+    (xp.ElementwiseKernel), and 85 other site(s)
+  - `--std=c++17` --
+    `woof/ensemble/batch_perturbation.py::initialize_member_winds#0`
+    (xp.RawModule), and 21 other site(s)
+  - `-std=c++17` -- `woof/core/acoustic_fusion.py::_module#0`
+    (cp.RawModule), and 21 other site(s)
+  - `-std=c++17` `--ftz=false` --
+    `woof/core/chem_plumerise_cache.py::_plume_module#0`
     (compiler.compile_using_nvrtc), and 8 other site(s)
-  - `-std=c++17` `--fmad=false` `-DGPUWM_AD_NO_CONTRACTION=1` --
-    `woof/ad/regional/families/acoustic_adv/acoustic_simple_ad.py:617`
-    (cp.RawModule), and 6 other site(s)
-  - `--std=c++11` -- `woof/hex/cuda_courant_fullstep_lts.py:52`
+  - `--std=c++11` --
+    `woof/hex/cuda_courant_fullstep_lts.py::CudaColumnTransportMonitor.__init__#0`
     (cp.RawKernel), and 5 other site(s)
-  - `-fmad=false` -- `woof/core/dycore.py:309` (cp.ElementwiseKernel), and 4
-    other site(s)
-  - `--fmad=false` -- `woof/ad/regional/reference.py:132` (cp.RawModule),
+  - `-fmad=false` -- `woof/core/dycore.py::_couple_momentum_faces_kernel#0`
+    (cp.ElementwiseKernel), and 4 other site(s)
+  - `--fmad=false` --
+    `woof/ad/regional/reference.py::LimiterFlips._observe#0` (cp.RawModule),
     and 2 other site(s)
   - `-std=c++17` `--fmad=true` --
-    `woof/ad/gfsv17_drag_photochem/photochem.py:39` (cp.RawModule), and 2
+    `woof/ad/gfsv17_drag_photochem/photochem.py::_fast_f32_mod#0`
+    (cp.RawModule), and 2 other site(s)
+  - `--std=c++14` --
+    `woof/hex/ad/compiled/simplified_model.py::SimplifiedPhysicsRegionalModel.__init__#0`
+    (cp.RawModule), and 1 other site(s)
+  - `--std=c++17` `--use_fast_math` --
+    `woof/hex/waves.py::HexWaveService.__init__#0` (cp.RawModule), and 1
     other site(s)
-  - `--std=c++14` -- `woof/hex/ad/compiled/simplified_model.py:172`
+  - `-std=c++14` -- `woof/core/microphysics_aerosol.py::_mp28_axpy_kernel#0`
     (cp.RawModule), and 1 other site(s)
-  - `--std=c++17` `--fmad=false` `-DGPUWM_AD_NO_CONTRACTION=1` --
-    `woof/ad/regional/families/dycore_core/handlers.py:34` (cp.RawModule),
-    and 1 other site(s)
-  - `--std=c++17` `--use_fast_math` -- `woof/hex/waves.py:486`
-    (cp.RawModule), and 1 other site(s)
-  - `-std=c++14` -- `woof/core/microphysics_aerosol.py:1545` (cp.RawModule),
-    and 1 other site(s)
-  - `-std=c++17` `--fmad=false` -- `woof/core/kernels/__init__.py:1361`
+  - `-std=c++17` `--fmad=false` --
+    `woof/core/kernels/__init__.py::_load_module_int_defines_without_fmad#0`
     (cp.RawModule), and 1 other site(s)
   - `--std=c++17` `--fmad=false` `--prec-div=true` `--prec-sqrt=true` --
-    `woof/hex/ad/compiled/halo_ad.py:228` (cp.RawModule)
+    `woof/hex/ad/compiled/halo_ad.py::_halo_fn#0` (cp.RawModule)
   - `--std=c++17` a target flag built from the device architecture at run
-    time -- `woof/ocean/waves/model.py:73` (cp.RawModule)
+    time -- `woof/ocean/waves/model.py::WaveModel.__init__#0` (cp.RawModule)
+  - `-fmad=false` `-std=c++14` --
+    `woof/core/arwen_plus_advection.py::_kernels#0` (cp.RawModule)
   - `-std=c++17` `--fmad=false` `--ftz=false` --
-    `woof/core/thompson_fork.py:109` (compiler.compile_using_nvrtc)
+    `woof/core/thompson_fork.py::_module#0` (compiler.compile_using_nvrtc)
   - `-std=c++17` `--fmad=false` `-DSCAT_REAL=double` a target flag built
     from the device architecture at run time --
-    `woof/hex/ad/compiled/kernels/det_scatter_parallel.py:131`
+    `woof/hex/ad/compiled/kernels/det_scatter_parallel.py::_get_mod#0`
     (cp.RawModule)
   - `-std=c++17` `--fmad=false` `-DSCAT_REAL=float` a target flag built from
     the device architecture at run time --
-    `woof/hex/ad/compiled/kernels/det_scatter_parallel.py:138`
+    `woof/hex/ad/compiled/kernels/det_scatter_parallel.py::_get_mod#1`
     (cp.RawModule)
   - `-std=c++17` `--fmad=true` a target flag built from the device
-    architecture at run time -- `woof/core/gfs_surface_f32.py:169`
-    (cp.RawModule)
+    architecture at run time --
+    `woof/core/gfs_surface_f32.py::_surface_f32_module#0` (cp.RawModule)
   - `-std=c++17` `--maxrregcount=112` --
-    `woof/core/kernels/__init__.py:1333` (cp.RawModule)
+    `woof/core/kernels/__init__.py::_load_keps_register_limited#0`
+    (cp.RawModule)
   - a target flag built from the device architecture at run time a target
     flag built from the device architecture at run time --
-    `woof/hex/mpasphys/surface_update_v842.py:152`
+    `woof/hex/mpasphys/surface_update_v842.py::_module_on#0`
     (compiler.compile_using_nvrtc)
   `R5` and `R1` are kernels inside ONE compiled object -- same device, same
   flags, one compile -- and they did not measure alike, so on this device
@@ -259,8 +267,8 @@ bytes are outside the numerical oracle.
   Evidence: the device bit table `tools/ftz_receipt/receipt/bitpatterns.csv` (both
   passes byte-identical: true), the objects the routes themselves compiled,
   `tools/ftz_receipt/receipt/cubin/`, and their disassembly,
-  `tools/ftz_receipt/receipt/sass/` (Cuda compilation tools, release 13.0,
-  V13.0.39), all recorded in `tools/ftz_receipt/receipt/receipt.json`.
+  `tools/ftz_receipt/receipt/sass/` (Cuda compilation tools, release 13.4,
+  V13.4.92), all recorded in `tools/ftz_receipt/receipt/receipt.json`.
 <!-- END GENERATED ftz-statement: provenance-compile-policy -->
 - **Operation boundaries**: explicit parity-critical kernels use
   `__fadd_rn`/`__fmul_rn`/related intrinsics where an operation boundary
@@ -367,7 +375,7 @@ code bump (the v4.1.19 path already returns 404), so 2.8.7 publishes the
 same file, unmodified, as the release asset
 `hrrr-conus-v4-hrrr_geo_em.d01.nc` (`tools/release/cut/static_mirror.py`),
 and the row names
-https://github.com/recastsystems/woof/releases/download/v2.8.7/hrrr-conus-v4-hrrr_geo_em.d01.nc
+https://github.com/recastsystems/arwen/releases/download/v2.8.7/hrrr-conus-v4-hrrr_geo_em.d01.nc
 as its mirror.  The fetch tries NCO first, then the mirror, and installs
 bytes from either only when they match the row's size and SHA-256.  Only
 the 2.8.7 release carries the file; later releases point at it there.

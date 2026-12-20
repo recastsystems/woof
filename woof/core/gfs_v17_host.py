@@ -20,6 +20,7 @@ Nothing here runs unless the gfs_v17 row sets physics_order = "gfs_v17_group".
 """
 from __future__ import annotations
 
+import calendar
 import json
 import math
 from datetime import timedelta
@@ -229,9 +230,10 @@ class GfsV17Host:
     def _load_start(self, path):
         import cupy as cp
         from netCDF4 import Dataset
+        from woof.io.netcdf_serialization import netcdf4_session
         from woof.core.gfs_v17_bind import local_to_standard
         f = self.f
-        with Dataset(path) as d:
+        with netcdf4_session(), Dataset(path) as d:
             d.set_auto_mask(False)
 
             idx = self.cells
@@ -328,6 +330,8 @@ class GfsV17Host:
         f["forecast_utc_hour"] = valid.hour + valid.minute / 60.0 + valid.second / 3600.0
         doy = valid.timetuple().tm_yday
         f["forecast_julian_day"] = (doy - 1) + f["forecast_utc_hour"] / 24.0
+        # the pool template is of 2024: a run in another year kept its 366 days
+        f["number_of_days_in_current_year"] = 366 if calendar.isleap(valid.year) else 365
         f["date_and_time_of_forecast_in_united_states_order"] = self.cp.asarray(
             np.array([valid.year, valid.month, valid.day, 0, valid.hour, valid.minute, valid.second, 0], np.int32))
         s = self.start_time
@@ -426,13 +430,12 @@ class GfsV17Host:
         valid = self._clock(float(elapsed))
         self._atmosphere(**inputs)
         if self.kdt == 1:
-            # the vertical coordinate the drag's NGW set-up reads: MPAS is height based, so a pure sigma from the
-            # first step's mean interface pressures (as the reference harness hands it), over the whole mesh
-            # (woof.core.gfs_v17_whole_mesh: a rank's host holds only its own columns)
+            # the vertical coordinate the drag's NGW set-up reads: MPAS is height based, so a pure sigma that no
+            # column of the start moves (woof.core.gfs_v17_whole_mesh.drag_sigma)
             from woof.core import gfs_v17_whole_mesh
-            pi = gfs_v17_whole_mesh.interface_pressure(f["air_pressure_at_interface"], nmesh=self.nmesh)
             f["sigma_pressure_hybrid_coordinate_a_coefficient"][...] = 0.0
-            b = pi.mean(axis=1) / pi[0].mean()
+            b = gfs_v17_whole_mesh.drag_sigma(f["air_pressure_at_interface"],
+                                              f["geopotential_at_interface"] / CON_G, nmesh=self.nmesh)
             f["sigma_pressure_hybrid_coordinate_b_coefficient"][...] = b
             f["sigma_pressure_hybrid_vertical_coordinate"][...] = b
         self._reset()

@@ -117,6 +117,10 @@ extern "C" __global__ void sf_pack(const float *u,const float *v,
         out_u[o]=u[(k*ny+jm)*(nx+1)+i];
         out_v[o]=v[(k*(ny+1)+j)*nx+im];
         float th=thp[s]+thb[terrain?s:k];
+#ifdef GPUWM_THETA_M
+        // fddagd_driver takes the dry th_phy.
+        th=th/(1.f+(461.6f/287.f)*qv[s]);
+#endif
         theta[o]=th;
         temperature[o]=th*powf(eos_p[s]/100000.f,287.f/1004.5f);
         out_qv[o]=qv[s];pressure[o]=p_hyd[s];

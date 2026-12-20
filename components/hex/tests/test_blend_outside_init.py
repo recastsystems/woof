@@ -14,6 +14,12 @@ from woof.hex import init_sources
 from woof.hex.cli import build_parser
 
 
+def _file(path: Path) -> Path:
+    """A mesh file that is there: the checks before the fetch read no more of it here (no region in it)."""
+    path.write_bytes(b"mesh")
+    return path
+
+
 def _init(path: Path, stamp: str) -> Path:
     from netCDF4 import Dataset
 
@@ -52,7 +58,8 @@ def test_outside_init_skips_the_outside_row(tmp_path, monkeypatch):
     out = tmp_path / "blend"
     args = build_parser().parse_args([
         "init-source", "--source", "hrrr-gfs", "--cycle", "2022-03-05T15", "--out-dir", str(out),
-        "--grid", str(tmp_path / "g.nc"), "--static", str(tmp_path / "s.nc"), "--outside-init", str(given)])
+        "--grid", str(_file(tmp_path / "g.nc")), "--static", str(_file(tmp_path / "s.nc")), "--outside-init", str(given)])
+    monkeypatch.setattr(blend, "start_region", lambda *a, **k: None)
     run = init_sources.run_init_source_command
     monkeypatch.setattr(init_sources, "run_init_source_command",
                         lambda *a, **k: pytest.fail("the outside row must not run when --outside-init is given"))

@@ -28,7 +28,8 @@ def finish_profile(name, row, config, init=None):
         raise ValueError('physics profiles require the CUDA resident route')
     if init is not None:
         from netCDF4 import Dataset
-        with Dataset(init) as ds:
+        from ..netcdf_lock import NETCDF
+        with NETCDF, Dataset(init) as ds:
             missing = set(row['required_init_fields']) - set(ds.variables)
             if missing:
                 raise ValueError(f'physics profile {name!r} needs prepared init fields {sorted(missing)}; '

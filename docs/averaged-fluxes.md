@@ -1,5 +1,7 @@
 # Averaged wind fluxes
 
+Experimental, opt-in and off by default.
+
 Set `do_avgflx_em = 1` in a domain's `[[domain]]` table, or pass
 `do_avgflx_em=1` when constructing its Python `RunConfig`. The default is 0.
 The shared configuration is used by `woof go` and `woof run`.
@@ -63,6 +65,6 @@ the count and reset state. A dry run also needs the acoustic flux arrays.
 At 0 no averaged-flux arrays or update kernels are used.
 
 `do_avgflx_cugd=1` is refused. In WRF 4.6.1 those convective means read
-CFU1/CFD1/DFU1/EFU1/DFD1/EFD1 from Grell-Devenyi (`cu_physics=93`), which
-WOOF-ArWen does not implement. Grell-3 (`cu_physics=5`) does not produce those
-fields in that WRF version.
+CFU1/CFD1/DFU1/EFU1/DFD1/EFD1 from Grell-Devenyi (`cu_physics=93`). WOOF-ArWen
+runs that scheme but does not produce those six fields. Grell-3
+(`cu_physics=5`) does not produce them in that WRF version.

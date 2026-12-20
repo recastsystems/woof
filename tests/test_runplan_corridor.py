@@ -724,12 +724,13 @@ def test_the_same_predicate_feeds_both_hrrr_doors(tmp_path):
     assert "--statics-corridor" not in domain_wizard.hrrr_route_commands(
         base, still, profile=None, data_dir=str(tmp_path / "data"))
 
-    # And both HRRR doors reach the predicate itself rather than
+    # And both HRRR doors reach the corridor module's own selection, which
+    # reads that predicate and adds the dormant nests, rather than
     # re-deriving it: neither source mentions `relocation.follow`.
     for function in (domain_wizard.hrrr_route_commands,
                      runplan_module._hrrr_chain):
         source = inspect.getsource(function)
-        assert "config_declares_follow_source" in source
+        assert "configured_statics_corridor" in source
         assert "relocation.follow" not in source
 
 

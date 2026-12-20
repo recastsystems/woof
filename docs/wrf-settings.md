@@ -1,5 +1,8 @@
 # Combined WRF settings
 
+`use_theta_m = 1`, `km_opt = 5` and `do_avgflx_em = 1` are experimental,
+opt-in and off by default. Each can be set alone.
+
 To select moist potential temperature, SMS-3DTKE turbulence and averaged
 acoustic fluxes together, add these values to the ordinary experiment:
 
@@ -14,6 +17,9 @@ do_avgflx_em = 1
 ```
 
 Run `woof go experiment.toml`. Python `RunConfig` accepts the same names.
+Every `[fetch]` source takes them. Up to 3.0.17 the default `source = "hrrr"`
+refused `use_theta_m = 1` and `do_avgflx_em = 1` before its download ("config
+1 vs namelist 0"), because the namelists that route writes did not carry them.
 WRF namelists put the first three dynamics settings and `do_avgflx_em` in
 `&dynamics`, and the two physics selectors in `&physics`. Per-domain WRF
 values must include each domain to enable it there. The support report and

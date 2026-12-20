@@ -27,11 +27,11 @@ CPU Fortran here is a referee tool only; it is never on a run path.
 
 ## MYNN-EDMF v6.1.1 (`bl_mynnedmf_v611`)
 
-`src/hexcore/mpasphys/rrfs/bl_mynnedmf_v611.py` is generated, not hand-edited: NCAR/MYNN-EDMF v6.1.1
+`woof/hex/mpasphys/rrfs/bl_mynnedmf_v611.py` is generated, not hand-edited: NCAR/MYNN-EDMF v6.1.1
 (2b2da61b05a8, Apache-2.0) through the same Fortran-to-CUDA translator as the pinned c6d08709 module.
 
 1. Generation, from a clean checkout of NCAR/MYNN-EDMF at 2b2da61:
-   `tests/rrfs_mynnedmf/generate_backend.py --layout v6 --root MYNN-EDMF --target src/hexcore/mpasphys/rrfs/bl_mynnedmf_v611.py --receipt R.json --model-pin 44c0849 --scheme-pin 2b2da61`.
+   `tests/rrfs_mynnedmf/generate_backend.py --layout v6 --root MYNN-EDMF --target woof/hex/mpasphys/rrfs/bl_mynnedmf_v611.py --receipt R.json --model-pin 44c0849 --scheme-pin 2b2da61`.
    The v6 layout adds, opt-in: the MPAS preprocessor table (`-Dmpas`, as the RRFS host's physics Makefile passes
    COREDEF), ALLOCATE/DEALLOCATE of arena arrays, assumed-shape dummies (memory bounds, or a launch extent for a bare
    `:`), FUNCTION ... RESULT, optional written scalars (`MynnOptionalRef`), MAXVAL(MASK=), and routines reachable

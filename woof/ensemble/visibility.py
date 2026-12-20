@@ -53,15 +53,53 @@ extern "C" __global__ void visibility_column(
 _KERNELS = {}
 
 
-INPUT_NAMES = ("p", "pb", "theta", "base", "qv", "qc", "qr", "qi", "qs", "qg")
+INPUT_NAMES = ("p", "pb", "theta", "qv", "qc", "qr", "qi", "qs", "qg")
+
+#: Mass levels the column reads, from the ground up.
+LEVELS = 3
+
+
+def _resident_frame_inputs(state, levels, xp):
+    """``(P, PB, T)`` of a resident state's lowest levels, as its history frame writes them.
+
+    The same three words :func:`woof.io.wrfout._device_state_frame` writes and a
+    streamed member's frame carries: the kernel adds the two halves of the
+    pressure and 300 K back itself.  A resident member used to hand over its
+    full pressure and its theta in two parts instead, so a whole-card and a
+    tiled run of one member disagreed in the last bits of the start frame's
+    visibility, and with them the ensemble's minimum and spread.
+    """
+    from woof.core import constants
+    from woof.io import wrfout
+
+    lowest = lambda array: array[:levels]
+    base = state.pb if state.pb.ndim == 3 else state.pb[:, None, None]
+    if wrfout.DIAGNOSTICS_ENABLED and getattr(state, "p_perturbation", None) is not None:
+        p = lowest(state.p_perturbation)
+    else:
+        p = lowest(state.p) - lowest(base)
+    moist = getattr(state, "use_theta_m", 0)
+    start = wrfout._wrf_start_history_t(state)
+    if start is not None:
+        theta = xp.asarray(lowest(start))
+    elif wrfout._WRF_EXACT and not moist:
+        theta = lowest(state.thp)
+    else:
+        thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
+        theta = lowest(thb) + lowest(state.thp)
+        if moist and state.qv is not None:
+            theta = theta / (np.float32(1.0) + np.float32(constants.RVOVRD) * lowest(state.qv))
+        theta = theta - np.float32(300.0)
+    return p, xp.broadcast_to(lowest(base), p.shape), theta
 
 
 def diagnose(*, state, fields, streamed, visibility, fog_flag, workspace, array_module):
     """Fill preallocated surfaces. Missing required carriers return False.
 
-    Mode 0 consumes WRF T/P/PB, mode 1 native thp+thb/full pressure, mode 2
-    the exact-WRF resident theta perturbation/full pressure. No volume math
-    or reduction takes place in Python. Absent optional species are zero.
+    A streamed member's frame and a resident member's state hand over the same
+    words, WRF's P, PB and T. No volume math or reduction takes place in
+    Python beyond the three levels the column reads. Absent optional species
+    are zero.
     """
     xp = array_module
     if streamed:
@@ -69,46 +107,33 @@ def diagnose(*, state, fields, streamed, visibility, fog_flag, workspace, array_
         if any(name not in fields for name in names):
             return False
         p, pb, theta, vapor, cloud = (fields[name] for name in names)
-        base, mode = theta, 0
         species = [cloud] + [fields.get(name) for name in ("QRAIN", "QICE", "QSNOW", "QGRAUP")]
+        full = p.shape
     else:
-        p, theta, base, vapor, cloud = (getattr(state, name, None) for name in ("p", "thp", "thb", "qv", "qc"))
-        if any(a is None for a in (p, theta, base, vapor, cloud)):
+        vapor, cloud = getattr(state, "qv", None), getattr(state, "qc", None)
+        if vapor is None or cloud is None or any(
+                getattr(state, name, None) is None for name in ("p", "pb", "thp", "thb")):
             return False
-        pb, mode = p, 2 if getattr(state, "_WRF_EXACT", False) else 1
-        if getattr(state, "use_theta_m", 0):
-            theta = state.total_theta() - xp.float32(300.0)
-            mode = 2
         species = [cloud] + [getattr(state, name, None) for name in ("qr", "qi", "qs", "qg")]
+        full = state.p.shape
     shape = tuple(visibility.shape)
-    if len(p.shape) != 3 or tuple(p.shape[1:]) != shape or p.shape[0] < 1:
+    if len(full) != 3 or tuple(full[1:]) != shape or full[0] < 1:
         raise ValueError("visibility needs mass-level pressure on the output grid")
-    nz = min(3, p.shape[0])
-    def copy(a, name, *, profile=False):
-        target = workspace[f"headline:visibility:{name}"]
-        target = target.reshape(-1)[:nz] if profile else target[:nz]
+    nz = min(LEVELS, full[0])
+    if not streamed:
+        p, pb, theta = _resident_frame_inputs(state, nz, xp)
+    def volume(a, name):
+        if tuple(a.shape) not in (tuple(full), (nz,) + shape):
+            raise ValueError("visibility mass-level carriers must share one grid")
+        target = workspace[f"headline:visibility:{name}"][:nz]
         source = a[:nz]
         if isinstance(source, np.ndarray):
             target.set(np.ascontiguousarray(source, dtype=np.float32))
         else:
             xp.copyto(target, source)
         return target
-    def volume(a, name):
-        if tuple(a.shape) != tuple(p.shape):
-            raise ValueError("visibility mass-level carriers must share one grid")
-        return copy(a, name)
     pressure, perturb, temperature, water = [volume(a, name) for a, name in
         zip((p, pb, theta, vapor), ("p", "pb", "theta", "qv"))]
-    profile = len(base.shape) == 1
-    if mode != 1:
-        background = temperature
-        profile = False
-    elif profile:
-        if base.shape[0] != p.shape[0]:
-            raise ValueError("visibility theta base profile has wrong levels")
-        background = copy(base, "base", profile=True)
-    else:
-        background = volume(base, "base")
     mask = sum(1 << s for s, a in enumerate(species) if a is not None)
     hydro = [volume(a, name) if a is not None else water for a, name in
              zip(species, ("qc", "qr", "qi", "qs", "qg"))]
@@ -120,6 +145,6 @@ def diagnose(*, state, fields, streamed, visibility, fog_flag, workspace, array_
         record_module("woof.ensemble.visibility", source=SOURCE, options=options, module=module)
     cells = int(visibility.size)
     _KERNELS[device](((cells + 255) // 256,), (256,),
-        (pressure, perturb, temperature, background, water, *hydro, visibility, fog_flag,
-         np.uint64(cells), np.int32(nz), np.int32(mode), np.int32(profile), np.int32(mask)))
+        (pressure, perturb, temperature, temperature, water, *hydro, visibility, fog_flag,
+         np.uint64(cells), np.int32(nz), np.int32(0), np.int32(0), np.int32(mask)))
     return True

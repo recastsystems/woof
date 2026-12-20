@@ -83,7 +83,9 @@ def test_a_sealed_inventory_names_the_masses_its_tables_hold():
 def test_the_cold_start_closure_and_the_ring_seed_the_same_numbers():
     assert COLD_START_SEEDED_NUMBERS == {
         8: (("qr", "nr"), ("qi", "ni")),
-        28: (("qc", "nc"), ("qr", "nr"), ("qi", "ni"))}
+        28: (("qc", "nc"), ("qr", "nr"), ("qi", "ni")),
+        # RCON: real.exe's own third row (module_initialize_real.F:4801-4804).
+        29: (("qc", "nc"), ("qr", "nr"), ("qi", "ni"))}
 
 
 @pytest.mark.parametrize("mp, expected", [
@@ -95,7 +97,14 @@ def test_the_cold_start_closure_and_the_ring_seed_the_same_numbers():
     # brought the mass in at N = 0, sized at the slope limit.
     (10, (*FIVE, "nr", "ni", "ns", "ng")),
     (28, (*FIVE, "nc", "nr", "ni")),
-    (50, ("qc", "qr", "qi")),
+    (29, (*FIVE, "nc", "nr", "ni")),
+    # P3 the same way: it held the mass at 48.8 mg ice and 5 mm rain.
+    (50, ("qc", "qr", "qi", "nr", "ni")),
+    # TEMPO takes the same three under correct-mode HN1, and its graupel
+    # number and volume (tests/test_tempo_start_numbers.py).
+    (900, (*FIVE, "nc", "nr", "ni", "ng", "volg")),
+    # Thompson graupel-hail the same (tests/test_graupel_hail_start_numbers.py).
+    (38, (*FIVE, "nc", "nr", "ni", "ng", "qvolg")),
 ])
 def test_the_ring_carries_what_the_scheme_holds_and_the_numbers_it_seeds(
         mp, expected):
@@ -696,10 +705,12 @@ def test_the_host_series_carries_the_tables_the_source_publishes(source):
 @pytest.mark.parametrize("final", [False, True])
 def test_the_forecast_ring_takes_the_supplied_hydrometeors(final):
     """Inflow on the west edge: the specified ring serves the table's mass
-    and number (not the zero a flow-dependent inflow gives it), held at the
-    smaller of its two frames -- here the start, since the end frame holds
-    1.25 times more (lateral_bc.hold_hydrometeor_ring_envelope) -- and an
-    unsupplied number keeps the flow-dependent zero."""
+    and number (not the zero a flow-dependent inflow gives it), each frame
+    capped at the two frames' mean along the edge and linear between them
+    (lateral_bc.hold_hydrometeor_ring_envelope): the end frame holds 1.25
+    times the start's, so it is served at 1.125 and one second of the 60 s
+    interval is an eighth of a sixtieth above the start.  An unsupplied
+    number keeps the flow-dependent zero."""
     cp = pytest.importorskip("cupy")
     from woof.core.grid import make_base_state, make_vertical_coord
     from woof.core.moist import advance_scalars_stage
@@ -737,7 +748,8 @@ def test_the_forecast_ring_takes_the_supplied_hydrometeors(final):
                           apply_relax=True)
     for name, value in (("qr", 2e-4), ("qs", 5e-4), ("nr", 3e3)):
         np.testing.assert_allclose(
-            cp.asnumpy(getattr(state, name))[:, :, 0], value, rtol=3e-6)
+            cp.asnumpy(getattr(state, name))[:, :, 0],
+            value * (1 + 0.125 / 60), rtol=3e-6)
     np.testing.assert_array_equal(cp.asnumpy(state.ni)[:, :, 0], 0.)
 
 
@@ -745,7 +757,7 @@ def test_the_forecast_ring_takes_the_supplied_hydrometeors(final):
 
 def _ring_tables(start, end, *, numbers=None, duration=3600.0):
     """West-side tables (others empty) of one linear interval, as served."""
-    nz, ny, width = start["qs"].shape
+    nz, ny, width = next(iter(start.values())).shape
     nx = ny
 
     def side(v0, v1):
@@ -762,43 +774,92 @@ def _ring_tables(start, end, *, numbers=None, duration=3600.0):
     return fields
 
 
+def _hold_west(start, end, *, radius=6, duration=3600.0):
+    """``hold_hydrometeor_ring_envelope`` on west tables; returns the served
+    ``{name: (frame at the start, frame at the end)}`` and the count held."""
+    from woof.ingest.lateral_bc import hold_hydrometeor_ring_envelope
+    fields = _ring_tables(start, end, duration=duration)
+    held = hold_hydrometeor_ring_envelope(
+        lambda name, side, item: getattr(getattr(fields[name], side), item),
+        fields, duration, radius, np)
+    return {name: (f.west.value, f.west.value + f.west.tendency * np.float32(duration))
+            for name, f in fields.items()}, held
+
+
 def test_a_cell_in_one_frame_is_not_poured_in_for_the_whole_hour():
     """The 29 Oct 12Z Toronto streaks (woof review): a HRRR cell at a west
     ring point in one hourly frame and gone in the other was served as a
     fixed source ramping over the whole hour, and its snow streamed east as
-    a 40-46 dBZ band from the edge.  A mass in one frame only, or present
-    in both but narrower along the edge than a convective cell, is not
-    served; one that persists over the hour and spans more than a cell is,
-    at the smaller frame, with zero tendency; a number keeps the mean
-    particle mass of the frame its mass was held from."""
-    from woof.ingest.lateral_bc import (hold_hydrometeor_ring_envelope,
-                                         ring_cell_radius)
-    nz, ny, width = 3, 60, 5
+    a 40-46 dBZ band from the edge.  Each frame is served at no more than
+    the median of the two frames' mean over a convective cell's width of
+    edge: a cell a few columns wide is not served, snow wider than half that
+    keeps its own value and its change over the hour, nothing is served
+    above the source, and a number keeps the mean particle mass of its own
+    frame."""
+    from woof.ingest.lateral_bc import ring_cell_radius
+    nz, ny, width = 3, 80, 5
     zeros = np.zeros((nz, ny, width))
     qs0, qs1 = zeros.copy(), zeros.copy()
     qs0[:, 2:30], qs1[:, 2:30] = 4e-4, 5e-4      # stratiform: wide, both frames
-    qs1[:, 40:43] = 2.2e-3                        # a cell in the end frame only
-    qs0[:, 50:53], qs1[:, 51:54] = 1.5e-3, 2e-3  # cells overlapping in both
+    qs1[:, 45:48] = 2.2e-3                        # a cell in the end frame only
+    qs0[:, 66:69], qs1[:, 67:70] = 1.5e-3, 2e-3  # cells overlapping in both
     qr0, qr1 = qs0 * 0.5, qs1 * 0.5
     nr0, nr1 = qr0 * 1e7, qr1 * 3e7
-    fields = _ring_tables({"qs": qs0, "qr": qr0, "nr": nr0},
-                          {"qs": qs1, "qr": qr1, "nr": nr1})
     radius = ring_cell_radius(SimpleNamespace(dx=2250.0))
     assert radius == 6
-    held = hold_hydrometeor_ring_envelope(
-        lambda name, side, item: getattr(getattr(fields[name], side), item),
-        fields, 3600.0, radius, np)
+    served, held = _hold_west({"qs": qs0, "qr": qr0, "nr": nr0},
+                              {"qs": qs1, "qr": qr1, "nr": nr1}, radius=radius)
     assert held == 2
-    qs = fields["qs"].west.value[0, :, 0]
-    np.testing.assert_allclose(qs[2 + radius:30 - radius], 4e-4, rtol=1e-6)
-    assert qs[30:].max() == 0.0 and qs[:2].max() == 0.0
-    for name in ("qs", "qr", "nr"):
-        assert not getattr(fields[name], "west").tendency.any()
-    qr = fields["qr"].west.value
-    nr = fields["nr"].west.value
-    inside = qr > 0
-    np.testing.assert_allclose(nr[inside] / qr[inside], 1e7, rtol=1e-5)
-    assert not nr[~inside].any()
+    first, last = served["qs"]
+    inside = slice(3, 29)
+    np.testing.assert_allclose(first[0, inside, 0], 4e-4, rtol=1e-5)
+    np.testing.assert_allclose(last[0, inside, 0], 4.5e-4, rtol=1e-5)
+    # A cell in one frame, and two that overlap in both: 3 or 4 of 13 columns.
+    for frame in (first, last):
+        assert frame[0, 30:, 0].max() == 0.0
+    for k, source in enumerate((qs0, qs1)):
+        assert (served["qs"][k] <= source.astype(np.float32) * (1 + 1e-6) + 1e-12).all()
+        assert (served["qs"][k] >= -1e-10).all()
+    for k, per_mass in ((0, 1e7), (1, 3e7)):
+        mass, number = served["qr"][k], served["nr"][k]
+        there = mass > 1e-8
+        assert there.any()
+        np.testing.assert_allclose(number[there] / mass[there], per_mass, rtol=1e-3)
+
+
+def test_a_broken_cloud_deck_comes_in():
+    """The winter defect: a stratus deck has clear columns and clear hours
+    nearly everywhere along an edge, and the rule that served the smaller
+    frame eroded over 25 km emptied it.  A 3 km Ohio Valley domain started
+    from HRRR at 14Z 10 Dec 2025 was fed 10% of its source's cloud water
+    over four hours.  Here a deck covers three columns in four and moves
+    three columns in the hour: it comes in, where the erosion serves nothing
+    at all."""
+    nz, ny, width = 2, 120, 5
+    column = np.arange(ny)
+    deck = lambda shift: np.broadcast_to(
+        (3e-4 * ((column + shift) % 4 != 0))[None, :, None], (nz, ny, width))
+    served, _ = _hold_west({"qc": deck(0)}, {"qc": deck(3)}, radius=5)
+    source = 0.5 * (deck(0) + deck(3)).sum()
+    assert 0.5 * sum(frame.sum() for frame in served["qc"]) > 0.7 * source
+
+
+@pytest.mark.parametrize("n", [1, 5, 12, 13, 14, 26, 61])
+@pytest.mark.parametrize("radius", [1, 6, 13])
+def test_the_edge_median_is_the_clipped_windows_own(n, radius):
+    """The threaded search gives, at every column, the median of the columns
+    its clipped window holds, on both edge layouts, for an edge shorter or
+    longer than the window and more rows than one thread's block."""
+    from woof.ingest.lateral_bc import _median_along_edge
+    rng = np.random.default_rng(n * 100 + radius)
+    table = rng.random((40, n, 5)) * (rng.random((40, n, 5)) < 0.6)
+    table[3] = 0.0
+    want = np.stack([np.median(table[:, max(0, j - radius):j + radius + 1], axis=1)
+                     for j in range(n)], axis=1)
+    np.testing.assert_array_equal(_median_along_edge(table, "west", radius, np), want)
+    np.testing.assert_array_equal(
+        _median_along_edge(np.swapaxes(table, 1, 2), "south", radius, np),
+        np.swapaxes(want, 1, 2))
 
 
 def test_the_ring_cell_scale_is_physical():
@@ -815,19 +876,26 @@ def test_a_tile_serves_its_slice_of_the_whole_edge_held(monkeypatch):
     """A streamed tile or a split rank windows the domain's edge
     (streaming.window_interval); its ring takes its slice of the edge held
     WHOLE, so it serves the bytes the resident run serves.  Held on its own
-    window, a wide snow band cut by the window would be eroded as narrow
-    (here: to nothing) and the tiled run would stop matching the resident
-    one."""
+    window, a snow band cut by the window would be capped at the median of
+    the columns the window has, and the tiled run would stop matching the
+    resident one."""
     from woof.ingest import lateral_bc
     nz, ny, width = 2, 60, 5
     q0 = np.zeros((nz, ny, width))
-    q0[:, 20:40] = 6e-4                           # 45 km of snow at 2.25 km
+    q0[:, 31:36] = 6e-4                           # 11 km of snow at 2.25 km
     domain = SimpleNamespace(start_seconds=0.0, end_seconds=3600.0,
                              fields=_ring_tables({"qs": q0}, {"qs": q0}))
     cfg = SimpleNamespace(dx=2250.0)
     whole = lateral_bc._held_host_sides(domain, lateral_bc.ring_cell_radius(cfg))
     served_whole = whole[("qs", "west", "value")][0, :, 0]
-    assert served_whole[26:34].min() > 0 and served_whole[:26].max() == 0
+    # Five of any 13 columns: not served.  The tile's own window of row 31
+    # (30..37) holds five of eight and would serve it.
+    assert served_whole.max() == 0
+    own = {("qs", side, item): np.array(getattr(getattr(domain.fields["qs"], side), item)[
+               (slice(None), slice(30, 60)) if side == "west" else ...], np.float32)
+           for side in ("west", "east", "south", "north") for item in ("value", "tendency")}
+    lateral_bc.hold_ring_tables(own, ("qs",), 3600.0, lateral_bc.ring_cell_radius(cfg))
+    assert own["qs", "west", "value"][0, :, 0].max() > 0
     rows = (slice(None), slice(30, 60), slice(None))
     tile = SimpleNamespace(start_seconds=0.0, end_seconds=3600.0,
                            ring_window=(domain, {"west": rows}))
@@ -846,7 +914,6 @@ def test_a_tile_serves_its_slice_of_the_whole_edge_held(monkeypatch):
     lateral_bc._held_resident_interval(state, cfg, tile)
     np.testing.assert_array_equal(device["qs"].west.value,
                                   whole[("qs", "west", "value")][rows])
-    assert device["qs"].west.value[0, :4, 0].min() > 0   # the band's held rows 30-33
     assert not device["qs"].west.tendency.any()
 
 
@@ -918,8 +985,9 @@ def _served_west(envelope_km, monkeypatch):
 
 def test_envelope_zero_serves_the_linear_table_and_the_record_says_so(monkeypatch):
     """At 0 the ring is fed the prepared linear table byte for byte (the
-    cell in one frame comes in too, which is what 25 km prevents); at the
-    default the band is held and the cell is not.  The run record names
+    cell in one frame comes in at its peak too, which is what 25 km
+    prevents); at the default the band comes in as the source moves it and
+    the cell does not.  The run record names
     the key, the envelope, the rule and the fraction of the source's
     condensate on the outermost row that was served."""
     served, linear, record = _served_west(0.0, monkeypatch)
@@ -931,16 +999,18 @@ def test_envelope_zero_serves_the_linear_table_and_the_record_says_so(monkeypatc
     assert record["served_fraction_of_source"]["qs"] == pytest.approx(1.0)
 
     served, linear, record = _served_west(25.0, monkeypatch)
-    assert not served.tendency.any()
-    assert served.value[0, 52:55, 0].max() == 0.0        # the one-frame cell
-    assert served.value[0, 20:30, 0].min() > 0.0         # the band both frames hold
+    last = served.value + served.tendency * np.float32(10800.0)
+    assert last[0, 53:, 0].max() == 0.0                  # the one-frame cell
+    np.testing.assert_allclose(served.value[0, 20:30, 0], 6e-4, rtol=1e-5)
+    np.testing.assert_allclose(last[0, 20:30, 0], 7e-4, rtol=1e-5)   # the band
     assert record["envelope_km"] == 25.0 and record["radius_columns"] == 5
     fraction = record["served_fraction_of_source"]["qs"]
     # The ledger's arithmetic, done here by hand on the outermost row.
     v0 = np.asarray(linear.value, np.float32)[..., 0]
     v1 = v0 + np.asarray(linear.tendency, np.float32)[..., 0] * np.float32(10800.0)
     parent = 0.5 * (np.maximum(v0, 0).sum() + np.maximum(v1, 0).sum())
-    assert fraction == pytest.approx(served.value[..., 0].sum() / parent, rel=1e-6)
+    mine = 0.5 * (np.maximum(served.value, 0)[..., 0].sum() + np.maximum(last, 0)[..., 0].sum())
+    assert fraction == pytest.approx(mine / parent, rel=1e-6)
     assert 0.0 < fraction < 1.0
     assert record["served_fraction_of_source_all_masses"] == pytest.approx(fraction)
 

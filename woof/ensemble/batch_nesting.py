@@ -489,6 +489,7 @@ class PreparedMemberNestEdge:
                 members=self.members, spec_zone=child.cfg.spec_zone)
             self._smoothers[kind] = prepare_member_smoother(destination, reg, members=self.members,
                 smooth_option=smooth_option, scratch=ps)
+        self._geography = self._prepare_geography_feedback() if self.feedback else ()
         from woof.ensemble.batch_diagnostics import prepare_update_diagnostics
         reg = self.registrations["m"]
         ilo, ihi, jlo, jhi = feedback_parent_bounds(reg, spec_zone=child.cfg.spec_zone)
@@ -499,6 +500,47 @@ class PreparedMemberNestEdge:
         self._diagnose = prepare_update_diagnostics(parent, parent.cfg.hypsometric_opt,
             window=(jlo, ilo, jhi - jlo + 1, ihi - ilo + 1))
         self._bound = self._binding_key()
+
+    def _prepare_geography_feedback(self):
+        """Geography rows of SURFACE_FEEDBACK that both member banks hold.
+
+        The original transaction picks the child's map factors, Coriolis
+        and rotation back into the parent (copy_fcnm,
+        woof.core.nest_surface_fields), and the next FORCE couples with
+        them. One launch covers every member: the pick is column-local and
+        the member axis is a leading carrier axis.
+        """
+        from woof.core.nest_surface_fields import SURFACE_FEEDBACK
+        rows = []
+        for row in SURFACE_FEEDBACK:
+            for key in row.keys:
+                if key.startswith("fields/"):
+                    continue
+                if key not in self.parent.storage.specs or key not in self.child.storage.specs:
+                    continue
+                pspec, cspec = self.parent.storage.specs[key], self.child.storage.specs[key]
+                reg = self.registrations[row.stagger]
+                target, source = self.parent.storage.arrays[key], self.child.storage.arrays[key]
+                if pspec.ownership != cspec.ownership:
+                    # A shared parent cannot hold per-member picks, and a
+                    # shared child read as members would misplace them.
+                    raise BatchStateUnsupported(
+                        f"member feedback of {key} needs one ownership on both endpoints")
+                if (tuple(pspec.shape[-2:]) != (reg.nyp, reg.nxp)
+                        or tuple(cspec.shape[-2:]) != (reg.nyc, reg.nxc)
+                        or tuple(pspec.shape[:-2]) != tuple(cspec.shape[:-2])
+                        or target.dtype != source.dtype):
+                    raise BatchStateUnsupported(
+                        f"member feedback of {key} needs matching carrier levels and dtype")
+                rows.append((key, row.operator, row.stagger))
+        return tuple(rows)
+
+    def _feedback_geography(self):
+        from woof.core.nest_interp import copy_fcni, copy_fcnm
+        for key, operator, stagger in self._geography:
+            kernel = copy_fcni if operator == "copy_fcni" else copy_fcnm
+            kernel(self.parent.storage.arrays[key], self.child.storage.arrays[key],
+                   self.registrations[stagger], spec_zone=self.child.cfg.spec_zone)
 
     def _binding_key(self):
         from woof.core.adaptive_clock import ADAPTIVE_DERIVED_RUN_FIELDS
@@ -696,6 +738,7 @@ class PreparedMemberNestEdge:
                         field = getattr(self.parent, _ATTR.get(kind, kind))
                         window = field[..., j0:j0 + nj, i0:i0 + ni]
                         self.xp.maximum(window, np.float32(0), out=window)
+        self._feedback_geography()
         self.feedback_count += 1
         self._feedback_committed = True
 

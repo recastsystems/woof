@@ -152,6 +152,10 @@ CARD_ALIASES: Mapping[str, tuple[str, str | None, int]] = {
     "l40s": ("l40s", None, 46_068),
     "h200": ("h200", None, 143_771),
     "mi300x": ("mi300x", None, 196_592),
+    # 0.7.6 post: the RTX 5080 has the RTX 5070 Ti's memory (16,303 MiB as nvidia-smi reports it), so it is priced in
+    # that measured 16 GB class; its step times are priced as the 70-SM card's, the slower one (it has 84).
+    # THE BREAKAGE THIS PREVENTS (a runner, 9 Dec 2026): `--card rtx-5080` was refused by name.
+    "rtx-5080": ("16gib-70sm", "rtx-5070-ti", 16_303),
 }
 
 #: 0.7.3: published multiprocessor counts and resident threads per multiprocessor of cards with no measured row.
@@ -162,6 +166,30 @@ DERIVED_CARDS: Mapping[str, tuple[str, int, int]] = {
     "h200": ("NVIDIA H200 (143,771 MiB, sm_90)", 132, 2048),
     "mi300x": ("AMD Instinct MI300X (196,592 MiB, gfx942)", 304, 2048),
 }
+
+
+_ANNOUNCED_DERIVED: set[str] = set()
+
+
+def admission_profile(key: str, *, requested: str | None = None):
+    """The device_admission card profile an admission key prices with: the measured row of
+    ``device_admission.KNOWN_CARDS``, else for a card of :data:`DERIVED_CARDS` a profile from its published CUDA
+    properties, labelled derived once per process.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.7 rc, an L40S box, 12 Dec 2026): ``--card`` offers the derived cards
+    (a100, a100-80gb, a100-40gb, l40s, h200, mi300x) since 0.7.3, but ``card_fit.predict`` and ``card_fixed_mib`` read
+    only ``KNOWN_CARDS``, so ``mesh-plan --global-mesh --card l40s`` stopped at once with KeyError 'l40s'."""
+
+    from . import device_admission
+
+    key = str(key)
+    if key in DERIVED_CARDS:
+        if key not in _ANNOUNCED_DERIVED:
+            _ANNOUNCED_DERIVED.add(key)
+            print(f"woof hex: --card {requested or key}: no measured row; priced from its published CUDA "
+                  "properties (derived)", flush=True)
+        return device_admission.CardProfile(*DERIVED_CARDS[key])
+    return device_admission.KNOWN_CARDS[key]
 
 
 class PointPlanRefusal(MpasPortError):
@@ -502,12 +530,8 @@ def device_verdict(
         # model_for_card marks the card-scaled estimate as derived. The
         # forecast still measures actual free device memory at launch.
         profile = device_admission.CardProfile("RTX 4090 (24 GiB, sm_89)", 128, 1536)
-    elif key in DERIVED_CARDS:
-        profile = device_admission.CardProfile(*DERIVED_CARDS[key])
-        print(f"woof hex: --card {card.get('requested', key)}: no measured row; priced from its published CUDA "
-              "properties (derived)", flush=True)
     else:
-        profile = device_admission.KNOWN_CARDS[key]
+        profile = admission_profile(key, requested=card.get("requested"))
     model = device_admission.model_for_card(profile, configuration="limited-area")
     required = model.required_bytes(int(math.ceil(cells)))
     predicted = model.predict_bytes(int(math.ceil(cells)))
@@ -685,8 +709,9 @@ class PointRequest:
         return self.transition_factor * self.fine_km
 
 
-def drawn_shape(arguments: argparse.Namespace) -> dict[str, Any] | None:
-    """The region ``--shape FILE`` or ``--ellipse ...`` draws, or None."""
+def drawn_shape(arguments: argparse.Namespace, *, globe: bool = False) -> dict[str, Any] | None:
+    """The region ``--shape FILE`` or ``--ellipse ...`` draws, or None. ``globe``: the core of a global mesh
+    (mesh_shape._check_size reads it as a zone of a globe, not a limited area)."""
 
     from . import mesh_shape
 
@@ -696,7 +721,7 @@ def drawn_shape(arguments: argparse.Namespace) -> dict[str, Any] | None:
         raise PointPlanRefusal("--shape and --ellipse both draw the core; give one")
     try:
         if shape_file is not None:
-            return mesh_shape.load_shape(Path(shape_file))
+            return mesh_shape.load_shape(Path(shape_file), globe=globe)
         if ellipse is not None:
             return mesh_shape.parse_ellipse(ellipse)
     except mesh_shape.ShapeRefusal as error:
@@ -741,7 +766,7 @@ def arguments_row(arguments: argparse.Namespace, *, globe: bool | None = None) -
 
     from . import mesh_ask
 
-    shape = drawn_shape(arguments)
+    shape = drawn_shape(arguments, globe=bool(getattr(arguments, "global_mesh", False)) if globe is None else bool(globe))
     # A drawn outline is held fine, as the limited-area door has always grown one; a circle is held
     # only when asked, because the registered ladder ends its ramp AT the radius.
     drawn = shape is not None and shape["kind"] != "cap"
@@ -1970,6 +1995,8 @@ def generate_point(
         static_bin = resolve(STATIC, static_exe)
     except EngineRefusal as error:
         raise PointPlanRefusal(str(error)) from error
+    from .door_geography import stage_door_geography
+    stage_door_geography(geog)
     geog_root = resolve_geog(geog)
     from .static_cache import geography_cycle_refusal
     cycle = geography_cycle_refusal(geog_root)

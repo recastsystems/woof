@@ -29,7 +29,7 @@ def test_optional_classes_keep_real_stores_and_fill_only_ice_free_columns():
 
 
 def test_every_carrier_the_engine_creates_moves():
-    """run_84cabe12ce57b858: the engine's two newer carriers were missing from a copied list, so a roster member stopped."""
+    """Recorded example: the engine's two newer carriers were missing from a copied list, so a roster member stopped."""
     from woof.ocean.seaice import STATE
     assert {'fields/'+name for name in STATE}<=SEAICE_FIELDS
     assert {'fields/ice_ocean_owed','fields/ice_ocean_coupled'}<=SEAICE_FIELDS
@@ -166,3 +166,47 @@ def test_partitioned_restore_keeps_glacier_snow_separate_from_ocean_inventory():
     wet=target_land==0
     np.testing.assert_allclose(result['fields/snow'][...,wet]*result['fields/xice'][...,wet],
                                result['fields/ice_snow_mass'][...,wet])
+
+
+def _seed_without_area_source(gfs_v17):
+    from scipy.sparse import csr_matrix
+    w=SimpleNamespace(overlap=csr_matrix(np.eye(3)),source_area=np.ones(3),target_area=np.ones(3))
+    mesh=SimpleNamespace(attrs={'sphere_radius':6371229.},arrays={
+        'xCell':np.array([1.,0,0]),'yCell':np.array([0,1.,0]),'zCell':np.array([0,0,1.])})
+    s=source([.5,0,0])
+    for key in SEAICE_FIELDS:s['seam']['arrays'][key]=np.zeros((1,3),np.float32)
+    # Column 0: ice the run holds. Column 1: the init's seed (0.2 m, snow 5) where the GFS start calls open water.
+    s['seam']['arrays']['fields/ice_volume']=np.array([[1.,.2,0]],np.float32)
+    s['seam']['arrays']['fields/ice_snow_mass']=np.array([[20.,5.,0]],np.float32)
+    s['seam']['arrays']['fields/ice_skin']=np.array([[265.,272.,273.15]],np.float32)
+    s['seam']['arrays']['fields/ice_thickness']=np.ones((1,3),np.float32)
+    s['seam']['scalars']={'gfs_v17_host':{'arrays':{}}} if gfs_v17 else {}
+    p=dict(backends=[s],layouts=[SimpleNamespace(cell_l2g=np.arange(3),n_owned_cells=3)],mesh=mesh)
+    return p,w,mesh
+
+
+def test_gfs_v17_seed_volume_without_ice_area_is_not_carried():
+    """Recorded run (18 Dec 2026, gfs_v17 moving region, GFS 3 Dec 00Z): the first move stopped with "carried ice
+    volume has no carried ice area": under gfs_v17 xice is the GFS host's concentration and the stores keep the init's
+    seed, so 426 columns held seed volume and xice 0. Such a column's volume and snow are not carried; the rest is."""
+    from woof.hex.moving_seaice import remap_ocean_ice
+    p,w,mesh=_seed_without_area_source(gfs_v17=True)
+    out,r=remap_ocean_ice(p,w,mesh,np.zeros(3))
+    np.testing.assert_allclose(out['fields/ice_volume'],[[1.,0,0]])
+    np.testing.assert_allclose(out['fields/ice_snow_mass'],[[20.,0,0]])
+    np.testing.assert_allclose(out['fields/xice'],[[.5,0,0]])
+    assert not np.any((out['fields/ice_volume']>0)&(out['fields/xice']<=0))
+    assert r['gfs_v17_seed_without_ice_area']['columns']==1
+    assert r['gfs_v17_seed_without_ice_area']['inventories']['fields/ice_volume']==pytest.approx(.2)
+    assert r['gfs_v17_seed_without_ice_area']['inventories']['fields/ice_snow_mass']==pytest.approx(5.)
+    assert r['inventories']['fields/ice_volume']['residual']==pytest.approx(0,abs=1e-6)
+    # The old member's own arrays are not written.
+    assert p['backends'][0]['seam']['arrays']['fields/ice_volume'][0,1]==np.float32(.2)
+
+
+def test_other_suites_keep_the_volume_without_area_refusal():
+    """Only gfs_v17's seed is dropped: a suite whose own ice model left volume without area still stops by name."""
+    from woof.hex.moving_seaice import remap_ocean_ice
+    p,w,mesh=_seed_without_area_source(gfs_v17=False)
+    with pytest.raises(ValueError,match='carried ice volume has no carried ice area'):
+        remap_ocean_ice(p,w,mesh,np.zeros(3))

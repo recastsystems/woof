@@ -38,7 +38,8 @@ def read_native_surface(path, *, record=0, surface=True, px=False):
     fields = tuple(dict.fromkeys((SURFACE_FIELDS if surface else ()) + (PX_FIELDS if px else ())))
     names = tuple(f"{field}_NDG_{endpoint}" for endpoint in ("OLD","NEW") for field in fields)
     path = Path(path)
-    with Dataset(path) as dataset:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), Dataset(path) as dataset:
         required = ("Times",*names)
         missing = [name for name in required if name not in dataset.variables]
         if missing:

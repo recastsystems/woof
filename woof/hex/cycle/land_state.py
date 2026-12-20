@@ -293,7 +293,8 @@ def define_land(path, names):
     import ctypes as ct
     import netCDF4
     from netCDF4 import Dataset
-    with Dataset(path) as ds:
+    from ..netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as ds:
         missing = [(n, LAND_BY_NAME[n].like) for n in names if n not in ds.variables]
     if not missing:
         return
@@ -303,29 +304,32 @@ def define_land(path, names):
         if code:
             raise RuntimeError(lib.nc_strerror(code).decode())
     ncid = ct.c_int()
-    check(lib.nc_open(str(path).encode(), 1, ct.byref(ncid)))
-    try:
-        check(lib.nc_redef(ncid))
-        for name, like in missing:
-            vid, xtype, ndims = ct.c_int(), ct.c_int(), ct.c_int()
-            check(lib.nc_inq_varid(ncid, like.encode(), ct.byref(vid)))
-            check(lib.nc_inq_vartype(ncid, vid, ct.byref(xtype)))
-            check(lib.nc_inq_varndims(ncid, vid, ct.byref(ndims)))
-            dims = (ct.c_int * ndims.value)()
-            check(lib.nc_inq_vardimid(ncid, vid, dims))
-            new = ct.c_int()
-            check(lib.nc_def_var(ncid, name.encode(), xtype, ndims, dims, ct.byref(new)))
-            units = LAND_BY_NAME[name].units.encode()
-            check(lib.nc_put_att_text(ncid, new, b'units', ct.c_size_t(len(units)), units))
-        check(lib.nc_enddef(ncid))
-    finally:
-        check(lib.nc_close(ncid))
+    # The define pass calls netCDF-C itself, so it holds the process-wide netCDF lock as netCDF4 calls do.
+    with NETCDF:
+        check(lib.nc_open(str(path).encode(), 1, ct.byref(ncid)))
+        try:
+            check(lib.nc_redef(ncid))
+            for name, like in missing:
+                vid, xtype, ndims = ct.c_int(), ct.c_int(), ct.c_int()
+                check(lib.nc_inq_varid(ncid, like.encode(), ct.byref(vid)))
+                check(lib.nc_inq_vartype(ncid, vid, ct.byref(xtype)))
+                check(lib.nc_inq_varndims(ncid, vid, ct.byref(ndims)))
+                dims = (ct.c_int * ndims.value)()
+                check(lib.nc_inq_vardimid(ncid, vid, dims))
+                new = ct.c_int()
+                check(lib.nc_def_var(ncid, name.encode(), xtype, ndims, dims, ct.byref(new)))
+                units = LAND_BY_NAME[name].units.encode()
+                check(lib.nc_put_att_text(ncid, new, b'units', ct.c_size_t(len(units)), units))
+            check(lib.nc_enddef(ncid))
+        finally:
+            check(lib.nc_close(ncid))
 
 
 def write_land(path, fields):
     from netCDF4 import Dataset
+    from ..netcdf_lock import NETCDF
     define_land(path, fields)
-    with Dataset(path, 'r+') as ds:
+    with NETCDF, Dataset(path, 'r+') as ds:
         ds.set_auto_maskandscale(False)
         for name, values in fields.items():
             v = ds[name]
@@ -340,6 +344,7 @@ def write_land(path, fields):
 def warm_land_fields(sources, *, xice_threshold=.02):
     """Validate marked warm inputs before the Rust pool reader can fill defaults."""
     from netCDF4 import Dataset
+    from ..netcdf_lock import NETCDF
     marked = None
     for path in sources:
         # Native physics tables can also occur in sources. Inspect only NetCDF
@@ -348,7 +353,9 @@ def warm_land_fields(sources, *, xice_threshold=.02):
             magic = stream.read(8)
         if not (magic.startswith(b'CDF') or magic == b'\x89HDF\r\n\x1a\n'):
             continue
-        with Dataset(path) as ds:
+        # The reads hold the process-wide netCDF lock; the checks below run after it is released. A resident moving
+        # process runs this on its preparation thread while the forecast writes (moving_resident_v842.prepare).
+        with NETCDF, Dataset(path) as ds:
             if LAND_ATTRIBUTE not in ds.ncattrs():
                 continue
             ds.set_auto_maskandscale(False)
@@ -358,14 +365,16 @@ def warm_land_fields(sources, *, xice_threshold=.02):
             if set(names) - set(ds.variables):
                 raise ValueError(f'{path}: warm land manifest names absent fields')
             fields = {n: read(ds[n]) for n in names}
-            if 'tslb' in fields and fields['tslb'].shape[-1:] == (RUC_SOIL_LEVELS,):
-                missing = RUC_WARM_MEMORY - set(fields)
-                if missing:
-                    raise ValueError(f'{path}: incomplete native RUC warm memory: {sorted(missing)}')
-            validate_land(fields, dict(context(ds), xice_threshold=xice_threshold), require_core='smois' in ds.variables)
-            if marked is not None:
-                raise ValueError('multiple marked warm land sources: ambiguous member state')
-            marked = tuple(names)
+            land_context = context(ds)
+            require_core = 'smois' in ds.variables
+        if 'tslb' in fields and fields['tslb'].shape[-1:] == (RUC_SOIL_LEVELS,):
+            missing = RUC_WARM_MEMORY - set(fields)
+            if missing:
+                raise ValueError(f'{path}: incomplete native RUC warm memory: {sorted(missing)}')
+        validate_land(fields, dict(land_context, xice_threshold=xice_threshold), require_core=require_core)
+        if marked is not None:
+            raise ValueError('multiple marked warm land sources: ambiguous member state')
+        marked = tuple(names)
     return marked or ()
 
 

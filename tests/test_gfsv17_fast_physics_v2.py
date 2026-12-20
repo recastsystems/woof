@@ -59,7 +59,25 @@ def test_persistent_arena_cap_and_release_policy(monkeypatch):
     assert pool._should_release_fast_arena_after_step(True, 163842, 55) is False
     assert pool._should_release_fast_arena_after_step(True, 327681, 55) is False
 
-    # 15 km 4-rank L55 (>20M cell-levels): capped persistent 2048 MiB arena, NO per-step thrashing!
+    # 15 km 4-rank L55 (>20M cell-levels): a capped persistent arena, NO per-step thrashing.  The cap is a
+    # quarter of the card's free memory, 64 MiB aligned, between 2,048 and 6,144 MiB; with no card to ask,
+    # 2,048 MiB.  The card's answer is stood in for, so the test reads the rule on any host (on a 5090 with
+    # 30 GB free it asserted 2,048 MiB against the rule's 6,144).
+    import sys, types
+    gib = 1024 ** 3
+
+    def card(free_bytes):
+        runtime = types.SimpleNamespace(memGetInfo=lambda: (free_bytes, 32 * gib))
+        monkeypatch.setitem(sys.modules, "cupy", types.SimpleNamespace(cuda=types.SimpleNamespace(runtime=runtime)))
+
+    card(4 * gib)
+    assert pool._persistent_fast_arena_cap_bytes(True, 655361, 55) == 2048 * 1024 * 1024
+    card(12 * gib)
+    assert pool._persistent_fast_arena_cap_bytes(True, 655361, 55) == 3072 * 1024 * 1024
+    card(30 * gib)
+    assert pool._persistent_fast_arena_cap_bytes(True, 655361, 55) == 6144 * 1024 * 1024
+    monkeypatch.delitem(sys.modules, "cupy")
+    monkeypatch.setitem(sys.modules, "cupy", None)          # no CuPy: the import fails, the floor holds
     assert pool._persistent_fast_arena_cap_bytes(True, 655361, 55) == 2048 * 1024 * 1024
     assert pool._should_release_fast_arena_after_step(True, 655361, 55) is False
 

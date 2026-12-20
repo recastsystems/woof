@@ -143,9 +143,12 @@ def test_the_tile_shrinks_when_the_card_does():
     Compared on window AREA rather than on ``tile_nx``, because the two axes
     are searched independently and a smaller card can answer with a long thin
     tile: 4096^2 dry comes out 1024x1024 on 32 GiB and 1024x512 on 12 GiB.
+
+    The host is the same 128 GiB throughout, so the card is all that moves:
+    the dry store and its arena are 30.12 GiB, 0.04 over what 64 GiB may pin.
     """
     cfg = A._config_for_rung(4096, 4096, 49, "dry")
-    plans = [A.plan(cfg, m) for m in (M5090, M4090, M5070)]
+    plans = [A.plan(cfg, _machine(vram, 128)) for vram in (32, 24, 12)]
     areas = [p.window_nx * p.window_ny for p in plans]
     assert areas[0] >= areas[1] >= areas[2], areas
     assert areas[0] > areas[2], (

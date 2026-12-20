@@ -426,7 +426,12 @@ def acoustic_substep_explicit(state: DomainState, cfg: RunConfig,
 #: the below-ceiling kernel identical by construction rather than by
 #: measurement.  Higher tiers exist only to admit deeper columns; they are
 #: coarse on purpose, so a sweep over nz does not compile a module per nz.
-WPHI_LEVEL_TIERS = (129, 193, 257)
+#:
+#: 385 through 1025 lift the old 256-level ceiling (refusal audit row 25,
+#: 3.0.18).  The bound sizes one FP32 column, so the deepest tier costs
+#: 4,128 B a thread (about 0.8 GiB of local-memory backing store on a
+#: 170-SM card): the in-thread solve was never what limited depth.
+WPHI_LEVEL_TIERS = (129, 193, 257, 385, 513, 769, 1025)
 
 #: The tier compiled with no define injected (the literal in acoustic.cu).
 UNSPECIALIZED_WPHI_LEVEL_TIER = WPHI_LEVEL_TIERS[0]
@@ -600,7 +605,11 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
     else:
         mu_name = "advance_mu_th"
         mu_map_args = ()
-    mu_kernel = get_kernel("acoustic", mu_name, (nz, ny, nx))
+    from woof.core import arwen_plus_acoustic as _arwen_plus
+    if mu_name == "advance_mu_th_msf" and _arwen_plus.enabled():
+        mu_kernel = _arwen_plus.get_acoustic_kernel(mu_name)
+    else:
+        mu_kernel = get_kernel("acoustic", mu_name, (nz, ny, nx))
     mu_args = (
         state.u_pp, state.v_pp, state.u, state.v,
         state.mup, state.mu_pp, mu_old, state.rmu_t,
@@ -722,10 +731,12 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
         head, tail = mu_args[:28], mu_args[28:]
         fast_grid = ((ny * nx + _FAST_COLUMN_THREADS - 1) // _FAST_COLUMN_THREADS,)
         fast_block = (_FAST_COLUMN_THREADS,)
-        fast_mu = (get_kernel("acoustic", "advance_mu_th_msf_fast"),
+        fast_kernel = (_arwen_plus.get_acoustic_kernel if _arwen_plus.enabled()
+                       else lambda name: get_kernel("acoustic", name))
+        fast_mu = (fast_kernel("advance_mu_th_msf_fast"),
                    head + (rf_cache, np.int32(1)) + tail,
                    head + (rf_cache, np.int32(0)) + tail)
-        fast_w = get_kernel("acoustic", "advance_w_phi_msf_fast")
+        fast_w = fast_kernel("advance_w_phi_msf_fast")
 
     def launch(*, first: bool) -> None:
         if radiative_x:

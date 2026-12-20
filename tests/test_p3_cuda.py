@@ -294,7 +294,9 @@ def test_p3_backend_is_scheme_scoped_with_an_off_scheme_refusal():
     from woof.config import P3_BACKENDS, RunConfig, validate_run_config
     from woof.core.model import SCHEME_SCOPED_RUN_FIELDS
 
-    assert SCHEME_SCOPED_RUN_FIELDS[50] == ("p3_backend",)
+    # p3_wet_ice_refl (3.0.16) is scoped beside it and refused off scheme the
+    # same way (tests/test_physics_options.py).
+    assert SCHEME_SCOPED_RUN_FIELDS[50] == ("p3_backend", "p3_wet_ice_refl")
     base = dict(nx=8, ny=8, nz=6, dx=1000.0, dy=1000.0, dt=1.0,
                 ztop=10000.0, run_seconds=60.0)
     for value in P3_BACKENDS:

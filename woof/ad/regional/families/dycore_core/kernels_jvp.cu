@@ -503,10 +503,19 @@ void small_step_init_column_jvp(
         d_al_pp[h] = dal;
 
         double p1 = al0 * ths, dp1 = dal0 * ths + al0 * d_thp[h];
+#ifdef AD_SINGLE
+        // the same form as small_step_init_column_bwd's
+        double dth = (double)thp0[h] - (double)thp[h];
+        double p2 = cht * dth, dp2 = dthpp - dp1;
+        double dp3 = dalt_v * p2 + alt_v * dp2;
+        double p4 = cht * ths, dp4 = dcht * ths + cht * d_thp[h];
+        double p5 = alt_v * dth / ths, dp5 = (dp3 - p5 * dp4) / p4;
+#else
         double p2 = thpp - p1, dp2 = dthpp - dp1;
         double p3 = alt_v * p2, dp3 = dalt_v * p2 + alt_v * dp2;
         double p4 = cht * ths, dp4 = dcht * ths + cht * d_thp[h];
         double p5 = p3 / p4, dp5 = (dp3 - p5 * dp4) / p4;
+#endif
         double p6 = p5 - al, dp6 = dp5 - dal;
         double dpnew = dc2a * p6 + c2a * dp6;
         d_p_pp[h] = dpnew;
@@ -823,6 +832,13 @@ void slow_pgf_jvp(
     }
 }
 
+#ifdef AD_SINGLE
+// the total geopotential as its two parts (kernels_bwd.cu, PhTot)
+struct PhTot { double base, pert; };
+static __device__ __forceinline__
+double operator-(const PhTot& a, const PhTot& b) { return (a.base - b.base) + (a.pert - b.pert); }
+#endif
+
 // ============================================================================
 // 14. slow_geopotential_jvp
 // ============================================================================
@@ -938,7 +954,13 @@ void slow_geopotential_jvp(
         dtend += (dmass * (double)w[tid] + mass * d_w[tid]) * C_G() * inv_msf;
     }
 
+#ifdef AD_SINGLE
+    auto ph_t = [&](int kk, size_t cc) -> PhTot {
+        return {base_val(phb, kk, cc, st, base3d), (double)php[(size_t)kk * st + cc]};
+    };
+#else
     auto ph_t = [&](int kk, size_t cc) { return base_val(phb, kk, cc, st, base3d) + (double)php[(size_t)kk * st + cc]; };
+#endif
     double dhx = 0.0, dhy = 0.0;
     if (order == 2) {
         if (!(boundary_x && (i == 0 || i == nx - 1))) {

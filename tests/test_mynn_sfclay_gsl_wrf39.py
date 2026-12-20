@@ -149,7 +149,9 @@ def test_spp_source_keeps_its_default_and_carries_the_define():
 def test_default_kernel_source_compiles_the_wrf_461_lines():
     """Without the define the preprocessor keeps exactly the v4.6.1 lines."""
     text = (ROOT / "woof" / "core" / "kernels" / "mynn_surface.cu").read_text()
-    assert text.count("#ifdef MYNN_SFCLAY_GSL_WRF39") == 9
+    # Nine in MYNN's own lines, and one inside the MYNN_SFCLAY_ANISO block
+    # (pbl3d_opt = 1), which takes the variant's stability functions.
+    assert text.count("#ifdef MYNN_SFCLAY_GSL_WRF39") == 10
     assert "mynn_zolrib(br, za, z0, zt, gz1oz0, gz1ozt, zol)" in text
 
 
@@ -380,3 +382,97 @@ def test_kernel_matches_the_fork_column_oracle_word_for_word(deck):
     assert report["mismatched_words"] == 0, (
         report["first_mismatch"],
         {k: v for k, v in report["fields"].items() if v["max_ulp"]})
+
+
+# ---------------------------------------------------------------------------
+# The give-up branch in a fast run.  The fork returns 8*Ri (5*Ri) when five
+# secant passes have not converged; the breakage is a heat flux that steps by
+# 81 W/m2 for 0.005 K of skin temperature.
+# ---------------------------------------------------------------------------
+
+def _marched_heat_flux(cp, *, steps=160):
+    """HFX of 2,500 columns 0.005 K apart through a 12 K inversion (4 m/s,
+    z0 0.5 m), marched to rest: the mean of the last 12 steps."""
+    from woof.core.mynn_sfclay import mynn_surface_layer
+    offsets = np.arange(-12.0, 0.5, 0.005)
+    full = lambda value: cp.full((1, offsets.size), value, dtype=cp.float32)
+    dz1, t1, psfc = 16.0, 275.0, 97000.0
+    p1 = psfc - dz1 * 0.5 * 12.1
+    values = dict(
+        u1=full(4.0), v1=full(0), t1=full(t1), qv1=full(0.003), p1=full(p1),
+        rho1=full(p1 / (287.0 * t1 * (1 + 0.608 * 0.003))), dz1=full(dz1),
+        u2=full(4.4), v2=full(0), dz2=full(24.0), psfc=full(psfc),
+        tsk=cp.asarray((t1 + 9.81 / 1004.5 * dz1 / 2 + offsets)[None],
+                       dtype=cp.float32),
+        pblh=full(500.0), mavail=full(0), hfx=full(0), qfx=full(0),
+        znt=full(0.5), qsfc=full(0.003 / 1.003), ust=full(0.16),
+        xland=full(1.0), snowh=full(0))
+    mol, ustm, tail = full(0), values["ust"].copy(), []
+    for step in range(1, steps + 1):
+        out = mynn_surface_layer(values, itimestep=step, mol=mol, ustm=ustm,
+                                 variant="gsl_wrf39")
+        values.update(ust=out.ust, hfx=out.hfx, qfx=out.qfx)
+        mol, ustm = out.mol, out.ustm
+        if step > steps - 12:
+            tail.append(cp.asnumpy(out.hfx)[0])
+    return np.array(tail).mean(0)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("switch", ["0", "1"])
+def test_heat_flux_is_continuous_where_the_fork_gives_up(switch):
+    """Run in a child process: the kernel is compiled once per process."""
+    _cuda()
+    import os
+    import subprocess
+    import sys
+    code = ("import sys; sys.path.insert(0, 'tests')\n"
+            "import json, cupy as cp, numpy as np\n"
+            "from test_mynn_sfclay_gsl_wrf39 import _marched_heat_flux\n"
+            "mean = _marched_heat_flux(cp)\n"
+            "print('OUT', json.dumps([float(abs(np.diff(mean)).max()), "
+            "bool(np.isfinite(mean).all())]))\n")
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    path = os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))
+    run = subprocess.run([sys.executable, "-c", code], cwd=root, text=True,
+                         capture_output=True,
+                         env={**os.environ, "PYTHONPATH": path,
+                              "GPUWM_NUMERICS": "fast", "GPUWM_WRF_EXACT": "0",
+                              "WOOF_MYNN_ZOLRI_SOLVE": switch})
+    assert run.returncode == 0, run.stderr[-2000:]
+    import json
+    step, finite = json.loads(run.stdout.split("OUT", 1)[1])
+    assert finite
+    if switch == "0":
+        assert step > 40.0, f"the fork's own step is gone: {step}"
+    else:
+        assert step < 1.0, step
+
+
+def test_the_solved_search_is_a_fast_door_default_only(monkeypatch):
+    """On in a fast process that entered a WOOF-ArWen door; strict, WRF-exact, the
+    adjoint's tape and a process outside the doors keep the fork's source."""
+    from woof.core import mynn_surface, regional_speed
+    from woof.core.kernels import module_source
+
+    monkeypatch.delenv(mynn_surface.ZOLRI_SOLVE_ENV, raising=False)
+    monkeypatch.delenv(regional_speed.FAST_DEFAULTS_ENV, raising=False)
+    monkeypatch.setattr(regional_speed, "wrf_exact_requested", lambda: False)
+    monkeypatch.setattr(regional_speed, "_mode_now", lambda: "fast")
+    monkeypatch.setattr(regional_speed, "_adjoint_attached", lambda: False)
+    assert not mynn_surface.zolri_solve_enabled()
+    assert "#define MYNN_ZOLRI_SOLVE 1" not in module_source("mynn_surface")
+    monkeypatch.setenv(regional_speed.FAST_DEFAULTS_ENV, "1")
+    assert mynn_surface.zolri_solve_enabled()
+    monkeypatch.setenv(mynn_surface.ZOLRI_SOLVE_ENV, "0")
+    assert not mynn_surface.zolri_solve_enabled()
+    monkeypatch.delenv(mynn_surface.ZOLRI_SOLVE_ENV)
+    monkeypatch.setattr(regional_speed, "_adjoint_attached", lambda: True)
+    assert not mynn_surface.zolri_solve_enabled()
+    monkeypatch.setattr(regional_speed, "_adjoint_attached", lambda: False)
+    monkeypatch.setattr(regional_speed, "_mode_now", lambda: "strict")
+    assert not mynn_surface.zolri_solve_enabled()
+    monkeypatch.setenv(mynn_surface.ZOLRI_SOLVE_ENV, "1")
+    with pytest.raises(ValueError, match="refused under strict"):
+        mynn_surface.zolri_solve_enabled()

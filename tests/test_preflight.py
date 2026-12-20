@@ -703,9 +703,12 @@ def test_scratch_registry_feature_matrix(d01_cfg):
     assert kessler["smag_ru"] == (4, 6, 9) and kessler["smag_rqv"] == (4, 6, 8)
     assert kessler["diff6_x"] == (4, 6, 9) and kessler["diff6_y"] == (4, 7, 8)
     assert kessler["physics_validation_status"] == (1,)
-    # Open boundaries: PD final stage disabled -> no pd_* slots; not
-    # specified -> no LBC residents.
-    assert "pd_fxl" not in kessler and "lbc_relax_u" not in kessler
+    # Open boundaries run the PD final stage (3.0.16) -> its six face
+    # buffers and the folded scalar; not specified -> no LBC residents.
+    assert kessler["pd_fxl"] == kessler["pd_fxc"] == (4, 6, 9)
+    assert kessler["pd_fyl"] == (4, 7, 8) and kessler["pd_fzl"] == (5, 6, 8)
+    assert kessler["moist_pd_q0"] == (4, 6, 8)
+    assert "pd_divlow" not in kessler and "lbc_relax_u" not in kessler
     assert "cu_nca" not in kessler
 
     dry_phys = pf.scratch_slot_registry(
@@ -782,6 +785,12 @@ def test_scratch_lifetime_audit_covers_registry_and_manifest(d01_cfg, exp4):
     # shared_scratch_arena_shapes for every multi-domain mp=40 run with
     # aercu_opt > 0.
     configs += list(_registry_option_configs())
+    # Generation selectors (the gpuwm-physics-selectors-v1 keys) change which
+    # slots a scheme declares: bl_mynn_version "wrf_471" / "wrf_480" replace
+    # MYNN's split workspace with the generated columns' slabs, which had no
+    # row while this gate walked only the registry options, and every
+    # multi-domain run on them stopped in its estimate (arwen#13).
+    configs += list(_selector_value_configs())
     configs += [RunConfig(**_TINY, polar=True), _DIAGNOSTICS_CFG,
                 _CLIMATE_DIAGNOSTICS_CFG,
                 RunConfig(**_TINY, moist=True, mp_physics=40, cu_physics=11,
@@ -976,6 +985,71 @@ _STRICT_SLOTS = {
     "rk_ww_rv": (4, 7, 8),
     "moist_sc_t": (4, 6, 8),
 }
+
+
+@pytest.mark.parametrize("version", ["wrf_471", "wrf_480"])
+def test_generated_mynn_columns_build_a_multi_domain_arena(version,
+                                                            monkeypatch):
+    """bl_mynn_version "wrf_471" / "wrf_480" on more than one domain prices
+    and builds its shared arena.
+
+    The breakage this prevents (recastsystems/arwen#13): the generated
+    columns' packed argument slabs and private work (``mynn471_*`` /
+    ``mynn480_*``; mynn471_gpu / mynn480_gpu.scratch_shapes) had no
+    SCRATCH_SLOT_LIFETIME_AUDIT row, so a two-domain ``woof run
+    --wrfinput`` stopped in estimate_experiment -> shared_scratch_arena_shapes
+    with ``KeyError: scratch slot 'mynn480_f32' has no lifetime audit row``
+    before its first step.  One domain builds no arena, which is why
+    single-domain runs and the native replays never met it.  The row admits
+    the three slots as write-before-read; the card proof is
+    tests/test_mynn_pbl_scratch.py::
+    test_generated_columns_write_every_shared_word_they_read.
+    """
+    import types
+
+    import woof.core.state as state_mod
+
+    monkeypatch.setattr(state_mod, "cp", np)
+    prefix = "mynn" + version.removeprefix("wrf_") + "_"
+    generated = {prefix + name for name in ("f32", "i32", "work")}
+    common = dict(nz=49, ztop=20000.0, run_seconds=3600.0, moist=True,
+                  mp_physics=8, bl_pbl_physics=5, sf_sfclay_physics=5,
+                  bl_mynn_version=version)
+    root = RunConfig(nx=30, ny=24, dx=9000.0, dy=9000.0, dt=45.0,
+                     specified=True, **common)
+    child = RunConfig(nx=46, ny=40, dx=3000.0, dy=3000.0, dt=15.0,
+                      nested=True, **common)
+    for cfg in (root, child):
+        registry = pf.scratch_slot_registry(cfg, n_lbc_intervals=2)
+        assert generated <= set(registry)
+        for slot in registry:
+            assert pf.scratch_slot_lifetime(slot) is not None, slot
+    for slot in generated:
+        assert pf.scratch_slot_uses_arena(slot), slot
+
+    tree = (types.SimpleNamespace(grid_id=1, parent_id=0, run=root),
+            types.SimpleNamespace(grid_id=2, parent_id=1, run=child))
+    shapes = pf.shared_scratch_arena_shapes(tree)
+    for slot in generated:
+        # One backing per slot, at the larger domain's request.
+        assert shapes[slot] == max(
+            (tuple(pf.scratch_slot_registry(cfg, n_lbc_intervals=0)[slot])
+             for cfg in (root, child)), key=math.prod)
+    arena = state_mod.build_shared_scratch_arena(tree)
+    assert generated <= set(arena.slot_shapes)
+    assert arena.nbytes == pf.shared_scratch_arena_bytes(tree)
+
+    # The reporter's door at a real shape: the four-domain MYNN case's
+    # memory estimate (12/3/1/0.333 km) with the generation selected.
+    exp = load_experiment_case(CONFIG_4DOM_MYNN_KF, require_inputs=False)[0]
+    domains = tuple(
+        dataclasses.replace(dc, run=dataclasses.replace(
+            dc.run, bl_mynn_version=version)) for dc in exp.domains)
+    exp = dataclasses.replace(exp, domains=domains)
+    estimate = pf.estimate_experiment(exp)
+    assert estimate.scratch_arena_bytes == pf.shared_scratch_arena_bytes(
+        exp.domains)
+    assert generated <= set(pf.shared_scratch_arena_shapes(exp.domains))
 
 
 def test_strict_mode_scratch_is_priced_and_builds_a_multi_domain_arena(
@@ -1265,6 +1339,23 @@ def _registry_option_configs():
                 yield RunConfig(**{**_TINY, **base, **selectors})
 
 
+def _selector_value_configs():
+    """Every value of every generation selector (PHYSICS_SELECTOR_VALUES),
+    under every implemented registry option on the plain moist base: a
+    selector reaches its scheme's slots only with that scheme selected."""
+    from woof.physics_registry import component_options, physics_registry
+    from woof.physics_source_defaults import PHYSICS_SELECTOR_VALUES
+    for component in physics_registry()["components"]:
+        for option in component_options(component).values():
+            selectors = option.get("selectors", {})
+            if not isinstance(selectors, dict) or not selectors:
+                continue
+            for key, values in PHYSICS_SELECTOR_VALUES.items():
+                for value in values:
+                    yield RunConfig(**{**_TINY, "moist": True, **selectors,
+                                       key: value})
+
+
 #: Diagnostic packages whose ``initialize`` allocates exactly the module's
 #: own ``scratch_shapes(cfg)`` (admitted by site in the completeness gate).
 _OWN_SHAPE_LOOPS = (
@@ -1435,7 +1526,12 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
                 # the whole global_rk_ family: build_stepper's padded
                 # profiles and scalars, GlobalHydrostaticStepper's work and
                 # PolarFFT buffers, history_fields' zero planes.
-                RunConfig(**_TINY, polar=True)):
+                RunConfig(**_TINY, polar=True),
+                # The experimental physics options (woof.core.pbl3d,
+                # cloud_shadow3d, p3_wet_ice) and the slots each draws.
+                RunConfig(**_TINY, pbl3d_opt=1, cloud_shadow_3d=1),
+                RunConfig(**_TINY, moist=True, mp_physics=50,
+                          p3_wet_ice_refl=1)):
         known |= set(pf.scratch_slot_registry(cfg, n_lbc_intervals=2))
     # Every implemented option of every registry component, under the three
     # companion bases scheme slots hang off: plain moist, theta-m, and
@@ -1498,6 +1594,15 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
             RunConfig(**_TINY, moist=True, mp_physics=mp,
                       thompson_cloud_surface_booking=True), n_lbc_intervals=2))
     monkeypatch.delenv("WOOF_THOMPSON_F32")
+    # ARWEN_PLUS (woof.core.arwen_plus, experimental): its fused steps' planes, priced with every part on, on
+    # the HRRR family's physics with TEMPO (whose number concentrations the fused MYNN mixes).
+    from woof.core import arwen_plus
+    with pytest.MonkeyPatch.context() as switch:
+        switch.setenv(arwen_plus.ENV, "1")
+        switch.setattr(arwen_plus, "on", lambda part: True)
+        known |= set(pf.scratch_slot_registry(
+            RunConfig(**_TINY, moist=True, mp_physics=900, km_opt=4, diff_opt=2, bl_pbl_physics=5,
+                      sf_sfclay_physics=5, scalar_pblmix=1), n_lbc_intervals=2))
     monkeypatch.delenv("GPUWM_DYCORE_FAST_ACOUSTIC")
     monkeypatch.delenv("GPUWM_DYCORE_FAST_ADVECTION")
     known_prefixes = {"cu_", "smag_r", "lbc_weights_",
@@ -1518,6 +1623,9 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
                       # REBUILT_SCRATCH_PREFIXES entry.
                       "mp_tempo_absent_"}
     allowed_variable_sites = {
+        # ArWen+ (experimental): the held mixing and filter rows of dycore._smag2d_specs, their slots as named there.
+        ("woof/core/arwen_plus_mixing.py", "compute_smag_hd_fast"),
+        ("woof/core/arwen_plus_mixing.py", "apply_diff6_rows_batched"),
         ("woof/core/dycore.py", "add_smag2d_tendencies"),
         ("woof/core/dycore.py", "_compute_wrf_smag_tendencies"),
         ("woof/core/dycore.py", "prepare_fixed_tendencies"),
@@ -1731,6 +1839,9 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
     # anywhere else (``mp_`` and ``physics_`` are far too wide to admit
     # globally).  The generated names are checked after the scan.
     allowed_prefix_sites = {
+        # ArWen+ (experimental): one rate plane per mixed species and four solve rows, registered under the switch
+        # (woof.core.arwen_plus.scratch_slots, priced above).
+        ("woof/core/arwen_plus_mynn.py", "scalar_pblmix_rates", "arwen_plus_pblmix_"),
         ("woof/core/lightning.py", "initialize_lightning", "ltng_"),
         ("woof/core/lightning.py", "update_lightning", "ltng_"),
         ("woof/core/fast_sbm_runtime.py", "apply", "fsbm_frame_"),
@@ -1759,6 +1870,8 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         # (slot, shape, dtype) to the registry's polar rows both ways.
         ("woof/core/global_state.py", "build_stepper", "global_rk_padded_"),
         ("woof/core/global_step.py", "allocate", "global_rk_"),
+        # cloud_shadow3d.scratch_shapes' names, the registry's own source.
+        ("woof/core/cloud_shadow3d.py", "after_radiation", "cs3d_"),
     }
     # The one sanctioned hand-off of the bound allocator: fast_sbm_runtime
     # .apply passes state.scratch to fast_sbm_cuda.launch, whose own literal
@@ -6816,7 +6929,53 @@ def test_the_projection_brackets_the_measured_runs():
     assert old < MEASURED_4DOM_5090[(CONFIG_4DOM_MYNN_KF.name, 0)]["worker_mib"] * 2 ** 20
 
 
+def _widest_local_frame(module, names, driver_error):
+    from woof.core.kernels import kernel_local_size_bytes
+
+    widest = 0
+    for name in sorted(set(names)):
+        try:
+            function = module.get_function(name)
+        except driver_error as exc:
+            # The source scan also sees entry points compiled out by #if.
+            if "CUDA_ERROR_NOT_FOUND" not in str(exc):
+                raise
+            continue
+        widest = max(widest, kernel_local_size_bytes(function))
+    return widest
+
+
+def test_frame_scan_propagates_unreadable_kernel_attributes():
+    from types import SimpleNamespace
+
+    class LookupFailure(Exception):
+        pass
+
+    class Module:
+        def get_function(self, name):
+            if name == "disabled":
+                raise LookupFailure("CUDA_ERROR_NOT_FOUND")
+            if name == "broken":
+                raise LookupFailure("CUDA_ERROR_INVALID_IMAGE")
+            if name == "unreadable":
+                return SimpleNamespace(attributes={})
+            return SimpleNamespace(attributes={"local_size_bytes": int(name)})
+
+    # A smaller frame still fits under the ceiling if the largest read fails.
+    module = Module()
+    assert _widest_local_frame(module, ["64", "disabled", "16"], LookupFailure) == 64
+    with pytest.raises(KeyError, match="local_size_bytes"):
+        _widest_local_frame(module, ["16", "unreadable"], LookupFailure)
+    with pytest.raises(LookupFailure, match="CUDA_ERROR_INVALID_IMAGE"):
+        _widest_local_frame(module, ["broken"], LookupFailure)
+
+
+# Marked slow (3.0.15 cut): it compiles all of woof/core/kernels/*.cu plus the
+# logical and production units through NVRTC, so on a cold CuPy cache (every
+# fresh release box) it outlasts the device leg's 900 s pytest-timeout. Its gate
+# is named in tools/battery/must_run_gates.txt with the command that runs it.
 @pytest.mark.gpu
+@pytest.mark.slow
 def test_the_recorded_local_frames_match_the_driver():
     """Regenerate ``KERNEL_MAX_LOCAL_SIZE_BYTES`` from NVRTC + the driver.
 
@@ -6863,7 +7022,7 @@ def test_the_recorded_local_frames_match_the_driver():
     from woof.certify import compile_platform
 
     cp = pytest.importorskip("cupy")
-    from woof.core.kernels import load_module, kernel_local_size_bytes
+    from woof.core.kernels import load_module
 
     kdir = ROOT / "woof" / "core" / "kernels"
     from tools.vram_reserve_probe import _SYMBOL as symbol
@@ -6905,14 +7064,8 @@ def test_the_recorded_local_frames_match_the_driver():
         except Exception:  # noqa: BLE001  -- recorded here, repaired elsewhere
             uncompilable.add(path.stem)
             continue
-        widest = 0
-        for name in sorted(set(symbol.findall(path.read_text()))):
-            try:
-                local_bytes = kernel_local_size_bytes(module.get_function(name))
-            except Exception:  # noqa: BLE001
-                continue
-            widest = max(widest, local_bytes)
-        observed[path.stem] = widest
+        observed[path.stem] = _widest_local_frame(
+            module, symbol.findall(path.read_text()), cp.cuda.driver.CUDADriverError)
     # Logical modules with no committed .cu of their own since slimming wave 3 (lanes 11-13), the same three
     # tests/test_kernel_frame_recordings.py adds to its source set: ysu and mynn_dmp_sibling compile retained
     # files under their own names (kernels._unit_text), so they are measured here like any unit;
@@ -6921,25 +7074,13 @@ def test_the_recorded_local_frames_match_the_driver():
     from woof.core.kernels import module_source
     for logical in ("ysu", "mynn_dmp_sibling"):
         module = load_module(logical)
-        widest = 0
-        for name in sorted(set(symbol.findall(module_source(logical)))):
-            try:
-                local_bytes = kernel_local_size_bytes(module.get_function(name))
-            except Exception:  # noqa: BLE001
-                continue
-            widest = max(widest, local_bytes)
-        observed[logical] = widest
+        observed[logical] = _widest_local_frame(
+            module, symbol.findall(module_source(logical)), cp.cuda.driver.CUDADriverError)
     uncompilable.add("rrtmg_lw_chain_coalesced")
     for unit in sorted(pf.PRODUCTION_LOADED_KERNEL_UNITS):
         module, source = pf.load_production_kernel_unit(unit)
-        widest = 0
-        for name in sorted(set(symbol.findall(source))):
-            try:
-                local_bytes = kernel_local_size_bytes(module.get_function(name))
-            except Exception:  # noqa: BLE001
-                continue
-            widest = max(widest, local_bytes)
-        observed[unit] = widest
+        observed[unit] = _widest_local_frame(
+            module, symbol.findall(source), cp.cuda.driver.CUDADriverError)
     assert uncompilable == set(pf.UNMEASURED_KERNEL_MODULES)
 
     # The shipped table must know about every module that compiled, and

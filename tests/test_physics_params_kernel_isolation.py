@@ -152,8 +152,17 @@ def test_default_and_default_valued_sets_preserve_both_loader_source_routes():
                        + "\n#define gfk_log10 owp_log10\n" + raw)
             else:
                 raw = "#define ISHMAEL_FAST_NUMERICS 1\n" + raw
+        if module == "ruc":
+            # The loader picks the arms of RUC's guards before anything reads the text (3.0.16).
+            from woof.core.ruc_tier import resolve_ruc_guards
+            raw = resolve_ruc_guards(raw)
         if module == "trajectory" and wrf_exact.ENABLED:
             raw = "#define WRF_EXACT 1\n" + raw
+        if module == "mynn_surface":
+            # The loader's z/L define, present only in a fast run that entered a door (3.0.16).
+            from woof.core.mynn_surface import zolri_solve_enabled
+            if zolri_solve_enabled():
+                raw = "#define MYNN_ZOLRI_SOLVE 1\n" + raw
         expected = kernels._preamble() + kernels._extra_header_text(module) + raw
         # kernels.module_source's own prefixes, ahead of the preamble.
         if module == "pxsfclay":

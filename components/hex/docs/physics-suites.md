@@ -9,7 +9,7 @@ and the README's *Running an MPAS physics suite*.
 
 **The default is MPAS physics (0.4.6).** A run on any door that names no
 physics runs the MPAS route with the suite
-`src/hexcore/data/profiles/physics-default.v1.json` picks for the mesh's finest
+`woof/hex/data/profiles/physics-default.v1.json` picks for the mesh's finest
 spacing: `convection_permitting` under 10 km (MPAS-A's recommendation for
 convection-permitting and variable-resolution meshes) and, in this release, on
 coarser quasi-uniform meshes too (MPAS-A tested it from several hundred km
@@ -21,7 +21,7 @@ it as `default`.
 suite below, or a `--physics KEY=VALUE` override, an explicit `--convection`
 scheme or a `--physics-backend` row with no suite), is described on this page: a **named suite** plus optional
 **overrides**, read from one table,
-`src/hexcore/data/profiles/mpas-physics-suites.v1.json`. The dycore never reads
+`woof/hex/data/profiles/mpas-physics-suites.v1.json`. The dycore never reads
 it. WOOF-ArWen's physics is graded against observations (MRMS, ASOS), not against
 MPAS's physics code.
 
@@ -182,7 +182,7 @@ suite's own interval; the runs named it as well.
 - On a 32 GB card, 60 km with the default GFS physics state (the refusal names `WOOF_GFS_V17_FP32_POOL=1`), 60 km with that switch
   (0.7.5: a run with it ran out of memory there part-way through), and
   60 km on 127 levels with either state.
-- The coupled ocean (`WOOF_GFS_V17_OCEAN_GRID`, experimental) without woof global or its grid (at the first step),
+- The coupled ocean (`WOOF_GFS_V17_OCEAN_GRID`, experimental) without gpuwm-global or its grid (at the first step),
   over several cards, or on a resume.
 - The derivative doors (`woof hex tangent`, `adjoint-test`, `sensitivity`, `param-grad`) with an engine that has
   no GFS v17 derivative package, or with the plan route's words; with `--suite gfs_v17 --mesh MESH --init RUN` they

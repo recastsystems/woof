@@ -12,9 +12,14 @@ unresolvable or break the pytorch.org route.  The images are carried for the
 compiler each extra resolves instead.
 
 The identities below were measured from fresh resolves (Linux x86_64, PyPI,
-28 Nov 2026) with ``woof.kernel_aot.compiler_identity()``.  A new CuPy,
+28 Nov 2026; CuPy 14.3.0 on 17 Dec 2026) with ``woof.kernel_aot.compiler_identity()``.  A new CuPy,
 NVRTC or PyTorch release that a fresh resolve picks up adds a row here and
 its images (tools/build_firstrun_pack.py) in the same change.
+
+CuPy 14.3.0 (17 Dec 2026) resolves the same four NVRTC builds as 14.2.0.  An install that keeps 14.2.0 (a box
+upgraded with ``pip install -U recast-woof``) is served too: the packs are bound to the NVRTC build
+(woof.kernel_pack.binding) and hold both releases' requests (:data:`EARLIER_CUPY`).  Since WOOF 1.2.10 took the
+bound back, its extras resolve the 14.2.0 rows; the 14.3.0 rows hold for an install that takes 14.3.0 by hand.
 """
 from __future__ import annotations
 
@@ -23,9 +28,12 @@ from pathlib import Path
 
 import pytest
 
-_CUDA13 = {"cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c", "cupy": "14.2.0",
-           "cupy_package": "cupy-cuda13x==14.2.0", "debug": "0", "use_pch": False, "use_ptx": False}
-_CUDA12 = dict(_CUDA13, cupy_package="cupy-cuda12x==14.2.0")
+_CUDA13 = {"cache_key": "7670aff863821beb082a188f23af156181a3c9ab", "cupy": "14.3.0",
+           "cupy_package": "cupy-cuda13x==14.3.0", "debug": "0", "use_pch": False, "use_ptx": False}
+_CUDA12 = dict(_CUDA13, cupy_package="cupy-cuda12x==14.3.0")
+_CUDA13_142 = {"cache_key": "87417f5ddafec4c853dab1863f8bb308dafc152c", "cupy": "14.2.0",
+               "cupy_package": "cupy-cuda13x==14.2.0", "debug": "0", "use_pch": False, "use_ptx": False}
+_CUDA12_142 = dict(_CUDA13_142, cupy_package="cupy-cuda12x==14.2.0")
 
 #: extras -> the compiler identity a fresh resolve of them measured.
 FRESH_RESOLVES = {
@@ -40,6 +48,15 @@ FRESH_RESOLVES = {
 }
 
 
+#: extras -> the identity of the same install with CuPy 14.2.0 kept: the NVRTC build is the fresh resolve's.
+EARLIER_CUPY = {combination: dict(identity, **(_CUDA13_142 if identity["cupy_package"].startswith("cupy-cuda13x")
+                                                else _CUDA12_142))
+                for combination, identity in FRESH_RESOLVES.items()}
+#: every (extras, CuPy release) a first run is served for
+SERVED = {**{(*combination, "cupy-14.3"): identity for combination, identity in FRESH_RESOLVES.items()},
+          **{(*combination, "cupy-14.2"): identity for combination, identity in EARLIER_CUPY.items()}}
+
+
 def test_every_measured_extra_is_a_gpu_extra_of_this_package():
     extras = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     declared = extras["project"]["optional-dependencies"]
@@ -47,6 +64,34 @@ def test_every_measured_extra_is_a_gpu_extra_of_this_package():
         assert all(name in declared for name in combination), combination
     # Every CUDA extra a user can name, alone or with its PyTorch extra, has a measured row.
     assert {("gpu-cu13",), ("gpu-cu12",), ("gpu-cu13", "regional-torch"), ("gpu-cu12", "regional-torch-cu12")} <= set(FRESH_RESOLVES)
+
+
+def test_the_gpu_extras_take_no_cupy_that_the_hex_packs_were_not_built_under():
+    """THE BREAKAGE THIS PREVENTS (20 Dec 2026, before 1.2.10 went out): the extras admitted CuPy 14.3 because WOOF-ArWen's
+    images serve it, a fresh install took 14.3.0, and no pinned ``woof hex`` pack serves 14.3, so a fresh hex run loaded
+    none and compiled every kernel before its first step."""
+    from packaging.requirements import Requirement
+    from woof.hex.assets import load_pins
+    root = Path(__file__).resolve().parents[1]
+    packs = [row for row in load_pins()["assets"].values() if row.get("kind") == "kernel-pack"]
+    built = {(row["select"]["nvrtc_major"], row["compiler"]["cupy"]) for row in packs}
+    released = {identity["cupy"] for identity in SERVED.values()}
+    checked = []
+    for name in ("pyproject.toml", "recast-woof-rda/pyproject.toml"):
+        extras = tomllib.loads((root / name).read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+        for extra, lines in extras.items():
+            for wanted in map(Requirement, lines):
+                major = {"cupy-cuda12x": 12, "cupy-cuda13x": 13}.get(wanted.name)
+                if major is None:
+                    continue
+                taken = {cupy for cupy in released if wanted.specifier.contains(cupy)}
+                assert taken, (name, extra, str(wanted))
+                assert {(major, cupy) for cupy in taken} <= built, (
+                    f"{name} [{extra}] takes CuPy {sorted(taken)} ({wanted}); the hex packs of CUDA {major} were built "
+                    f"under {sorted(cupy for number, cupy in built if number == major)}")
+                checked.append((name, extra))
+    assert {("pyproject.toml", "gpu-cu12"), ("pyproject.toml", "gpu-cu13"),
+            ("recast-woof-rda/pyproject.toml", "gpu")} <= set(checked)
 
 
 def test_the_torch_extra_resolves_the_nvjitlink_of_the_nvrtc_pytorch_pins():
@@ -66,11 +111,11 @@ def test_every_fresh_resolve_has_its_whole_first_run_pack_pinned_as_a_release_as
     """The wheels hold a trimmed first-run pack per compiler (PyPI's file limit); the whole one is fetched on first
     use under its pin (woof.kernel_images, tests/test_kernel_images.py)."""
     from woof.kernel_images import load_pins
-    from woof.kernel_pack import digest
+    from woof.kernel_pack import binding_digest
     pins = load_pins()
     assert pins["release"]
-    for combination, identity in FRESH_RESOLVES.items():
-        assert digest(identity) in pins["bundles"], combination
+    for combination, identity in SERVED.items():
+        assert binding_digest(identity) in pins["bundles"], combination
 
 
 def test_the_builder_compiles_a_subnormal_unit_as_the_run_does(monkeypatch):
@@ -103,21 +148,21 @@ def test_the_builder_compiles_a_subnormal_unit_as_the_run_does(monkeypatch):
     assert [option for option in seen["options"] if "ftz" in option] == ["--ftz=false"]
 
 
-@pytest.mark.parametrize("combination", sorted(FRESH_RESOLVES), ids=lambda c: ",".join(c))
+@pytest.mark.parametrize("combination", sorted(SERVED), ids=lambda c: ",".join(c))
 def test_a_fresh_resolve_starts_from_shipped_images(combination, monkeypatch):
     from woof import kernel_aot as aot
     monkeypatch.delenv("WOOF_AOT", raising=False)
     monkeypatch.delenv("WOOF_AOT_PACK", raising=False)
-    identity = FRESH_RESOLVES[combination]
+    identity = SERVED[combination]
     held = aot.Pack(identity=identity)
     assert held.reason is None, (
-        f"woof[{','.join(combination)}] resolves {identity['nvrtc_package']} and no shipped pack holds images "
+        f"woof[{','.join(combination[:-1])}] resolves {identity['nvrtc_package']} and no shipped pack holds images "
         f"for it ({held.reason}): build them with tools/build_firstrun_pack.py in that environment")
     assert {row["arch"] for row in held.rows} == set(aot.ARCHITECTURES)
     assert aot.unit_pack_path("firstrun", identity).is_file()
 
 
-@pytest.mark.parametrize("combination", sorted(FRESH_RESOLVES), ids=lambda c: ",".join(c))
+@pytest.mark.parametrize("combination", sorted(SERVED), ids=lambda c: ",".join(c))
 def test_the_wheel_share_alone_serves_a_cold_default_door(combination, monkeypatch):
     """Every request a cold default door makes is held by the packs the wheels ship for its compiler, on every
     shipped architecture, with no whole first-run pack fetched.
@@ -131,19 +176,21 @@ def test_the_wheel_share_alone_serves_a_cold_default_door(combination, monkeypat
     """
     import json
     from woof import kernel_aot as aot
-    from woof.kernel_pack import digest
+    from woof.kernel_pack import binding, binding_digest
     monkeypatch.delenv("WOOF_AOT", raising=False)
     monkeypatch.delenv("WOOF_AOT_PACK", raising=False)
-    identity = FRESH_RESOLVES[combination]
+    identity = SERVED[combination]
     manifest = json.loads((Path(__file__).resolve().parents[1] / "tools" / "firstrun_doors.json").read_text())
-    doors = manifest["compilers"][digest(identity)]
-    assert doors["compiler"] == identity and doors["requests"] and doors["doors"]
+    # one entry per NVRTC build: the requests of its CuPy 14.2 and 14.3 installs together
+    doors = manifest["compilers"][binding_digest(identity)]
+    assert doors["compiler"] == binding(identity) and doors["requests"] and doors["doors"]
     held = {(row["module_key"], tuple(row["options"]), row["arch"],
              json.dumps(row.get("compile_request"), sort_keys=True)) for row in aot.Pack(identity=identity).rows}
     missing = sorted({f"{request['module_key']} {arch}" for request in doors["requests"] for arch in aot.ARCHITECTURES
                       if (request["module_key"], tuple(request["options"]), arch,
                           json.dumps(request["compile_request"], sort_keys=True)) not in held})
-    assert not missing, (f"woof[{','.join(combination)}]: a cold default door compiles {len(missing)} image(s) "
+    assert not missing, (f"woof[{','.join(combination[:-1])}] with {combination[-1]}: a cold default door compiles "
+                         f"{len(missing)} image(s) "
                          "without the whole first-run pack; rebuild the wheel share with tools/build_firstrun_pack.py "
                          "--first:\n" + "\n".join(missing[:20]))
 
@@ -162,6 +209,11 @@ def test_the_door_manifest_is_the_kernel_source_of_this_tree(monkeypatch):
     from woof.kernel_aot import source_hash
     for name in ("GPUWM_WRF_EXACT", "GPUWM_NUMERICS", "GPUWM_WRF_GLIBC"):
         monkeypatch.delenv(name, raising=False)
+    # What a door sets (regional_speed.arwen_door_scope).  Without it a fix that only doors compile
+    # (Thompson's closed limiter, 3.0.16) left this test green over packs that no longer served a run.
+    monkeypatch.setenv("WOOF_FAST_DEFAULTS", "1")
+    from woof import numerics
+    monkeypatch.setattr(numerics, "_mode", None)
     manifest = json.loads((Path(__file__).resolve().parents[1] / "tools" / "firstrun_doors.json").read_text())
     units, stale = {}, []
     for compiler, doors in sorted(manifest["compilers"].items()):

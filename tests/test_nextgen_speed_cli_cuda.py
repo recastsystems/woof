@@ -11,6 +11,15 @@ import tempfile
 import textwrap
 import unittest
 
+import pytest
+
+# Opens a CUDA device: the child process compiles and launches a RawKernel and
+# reads its result back.  The cupy import sits inside a script string, which
+# tests/conftest.py's source scan cannot see, so the mark is written here; it
+# went unmarked, ran on CPU legs and failed with cudaErrorNoDevice (3.0.16 run
+# of 15 Dec 2026).
+pytestmark = pytest.mark.gpu
+
 
 class CompilerModeTests(unittest.TestCase):
     def test_default_fast_and_explicit_strict(self):

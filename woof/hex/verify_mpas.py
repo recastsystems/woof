@@ -791,6 +791,14 @@ def door_run_metadata(out: Path) -> set[Path]:
     return {(Path(out) / VERTICAL_FILE).resolve()}
 
 
+def door_command(command: list[str]) -> list[str]:
+    """(WOOF) A deck's command with the hex door as one word, however the deck spells it: ``woof hex`` as typed (two
+    words), or ``gpuwm-hex`` in a deck written for the engine.  Both were refused as no hex model door."""
+    if command[:2] == ["woof", "hex"]:
+        return ["woof hex", *command[2:]]
+    return ["woof hex", *command[1:]] if command[:1] == ["gpuwm-hex"] else list(command)
+
+
 def validate_model_command(command: list[str]) -> None:
     """A placeholder mentioned as provenance is not a model input binding."""
     if len(command) < 2 or command[:2] != ["woof hex", "forecast"]:
@@ -870,7 +878,7 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     args._owns_work = True
     out = work / "hex-output"
     resources = InstalledResources()
-    command = deck.get("hex_command", [])
+    command = door_command(deck.get("hex_command", []))
     # Proofs name their mode: a deck without one runs exact (the gates' numerics of before the switch).
     run_command, physics_mode = proof_physics_mode(command, inputs["namelist"])
     run_command = proof_default_backend(run_command)

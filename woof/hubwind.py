@@ -2,10 +2,13 @@
 from __future__ import annotations
 import copy
 import datetime as dt
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import threading
 import urllib.request
 
 _DATA = Path(__file__).with_name('data')
@@ -52,10 +55,45 @@ def _request(config, inputs, out, products, domain, size, timeidx='all'):
         raise ValueError('put calculation settings either in options or directly in hubwind')
     for obs in extras.get('observations', ()):
         obs['path'] = str(Path(obs['path']).resolve())
+    # No size: the renderer plans each map's canvas from the domain.
+    canvas = {} if size is None else {'width': size[0], 'height': size[1]}
     return {'inputs': [str(Path(p).resolve()) for p in inputs], 'out': str(out.resolve()),
             'options': options if options is not None else config,
-            'products': products, 'domain': domain, 'width': size[0], 'height': size[1],
+            'products': products, 'domain': domain, **canvas,
             'record_selection': str(timeidx), **extras}
+
+
+def _frames_token(times, inputs, timeidx='all'):
+    """The frames one request draws, as a file-name token.
+
+    The request, the receipt and the run-statistics file are named by the
+    domain AND these frames.  Breakage it prevents (3.0.14 to 3.0.16):
+    frames drawn side by side into one folder (one ``woof render FRAME``
+    per frame) all wrote ``<domain>-hubwind-request.json``, so one process
+    overwrote another's request before its renderer read it; one time was
+    drawn twice and another never, and every command still exited 0
+    (4 and 10 of 13 times lost in two passes).  First and last valid time
+    when the files carry them, else a digest of the inputs; a single
+    record index (``--timeidx N``) is appended.
+    """
+    stamps = sorted(set(times))
+    if stamps:
+        first, last = (stamp.strftime('%Y%m%dT%H%M%SZ') for stamp in (stamps[0], stamps[-1]))
+        token = first if first == last else f'{first}-{last}'
+    else:
+        joined = '\n'.join(str(Path(path).resolve()) for path in inputs)
+        token = 'frames' + hashlib.sha256(joined.encode('utf-8')).hexdigest()[:12]
+    if str(timeidx) != 'all':
+        token += '-t' + re.sub(r'[^A-Za-z0-9_-]', '_', str(timeidx))
+    return token
+
+
+def _write_request(manifest, request):
+    """Write ``manifest`` whole or not at all: a reader never sees half."""
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    partial = manifest.with_name(f'.{manifest.name}.{os.getpid()}.{threading.get_ident()}.part')
+    partial.write_text(json.dumps(request, indent=2) + '\n', encoding='utf-8')
+    os.replace(partial, manifest)
 
 
 def _publish_hubwind_receipt(out, args, inputs, result):
@@ -121,7 +159,7 @@ def render(args):
     if args.engine == 'matplotlib':
         raise ValueError('hubwind products require the native Rust renderer')
     renderer = rendering.require_renderer()
-    size = rendering.parse_size(args.size) or (1200, 900)
+    size = rendering.parse_size(args.size)
     rendering._claim_run_dir(args, args.wrfout)
     try:
         groups = {}
@@ -139,12 +177,14 @@ def render(args):
         for tag, inputs in groups.items():
             series = {}
             for path in inputs:
-                key, _stamps = rendering._history_series_record(Path(path))
-                series.setdefault(key, []).append(path)
+                key, stamps = rendering._history_series_record(Path(path))
+                members, times = series.setdefault(key, ([], []))
+                members.append(path)
+                times.extend(stamps)
             places = list(series.values())
-            for index, members in enumerate(places):
-                stationary.append((tag, members, None if len(places) == 1 else index + 1))
-        for tag, inputs, place in stationary:
+            for index, (members, times) in enumerate(places):
+                stationary.append((tag, members, times, None if len(places) == 1 else index + 1))
+        for tag, inputs, times, place in stationary:
             # The domain folder is the render tree's token (d01-3km), so hub-height maps file
             # beside every other product of the same grid instead of in a bare d01/ folder.
             domain = rendering.domain_token(tag, rendering._grid_spacing_m(Path(inputs[0])))
@@ -156,11 +196,11 @@ def render(args):
             # reside beside the product folders, without another domain layer.
             request['out'] = str(out.resolve())
             label = domain if place is None else f'{domain}-place{place}'
+            label += '-' + _frames_token(times, inputs, args.timeidx)
             request['receipt_prefix'] = label + '-'
             manifest = out / f'{label}-hubwind-request.json'
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.write_text(json.dumps(request, indent=2) + '\n', encoding='utf-8')
-            result = rustwx.run_hubwind_renderer(renderer, manifest)
+            _write_request(manifest, request)
+            result = rustwx.run_hubwind_renderer(renderer, manifest, theme=getattr(args, 'theme', None))
             _publish_hubwind_receipt(out, args, inputs, result)
             undrawn = result.get('undrawn', ())
             print(f"render: {len(result['maps'])} hubwind maps"

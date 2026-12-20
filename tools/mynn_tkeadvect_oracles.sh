@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+# Build where glibc is 2.39 and gfortran 13.3 (Ubuntu 24.04, the oracles' own
+# toolchain): a real EXP, LOG or ** in module_bl_mynn.F is that glibc's
+# expf/logf/powf, which the CUDA MYNN unit transcribes
+# (tools/mynn_pbl_wrf461_oracle/libm_sweep.py).  Built on glibc 2.43, whose
+# float functions are correctly rounded, the stock oracle moves about 4,000
+# of its 45,864 words.  tests/test_mynn_tke_advection.py compares under
+# strict numerics (GPUWM_WRF_EXACT=1).
 set -euo pipefail
 : "${L:?lane folder required}" "${T:?lane checkout required}"
 if [[ -z "${WRF_SOURCE_ROOT:-}" ]]; then source /work/wrf/env.sh; fi

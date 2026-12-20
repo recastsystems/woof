@@ -155,12 +155,14 @@ the user's assumption explicit rather than hiding it inside a table.
 
     woof mesh --out kansas.grid.nc \
       --background-km 120 \
-      --refine 39.0,-98.0,1200,15 \
+      --refine 39.0,-98.0,1200,15,1800 \
       --card rtx-5090
 
 Read it as a sentence: leave the planet at 120 km; refine a 1,200 km
-circle centred at 39 N, 98 W to 15 km cells; and fit an RTX 5090. A
-fifth field on `--refine` sets that region's transition width.
+circle centred at 39 N, 98 W to 15 km cells, growing back over 1,800 km;
+and fit an RTX 5090. The fifth field on `--refine` is that region's
+transition width. Left out it is 18 cells, which for this request is
+4.32 % per cell and refused as too rough (below).
 
 `--refine` is repeatable and `--refine-box LAT0,LAT1,LON0,LON1,KM` takes
 a latitude/longitude box instead of a circle. Regions are rows in a JSON
@@ -204,8 +206,8 @@ out to the background (3.7 % a cell for the default 18-cell transition),
 every spacing is built as asked with no halving ladder, and no mesh with
 an obtuse triangle is handed out. `--ramp-onset WIDTHS` (0 to 6) turns
 the corner where the ramp leaves the fine zone into a bend. Without
-`--geometry` the door sends the generator the words it always sent and
-writes the same bytes: every registered mesh is geometry 1.
+`--geometry` the door sends the generator the words it always sent:
+every registered mesh is geometry 1.
 
 Geometry 2's plan is sized under its own ramp and prints the ramp's
 growth rate, not the geometry-1 smoothness reading, so the smoothness
@@ -215,6 +217,106 @@ requests the woof hex doors make by default (a 3 km circle of 324 km on
 96 km, 937.5 m to 100 km on 120 km, and 10 km to 800 km on 80 km) build
 with the engine's generator under geometry 2; under geometry 1 its
 halving ladder refuses all three for their gradient.
+
+## No pinched cell edges: `--edge-ratio-floor`
+
+Every mesh the generator builds, on either geometry, is finished so that no
+cell edge is shorter than 0.15 of the distance between the two cells it
+separates (`dvEdge/dcEdge >= 0.15`). It is on by default; there is nothing to
+turn on.
+
+Why it matters: beside a 5- or 7-sided cell four cell centres can come to rest
+almost on one circle, and the edge between two of them then has almost no
+length. The model divides the difference of the corner vorticities by that
+length, so the noise the corners carry reaches the wind tendency `dcEdge /
+dvEdge` times larger. Until 3.0.16 both geometries could stop at 0.04, 25
+times: relaxation does not remove such an edge (the cells are at rest there),
+and the count-changing surgery stopped looking at 0.04.
+
+What it does: the four cell centres round each such edge are moved apart by
+the least that opens it, the cells within two rings settle round it (6 rounds),
+and the triangulation is repaired, until no edge is under the floor. The cell
+count does not change and the closest pair of cells is not brought closer (so
+the model's time step does not shorten). Past two rings a cell moves only where
+an opened edge pinches the next one: on a 2.45 million cell globe 1,463 of the
+217,058 cells moved, by at most 0.04 of a cell. Measured with the analytic wind
+test below on geometry 1 CONUS globes of 153,000, 613,000 and 2.45 million cells,
+five flows, against the same mesh unfinished: the mean error (root mean square
+over the globe, here and below) of the tangential wind falls 4 to 5 % and of the
+rotational term 4 %, the largest error of the vorticity gradient along an edge
+falls by three quarters and the largest corner-vorticity error by a fifth. The
+single largest tangential wind error of all the edges moves either way (4 % and
+14 % lower on the first two, 5 % higher on the 2.45 million cell globe): it sits
+beside a 5-7 pair, not at a pinch. **A mesh with no edge under the floor is the same file, byte for byte,
+as with the stage off**; a uniform mesh reads 0.33 or more and is never
+touched. A graded mesh that had one gets new bytes, so a mesh registered by
+SHA-256 before 3.0.16 is reproduced with `--edge-ratio-floor 0`.
+
+Reading it: the generator prints
+
+    EDGERATIO  <before>  <after>  <floor>  <edges under it before>  <after>  <cells moved>  <largest move over spacing>  <seconds>
+
+`woof mesh` prints the same in a sentence, and the receipt carries
+`mesh.min_dv_over_dc` and an `edge_ratio` block with the place of the worst
+edge before and after.
+
+    woof mesh ... --edge-ratio-floor 0.2     # a stricter floor, 0 to 0.3
+    woof mesh ... --edge-ratio-floor 0       # off
+
+A higher floor is not a better mesh past 0.2. Measured on three CONUS globes,
+the mean error of the tangential wind against the unfinished mesh is 4 % lower
+at 0.15 and 4 to 5 % lower at 0.2, level at 0.25 (0 to 7 % higher), and 22 to
+52 % higher at 0.3, because the cells are pushed off their centroids.
+
+Naming a floor makes it a promise: a mesh that still has an edge under it is
+refused, and nothing is written. Without one, a mesh the stage could not
+finish is handed out with the count and place of what is left (the emit gate's
+own 0.02 floor always holds).
+
+### Repairing a grid file that already exists
+
+    rw_mpas_mesh --from-centres old.grid.nc --out fixed.grid.nc --edge-ratio-floor 0.15
+
+takes the cell centres of any MPAS grid file, opens its pinched edges and
+rebuilds every derived field. The cell count and numbering stay, and the cells
+round an opened edge settle back to the layout they came with, since the file
+does not say what spacing was asked. On the 2.45 million cell globe above, built
+without the finish and repaired this way in 36 s, the mean tangential wind error
+falls 4 %. The cells beside a pinch have moved, so the matching static and init
+files are built again from the new grid. Without `--edge-ratio-floor` this route rebuilds the
+centres exactly as they are.
+
+### The analytic wind test
+
+    rw_mpas_meshq --wind-test --centre 38.5 -97.5 \
+      --grid h4.nc --grid h2.nc --grid h1.nc --out wind.json
+
+runs the grid file's own TRiSK operators on winds whose derivatives are known
+exactly (solid-body rotation and the rotational flow of spherical harmonics of
+degree 2, 4, 8 and 16) and prints the error of the tangential wind, the corner
+vorticity, its gradient along the cell edges, and the rotational term of the
+momentum equation with the anticipated vorticity off, on at one time step for
+the family, and on at a time step in proportion to the spacing. Grids given
+coarse to fine also get the observed order of accuracy.
+
+Measured with it on a 24 to 3 km CONUS globe, every mesh finished to 0.15:
+
+| | geometry 1, 2,452,005 cells | geometry 2, 2,922,498 cells |
+| --- | ---: | ---: |
+| mean tangential wind error, solid rotation | 0.050 % of the fastest wind | 0.049 % |
+| degree 2 | 0.074 % | 0.035 % |
+| degree 4 | 0.096 % | 0.031 % |
+| degree 8 | 0.073 % | 0.025 % |
+| degree 16 | 0.071 % | 0.023 % |
+| order, halving the spacing to 3 km | -0.15 to 0.04 | 0.66 to 1.20 |
+
+Geometry 1's error stops falling at that size, because each halving lays new
+5-7 pairs along its rings and in its core; geometry 2 adds few and keeps
+converging. For a fine zone the size of a continent, `--geometry 2` is the
+better mesh. (The two requests differ in transition: 400 km and 100 km.)
+The anticipated-vorticity time step does not decide it: held fixed over the
+family or scaled with the spacing, it changes the mean rotational-term error by
+1 % at most.
 
 The generator refuses an option it does not read, by name, before any
 work: a word it used to drop silently (such as `--geometry` given to a

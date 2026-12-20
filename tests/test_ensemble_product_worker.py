@@ -185,24 +185,33 @@ class ProductWorkerTest(unittest.TestCase):
                 "import json, os, pathlib, subprocess, sys, time",
                 "from woof.ensemble.product_worker import _parent_guard",
                 "_parent_guard(int(sys.argv[1]))",
-                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])",
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])",
                 "pathlib.Path(sys.argv[2]).write_text(json.dumps({'child': child.pid}))",
-                "time.sleep(30)",
+                "time.sleep(120)",
             ))
             process = subprocess.Popen([sys.executable, "-c", script, str(os.getpid()), str(ready)], start_new_session=True)
             try:
                 import time
-                deadline = time.monotonic() + 5
-                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                # Generous waits on the events themselves: on a loaded host the worker's interpreter and its
+                # imports alone can take seconds.  A child the guard leaves alive sleeps 120 s, four times the
+                # 30 s it is given to be gone.
+                deadline = time.monotonic() + 60
+                while (not (ready.is_file() and ready.read_text()) and process.poll() is None
+                       and time.monotonic() < deadline):
                     time.sleep(.02)
                 self.assertTrue(ready.is_file())
                 child_pid = json.loads(ready.read_text())["child"]
                 process.terminate()
-                self.assertEqual(process.wait(timeout=5), -signal.SIGTERM)
-                deadline = time.monotonic() + 5
+                self.assertEqual(process.wait(timeout=60), -signal.SIGTERM)
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    status = Path(f"/proc/{child_pid}/stat")
-                    if not status.exists() or status.read_text().split()[2] == "Z":
+                    # One read: a child reaped between an exists() and a read is gone, not an error (seen at load
+                    # 73 as FileNotFoundError, and as ProcessLookupError when it went during the read).
+                    try:
+                        gone = Path(f"/proc/{child_pid}/stat").read_text().split()[2] == "Z"
+                    except (FileNotFoundError, ProcessLookupError):
+                        gone = True
+                    if gone:
                         break
                     time.sleep(.02)
                 else:

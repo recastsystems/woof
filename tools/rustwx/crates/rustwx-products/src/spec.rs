@@ -807,9 +807,12 @@ fn direct_entry_notes(slug: &str) -> Vec<String> {
         "precipitation_type" => vec![
             "Rendered as an accurate HRRR direct composite panel over categorical rain, freezing-rain, ice-pellet, and snow phase flags".to_string(),
         ],
-        "snowfall_window" => vec!["Explicit SNOWFALLAC depth in mm of snow, from model initialization or an exact selected baseline".into()],
-        "snow_10to1_window" => vec!["Interval changes in SNOWNC plus optional GRAUPELNC times 10; mm of snow; history cadence is retained".into()],
-        "snow_kuchera_window" => vec!["Interval changes in frozen liquid equivalent weighted by interval-end native column Tmax through 500 hPa; empirical snow-to-liquid ratio; mm of snow".into()],
+        "snowfall_window" => vec!["The land model's own snowfall depth (SNOWFALLAC, mm of snow) in each interval, in the share of the model's frozen water (SNOWNC + GRAUPELNC) the run types snow at the interval's end; from model initialization or an exact selected baseline; none where the interval is typed freezing rain, sleet or rain".into()],
+        "snow_10to1_window" => vec!["Snow and sleet: each interval's precipitation typed snow or sleet at the interval's end (the run's type; a rain-snow mix's frozen water; an untyped interval's frozen water) times 10; mm of snow; none where the interval is typed freezing rain or rain".into()],
+        "snow_nbm_window" => vec!["Each interval's precipitation typed snow at the interval's end (the run's type; a rain-snow mix's frozen water; an untyped interval's frozen water) times the National Blend of Models deterministic snow-to-liquid ratio (SNOWLR) of the NBM step holding the interval end, bilinear onto the run grid; mm of snow; none where the interval is typed sleet, freezing rain or rain; cells outside NBM coverage stay missing".into()],
+        "snow_kuchera_window" => vec!["Each interval's precipitation typed snow at the interval's end (the run's type; a rain-snow mix's frozen water; an untyped interval's frozen water) times the Kuchera ratio of the interval-end column maximum temperature through 500 hPa; mm of snow; none where the interval is typed sleet, freezing rain or rain".into()],
+        "snowfall_10to1_24h" | "snowfall_kuchera_24h" | "snowfall_explicit_24h" | "snowfall_nbm_24h" => vec!["The since-start snowfall of the same method at the frame minus the one 24 h earlier (an exact history frame 24 h back is required); mm of snow".into()],
+        "snow_liquid_accumulation" | "ice_pellets_accumulation" | "freezing_rain_accumulation" | "rain_accumulation" => vec!["Liquid since the run start by precipitation type, the ensemble's definitions: each saved interval's precipitation (RAINNC+RAINC+RAINSH) is split by the type at the interval's end: the run's own categorical type where its frames carry one (the NAM route: the NCEP-style dominant type of its CRAIN/CFRZR/CICEP/CSNOW records), else the lowest-level fall-flux type (freezing rain also where the ground is below 0 C); a rain-snow mix gives its frozen water (SNOWNC+GRAUPELNC change) to snow and the rest to rain; an untyped interval gives its frozen water to snow and the rest to freezing rain at or below 0 C at 2 m, else rain; snow, sleet, freezing rain and rain add up to the precipitation; mm of liquid".into()],
         _ => Vec::new(),
     }
 }
@@ -879,6 +882,7 @@ fn render_style_name(style: RenderStyle) -> &'static str {
         RenderStyle::WeatherIvt => "weather_ivt",
         RenderStyle::WeatherQpf => "weather_qpf",
         RenderStyle::WeatherSnowfall => "weather_snowfall",
+        RenderStyle::WeatherIceLiquid => "weather_ice_liquid",
         RenderStyle::WeatherSnowDepthChange => "weather_snow_depth_change",
         RenderStyle::WeatherHail => "weather_hail",
         RenderStyle::WeatherCategorical => "weather_categorical",

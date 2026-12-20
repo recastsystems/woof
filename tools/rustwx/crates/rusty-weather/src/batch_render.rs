@@ -695,6 +695,7 @@ pub fn run_batch_render(
                 hour,
             )
             .map_err(|err| err.to_string())
+            .and_then(StoreFieldSource::following_the_nest)
         }) {
             Ok(store) => store,
             Err(error) => {
@@ -728,8 +729,12 @@ pub fn run_batch_render(
             request.native_domain_slug.as_deref(),
             &store,
             &mut native_domain,
+            true,
         )?;
         let mut config = render_config(&request, model, &cycle, source, domain);
+        if store.follows_moving_nest() {
+            name_the_nest_area(&mut config, NEST_FRAME_AREA);
+        }
         apply_planned_canvas(&mut config, &store, &mut planned_canvas)?;
 
         // Full-domain requests carry multiple mesh-sized fields and geometry.
@@ -788,9 +793,25 @@ pub fn run_batch_render(
                     request.native_domain_slug.as_deref(),
                     &store,
                     &mut native_domain,
+                    true,
                 )?;
                 let mut config = render_config(&request, model, &cycle, source, domain);
                 apply_planned_canvas(&mut config, &store, &mut planned_canvas)?;
+                // A moving nest's run-total swaths cover every place it has
+                // visited: they are framed on that whole track.
+                let track_domain = resolve_render_domain(
+                    &request.domain,
+                    request.native_domain_slug.as_deref(),
+                    &store,
+                    &mut native_domain,
+                    false,
+                )?;
+                let mut track_config = render_config(&request, model, &cycle, source, track_domain);
+                apply_planned_canvas(&mut track_config, &store, &mut planned_canvas)?;
+                if config.domain.bounds != track_config.domain.bounds {
+                    name_the_nest_area(&mut config, NEST_FRAME_AREA);
+                    name_the_nest_area(&mut track_config, NEST_TRACK_AREA);
+                }
                 for slug in &product_request.windowed {
                     emit(BatchRenderEvent::ItemStarted {
                         hour: Some(anchor_hour),
@@ -807,6 +828,7 @@ pub fn run_batch_render(
                 let outcomes = protected(|| {
                     render_windowed_items(
                         &config,
+                        &track_config,
                         &store,
                         &request.store_root,
                         &request.model_slug,
@@ -1320,8 +1342,31 @@ fn render_hour_item(
     ))
 }
 
+/// What a moving nest's per-frame map shows, said in its header.
+pub const NEST_FRAME_AREA: &str = "nest at frame position";
+/// What a moving nest's run-total swath shows, said in its header: its
+/// frame is every place the nest visited, and a blank cell is ground the
+/// nest never covered, not missing data.
+pub const NEST_TRACK_AREA: &str = "union of nest track, blank = never covered";
+
+/// Add the area a moving nest's map shows to its header row (the segment
+/// after the grid spacing).  A per-frame map and a run-total swath of one
+/// moving nest show different areas; read without this, the swath's blank
+/// margins looked like missing data.
+pub(crate) fn name_the_nest_area(config: &mut StoreRenderConfig, area: &str) {
+    config.subtitle_spacing = Some(match config.subtitle_spacing.take() {
+        Some(spacing) if !spacing.trim().is_empty() => format!("{spacing} | {area}"),
+        _ => area.to_string(),
+    });
+}
+
+/// `track_config` frames the products that reduce a moving nest's whole
+/// track ([`crate::render_all::windowed_store::reduces_the_nest_track`]);
+/// `config` frames the rest on the anchor frame's place.  On a fixed grid
+/// the two frames are one and every product is drawn in one pass.
 fn render_windowed_items(
     config: &StoreRenderConfig,
+    track_config: &StoreRenderConfig,
     store: &StoreFieldSource,
     store_root: &Path,
     model_slug: &str,
@@ -1329,45 +1374,55 @@ fn render_windowed_items(
     requested: &[String],
     anchor_hour: u16,
 ) -> Result<Vec<(String, ProductOutcome)>, String> {
-    let Some(mut outcome) = render_windowed_products(
-        config,
-        store,
-        store_root,
-        model_slug,
-        run_slug,
-        requested,
-        anchor_hour,
-        false,
-    )
-    .map_err(|err| err.to_string())?
-    else {
-        return Ok(requested
-            .iter()
-            .cloned()
-            .map(|slug| {
-                (
-                    slug,
+    let (track, own): (Vec<String>, Vec<String>) =
+        if config.domain.bounds == track_config.domain.bounds {
+            (Vec::new(), requested.to_vec())
+        } else {
+            requested.iter().cloned().partition(|slug| {
+                crate::render_all::windowed_store::reduces_the_nest_track(slug)
+            })
+        };
+    let mut by_slug = HashMap::new();
+    for (slugs, config) in [(&own, config), (&track, track_config)] {
+        if slugs.is_empty() {
+            continue;
+        }
+        let Some(mut outcome) = render_windowed_products(
+            config,
+            store,
+            store_root,
+            model_slug,
+            run_slug,
+            slugs,
+            anchor_hour,
+            false,
+        )
+        .map_err(|err| err.to_string())?
+        else {
+            for slug in slugs {
+                by_slug.insert(
+                    slug.clone(),
                     ProductOutcome::Skipped(
                         "windowed renderer found no usable multi-hour window".to_string(),
                     ),
-                )
-            })
-            .collect());
-    };
-    let mut by_slug = HashMap::new();
-    for rendered in outcome.rendered.drain(..) {
-        by_slug.insert(
-            rendered.slug,
-            ProductOutcome::Rendered {
-                output_path: rendered.output_path,
-                render_ms: rendered.total_ms,
-                georeference: rendered.georeference,
-                georeference_absent_reason: rendered.georeference_absent_reason,
-            },
-        );
-    }
-    for blocked in outcome.blocked.drain(..) {
-        by_slug.insert(blocked.slug, ProductOutcome::Skipped(blocked.reason));
+                );
+            }
+            continue;
+        };
+        for rendered in outcome.rendered.drain(..) {
+            by_slug.insert(
+                rendered.slug,
+                ProductOutcome::Rendered {
+                    output_path: rendered.output_path,
+                    render_ms: rendered.total_ms,
+                    georeference: rendered.georeference,
+                    georeference_absent_reason: rendered.georeference_absent_reason,
+                },
+            );
+        }
+        for blocked in outcome.blocked.drain(..) {
+            by_slug.insert(blocked.slug, ProductOutcome::Skipped(blocked.reason));
+        }
     }
     Ok(requested
         .iter()
@@ -1625,9 +1680,25 @@ fn resolve_render_domain(
     native_slug: Option<&str>,
     store: &StoreFieldSource,
     native_cache: &mut Option<DomainSpec>,
+    follow_nest: bool,
 ) -> Result<DomainSpec, String> {
     match requested {
         BatchRenderDomain::NativeGrid => {
+            // A moving nest's frames sit at different places: each frame's
+            // domain is its own and is never cached.
+            let moving = if store.follows_moving_nest() {
+                Some(native_grid_domain(store)?)
+            } else if follow_nest {
+                nest_footprint_domain(store)?
+            } else {
+                None
+            };
+            if let Some(mut domain) = moving {
+                if let Some(slug) = native_slug {
+                    domain.slug = safe_slug(slug, "native_grid");
+                }
+                return Ok(domain);
+            }
             if native_cache.is_none() {
                 let mut domain = native_grid_domain(store)?;
                 if let Some(slug) = native_slug {
@@ -1641,6 +1712,50 @@ fn resolve_render_domain(
         }
         custom => explicit_domain(custom),
     }
+}
+
+/// The map frame of one stored frame of a moving nest: the place the nest
+/// held at that frame.
+///
+/// A moving nest's frames are stored on the fixed union of the places it
+/// has visited, each with its footprint ([`NEST_FOOTPRINT_VARIABLE`]).
+/// Framed on the store grid instead, the frames before a series' first
+/// move showed the nest's own place and every later frame the union, with
+/// blank strips on the ground the nest had left: the map jumped and the
+/// nest drifted across it (a 2 h 1 km nest moved four times, 3.0.15 E2).
+/// `None` for a store with no footprint (every fixed grid), and for a
+/// frame whose footprint is the whole grid or empty: those keep the store
+/// grid's frame.
+fn nest_footprint_domain(store: &StoreFieldSource) -> Result<Option<DomainSpec>, String> {
+    use crate::render_all::NEST_FOOTPRINT_VARIABLE;
+    if store.surface_variable(NEST_FOOTPRINT_VARIABLE).is_none() {
+        return Ok(None);
+    }
+    let footprint = store
+        .generic_grid(NEST_FOOTPRINT_VARIABLE)
+        .map_err(|err| format!("read the moving nest's footprint {NEST_FOOTPRINT_VARIABLE}: {err}"))?;
+    let (latitudes, longitudes) = store.grid_coordinates();
+    if footprint.values.len() != latitudes.len() {
+        return Err(format!(
+            "the moving nest's footprint holds {} cell(s) on a {}-cell grid",
+            footprint.values.len(),
+            latitudes.len()
+        ));
+    }
+    let (mut lat, mut lon) = (Vec::new(), Vec::new());
+    for ((&covered, &a), &b) in footprint.values.iter().zip(latitudes).zip(longitudes) {
+        if covered > 0.5 {
+            lat.push(a);
+            lon.push(b);
+        }
+    }
+    if lat.is_empty() || lat.len() == latitudes.len() {
+        return Ok(None);
+    }
+    if rustwx_core::is_cartesian_projection(store.projection()) {
+        return cartesian_grid_domain_from_coordinates(&lat, &lon).map(Some);
+    }
+    native_grid_domain_from_coordinates(&lat, &lon).map(Some)
 }
 
 fn native_grid_domain(store: &StoreFieldSource) -> Result<DomainSpec, String> {

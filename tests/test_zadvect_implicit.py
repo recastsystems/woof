@@ -10,6 +10,11 @@ packed with its outputs into ``tests/data/ieva_wrf471.npz``), and its
 out of test host 4's WRF 4.7.1 ``main/libwrflib.a`` (gfortran 15.2, WRF's own
 -O2 build), chained through ``tools/ieva_wrf_oracle/ieva_oracle.F90``.
 
+Fast numerics, the default, runs corrected rows instead (woof/core/ieva.py,
+declared difference (5)); these tests grade WRF's own rows, which strict
+numerics runs, with ``ieva._FLUX_FORM`` off, and
+tests/test_ieva_flux_form.py grades the corrected ones.
+
 The w row moved once (A179).  ``wrf_rw_t`` is WRF's ``advect_w_implicit``
 with A179's two boundary-term corrections (``tools/ieva_wrf_oracle/
 wrf_a179.py``, built by ``build.sh a179`` with WRF's own flags), because
@@ -109,12 +114,35 @@ def _same_bits(mine, wrf):
     return int((differ & ~signed_zero).sum()), int(signed_zero.sum())
 
 
-def _kernel_results(cp, *, variant="wrf_471", fixture=FIXTURE):
+def _kernel_results(cp, *, variant="wrf_471", fixture=FIXTURE,
+                    flux_form=None, overrides=None):
     """Every kernel of the fixture's IEVA substep, chained as rk_tendency
-    and rk_scalar_tend call them: ``{name: (array, shape, region)}``."""
+    and rk_scalar_tend call them: ``{name: (array, shape, region)}``.
+
+    ``flux_form=None`` runs the rows the process's numerics selects (WRF's
+    under strict, the corrected rows of declared difference (5) under fast).
+    ``True`` and ``False`` select them: tests/test_ieva_flux_form.py and
+    these word-for-word tests.  ``overrides`` replaces fixture arrays by name."""
+    from woof.core import ieva
+
+    if flux_form is None:
+        return _kernel_results_once(cp, variant=variant, fixture=fixture,
+                                    overrides=overrides or {})
+    saved = ieva.__dict__.get("_FLUX_FORM")
+    ieva._FLUX_FORM = bool(flux_form)
+    try:
+        return _kernel_results_once(cp, variant=variant, fixture=fixture,
+                                    overrides=overrides or {})
+    finally:
+        ieva._FLUX_FORM = saved
+
+
+def _kernel_results_once(cp, *, variant, fixture, overrides):
     from woof.core import ieva
 
     def _load(name, shape):
+        if name in overrides:
+            return np.asarray(overrides[name], dtype=np.float32).reshape(shape)
         with np.load(fixture) as packed:
             return np.asarray(packed[name], dtype=np.float32).reshape(shape)
 
@@ -136,6 +164,10 @@ def _kernel_results(cp, *, variant="wrf_471", fixture=FIXTURE):
     state = SimpleNamespace(
         p=cp.empty(m, dtype=np.float32), scratch=scratch_slot,
         rdnw=d(_load("rdnw", (nz,))), rdn=d(_load("rdn", (nz,))),
+        # advance_mu_t's dnw and mu tendency, which the corrected column-mass
+        # estimate reads; the native fixture carries no mu tendency.
+        dnw=d(np.float32(1.) / _load("rdnw", (nz,))),
+        rmu_t=cp.zeros((ny, nx), dtype=np.float32),
         c1f=d(_load("c1f", (nz + 1,))), c2f=d(_load("c2f", (nz + 1,))),
         c1h=d(_load("c1h", (nz,))), c2h=d(_load("c2h", (nz,))),
         msft=d(_load("msft", (ny, nx))), msfu=d(_load("msfu", (ny, nx + 1))),
@@ -213,7 +245,7 @@ def test_kernels_are_wrf_471_word_for_word():
     docstring); every other row is WRF 4.7.1's own."""
     import cupy as cp
 
-    results = _kernel_results(cp)
+    results = _kernel_results(cp, flux_form=False)
     implicit_points = int(np.count_nonzero(results["wwI"][0]))
     assert implicit_points > 0, "the fixture must exercise the implicit share"
     for name, (mine, shape, region) in results.items():
@@ -235,7 +267,7 @@ def test_unmodified_wrf_differs_only_where_a_boundary_term_is_active():
     word for word."""
     import cupy as cp
 
-    results = _kernel_results(cp)
+    results = _kernel_results(cp, flux_form=False)
     with np.load(FIXTURE) as packed:
         meta = [str(x) for x in packed["meta"]]
     nx, ny, nz = int(meta[0]), int(meta[1]), int(meta[2])

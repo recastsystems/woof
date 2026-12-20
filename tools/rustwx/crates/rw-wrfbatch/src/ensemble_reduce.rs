@@ -72,6 +72,11 @@ struct FieldRequest {
     paintball: bool,
     spaghetti: bool,
     postage_stamp: bool,
+    /// Percentile levels (0 to 100, float32 words), experimental and opt-in. Absent from every default request, so
+    /// a default request's bytes and its buffers are unchanged; a binary that has it says so with the `percentile`
+    /// token of `--ensemble-products-abi` (the reducer's own ABI line is unchanged, so an older Python accepts it).
+    #[serde(default)]
+    percentile_bits: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -192,6 +197,15 @@ fn validate_request(request: &Request) -> Result<(), String> {
             if !threshold.is_finite() || thresholds[..index].contains(&threshold) {
                 return Err(format!(
                     "{} thresholds must be unique finite float32 values",
+                    field.field
+                ));
+            }
+        }
+        let levels: Vec<_> = field.percentile_bits.iter().copied().map(f32::from_bits).collect();
+        for (index, &level) in levels.iter().enumerate() {
+            if !level.is_finite() || !(0.0..=100.0).contains(&level) || levels[..index].contains(&level) {
+                return Err(format!(
+                    "{} percentile levels must be unique finite float32 values from 0 to 100",
                     field.field
                 ));
             }
@@ -475,6 +489,90 @@ fn weighted_probability(values: &[f32], cell: usize, cells: usize, members: usiz
     cuda_demote(event / mass)
 }
 
+// Ensemble percentiles (experimental, opt-in), the same arithmetic as batch_products._PERCENTILE_SOURCE.
+//
+// Members are ordered by value, ties by member index (a stable sort). With equal weights the p-th percentile of n
+// members is numpy's default ("linear", Hyndman and Fan type 7): h = (n - 1) * p / 100, k = floor(h), and
+// x(k) + (h - k) * (x(k+1) - x(k)) between the order statistics x(0) <= ... <= x(n-1).
+// With unequal member weights w (members of zero weight take no part) the order statistic x(i) sits at
+//     c(i) = (S(i) - w(i)/2 - w(0)/2) / (W - w(0)/2 - w(n-1)/2),
+// S(i) the weight of x(0) .. x(i) (summed in member order), W the total, and the percentile is the linear
+// interpolation of x over c at p / 100. With equal weights c(i) = i / (n - 1), which is type 7 exactly; c(0) = 0 and
+// c(n-1) = 1 always. A cell where any member is not finite is the canonical NaN, as mean, min and max are.
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    // numpy's _lerp: from the nearer end, so t = 1 gives b exactly.
+    let d = b - a;
+    if t >= 0.5 { b - d * (1.0 - t) } else { a + d * t }
+}
+
+fn percentile_order(values: &[f32], cell: usize, cells: usize, members: usize,
+                    weights: Option<&[f64]>, order: &mut Vec<(f32, usize)>) {
+    order.clear();
+    for member in 0..members {
+        if weights.is_some_and(|w| w[member] <= 0.0) { continue; }
+        order.push((cuda_float(values[member * cells + cell]), member));
+    }
+    // Finite keys: partial_cmp never fails; sort_by is stable, so ties keep member order.
+    order.sort_by(|a, b| a.0.partial_cmp(&b.0).expect("finite member values"));
+}
+
+fn cell_percentiles(values: &[f32], cell: usize, cells: usize, members: usize, levels: &[f32],
+                    weights: Option<&[f64]>, complete: bool, order: &mut Vec<(f32, usize)>, out: &mut [f32]) {
+    if !complete {
+        out.iter_mut().for_each(|value| *value = MISSING);
+        return;
+    }
+    percentile_order(values, cell, cells, members, weights, order);
+    let n = order.len();
+    let value = |position: usize| cuda_promote(values[order[position].1 * cells + cell]);
+    let Some(weights) = weights else {
+        for (slot, &level) in out.iter_mut().zip(levels) {
+            let h = (n - 1) as f64 * (f64::from(level) / 100.0);
+            let lo = (h.floor() as usize).min(n - 1);
+            let hi = (lo + 1).min(n - 1);
+            *slot = cuda_demote(lerp(value(lo), value(hi), h - lo as f64));
+        }
+        return;
+    };
+    if n == 1 {
+        out.iter_mut().for_each(|slot| *slot = cuda_demote(value(0)));
+        return;
+    }
+    // S(i) in member order: the weight of every member at or before x(i) in the stable order.
+    let rank_key = |position: usize| (order[position].0, order[position].1);
+    let mut total = 0.0f64;
+    for member in 0..members {
+        if weights[member] > 0.0 { total += weights[member]; }
+    }
+    let first = weights[order[0].1];
+    let last = weights[order[n - 1].1];
+    let denominator = (total - 0.5 * first) - 0.5 * last;
+    let positions: Vec<f64> = (0..n).map(|position| {
+        let (key, member) = rank_key(position);
+        let mut through = 0.0f64;
+        for other in 0..members {
+            if weights[other] <= 0.0 { continue; }
+            let other_key = cuda_float(values[other * cells + cell]);
+            if other_key < key || (other_key == key && other <= member) { through += weights[other]; }
+        }
+        ((through - 0.5 * weights[member]) - 0.5 * first) / denominator
+    }).collect();
+    for (slot, &level) in out.iter_mut().zip(levels) {
+        let q = f64::from(level) / 100.0;
+        let mut a = 0;
+        for (position, &c) in positions.iter().enumerate() {
+            if c <= q { a = position; }
+        }
+        *slot = if a + 1 >= n {
+            cuda_demote(value(a))
+        } else {
+            let span = positions[a + 1] - positions[a];
+            let t = if span > 0.0 { ((q - positions[a]) / span).min(1.0) } else { 0.0 };
+            cuda_demote(lerp(value(a), value(a + 1), t))
+        };
+    }
+}
+
 fn paintball(
     values: &[f32],
     cell: usize,
@@ -745,6 +843,36 @@ fn reduce(request: &Request, output: &Path) -> Result<Receipt, String> {
                 probabilities,
             )?);
         }
+        let levels: Vec<f32> = field.percentile_bits.iter().copied().map(f32::from_bits).collect();
+        if !levels.is_empty() {
+            buffers.push(write_buffer(
+                &output,
+                &field.field,
+                "percentiles",
+                vec![levels.len()],
+                levels.iter().copied(),
+            )?);
+            // Cell-major while reducing (one member order per cell), written level-major (P, ny, nx).
+            let mut by_cell = vec![0.0f32; cells * levels.len()];
+            by_cell
+                .par_chunks_mut(levels.len())
+                .enumerate()
+                .for_each_init(
+                    || Vec::with_capacity(members),
+                    |order, (cell, out)| {
+                        cell_percentiles(&values, cell, cells, members, &levels, weights.as_deref(),
+                                         stats[cell].finite_count == members as u32, order, out)
+                    },
+                );
+            let count = levels.len();
+            buffers.push(write_buffer(
+                &output,
+                &field.field,
+                "percentile",
+                vec![count, request.shape[0], request.shape[1]],
+                (0..count * cells).map(|index| by_cell[(index % cells) * count + index / cells]),
+            )?);
+        }
         if field.paintball {
             let words = members.div_ceil(64);
             let masks: Vec<_> = (0..thresholds.len() * words * cells)
@@ -959,6 +1087,82 @@ mod tests {
             "fields": [{"field": "temperature2", "threshold_bits": [1.0f32.to_bits()],
                 "comparison": "ge", "paintball": true, "spaghetti": true, "postage_stamp": true}]
         })).unwrap()
+    }
+
+    /// numpy.percentile(x, p) ("linear", type 7) written out plainly, in f64.
+    fn type7(sorted: &[f64], p: f64) -> f64 {
+        let h = (sorted.len() - 1) as f64 * (p / 100.0);
+        let lo = h.floor() as usize;
+        let hi = (lo + 1).min(sorted.len() - 1);
+        let t = h - lo as f64;
+        let d = sorted[hi] - sorted[lo];
+        if t >= 0.5 { sorted[hi] - d * (1.0 - t) } else { sorted[lo] + d * t }
+    }
+
+    fn one_cell(values: &[f32], levels: &[f32], weights: Option<&[f64]>) -> Vec<f32> {
+        let mut out = vec![0.0; levels.len()];
+        let mut order = Vec::new();
+        let complete = values.iter().all(|v| v.is_finite());
+        cell_percentiles(values, 0, 1, values.len(), levels, weights, complete, &mut order, &mut out);
+        out
+    }
+
+    #[test]
+    fn percentiles_are_numpy_type_7_with_ties_and_any_roster_size() {
+        let levels = [10.0f32, 25.0, 50.0, 75.0, 90.0, 0.0, 100.0];
+        let mut state = 0x9e3779b97f4a7c15u64;
+        let mut next = || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state };
+        for members in [1usize, 2, 5, 8, 16, 31] {
+            for trial in 0..50 {
+                let values: Vec<f32> = (0..members).map(|_| {
+                    let r = next();
+                    // Every third trial draws from four values, so ties are common.
+                    if trial % 3 == 0 { (r % 4) as f32 * 2.5 } else { ((r >> 11) as f64 / (1u64 << 53) as f64 * 60.0 - 10.0) as f32 }
+                }).collect();
+                let mut sorted: Vec<f64> = values.iter().map(|&v| f64::from(v)).collect();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let got = one_cell(&values, &levels, None);
+                for (k, &p) in levels.iter().enumerate() {
+                    assert_eq!(got[k].to_bits(), (type7(&sorted, f64::from(p)) as f32).to_bits(), "{members} {values:?} p{p}");
+                }
+                // Equal weights take the same unweighted arithmetic (scaled_weights returns None for them); forced
+                // through the weighted form they agree to round-off.
+                let weighted = one_cell(&values, &levels, Some(&vec![0.5; members]));
+                for (k, &p) in levels.iter().enumerate() {
+                    let want = type7(&sorted, f64::from(p));
+                    assert!((f64::from(weighted[k]) - want).abs() <= 1e-5 * want.abs().max(1.0), "{members} p{p}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_percentiles_follow_the_documented_positions_and_mask_nonfinite_cells() {
+        // x = 0, 10, 20 with w = 1, 2, 1: c = (0, 0.5, 1); the median is the heavy member, p25 halfway to it.
+        let got = one_cell(&[20.0, 0.0, 10.0], &[25.0, 50.0, 75.0, 100.0], Some(&[1.0, 1.0, 2.0]));
+        assert_eq!(got, vec![5.0, 10.0, 15.0, 20.0]);
+        // x = 0, 10 with w = 1, 3: W - 1/2 - 3/2 = 2, c = (0, (4 - 1.5 - 0.5)/2) = (0, 1): linear in p.
+        assert_eq!(one_cell(&[0.0, 10.0], &[40.0], Some(&[1.0, 3.0])), vec![4.0]);
+        // One member: every level is it.
+        assert_eq!(one_cell(&[7.5], &[10.0, 90.0], Some(&[2.0])), vec![7.5, 7.5]);
+        for missing in [f32::NAN, f32::INFINITY] {
+            for weights in [None, Some(&[1.0, 2.0, 3.0][..])] {
+                let got = one_cell(&[1.0, missing, 2.0], &[50.0], weights);
+                assert_eq!(got[0].to_bits(), 0x7fc00000);
+            }
+        }
+    }
+
+    #[test]
+    fn percentile_request_field_is_optional_and_validated() {
+        let mut declared = request();
+        assert!(declared.fields[0].percentile_bits.is_empty(), "a default request names no percentile");
+        declared.fields[0].percentile_bits = [10.0f32, 50.0, 90.0].map(f32::to_bits).to_vec();
+        assert!(validate_request(&declared).is_ok());
+        for bad in [[10.0f32, 10.0], [-1.0, 50.0], [50.0, 100.5], [f32::NAN, 1.0]] {
+            declared.fields[0].percentile_bits = bad.map(f32::to_bits).to_vec();
+            assert!(validate_request(&declared).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ import subprocess
 
 from .s2s_door import write_json, S2SError
 from .s2s_products import validate_history, product_grid, TIME_FORMAT
+from .start_credit import on_source
 
 
 def physical_renderer():
@@ -29,7 +30,7 @@ def write_plane(path, cp, lat, lon, valid, fields, *, source="Coupled mixed-laye
     y = schema.def_dim("lat", lat.shape[0])
     x = schema.def_dim("lon", lat.shape[1])
     schema.put_global_attr("Conventions", "CF-1.8")
-    schema.put_global_attr("source", source)
+    schema.put_global_attr("source", on_source(source))
     payloads = []
     def variable(name, units, data, dims, standard=None):
         number = schema.def_var(name, "f4", dims)

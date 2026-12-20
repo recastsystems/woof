@@ -152,8 +152,16 @@ def test_overlapping_fallback_writes_have_distinct_span_ids(tmp_path, monkeypatc
         b.result(timeout=60).result()
     assert (tmp_path / "a.nc").read_bytes() == b"complete"
     assert (tmp_path / "b.nc").read_bytes() == b"complete"
-    events = [json.loads(line) for line in path.read_text().splitlines()]
-    events = [e for e in events if e['stage'] == 'forecast.output.history']
+    # The last end line can land just after b's Future resolves; under the shared G0 run's load it was read one line
+    # short (0.7.10 fold, HX4). Wait for the four lines, then judge their order.
+    import time
+    deadline = time.monotonic() + 60
+    while True:
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        events = [e for e in events if e['stage'] == 'forecast.output.history']
+        if len(events) >= 4 or time.monotonic() > deadline:
+            break
+        time.sleep(0.01)
     assert [(event["attrs"]["span_id"], event["phase" ]) for event in events] == [
         ("a.nc", "begin"), ("b.nc", "begin"), ("a.nc", "end"), ("b.nc", "end")]
 
@@ -462,7 +470,7 @@ def test_killed_child_leaves_only_a_hidden_unannounced_temporary_frame(tmp_path)
     writer = history_writer.BackgroundWriter(_interrupted_writer)
     try:
         writer.submit(path, signal)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while not signal.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert signal.exists(), writer.receipt()

@@ -98,7 +98,8 @@ Simulation binds the selected numerics before preparing kernels. A process
 uses one mode; switching between fast and strict requires a fresh process.
 Strict selection alone does not establish agreement with a native referee.
 For prepared `woof hydro run` or coupled `woof go --hydro` runs, select
-proof mode with `numerics = "strict"` in the settings file's `[hydro]` table.
+proof mode with `numerics = "strict"` in the settings file's `[hydro]` table,
+or in the forecast configuration's own `[hydro]` table.
 The `--strict-numerics` flag belongs to the demo command. See the
 [configuration reference](../nextgen-configurations.md#toml-settings-files).
 
@@ -164,8 +165,18 @@ woof go CONFIG --hydro [SETTINGS.toml]
 These are templates for complete settings, not completed demo results.
 Standalone duration must be an exact positive multiple of the hydro interval.
 `hydro run` also accepts `--device N` and `--restart PATH`. For coupled runs,
-`go --hydro` without a path uses the forecast configuration's `[hydro]` table;
-a `[hydro]` table with `enabled = true` also enables coupling without the flag.
+`go --hydro on` finds or builds the fabric that covers the domain, and
+`go --hydro SETTINGS.toml` reads a settings file's `[hydro]` table. The
+forecast configuration may carry the request itself: a `[hydro]` table with
+`enabled = true` couples hydro as `--hydro on` does, with no flag, on
+`woof go`, `woof check` and the one-domain runner started without `go`
+(`python -m woof.prepared_single_domain_forecast`, which reads it from the
+prepared authority `experiment.toml`). Like `--hydro on`, it refuses a domain
+no fabric covers, naming each gap. `enabled = false` keeps hydro off;
+`--hydro on` and `--hydro off` on the command line override the table. The
+experiment loader validates the table and refuses an unknown key or a wrong
+value by name; its keys are listed in
+[CONFIGURATION.md](CONFIGURATION.md#hydro----the-forecasts-own-hydrology-request).
 The hydro interval must match its parent land-surface cadence.
 All accepted flags appear in [CLI-OPTIONS.md](CLI-OPTIONS.md).
 

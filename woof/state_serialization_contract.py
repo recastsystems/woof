@@ -644,6 +644,26 @@ def setup_fingerprint(state, *, error_type: type[Exception] = ValueError) -> str
     digest = hashlib.sha256()
     nested = _update_setup_core(digest, state, error_type=error_type)
     if not nested:
+        boundaries = getattr(state, "lateral_boundaries", None)
+        intervals = getattr(boundaries, "intervals", None)
+        if hasattr(intervals, "setup_digest"):
+            _lateral_fingerprint_header(
+                digest, spec_bdy_width=boundaries.spec_bdy_width,
+                spec_zone=boundaries.spec_zone, relax_zone=boundaries.relax_zone,
+                count=len(intervals))
+            return intervals.setup_digest(digest)
+        # An immutable offline series may have thousands of lazy rows.
+        # Hash the original byte stream once per distinct setup, including
+        # its boundary layout. Other sources always take the full walk.
+        cache_for_setup = getattr(intervals, "_offline_setup_cache", None)
+        if cache_for_setup is not None:
+            cache = cache_for_setup()
+            key = (digest.digest(), boundaries.spec_bdy_width, boundaries.spec_zone,
+                   boundaries.relax_zone, len(intervals))
+            if key not in cache:
+                _update_lateral_fingerprint(digest, state)
+                cache[key] = digest.hexdigest()
+            return cache[key]
         _update_lateral_fingerprint(digest, state)
     return digest.hexdigest()
 

@@ -76,7 +76,7 @@
       ],
       "clock": "source_cycle_analysis_broadcast: donor analysis at the AI initialization, frozen at every lead",
       "grid_alignment": "bilinear_mask_aware_nearest",
-      "surface_temperature_policy": "published donor SST"
+      "surface_temperature_policy": "IFS analysis skin temperature is the ocean SST donor (the open-data analysis publishes no SST); the copy is consumed only over water."
     }
   },
   "why_hybrid": "these models publish no land surface, orography, land mask, SST, sea ice, snow or 2 m humidity; the analysis they were initialized from supplies it, as the AI-GFS row borrows the same state from GDAS",
@@ -86,8 +86,18 @@
   "donor": {
     "id": "ifs",
     "mapping": "rw-wps-earth2-ifs-donor.mapping.json",
-    "sha256": "ac39bd4c9a59a5bc2e7fded1863d70c8bcb4e163367c6b187f62ca8bbc5cbb04",
-    "clock": "source_cycle_analysis_broadcast"
+    "sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
+    "clock": "source_cycle_analysis_broadcast",
+    "bound_supplements": {
+      "seaice": {
+        "data_role": "seaice_data",
+        "fields": [
+          "sea_ice_fraction"
+        ],
+        "provenance": "rw-wps-gfs-analysis-seaice.provenance.json",
+        "why": "ECMWF open data publishes sea-ice thickness only, never a concentration; the ecmwf-open-data fetch route takes the same cycle's GFS analysis ICEC record beside the IFS analysis (its seaice_data donor), as profile ecmwf-open-data-oper-grib2-v1 binds it"
+      }
+    }
   },
   "vertical_merge": {
     "method": "cosine_pressure_distance_log_anomaly",

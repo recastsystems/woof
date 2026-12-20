@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 import hashlib
 import json
@@ -27,6 +27,7 @@ import numpy as np
 
 from woof.io.netcdf_serialization import netCDF4  # first use only (D-10)
 from woof import downscale_pricing
+from woof.core import streaming
 from woof.aerosol_source_receipt import aerosol_source_report_entry
 from woof.config import (
     load_history_selection,
@@ -50,6 +51,7 @@ from woof.offline_child import (
     build_offline_child_domain_state,
     build_offline_lateral_boundaries,
     child_epssm_is_auto,
+    child_mosaic_landuse,
     child_mosaic_refusal,
     child_surface_requirement,
     derive_child_surface_from_parent,
@@ -135,6 +137,11 @@ _CAPABILITIES = {
     # could not ask to stream -- the RunConfig schema refused the table
     # outright as unknown.
     "tiles": "honored",
+    # A stopped child continues from its own newest checkpoint into the
+    # same output folder (--restart; woof.offline_child_resume): the
+    # engine's restore into the re-prepared child, frames before the
+    # checkpoint kept.
+    "restart": "own-checkpoint-continuation",
 }
 
 
@@ -1213,12 +1220,9 @@ def child_cadence(cfg, *, health_interval_seconds: float | None = None
 
     ``run_seconds``, ``output_interval_s`` and ``restart_interval_s`` must
     each be a whole number of ``dt`` steps, and so must the health interval
-    when the caller has one.  A derived child's step is chosen to land on
-    every one of these (``woof.downscale.child_clock_step``: the largest
-    step no longer than the parent's ``dt`` over the ratio that they are
-    all whole numbers of); a hand-written ``--child-config`` can break
-    it, and that used to be
-    found only at run start.  ``woof downscale`` reviews with this
+    when the caller has one. Exact fixed-step parents pass down their
+    clock ratio and the derived intervals are aligned to it. A hand-written
+    ``--child-config`` can break this constraint. ``woof downscale`` reviews with this
     function and the runner integrates on its answer, so the two doors
     cannot disagree about the same clock.  ``restart_interval_s`` unset or
     zero means one checkpoint, at the end.
@@ -1248,9 +1252,9 @@ def child_checkpoint_retention(requested: int | None = None) -> int | None:
     and ``woof go`` export for what they start), and otherwise the one set
     every forecast route keeps (:data:`woof.resume.DEFAULT_KEEP_CHECKPOINTS`).
 
-    One set is all a child needs: a child is never resumed (it is re-run,
-    :func:`woof.resume.offline_child_resume_refusal`), and a downscale
-    from this child binds its physics from the newest set.  Keeping every
+    One set is all a child needs: a stopped child continues from its newest
+    (:mod:`woof.offline_child_resume`), and a downscale from this child
+    binds its physics from the same one.  Keeping every
     hourly set was the breakage: an 11 hour 250 m child kept 11 sets of
     2.59 GB, 28.5 GB beside 14 GB of history, with nothing warning first.
     """
@@ -1386,7 +1390,7 @@ def _memory_snapshot(cp) -> dict[str, int]:
 
 
 def _child_boundary_clock(cfg, *, lbc_interval_seconds: float, steps: int,
-                          output_steps: int):
+                          output_steps: int, exact_step=None):
     """One bound DomainClock for the standalone child (Davies bind era).
 
     The production tree binds the root's DomainClock to the external LBC
@@ -1402,12 +1406,13 @@ def _child_boundary_clock(cfg, *, lbc_interval_seconds: float, steps: int,
 
     from woof.core.clock import DomainClock, DomainTicks
 
-    dt = Fraction(cfg.dt).limit_denominator(1_000_000)
+    dt = exact_step if exact_step is not None else Fraction(cfg.dt).limit_denominator(1_000_000)
     if float(dt) != float(cfg.dt):
         raise OfflineChildContractError(
             f"child dt={cfg.dt!r} is not exactly rational within 1e-6; "
             "the bound boundary clock requires an exact tick lattice")
-    interval = Fraction(lbc_interval_seconds).limit_denominator(1_000_000)
+    interval = (lbc_interval_seconds if isinstance(lbc_interval_seconds, Fraction) else
+                Fraction(lbc_interval_seconds).limit_denominator(1_000_000))
     if float(interval) != float(lbc_interval_seconds):
         raise OfflineChildContractError(
             f"parent cadence {lbc_interval_seconds!r} s is not exactly "
@@ -1431,7 +1436,8 @@ def _child_boundary_clock(cfg, *, lbc_interval_seconds: float, steps: int,
 
 
 def _initialize_child_physics(child, cfg, initial, surface, start_time, *,
-                              terrain_drag_static=None, radiation_center_lat=None):
+                              terrain_drag_static=None, radiation_center_lat=None,
+                              mosaic_landuse=None):
     """Attach the child physics driver with an accurate warm start.
 
     mp-only children keep the established default initialization.  A
@@ -1581,6 +1587,9 @@ def _initialize_child_physics(child, cfg, initial, surface, start_time, *,
         snow=fields["SNOW"],
         snow_depth=fields.get("SNOWH", np.zeros_like(fields["SNOW"])),
         pblh=fields.get("PBLH", 0.0),
+        # The parent's running land state, not a source's: lake ice the parent
+        # ran keeps the skin and the column it had reached.
+        lake_state_carried=True,
         radiation=radiation, radiation_start_time=start_time,
         radiation_latitude=lat, radiation_longitude=lon,
         **gsfc_setup,
@@ -1637,7 +1646,22 @@ def _initialize_child_physics(child, cfg, initial, surface, start_time, *,
         if value is not None and field_name in driver.fields:
             driver.fields[field_name][...] = cp.asarray(
                 value, dtype=cp.float32)
+    if mosaic_landuse is not None:
+        _attach_child_mosaic(driver, cfg, mosaic_landuse)
     return driver
+
+
+def _attach_child_mosaic(driver, cfg, mosaic_landuse):
+    """Build tiles last, so each tile starts from the final surface column."""
+    from woof.core.landuse import ruc_fractional_seaice
+    from woof.core.noah_mosaic_door import attach_noah_mosaic_to_driver
+
+    attach_noah_mosaic_to_driver(
+        driver, cfg, landusef=mosaic_landuse["landusef"],
+        processed=mosaic_landuse["processed"],
+        landuse_attrs=mosaic_landuse["landuse_attrs"],
+        landmask=mosaic_landuse["landmask"],
+        fractional_seaice=ruc_fractional_seaice(cfg))
 
 
 def _child_ozone_routing(driver):
@@ -1698,6 +1722,33 @@ def _survey_nonfinite_child(streaming, stepper, child) -> dict:
                 "error": " ".join(f"{type(error).__name__}: {error}".split())}
 
 
+def _survey_nonfinite_store(stepper) -> dict:
+    """:func:`_survey_nonfinite_child` for a child whose state was given back.
+
+    The same survey over the same carriers, read from the host store the
+    tile sweep writes; like the other, it fails into the capsule.
+
+    The store is keyed by restart member names (``state/u``, ``state/thp``:
+    tilestream.physics_inventory.carrier_manifest), not by the state's
+    attribute names.  Looking the bare names up found nothing, and a child
+    that had just gone non-finite was told "No allocated carrier was still
+    non-finite when the survey ran".
+    """
+    try:
+        from types import SimpleNamespace
+
+        from woof.core.dycore import (NONFINITE_SURVEY_CARRIERS,
+                                       nonfinite_field_survey)
+        store = stepper.read_store()
+        return nonfinite_field_survey(SimpleNamespace(**{
+            attribute: store[f"state/{attribute}"]
+            for attribute, _ in NONFINITE_SURVEY_CARRIERS
+            if f"state/{attribute}" in store}))
+    except BaseException as error:  # noqa: BLE001 - see _survey_nonfinite_child
+        return {"fields": [], "surveyed": [],
+                "error": " ".join(f"{type(error).__name__}: {error}".split())}
+
+
 #: What a health reading IS, carried beside the reading itself.  A
 #: number is ``"measured"``; a reading nothing ever produced is
 #: ``"not computed"``; a reading that exists and is not finite is
@@ -1732,6 +1783,29 @@ def _health_reading(value):
     if not math.isfinite(value):
         return None, READING_NON_FINITE
     return value, READING_MEASURED
+
+
+def _refresh_child_checkpoint(stepper, child):
+    """Refresh the resident state read by the child checkpoint writer."""
+    from woof.core import streaming
+
+    count = streaming.refresh_streamed_state(stepper, child)
+    if streaming.is_streaming(stepper):
+        # The legacy radiation adapter retains its last ozone grid outside
+        # the swept inventory. Use the same assembled windows as the store
+        # writer before taking the resident checkpoint manifest.
+        retained = stepper._restart_only_members()
+        if "radiation/o33d_grid" in retained:
+            child.physics.radiation_callable._o33d_grid = retained["radiation/o33d_grid"]
+    return count
+
+
+def _read_child_health(child_stability, child, cfg):
+    """Read the child at initialization and on each health check."""
+    # The fold classifies cells at sweep time using the configured width.
+    # The resident reduction needs the same width when the record is read.
+    width = int(getattr(cfg, "spec_bdy_width", 0) or 0) or None
+    return child_stability(child, cfg, boundary_width=width)
 
 
 def child_health_log_fields(record) -> dict:
@@ -2322,15 +2396,11 @@ def _history_refl_10cm(state, cfg, ticks):
     return None
 
 
-def _output_fields(state, initial, refl_field=None,
-                   surface=None) -> dict[str, np.ndarray]:
+def _static_output_fields(state) -> dict[str, np.ndarray]:
+    """The child's static map rows every frame carries, as host arrays."""
     import cupy as cp
-    from woof.io.wrfout import state_frame
 
-    result = state_frame(state, include_diagnostic_pressure=True)
-    if refl_field is not None:
-        result["REFL_10CM"] = cp.asnumpy(refl_field)
-    result.update({
+    return {
         "MAPFAC_M": cp.asnumpy(state.msft),
         "MAPFAC_U": cp.asnumpy(state.msfu),
         "MAPFAC_V": cp.asnumpy(state.msfv),
@@ -2338,6 +2408,31 @@ def _output_fields(state, initial, refl_field=None,
         "E": cp.asnumpy(state.e),
         "SINALPHA": cp.asnumpy(state.sina),
         "COSALPHA": cp.asnumpy(state.cosa),
+    }
+
+
+def _output_fields(state, initial, refl_field=None,
+                   surface=None, store_frame=None,
+                   statics=None) -> dict[str, np.ndarray]:
+    import cupy as cp
+    from woof.io.wrfout import state_frame
+
+    if store_frame is not None:
+        # A host-store child whose whole-domain state was given back to its
+        # tile buffers: the frame is the
+        # store road's own (StreamedDomain.history_fields), and the static
+        # rows below are the host copies taken before the release.
+        result = dict(store_frame)
+        if refl_field is not None:
+            result["REFL_10CM"] = cp.asnumpy(refl_field)
+        result.update({name: np.array(value, copy=True)
+                       for name, value in statics.items()})
+    else:
+        result = state_frame(state, include_diagnostic_pressure=True)
+        if refl_field is not None:
+            result["REFL_10CM"] = cp.asnumpy(refl_field)
+        result.update(_static_output_fields(state))
+    result.update({
         "XLAT": np.asarray(initial.fields["XLAT"], dtype=np.float32),
         "XLONG": np.asarray(initial.fields["XLONG"], dtype=np.float32),
     })
@@ -2362,7 +2457,8 @@ def _write_frame(path: Path, state, cfg, initial, valid_time,
                  projection_attrs: dict[str, object], placement,
                  refl_field=None, surface=None,
                  history_selection=None, simulation_start=None,
-                 history_parent_start=None) -> None:
+                 history_parent_start=None, store_frame=None,
+                 statics=None) -> None:
     from woof.io.wrfout import WrfoutWriter
 
     attrs = dict(projection_attrs)
@@ -2373,7 +2469,7 @@ def _write_frame(path: Path, state, cfg, initial, valid_time,
     # every segment read to the renderer as a separate run, so no window
     # that spans a segment start (1 h rain, the 1 h maxima) was drawn on
     # the moving 1 km and 333 m grids of a WOOF setup-following run at any
-    # hour (production run_54ce6aa98bdfdfe9, 2026-10-27).
+    # hour (a recorded run, 2026-10-27).
     start = simulation_start or initial.valid_time
     i_start, j_start = (
         (placement.i_parent_start, placement.j_parent_start)
@@ -2413,7 +2509,8 @@ def _write_frame(path: Path, state, cfg, initial, valid_time,
         "GPUWM_OFFLINE_CHILD": np.int32(1),
     })
     frame = _output_fields(state, initial, refl_field=refl_field,
-                           surface=surface)
+                           surface=surface, store_frame=store_frame,
+                           statics=statics)
     # The child's own [output] selection, from its own child config.  A
     # refined child at a fraction of the parent's spacing is exactly the
     # domain whose history fills a disk, and `woof downscale` is the one
@@ -3108,11 +3205,11 @@ def _interpolation_price(contract, placement, cfg):
         parent_fields=8 + species, child_cfg=cfg)
 
 
+@streaming.tile_pool_scope()
 def _run(args: argparse.Namespace,
          progress: "_ChildProgress") -> dict[str, object]:
     import cupy as cp
     from woof.ingest.preprocess_backend import decide_preparation_device
-    from woof.core import streaming
     from woof.core.refl import consume_refl_10cm, refl_10cm_is_stashed
     from woof.ingest.lateral_bc import (
         attach_streaming_lateral_boundaries,
@@ -3146,10 +3243,21 @@ def _run(args: argparse.Namespace,
     # ``outdir_reserved`` means the caller already applied the same
     # never-adopt reservation in this process (``woof downscale`` does,
     # so the config it derives can live inside the run it describes).
-    # Absent, this is the reservation.
-    outdir = (Path(args.outdir).resolve()
-              if getattr(args, "outdir_reserved", False)
-              else _create_output_root(args.outdir))
+    # Absent, this is the reservation.  A RESTART is the one exception to
+    # never-adopt: it continues the stopped child already in the folder
+    # (woof.offline_child_resume), so it claims that folder's owner file
+    # instead of creating a new one, and refuses a folder that holds no
+    # stopped child.
+    restart_spec = getattr(args, "restart", None)
+    if getattr(args, "outdir_reserved", False):
+        outdir = Path(args.outdir).resolve()
+    elif restart_spec is not None:
+        from woof.offline_child_resume import claim_stopped_child
+
+        claim_stopped_child(args.outdir, flag="--outdir")
+        outdir = Path(args.outdir).resolve()
+    else:
+        outdir = _create_output_root(args.outdir)
     # The config the run is actually built on, resolved through the one
     # function `woof downscale`'s plan review calls, so a --child-levels
     # ladder reaches this door with the same answer the review printed.
@@ -3197,7 +3305,15 @@ def _run(args: argparse.Namespace,
             terrain=getattr(args, "child_terrain", None),
             geog_root=getattr(args, "geog_root", None),
             highres_cache=getattr(args, "highres_cache", None))
-        require_geog_tree(static_policy, cfg=cfg)
+        surface_from = getattr(args, "child_surface_from", None)
+        supplied = None
+        if surface_from is not None:
+            supplied = read_child_surface_state(
+                surface_from, child_ny=int(cfg.ny), child_nx=int(cfg.nx),
+                num_soil_layers=soil_layer_count(cfg),
+                mosaic=bool(cfg.sf_surface_mosaic))
+        if supplied is None or not supplied.geogrid:
+            require_geog_tree(static_policy, cfg=cfg)
     except (ChildGeographyError, ValueError) as error:
         raise OfflineChildContractError(str(error)) from error
     # The same radiation ladder rule plan review asks, asked again here on
@@ -3215,10 +3331,22 @@ def _run(args: argparse.Namespace,
     else:
         binding = bind_parent_physics_from_wrf_namelist(
             args.parent_namelist, domain_id=args.parent_domain_id)
-    contract = validate_parent_history(
-        args.parent_history,
-        max_boundary_interval_seconds=args.max_boundary_interval_seconds,
-        physics_binding=binding)
+    from woof.parent_strip import (
+        initial_strip_history, plan_boundary_source, select_strip, strip_boundaries, strip_output)
+    choice = getattr(args, "parent_strip", "off")
+    if len(args.parent_history) == 1 and choice != "off":
+        contract = initial_strip_history(args.parent_history[0], binding, args.history_interval_seconds)
+    else:
+        contract = validate_parent_history(
+            args.parent_history,
+            max_boundary_interval_seconds=max(args.max_boundary_interval_seconds,
+                                              getattr(args, "history_interval_seconds", 0)),
+            physics_binding=binding)
+    from woof.offline_child import child_edge_config, child_lake_config, serve_child_edge
+    cfg = child_edge_config(cfg, args.child_config, contract.interval_seconds,
+                            edge_hold=getattr(args, "edge_hold", None))
+    cfg = child_lake_config(cfg, lake_state=getattr(args, "lake_state", None),
+                            lake_state_path=getattr(args, "lake_state_path", None))
     parent_file_receipts = [
         _file_receipt(frame.path) for frame in contract.frames]
     dims = contract.frames[0].dimensions
@@ -3238,10 +3366,6 @@ def _run(args: argparse.Namespace,
             "from a different atmosphere than its parent, not a finer "
             "sampling of it.  Add eta_levels to the child config (woof "
             "downscale --child-levels writes one for you).")
-    if float(cfg.run_seconds) > (
-            contract.end_time - contract.start_time).total_seconds():
-        raise OfflineChildContractError(
-            "child run_seconds exceeds the archived parent forcing window")
     placement = OfflineChildPlacement(
         parent_nx=int(dims["west_east"]),
         parent_ny=int(dims["south_north"]),
@@ -3249,6 +3373,25 @@ def _run(args: argparse.Namespace,
         parent_grid_ratio=int(args.parent_grid_ratio),
         i_parent_start=int(args.i_parent_start),
         j_parent_start=int(args.j_parent_start))
+    if getattr(args, "strip_run_seconds", None) is not None:
+        # Pin the reviewed horizon even if more records have arrived.
+        cfg = replace(cfg, run_seconds=args.strip_run_seconds)
+    exact_step = getattr(args, "exact_child_step", None)
+    strip = select_strip(choice, contract, placement, cfg,
+                         parent_step=getattr(args, "parent_step", None), child_step=exact_step)
+    if strip is None and float(cfg.run_seconds) > (
+            contract.end_time - contract.start_time).total_seconds():
+        raise OfflineChildContractError(
+            "child run_seconds exceeds the archived parent forcing window")
+    interval = contract.interval_seconds if strip is None else float(strip.interval)
+    if interval > args.max_boundary_interval_seconds:
+        raise OfflineChildContractError("parent cadence exceeds the declared forcing limit")
+    from woof.offline_edge import child_transport
+    cfg, edge, edge_summary = plan_boundary_source(
+        strip, cfg, contract.interval_seconds, child_transport(args, args.child_config),
+        source_mp=contract.source_mp_physics, announce=True)
+    if strip is not None and not strip.header.get("live"):
+        parent_file_receipts.append(_file_receipt(strip.path))
     parent_dx, parent_dy, projection_attrs = _parent_grid_metadata(
         contract.frames[0].path)
     expected_dx = parent_dx / placement.parent_grid_ratio
@@ -3282,9 +3425,43 @@ def _run(args: argparse.Namespace,
     # checkpoint_due is the cadence.
     cadence = child_cadence(
         cfg, health_interval_seconds=float(args.health_interval_seconds))
-    # Noah mosaic, before the parent archive is interpolated: this route
-    # has no door that builds its tiles (offline_child.child_mosaic_refusal).
-    mosaic_refusal = child_mosaic_refusal(cfg)
+    # THE CHECKPOINT A RESTART CONTINUES FROM, located and held to this
+    # child before the parent archive is interpolated: its configuration
+    # echo against the config that will run, its clock against this
+    # child's steps, and the frames it keeps against the folder.  The
+    # fingerprints that need the prepared child are checked by the
+    # restore below, before anything is overwritten.
+    child_restart = None
+    restart_frames: list[Path] = []
+    if restart_spec is not None:
+        from woof.offline_child_resume import (
+            admit_child_checkpoint, kept_frames, locate_child_checkpoint)
+
+        if devices.enabled:
+            raise OfflineChildContractError(
+                "--restart continues a child on one card; a child split "
+                "across cards ([devices] count > 1) has not been continued "
+                "from a checkpoint and checked against its unbroken run, so "
+                "it is run again from its start")
+        restart_path, restart_skipped = locate_child_checkpoint(
+            outdir, restart_spec, grid_id=int(cfg.grid_id))
+        child_restart = admit_child_checkpoint(
+            restart_path, cfg, steps=cadence.steps, exact_step=exact_step,
+            requested=str(restart_spec), skipped=restart_skipped)
+        restart_frames = kept_frames(
+            outdir, start=contract.start_time, grid_id=int(cfg.grid_id),
+            output_steps=cadence.output_steps, dt=float(cfg.dt),
+            step=child_restart.step)
+        for reason in restart_skipped:
+            warn(f"--restart latest passed over a newer checkpoint: {reason}",
+                 why="A checkpoint that does not read whole is never "
+                     "continued from; the newest one that does is taken.")
+    # Check the same source as plan review before interpolating the archive.
+    mosaic_refusal = child_mosaic_refusal(
+        cfg, own_geography=bool(static_policy.own),
+        surface_from=getattr(args, "child_surface_from", None),
+        parent_frame=contract.frames[0].path,
+        parent_restart=args.parent_restart)
     if mosaic_refusal is not None:
         raise OfflineChildContractError(mosaic_refusal)
     # THE DISK, before the parent archive is interpolated and before the
@@ -3314,9 +3491,20 @@ def _run(args: argparse.Namespace,
     output_steps = cadence.output_steps
     health_steps = cadence.health_steps
     checkpoint_due = cadence.checkpoint_due
-    surface = None
+    surface = supplied
     geography = None
-    if static_policy.own:
+    land_geography = None
+    if supplied is not None and supplied.geogrid:
+        from woof.offline_child_geography import ChildGeography, child_projected_grid
+        grid = child_projected_grid(contract.frames[0].path, placement)[0]
+        land_geography = ChildGeography(
+            grid, supplied.fields, supplied.identity, static_policy,
+            {**supplied.receipt, "source": "geo_em",
+             "terrain_sha256": hashlib.sha256(supplied.fields["HGT_M"]).hexdigest()})
+        if static_policy.own:
+            geography = land_geography
+        surface = None  # soil and skin state come from the parent below
+    elif static_policy.own:
         # THE CHILD'S OWN STATIC GEOGRAPHY, built before the parent archive
         # is interpolated, so a footprint the static sources cannot cover
         # refuses before the minutes of preparation are spent.
@@ -3327,19 +3515,9 @@ def _run(args: argparse.Namespace,
         except ChildGeographyError as error:
             raise OfflineChildContractError(str(error)) from error
         _log("child_geography", **_jsonable(dict(geography.receipt)))
-    surface_from = getattr(args, "child_surface_from", None)
-    if surface_from is not None:
-        surface = read_child_surface_state(
-            surface_from, child_ny=int(cfg.ny), child_nx=int(cfg.nx),
-            num_soil_layers=soil_layer_count(cfg))
-    elif child_surface_requirement(cfg) is not None and geography is not None:
-        # The child's land identity is its own static build and its land
-        # state the parent's, put on that land after the initial state
-        # gives the blended terrain and the rebalanced surface pressure
-        # (below).  The parent frame's surface inventory is asked for
-        # there, before any boundary frame is interpolated.
-        pass
-    elif child_surface_requirement(cfg) is not None:
+        land_geography = geography
+    if (supplied is None and geography is None
+            and child_surface_requirement(cfg) is not None):
         # RESOLVED HERE, before interpolate_parent_initial_state and
         # build_offline_lateral_boundaries spend minutes on the parent
         # archive.  The guard in _initialize_child_physics used to be the
@@ -3365,10 +3543,10 @@ def _run(args: argparse.Namespace,
                  "nest with no wrfinput of its own (med_nest_initial's "
                  "med_interp_domain), run through the Registry's masked "
                  "land interpolator.")
-    surface_file_receipts = (
-        [] if surface is None else [_file_receipt(surface.path)])
+    surface_file_receipts = ([_file_receipt(supplied.path)] if supplied is not None
+                             else [] if surface is None else [_file_receipt(surface.path)])
     _log("contract_pass", frames=len(contract.frames),
-         cadence_seconds=contract.interval_seconds,
+         cadence_seconds=interval,
          geometry_sha256=contract.geometry_sha256,
          source_physics=dict(binding.receipt()),
          target_mp_physics=int(cfg.mp_physics),
@@ -3399,7 +3577,12 @@ def _run(args: argparse.Namespace,
     from tilestream.autoplan import CannotPlan
 
     try:
-        card = downscale_pricing.cold_card(tiles)
+        card = downscale_pricing.cold_card(tiles, cfg=cfg)
+        # A capacity the door declared (``woof downscale --vram-gib`` or
+        # ``--card``) bounds the card the child is decided and admitted on:
+        # the figure the review priced.  Nothing declared leaves it whole.
+        card, card_basis = downscale_pricing.declared_card(
+            card, getattr(args, "declared_vram_gib", None) if tiles.enabled else None)
         # The estimator's default forcing model, as the fitted sizing and
         # the review price it: the child's boundary intervals are streamed
         # from the host one at a time, so counting every archived interval
@@ -3407,12 +3590,16 @@ def _run(args: argparse.Namespace,
         # what it holds and stream a child that fits.
         pricing = downscale_pricing.price_child(
             cfg, tiles, machine=card.machine, profile=card.profile,
-            basis=downscale_pricing.MEASURED_BASIS)
+            basis=card_basis)
     except CannotPlan as error:
         raise OfflineChildContractError(str(error)) from error
     tiles = pricing.options
     streaming_decision = pricing.decision
     _log("child_streaming_decision", **pricing.plan_entry())
+    pool_options = tiles
+    if getattr(args, "declared_vram_gib", None) is not None and card.machine is not None:
+        pool_options = streaming.with_vram_budget(tiles, int(card.machine.vram_bytes))
+    streaming.limit_tile_pool(pool_options, streaming_decision)
     admission_machine = streaming.cold_admission_machine(card.machine,
                                                          options=tiles)
     try:
@@ -3434,34 +3621,43 @@ def _run(args: argparse.Namespace,
             estimate=pricing.estimate,
             what="this downscaled child, held resident on the card")
 
+    def publish_start() -> None:
+        progress.start(
+            outdir=outdir, child_config=Path(args.child_config),
+            ratio=int(placement.parent_grid_ratio),
+            start_time=contract.start_time,
+            parent={
+                # Absolute, because a run browser finds the parent run by
+                # the folder names in this path; a relative one typed at
+                # the command line names no run folder at all.  The
+                # checkpoint the same way, so the record names one file
+                # wherever read.
+                "run_dir": os.path.abspath(
+                    Path(contract.frames[0].path).parent),
+                "restart": (None if args.parent_restart is None
+                            else os.path.abspath(args.parent_restart)),
+                "frames": len(contract.frames),
+                "cadence_seconds": float(contract.interval_seconds),
+            },
+            name=child_run_name(
+                Path(contract.frames[0].path), grid_id=int(cfg.grid_id),
+                ratio=int(placement.parent_grid_ratio), dx=float(cfg.dx)))
+        # Armed beside the manifest, so the analysis frame -- written
+        # before a single step is integrated -- becomes a picture while the
+        # child is still running, as it does on every other route.
+        progress.arm_render(outdir=outdir, render_products=render_products,
+                            parent_frame=Path(contract.frames[0].path))
+        progress.emit("stage_started", stage="initialize", phase="preprocess")
+
     # PUBLISHED HERE: after every contract that can refuse this child has
     # passed and before the first minute of preprocessing is spent, so a
     # reader watching the directory sees a run it can trust, and sees it
-    # from the beginning of the work rather than the end.
-    progress.start(
-        outdir=outdir, child_config=Path(args.child_config),
-        ratio=int(placement.parent_grid_ratio),
-        start_time=contract.start_time,
-        parent={
-            # Absolute, because a run browser finds the parent run by the
-            # folder names in this path; a relative one typed at the
-            # command line names no run folder at all.  The checkpoint
-            # the same way, so the record names one file wherever read.
-            "run_dir": os.path.abspath(Path(contract.frames[0].path).parent),
-            "restart": (None if args.parent_restart is None
-                        else os.path.abspath(args.parent_restart)),
-            "frames": len(contract.frames),
-            "cadence_seconds": float(contract.interval_seconds),
-        },
-        name=child_run_name(
-            Path(contract.frames[0].path), grid_id=int(cfg.grid_id),
-            ratio=int(placement.parent_grid_ratio), dx=float(cfg.dx)))
-    # Armed beside the manifest, so the analysis frame -- written before
-    # a single step is integrated -- becomes a picture while the child
-    # is still running, as it does on every other route.
-    progress.arm_render(outdir=outdir, render_products=render_products,
-                        parent_frame=Path(contract.frames[0].path))
-    progress.emit("stage_started", stage="initialize", phase="preprocess")
+    # from the beginning of the work rather than the end.  A RESTART
+    # publishes after its checkpoint is restored instead: until then the
+    # folder is the stopped run's, and a refused restart must leave its
+    # manifest and report exactly as the stop left them.
+    if child_restart is None:
+        publish_start()
 
     # WHERE THE INTERPOLATION RUNS, PRICED BEFORE IT ALLOCATES.  The
     # boundary interpolation holds every parent field on the PARENT's
@@ -3483,16 +3679,28 @@ def _run(args: argparse.Namespace,
         geography=geography)
     if geography is not None:
         _log("child_terrain", **_jsonable(dict(initial.receipt["terrain"])))
-        if (surface is None
-                and child_surface_requirement(cfg) is not None):
-            surface = surface_on_child_geography(
-                contract.frames[0].path, placement=placement,
-                geography=geography,
-                num_soil_layers=soil_layer_count(cfg),
-                valid_time=contract.start_time,
-                terrain_child=initial.fields["HGT"],
-                psfc=initial.fields["PSFC"])
-            surface_file_receipts = [_file_receipt(surface.path)]
+    if (surface is None and land_geography is not None
+            and child_surface_requirement(cfg) is not None):
+        surface = surface_on_child_geography(
+            contract.frames[0].path, placement=placement,
+            geography=land_geography, num_soil_layers=soil_layer_count(cfg),
+            valid_time=contract.start_time, terrain_child=initial.fields["HGT"],
+            psfc=initial.fields["PSFC"])
+        surface_file_receipts.append(_file_receipt(surface.path))
+    # Noah mosaic's land-use fractions, from the source the child's
+    # dominant category came from; None when mosaic is off.
+    mosaic_landuse = child_mosaic_landuse(
+        cfg, surface=supplied or surface, geography=land_geography,
+        surface_from=surface_from, parent_frame=contract.frames[0].path,
+        parent_restart=args.parent_restart,
+        placement=placement)
+    mosaic_receipt = {}
+    if mosaic_landuse is not None:
+        mosaic_receipt = dict(source=mosaic_landuse["source"],
+                              mosaic_cat=int(cfg.mosaic_cat),
+                              categories=int(mosaic_landuse["landusef"].shape[0]),
+                              processed=bool(mosaic_landuse["processed"]))
+        _log("child_noah_mosaic", **mosaic_receipt)
     conversion = initial.receipt.get("conversion")
     if conversion is not None:
         _log("microphysics_conversion",
@@ -3502,14 +3710,14 @@ def _run(args: argparse.Namespace,
              species_action_counts=dict(conversion["species_action_counts"]),
              device=conversion["device"],
              host_chunked=bool(conversion["host_chunked"]))
-    prepared = build_offline_lateral_boundaries(
-        contract, placement,
-        target_mp_physics=cfg.mp_physics,
-        backend=preprocess_backend,
-        child_eta_levels=cfg.eta_levels, child_cfg=cfg,
-        spec_bdy_width=cfg.spec_bdy_width,
-        spec_zone=cfg.spec_zone, relax_zone=cfg.relax_zone,
-        geography=geography)
+    boundary_options = dict(target_mp_physics=cfg.mp_physics, backend=preprocess_backend,
+                            child_eta_levels=cfg.eta_levels, child_cfg=cfg, geography=geography)
+    if strip is None:
+        prepared = build_offline_lateral_boundaries(
+            contract, placement, edge_plan=edge, spec_bdy_width=cfg.spec_bdy_width,
+            spec_zone=cfg.spec_zone, relax_zone=cfg.relax_zone, **boundary_options)
+    else:
+        prepared, edge_report = strip_boundaries(strip, contract, placement, **boundary_options)
     # A float32 SINT of a number moment can round across zero.  When it
     # does, say so with the numbers: the cells touched, the tolerance and
     # the most negative value are what tell a reader whether they watched
@@ -3521,13 +3729,32 @@ def _run(args: argparse.Namespace,
              fields={name: dict(account)
                      for name, account in initial_clamp.items()})
     child = build_offline_child_domain_state(initial, cfg)
-    attach_streaming_lateral_boundaries(child, prepared.boundaries)
+    if strip is None:
+        edge_report = prepared.edge_receipt
+        if edge_report is None:
+            from dataclasses import replace as replace_prepared
+            boundaries, edge_report = serve_child_edge(
+                prepared.boundaries, cfg, contract.interval_seconds)
+            prepared = replace_prepared(prepared, boundaries=boundaries)
+        elif edge_report["near_zero"]:
+            print("WARNING: Child edge serves less than 5% of the parent for "
+                  + ", ".join(edge_report["near_zero"]), file=sys.stderr, flush=True)
+    if edge.policy == "auto":
+        # An archive that already resolves the cores keeps its own linear
+        # clock, and the prepared tables' report says so.
+        edge_report = {**edge_summary, **edge_report}
+        edge_seconds = edge_report["interval_seconds"]
+    else:
+        edge_report.update(edge_summary)
+        edge_seconds = edge.seconds
+    boundaries = prepared.boundaries
+    attach_streaming_lateral_boundaries(child, boundaries)
     # Davies clock bind (production semantics): boundary consumers take
     # WRF's post-increment dtbc recurrence from a bound integer-tick
     # clock, exactly like the experiment tree's root.
     clock = _child_boundary_clock(
-        cfg, lbc_interval_seconds=contract.interval_seconds,
-        steps=steps, output_steps=output_steps)
+        cfg, lbc_interval_seconds=edge_seconds if strip is None else strip.interval,
+        steps=steps, output_steps=output_steps, exact_step=exact_step)
     bind_lateral_boundary_clock(child, clock)
     gsfc_setup = {}
     if radiation_scheme_ids(cfg)[1] == 2:
@@ -3537,16 +3764,22 @@ def _run(args: argparse.Namespace,
         gsfc_grid = (geography.grid if geography is not None else
                      child_projected_grid(contract.frames[0].path, placement)[0])
         gsfc_setup["radiation_center_lat"] = float(gsfc_grid.cen_lat)
-    driver = _initialize_child_physics(child, cfg, initial, surface,
-                                       initial.valid_time,
-                                       **gsfc_setup,
-                                       **({"terrain_drag_static": geography.fields}
-                                          if geography is not None and
-                                          (cfg.topo_wind or cfg.gwd_opt
-                                           or cfg.mosaic_lu or cfg.mosaic_soil
-                                           or cfg.sf_lake_physics
-                                           or cfg.usemonalb
-                                           or cfg.rdlai2d) else {}))
+    from woof.ingest.lake_state import lakes_restored_from
+    # A restart restores its lakes over this driver, so it asks for no analysis.
+    with lakes_restored_from(None if child_restart is None else "the checkpoint"):
+        driver = _initialize_child_physics(child, cfg, initial, surface,
+                                           initial.valid_time,
+                                           **gsfc_setup,
+                                           **({"mosaic_landuse": mosaic_landuse}
+                                              if mosaic_landuse is not None
+                                              else {}),
+                                           **({"terrain_drag_static": land_geography.fields}
+                                              if land_geography is not None and
+                                              (cfg.topo_wind or cfg.gwd_opt
+                                               or cfg.mosaic_lu or cfg.mosaic_soil
+                                               or cfg.sf_lake_physics
+                                               or cfg.usemonalb
+                                               or cfg.rdlai2d) else {}))
     ozone_routing = _child_ozone_routing(driver)
     # A WARM START (woof.offline_child_warm): an earlier child of this one,
     # at a nearby placement, carries what it integrated over the ground both
@@ -3565,6 +3798,41 @@ def _run(args: argparse.Namespace,
         except WarmStartRefusal as error:
             raise OfflineChildContractError(str(error)) from error
         _log("child_warm_start", **_jsonable(warm_receipt))
+    if child_restart is not None:
+        # THE RESTART, restored into the child just prepared -- after its
+        # driver is attached and before the stepper fills any store, so a
+        # streamed child's store is filled from the restored state.  The
+        # engine's own restore (woof.io.restart.restore_restart): the
+        # configuration echo, the setup fingerprint (base state,
+        # coordinates, map factors and every lateral boundary interval
+        # built from the parent files), the physics setup and every array
+        # are checked before anything is overwritten, so a checkpoint of
+        # another child, another parent archive or another physics is
+        # refused here with the reason and the child is untouched.
+        from woof.io.restart import (RestartManifestError,
+                                      RestartMismatchError, restore_restart)
+        from woof.offline_child_resume import seek_child_clock
+
+        try:
+            restore_restart(child_restart.path, child, cfg)
+        except (RestartMismatchError, RestartManifestError) as error:
+            raise OfflineChildContractError(
+                f"--restart {child_restart.path} does not belong to this "
+                f"child: {error}.  The child's boundary tables are part of "
+                "that setup, so a parent file that changed since the child "
+                "stopped is refused here too") from None
+        from woof.ingest.lake_state import mark_restored
+        mark_restored([driver], checkpoint=child_restart.path)
+        seek_child_clock(clock, child_restart.step)
+        if (clock.ticks != child_restart.step * clock.spec.step_ticks
+                or float(child.elapsed_seconds) != float(clock.elapsed_seconds)):
+            raise OfflineChildContractError(
+                f"--restart {child_restart.path}: the restored child is at "
+                f"model second {float(child.elapsed_seconds):g} and its "
+                f"boundary clock at {float(clock.elapsed_seconds):g}")
+        _log("child_restart", **child_restart.receipt(),
+             frames_kept=[str(path) for path in restart_frames])
+        publish_start()
     cp.cuda.runtime.deviceSynchronize()
     # ``[tiles]``, wired exactly the way the prepared front doors wire it
     # (woof.prepared_single_domain_forecast: decide ONCE, hand the decision
@@ -3579,6 +3847,13 @@ def _run(args: argparse.Namespace,
     # every tile buffer with the domain's own physics selectors, so a
     # stepper made against a bare DomainState would carry a different
     # inventory than the domain it is meant to be.
+    #
+    # THE HOST-STORE [tiles] ROAD GIVES THE CARD BACK.  The child was built
+    # whole on the card. Write frame zero before switching to a host view
+    # of the store. Drop both the domain and its driver before allocating
+    # the tile buffers. Later frames and checkpoints read the store directly.
+    detached = (not devices.enabled and bool(getattr(streaming_decision, "stream", False))
+                and str(getattr(streaming_decision, "store", "")) == "host")
     if devices.enabled:
         # THE RANKED ROAD (experimental, [devices] count > 1): the child was
         # built whole on the first card exactly as above, its carriers and
@@ -3598,11 +3873,24 @@ def _run(args: argparse.Namespace,
             child, cfg, decision=streaming_decision,
             build=streaming.ranked_domain_builder(
                 bundle, clock=clock, options=devices))
+        # The child is bound to its slabs, as the prepared ranked routes bind
+        # node.state (prepared_single_domain_forecast): the history writer's
+        # resets of the running maxima (uh_diag._zero_domain_slot) and every
+        # other reader of state._streamed_domain then reach the slabs that
+        # hold the domain.  Unbound, the resets zeroed only the child's copy
+        # and the slabs' windows ran on: on a 500 m split child (11 Dec
+        # 2026) UP_HELI_MAX01/02/03 at 14Z were the maxima since 12Z, not
+        # since 13Z, in 41 per cent of the cells; every other field was the
+        # one-slab run's to the bit.
+        child._streamed_domain = stepper
         gy, gx = devices.resolved_grid(cfg.nx, cfg.ny)
         _log("child_devices", count=int(devices.count),
              cards=list(devices.device_ids()), grid=[int(gy), int(gx)],
              halo=int(streaming_decision.halo),
              transport=str(devices.transport))
+    elif detached:
+        streaming.prepare_resident_store(child, cfg)
+        stepper = None
     else:
         stepper = streaming.make_stepper(
             child, cfg, tiles, decision=streaming_decision,
@@ -3625,7 +3913,11 @@ def _run(args: argparse.Namespace,
          boundary_device_reload_count=lateral_boundary_reload_count(child),
          memory=child_memory_initial)
 
-    output_paths: list[Path] = []
+    # A restart's frames up to its checkpoint are the run's own record:
+    # listed (and receipted in the report) as this run's, never rewritten.
+    output_paths: list[Path] = list(restart_frames)
+    child_statics = None
+    released_uploads = 0
 
     def emit_output() -> None:
         valid = initial.valid_time + timedelta(
@@ -3636,7 +3928,11 @@ def _run(args: argparse.Namespace,
         # without the copy every frame after the cold-start one would be the
         # initial condition under a later timestamp -- correct inventory,
         # correct Times, no forecast.  Zero and a getattr when resident.
-        streaming.refresh_streamed_state(stepper, child)
+        store_frame = None
+        if detached and stepper is not None:
+            store_frame = stepper.history_fields()
+        else:
+            streaming.refresh_streamed_state(stepper, child)
         refl = _history_refl_10cm(child, cfg, clock.ticks)
         path = outdir / wrfout_filename(valid, domain_id=cfg.grid_id)
         _write_frame(path, child, cfg, initial, valid,
@@ -3644,7 +3940,8 @@ def _run(args: argparse.Namespace,
                      surface=surface, history_selection=history_selection,
                      simulation_start=getattr(args, "simulation_start", None),
                      history_parent_start=getattr(args, "history_parent_start",
-                                                  None))
+                                                  None),
+                     store_frame=store_frame, statics=child_statics)
         output_paths.append(path)
         # History-interval reset of the UP_HELI_MAX window (no-op unless
         # the child config enables nwp_diagnostics; the synchronous
@@ -3667,7 +3964,10 @@ def _run(args: argparse.Namespace,
     # model's choice, so a grandchild derived from it inherits that label
     # (A181); absent for a written one.  A header with neither is what it
     # always was.
+    from woof.io.restart import fixed_step_header
     restart_header = {
+        **fixed_step_header(clock.step_ticks, clock.tick_den),
+        "domain_start_time": initial.valid_time.isoformat(),
         **({} if conversion is None else {
             "offline_microphysics_conversion": _jsonable(conversion)}),
         **auto_epssm_header(
@@ -3676,8 +3976,10 @@ def _run(args: argparse.Namespace,
             else ())}
     checkpoints = ChildCheckpoints(
         outdir, grid_id=cfg.grid_id, keep=keep_checkpoints,
-        write=lambda path: write_restart(
-            path, child, cfg, tree_header=restart_header or None))
+        write=lambda path: (
+            stepper.write_restart(path, cfg, tree_header=restart_header or None).path
+            if detached else
+            write_restart(path, child, cfg, tree_header=restart_header or None)))
     carriers_refreshed = 0
 
     def emit_checkpoint() -> None:
@@ -3687,7 +3989,8 @@ def _run(args: argparse.Namespace,
         # so without the copy every checkpoint would be the initial
         # condition under a later clock.  Zero and a getattr when resident.
         nonlocal carriers_refreshed
-        carriers_refreshed = streaming.refresh_streamed_state(stepper, child)
+        carriers_refreshed = (0 if detached else
+                              _refresh_child_checkpoint(stepper, child))
         valid = initial.valid_time + timedelta(
             seconds=float(clock.elapsed_seconds))
         path, retired = checkpoints.emit(valid)
@@ -3696,9 +3999,70 @@ def _run(args: argparse.Namespace,
              retired=[str(old) for old in retired])
 
     progress.emit("stage_started", stage="forecast", phase="integrate")
-    emit_output()
+    if strip is not None:
+        boundaries.intervals.start_prefetch()
+    from fractions import Fraction
+    strip_cfg = replace(cfg, dt=Fraction(clock.spec.step_ticks, clock.tick_den))
+    strips = strip_output(outdir, strip_cfg, initial.valid_time,
+                          lambda: (initial.fields["XLAT"], initial.fields["XLONG"]),
+                          resume_step=None if child_restart is None else child_restart.step)
+    if strips is not None:
+        # The next child needs evidence for native THM in its cold-start frame.
+        projection_attrs = dict(projection_attrs, USE_THETA_M=np.int32(cfg.use_theta_m))
+        if child_restart is None:
+            strips.capture(0, child, stepper)
+    first_step = 1
+    if child_restart is None:
+        emit_output()
+    else:
+        # On from the step after the checkpoint; its own frame and every
+        # earlier one, and their strip records, are already on disk.
+        first_step = child_restart.step + 1
+    if detached:
+        # The first frame above was written from the whole state, as on the
+        # old road; from here on the state is given back.  The static map
+        # rows every frame repeats are kept on the host.
+        child_statics = _static_output_fields(child)
+        # The analysis-frame health reading, taken here for the reason the
+        # streamed observer takes it off the state before the first sweep:
+        # the state still IS the initial condition.  Same call, same width.
+        from woof.core.dycore import stability_report
+        initial_health = stability_report(
+            child, cfg,
+            boundary_width=int(getattr(cfg, "spec_bdy_width", 0) or 0) or None)
+        bundle = streaming.resident_store_bundle(
+            child, cfg, boundaries=prepared.boundaries)
+        import gc
+
+        setup_thb = getattr(child, "_setup_thb", None)
+        pool = cp.get_default_memory_pool()
+        before = int(pool.used_bytes())
+        released_uploads = lateral_boundary_reload_count(child)
+        child = streaming.canonical_store_state(bundle, cfg)
+        del driver
+        gc.collect()
+        cp.cuda.runtime.deviceSynchronize()
+        pool.free_all_blocks()
+        released = dict(pool_used_before=before, pool_used_after=int(pool.used_bytes()),
+                        pool_held_after=int(pool.total_bytes()))
+        stepper = streaming.make_stepper(
+            child, cfg, tiles, decision=streaming_decision,
+            build=streaming.store_domain_builder(bundle, clock=clock))
+        if setup_thb is not None and getattr(bundle.template, "_setup_thb", None) is not None:
+            stepper._original_setup_thb = np.asarray(setup_thb, dtype=np.float32)
+        # The run loop's readers that reset a whole-domain accumulator
+        # (uh_diag.reset_up_heli_max) find the store through these.
+        child._streamed_domain = stepper
+        setattr(child, streaming.STREAMED_SCRATCH_ATTR,
+                {key.split("/", 1)[1]: value for key, value in stepper.store.items()
+                 if key.startswith("scratch/")})
+        child_stability = streaming.stability_observer(stepper)
+        del bundle
+        _log("child_snapshot_released", **released,
+             template_rows=1, memory=_memory_snapshot(cp))
     step_seconds = []
-    child_health = child_stability(child, cfg)
+    child_health = (initial_health if detached else
+                    _read_child_health(child_stability, child, cfg))
     # THE HEALTH RECORD'S OWN HISTORY, kept because the capsule reads it
     # back.  The per-step line already carried w_max and the CFL and then
     # dropped them on the floor, so the refusal at the end of a blow-up
@@ -3708,7 +4072,7 @@ def _run(args: argparse.Namespace,
     trend: list[dict] = []
     trend_depth = nonfinite_trend_checks(
         None if health_steps is None else health_steps * float(cfg.dt))
-    for step_index in range(1, steps + 1):
+    for step_index in range(first_step, steps + 1):
         # The executor's exact per-step recurrence (core/clock.py
         # execute_schedule): dtbc zeroes at every external interval seam
         # including t=0, prepare_step applies WRF's post-increment
@@ -3723,8 +4087,10 @@ def _run(args: argparse.Namespace,
         cp.cuda.runtime.deviceSynchronize()
         step_seconds.append(time.perf_counter() - step_started)
         clock.advance()
+        if strips is not None:
+            strips.capture(step_index, child, stepper)
         if step_index % health_steps == 0 or step_index == steps:
-            child_health = child_stability(child, cfg)
+            child_health = _read_child_health(child_stability, child, cfg)
             health_fields = child_health_log_fields(child_health)
             # Both readings in the carrying shape the health decoder
             # produced them in, state words included, and WHERE the |w|
@@ -3745,7 +4111,7 @@ def _run(args: argparse.Namespace,
                  **health_fields,
                  w_max_cell=health_row["w_max_cell"],
                  w_max_edge=health_row["w_max_edge"],
-                 boundary_device_reload_count=lateral_boundary_reload_count(child),
+                 boundary_device_reload_count=released_uploads + lateral_boundary_reload_count(child),
                  memory=memory,
                  wall_seconds=time.perf_counter() - started)
             progress.emit("model_progress", domain=int(cfg.grid_id),
@@ -3767,7 +4133,8 @@ def _run(args: argparse.Namespace,
                 # writer does it: without it the survey would read the
                 # initial condition and report a perfectly finite field
                 # over a run that had just gone non-finite.
-                survey = _survey_nonfinite_child(streaming, stepper, child)
+                survey = (_survey_nonfinite_store(stepper) if detached else
+                          _survey_nonfinite_child(streaming, stepper, child))
                 raise OfflineChildNonFinite(describe_nonfinite_child(
                     step=step_index, total_steps=steps,
                     model_seconds=float(clock.elapsed_seconds),
@@ -3795,10 +4162,18 @@ def _run(args: argparse.Namespace,
             # child's checkpoint from being the analysis under a later
             # clock, stated there rather than inferred from the output
             # cadence happening to coincide.
+            if strips is not None:
+                strips.flush()
             emit_checkpoint()
     restart = checkpoints.last
     sample = np.asarray(step_seconds, dtype=np.float64)
     warm = sample[1:] if sample.size > 1 else sample
+    if strips is not None:
+        strips.close()
+    if strip is not None:
+        boundaries.intervals.close()
+        if strip.header.get("live"):
+            strip.verify_records()
     _verify_file_receipts(
         parent_file_receipts, label="parent history input")
     _verify_file_receipts(
@@ -3819,6 +4194,8 @@ def _run(args: argparse.Namespace,
         "child_levels_override": (
             None if getattr(args, "child_levels", None) is None
             else str(args.child_levels)),
+        "lateral_boundary_hydrometeors": edge_report,
+        **({"parent_strip": strip.receipt()} if strip is not None else {}),
         "effective_nz": int(cfg.nz),
         "effective_eta_levels": (
             None if cfg.eta_levels is None
@@ -3847,13 +4224,13 @@ def _run(args: argparse.Namespace,
                 getattr(args, "accepted_parent_cadence", False)),
             "max_boundary_interval_seconds": float(
                 args.max_boundary_interval_seconds),
-            "effective_interval_seconds": float(contract.interval_seconds),
+            "effective_interval_seconds": edge_seconds,
         },
         "boundary_clock": {
             "semantics": "wrf-dtbc-bound",
             "tick_den": int(clock.tick_den),
             "step_ticks": int(clock.spec.step_ticks),
-            "lbc_interval_seconds": float(contract.interval_seconds),
+            "lbc_interval_seconds": edge_seconds,
             "final_ticks": int(clock.ticks),
         },
         # WHERE THE OZONE CAME FROM, said rather than inferred.  Under
@@ -3878,13 +4255,14 @@ def _run(args: argparse.Namespace,
             "initial": _jsonable(initial.receipt.get("terrain")),
         },
         "child_surface_file_receipts": surface_file_receipts,
+        **({"child_noah_mosaic": mosaic_receipt} if mosaic_receipt else {}),
         # The online nest edge's own contract receipt for a child of a
         # different scheme (species actions, closure constants, source and
         # target identity), plus where this lane ran it; None when the
         # child inherited its parent's scheme.
         "microphysics_conversion": _jsonable(conversion),
         "boundary_conversion_frames": (
-            0 if conversion is None else sum(
+            0 if conversion is None else strip.count + 1 if strip is not None else sum(
                 1 for receipt in prepared.frame_receipts
                 if receipt.get("conversion") is not None)),
         "preparation_seconds": prepared.preparation_seconds,
@@ -3911,9 +4289,10 @@ def _run(args: argparse.Namespace,
         "disk": disk,
         "boundary_intervals": len(prepared.boundaries.intervals),
         "boundary_device_resident_bytes": boundary_bytes,
-        "boundary_device_reload_count": lateral_boundary_reload_count(child),
+        "boundary_device_reload_count": released_uploads + lateral_boundary_reload_count(child),
         "child_steps": steps,
-        "child_simulated_seconds": float(child.elapsed_seconds),
+        "child_simulated_seconds": float(
+            stepper.elapsed_seconds if detached else child.elapsed_seconds),
         "child_step_warm_mean_seconds": float(warm.mean()),
         "child_memory_initial": child_memory_initial,
         "child_pool_reserved_peak_bytes": child_pool_reserved_peak,
@@ -3946,6 +4325,14 @@ def _run(args: argparse.Namespace,
             "parent's fields -- WRF's monthly WIF climatology or "
             "thompson_init's synthetic profile -- is recorded in the "
             "PARENT run's report, and is the answer for this child too")))
+    if child_restart is not None:
+        # Only a continued child carries this block, so the report of a
+        # child run from its start is the document it always was.
+        report["restart"] = dict(
+            child_restart.receipt(),
+            frames_kept=[str(path) for path in restart_frames])
+    if getattr(driver, "lake_initialization_receipt", None) is not None:
+        report["lake_initialization"] = dict(driver.lake_initialization_receipt)
     _publish_report(report, outdir)
     _log("complete", **report)
     return report
@@ -3955,6 +4342,8 @@ def _parser() -> argparse.ArgumentParser:
     from woof.resume import checkpoint_sets_argument
 
     parser = argparse.ArgumentParser(description=__doc__)
+    from woof.offline_edge import add_transport_argument
+    add_transport_argument(parser)
     parser.add_argument("--parent-history", type=Path, nargs="+", required=True)
     evidence = parser.add_mutually_exclusive_group(required=True)
     evidence.add_argument("--parent-restart", type=Path)
@@ -4030,6 +4419,12 @@ def _parser() -> argparse.ArgumentParser:
                         help="accumulated precipitation for the freshly "
                              "covered strip, per slot")
     parser.add_argument("--outdir", type=Path, required=True)
+    parser.add_argument("--restart", default=None, metavar="CHECKPOINT|latest",
+                        help="continue the stopped child in --outdir from "
+                             "its own checkpoint (a gpuwmrst_d0N_*.npz it "
+                             "wrote there, or 'latest' for the newest that "
+                             "reads whole) instead of starting a new child; "
+                             "every other flag must be the stopped run's")
     return parser
 
 

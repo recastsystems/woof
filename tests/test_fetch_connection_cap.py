@@ -55,7 +55,7 @@ def test_connection_lease_is_shared_across_processes_and_released_on_exit(tmp_pa
             acquired.set()
     waiter = threading.Thread(target=wait_for_slot)
     try:
-        assert ready.wait(10)
+        assert ready.wait(60)  # a spawned interpreter importing this module: seconds on a loaded host
         waiter.start()
         assert not acquired.wait(0.15)
         child.terminate()

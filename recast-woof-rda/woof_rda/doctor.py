@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
 import json
 import os
 import platform
@@ -15,6 +16,19 @@ from . import __version__, vram_need
 from .config import load_and_validate_config, load_config_lock_table, verify_config_sha256
 from .configs import CONFIGS_DIR
 from .errors import InsufficientVramError, MissingDataError, RefusedInputError
+
+#: What a working install imports: every requirement recast-woof-rda declares, by the name ``import`` uses, then
+#: CuPy (the ``gpu`` extra) and the hex engine inside recast-woof. tests/test_cli_and_guards.py holds this table and
+#: the next one to pyproject.toml, so a requirement added there cannot be missing here.
+DEPENDENCIES: Dict[str, str] = {
+    "numpy": "numpy", "scipy": "scipy", "netCDF4": "netCDF4", "PyYAML": "yaml", "Pillow": "PIL",
+    "requests": "requests", "eccodes": "eccodes", "cupy-cuda12x": "cupy", "recast-woof": "woof",
+}
+#: The ``torch`` extra (`woof rda torch-4dvar`, `woof rda torch-frames`); every other command runs without it.
+TORCH_EXTRA: Dict[str, str] = {
+    "torch": "torch", "transformers": "transformers", "safetensors": "safetensors", "xarray": "xarray",
+    "zarr": "zarr", "gcsfs": "gcsfs",
+}
 
 
 def query_nvidia_gpus() -> List[Dict[str, Any]]:
@@ -61,6 +75,14 @@ def _check_module(name: str) -> Dict[str, Any]:
         return {"available": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _installed_version(distribution: str) -> Optional[str]:
+    """A distribution's installed version from its metadata (nothing is imported), or None."""
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
 def run_doctor(
     *,
     engine: Optional[str] = None,
@@ -88,8 +110,10 @@ def run_doctor(
 
     deps = {
         pkg: _check_module(pkg)
-        for pkg in ("numpy", "scipy", "netCDF4", "yaml", "PIL", "requests", "cupy", "woof", "woof.hex")
+        for pkg in (*DEPENDENCIES.values(), "woof.hex")
     }
+    # Read from metadata, not imported: importing PyTorch and transformers takes seconds nobody asked for here.
+    torch_extra = {name: _installed_version(name) for name in TORCH_EXTRA}
     gpus = query_nvidia_gpus()
 
     fp32_env = {
@@ -138,6 +162,11 @@ def run_doctor(
     warnings: List[str] = []
     if not deps["cupy"]["available"]:
         warnings.append("cupy not installed (CPU-only mode; GPU 4D-Var execution requires CUDA + cupy)")
+    if not deps["eccodes"]["available"]:
+        warnings.append(
+            "eccodes does not import: radial velocities are dealiased without the HRRR wind background, from the "
+            "radar's own wind profile alone (remedy: python -m pip install 'eccodes>=2.37')"
+        )
     if not deps["woof.hex"]["available"]:
         warnings.append("woof.hex (WOOF-HEX-A, in recast-woof) does not import in this Python environment")
     if not gpus:
@@ -152,6 +181,7 @@ def run_doctor(
         "configs_locked_ok": all_configs_ok,
         "configs": config_checks,
         "dependencies": deps,
+        "torch_extra": torch_extra,
         "gpus": gpus,
         "sku_assessment": sku_assessment,
         "fp32_env": fp32_env,
@@ -206,6 +236,11 @@ def format_doctor_report(report: Dict[str, Any], as_json: bool = False) -> str:
     for pkg, info in report["dependencies"].items():
         st = f"OK ({info['version']})" if info["available"] else "MISSING"
         lines.append(f"    - {pkg}: {st}")
+    missing = [name for name, version in report["torch_extra"].items() if version is None]
+    lines.append(
+        "  PyTorch models ([torch] extra, optional): "
+        + ("installed" if not missing else f"not installed (missing: {', '.join(missing)})")
+    )
     if report["gpus"]:
         lines.append(f"  NVIDIA GPUs ({len(report['gpus'])}):")
         for g in report["gpus"]:

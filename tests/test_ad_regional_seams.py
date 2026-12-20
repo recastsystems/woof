@@ -72,7 +72,60 @@ def test_every_engine_seam_has_an_adjoint_handler_and_no_handler_is_orphaned():
 
 def test_the_seam_list_is_the_one_documented():
     names = {n for n in _all_seams() if not n.startswith(("test.", "tests."))}
-    assert len(names) == 52, sorted(names)
+    assert len(names) == 53, sorted(names)
+
+
+def test_the_radiation_bound_passes_its_gradient_inside_the_tables_and_none_at_an_edge(monkeypatch):
+    """Breakage this prevents: the bound hands the radiation new arrays; unrecorded (3.0.8 to 3.0.15), the surface
+    longwave had no derivative with respect to layer temperature, and the one-step gate still passed on 3.0.15."""
+    import numpy as np
+    from woof.ad.regional import seams
+
+    class Tape:
+        def __init__(self):
+            self.grads, self.ops, self.written = {}, [], []
+
+        def pin(self, arr):
+            pass
+
+        def mark_written(self, arr):
+            self.written.append(id(arr))
+
+        def record_custom_op(self, name, fn):
+            self.ops.append((name, fn))
+
+        def take_and_zero_grad(self, arr):
+            return self.grads.pop(id(arr), None)
+
+        def add_grad(self, arr, g):
+            self.grads[id(arr)] = self.grads.get(id(arr), 0.0) + g
+
+    tape = Tape()
+    monkeypatch.setattr(seams, "cp", np)
+    monkeypatch.setattr(seams, "_eng", lambda: tape)
+    play = np.array([[0.5, 50.0, 900.0]], dtype=np.float32)
+    tlay = np.array([[150.0, 250.0, 400.0]], dtype=np.float32)
+
+    def bound(play, temperature, tables):
+        return (None if play is None else np.maximum(play, np.float32(1.0)),
+                np.minimum(np.maximum(temperature, np.float32(160.0)), np.float32(355.0)))
+
+    out_p, out_t = seams.SEAMS["rrtmgp._bound_to_gas_tables"](bound, play, tlay, None)
+    assert [n for n, _ in tape.ops] == ["seam::rrtmgp_bound_play", "seam::rrtmgp_bound_temperature"]
+    assert tape.written == [id(out_p), id(out_t)]
+    tape.grads = {id(out_p): np.array([[2.0, 3.0, 5.0]]), id(out_t): np.array([[7.0, 11.0, 13.0]])}
+    for _, fn in reversed(tape.ops):
+        fn()
+    assert tape.grads[id(play)].tolist() == [[0.0, 3.0, 5.0]]     # 0.5 Pa was moved onto the lowest reference pressure
+    assert tape.grads[id(tlay)].tolist() == [[0.0, 11.0, 0.0]]    # 150 K and 400 K were moved onto the range's edges
+    assert id(out_p) not in tape.grads and id(out_t) not in tape.grads
+
+    tape.ops.clear()                                              # the level temperatures' call has no pressures
+    seams.SEAMS["rrtmgp._bound_to_gas_tables"](bound, None, tlay, None)
+    assert [n for n, _ in tape.ops] == ["seam::rrtmgp_bound_temperature"]
+    tape.ops.clear()                                              # no tables: the arrays themselves come back
+    same = seams.SEAMS["rrtmgp._bound_to_gas_tables"](lambda p, t, tables: (p, t), play, tlay, None)
+    assert same[0] is play and same[1] is tlay and tape.ops == []
 
 
 def test_watched_modules_and_elementwise_kernels_are_inert_while_the_slot_is_empty():

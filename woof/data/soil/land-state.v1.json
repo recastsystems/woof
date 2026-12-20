@@ -6,7 +6,27 @@
     "htessel": {
       "description": "ECMWF HTESSEL (ERA5, IFS): four layers 0-7, 7-28, 28-100, 100-289 cm.",
       "layer_ladders_cm": [[[0, 7], [7, 28], [28, 100], [100, 289]]],
-      "hydraulics": "htessel"
+      "hydraulics": "htessel",
+      "soil_class_maps": [
+        {
+          "id": "ifs-9km",
+          "moisture_fields": "mapped",
+          "file": "htessel-soil-class-ifs-9km-0p1.npz",
+          "spacing_deg": 0.1,
+          "search_radius_deg": 0.5,
+          "description": "ECMWF's soil type (parameter slt, static) of the 9 km IFS land surface at 0.1 degree: sources read through a mapping (IFS and ENS open data, AIFS). ECMWF's open data does not carry the parameter. Checked against the IFS open data of 18 Dec 2026 06Z f024: 99.5 % of land points hold no more water than the class's porosity.",
+          "citation": "Soil type file of ERA5-Land (same model grid as the IFS forecast), Munoz Sabater 2019, doi:10.24381/cds.e2161bac, CC BY 4.0. Stored as class numbers; 0 is no soil."
+        },
+        {
+          "id": "era5",
+          "moisture_fields": "native",
+          "file": "htessel-soil-class-era5-0p25.npz",
+          "spacing_deg": 0.25,
+          "search_radius_deg": 1.0,
+          "description": "ERA5's own soil type (parameter slt, static) at 0.25 degree: sources on ERA5's field names (the ERA5 routes). It differs from the 9 km map on 9 % of land.",
+          "citation": "ERA5 invariant soil type, Hersbach et al. 2020, doi:10.24381/cds.adbb2d47, CC BY 4.0. Stored as class numbers; 0 is no soil."
+        }
+      ]
     },
     "noah": {
       "description": "Noah / Noah-MP family (GFS, GEFS, GDAS, CFS, NAM; WRF Noah and Noah-MP): four layers 0-10, 10-40, 40-100, 100-200 cm.",
@@ -29,7 +49,7 @@
       "source": "ruc",
       "target": "noah",
       "rule": "copy the source moisture unchanged (stock WRF real.exe, gpuwm 2.9.8 and earlier)",
-      "evidence": "WOOF NYC 750 m city template (YSU, MM5 surface layer, Noah), HRRR 2026-10-28 12Z, 9 h replay on gpuwm 2.9.9 against 27 ASOS stations. The index remap took Noah's top layer on natural land from 0.150 to 0.106 (RUC wilting points sit above Noah's), latent heat on natural land fell to 40 W/m2 at +4 h against HRRR's 67, and 2 m dew point f04-09 ran -1.74 F against ASOS (rural -1.85, HRRR +0.50). Copying gave 54 W/m2, dew point f04-09 -1.41 F (rural -1.05), dew point RMSE f01-09 3.63 -> 3.45 F, 2 m T RMSE 2.09 -> 2.02 F. Report: WOOF-OPS/noah-city-first-hour-2026-10-29.",
+      "evidence": "WOOF NYC 750 m city template (YSU, MM5 surface layer, Noah), HRRR 2026-10-28 12Z, 9 h replay on gpuwm 2.9.9 against 27 ASOS stations. The index remap took Noah's top layer on natural land from 0.150 to 0.106 (RUC wilting points sit above Noah's), latent heat on natural land fell to 40 W/m2 at +4 h against HRRR's 67, and 2 m dew point f04-09 ran -1.74 F against ASOS (rural -1.85, HRRR +0.50). Copying gave 54 W/m2, dew point f04-09 -1.41 F (rural -1.05), dew point RMSE f01-09 3.63 -> 3.45 F, 2 m T RMSE 2.09 -> 2.02 F.",
       "why": "The index remap was measured only for HTESSEL into RUC. RUC into Noah has no evidence for it and scores worse against observations."
     }
   ],
@@ -37,15 +57,17 @@
     "htessel": {
       "citation": "IFS Documentation Cy47r3 Part IV (Physical processes), Table 8.9: van Genuchten soil classes of HTESSEL (Balsamo et al. 2009, J. Hydrometeor. 10, 623-643). Field capacity at -0.33 bar, permanent wilting point at -15 bar.",
       "classes": {
-        "1": {"name": "coarse", "wilting_point": 0.059, "field_capacity": 0.244},
-        "2": {"name": "medium", "wilting_point": 0.151, "field_capacity": 0.347},
-        "3": {"name": "medium fine", "wilting_point": 0.133, "field_capacity": 0.383},
-        "4": {"name": "fine", "wilting_point": 0.279, "field_capacity": 0.448},
-        "5": {"name": "very fine", "wilting_point": 0.335, "field_capacity": 0.541},
-        "6": {"name": "organic", "wilting_point": 0.267, "field_capacity": 0.663}
+        "1": {"name": "coarse", "wilting_point": 0.059, "field_capacity": 0.244, "saturation": 0.403},
+        "2": {"name": "medium", "wilting_point": 0.151, "field_capacity": 0.347, "saturation": 0.439},
+        "3": {"name": "medium fine", "wilting_point": 0.133, "field_capacity": 0.383, "saturation": 0.430},
+        "4": {"name": "fine", "wilting_point": 0.279, "field_capacity": 0.448, "saturation": 0.520},
+        "5": {"name": "very fine", "wilting_point": 0.335, "field_capacity": 0.541, "saturation": 0.614},
+        "6": {"name": "organic", "wilting_point": 0.267, "field_capacity": 0.663, "saturation": 0.766},
+        "7": {"name": "tropical organic", "wilting_point": 0.151, "field_capacity": 0.347, "saturation": 0.439, "comment": "the medium class's values, as the model uses them: ERA5 and IFS columns of this class stop at 0.439"}
       },
+      "porosity_tolerance": 0.005,
       "class_from_stas": {
-        "comment": "The target grid's own 16-class STAS (USDA) texture, assigned to the FAO texture class HTESSEL uses by the FAO class limits (coarse: clay < 18 % and sand > 65 %; medium: clay 18-35 % with sand > 15 %, or clay < 18 % with sand 15-65 %; medium fine: clay < 35 % and sand < 15 %; fine: clay 35-60 %; very fine: clay > 60 %) at each USDA class's centroid. The source cell's moisture index is formed with the source model's hydraulics for the soil at the point; the horizontal texture structure is the separate soil_downscale step.",
+        "comment": "Used only where the source's own class is not known (no class map at the point, or a route that passes no position), and never with a class that cannot hold the water found there. The target grid's own 16-class STAS (USDA) texture, assigned to the FAO texture class HTESSEL uses by the FAO class limits (coarse: clay < 18 % and sand > 65 %; medium: clay 18-35 % with sand > 15 %, or clay < 18 % with sand 15-65 %; medium fine: clay < 35 % and sand < 15 %; fine: clay 35-60 %; very fine: clay > 60 %) at each USDA class's centroid. The source cell's moisture index is formed with the source model's hydraulics for the soil at the point; the horizontal texture structure is the separate soil_downscale step.",
         "1": 1, "2": 1, "3": 1, "4": 2, "5": 3, "6": 2, "7": 2, "8": 3, "9": 2,
         "10": 4, "11": 4, "12": 4, "13": 6, "15": 2, "16": 2
       }

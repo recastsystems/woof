@@ -294,6 +294,7 @@ def _ptx(source: str, tmp_path: Path, name: str,
     return re.sub(r"^//.*$", "", out.read_text(encoding="utf-8"), flags=re.M)
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(_nvcc() is None, reason="no CUDA toolkit installed")
 def test_the_guard_generates_identical_code_at_the_shipped_tier(tmp_path):
     """The whole point, compiled: same PTX, guarded or not."""
@@ -305,6 +306,7 @@ def test_the_guard_generates_identical_code_at_the_shipped_tier(tmp_path):
             == _ptx(pre_change, tmp_path, "pre_change"))
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(_nvcc() is None, reason="no CUDA toolkit installed")
 def test_the_ptx_comparison_can_fail(tmp_path):
     """Negative control: a deeper tier enlarges the local frame, so the

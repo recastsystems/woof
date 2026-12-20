@@ -116,3 +116,19 @@ def test_binary64_and_binary32_agree_at_12z():
     from woof.core import gfs_v17_pool_f32 as pool
     iso = _iso(12, 0)
     assert B.start_time_from_iso(iso) == pool._start_time_from_iso(iso) == datetime(2024, 5, 21, 12, 0)
+
+
+@pytest.mark.parametrize("host", ("gfs_v17_host.GfsV17Host", "gfs_v17_pool_f32.GfsV17HostF32"))
+@pytest.mark.parametrize("start,elapsed,days", (
+    (datetime(2026, 12, 8, 12), 3600.0, 365), (datetime(2024, 5, 21, 0), 0.0, 366),
+    (datetime(2027, 12, 31, 18), 12 * 3600.0, 366)))
+def test_the_clock_gives_the_year_its_own_length(host, start, elapsed, days):
+    """THE BREAKAGE THIS PREVENTS: the pool template is of 2024, and no run set Noah-MP's year length, so every
+    forecast of 2025 or 2026 read its monthly leaf area on a year of 366 days."""
+    import importlib
+    module, name = host.split(".")
+    cls = getattr(importlib.import_module("woof.core." + module), name)
+    self = types.SimpleNamespace(f={"number_of_days_in_current_year": 366 if days == 365 else 365}, kdt=0, dt=360.0,
+                                 start_time=start, cp=np, _fast_fwd=False, _date_us_dev=None)
+    cls._clock(self, elapsed)
+    assert self.f["number_of_days_in_current_year"] == days

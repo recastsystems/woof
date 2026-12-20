@@ -35,7 +35,7 @@ LATTICE = 33  # parent-grid sample points per axis for coverage fractions
 
 
 class HydroDoorRefusal(ValueError):
-    """Explicit ``--hydro`` with no covering fabric: the request cannot be met."""
+    """Explicit ``--hydro`` (or ``[hydro] enabled = true``) with no covering fabric: the request cannot be met."""
 
 
 def _repo_root():
@@ -846,6 +846,24 @@ def _failure_memo(decision, config_path):
             / "preparation-failed.json")
 
 
+def explicit_request(requested, settings):
+    """How this launch asked for hydro explicitly, in words, or None for a launch that did not.
+
+    ``--hydro on`` (``requested == ""``) and the forecast configuration's own ``[hydro]`` table with
+    ``enabled = true`` (activation reason ``configuration_enabled``) are both explicit: a domain no fabric covers, or a
+    covering fabric whose preparation fails, refuses the launch with the gaps instead of running the forecast without
+    hydro.  Breakage it prevents: a configuration saying ``enabled = true`` ran with hydro off and said nothing, because
+    the door read it as a default run.
+    """
+    if requested == "":
+        return "--hydro was requested"
+    settings = settings or {}
+    if requested is None and settings.get("activation_reason") == "configuration_enabled":
+        where = settings.get("settings_path")
+        return "[hydro] enabled = true" + (f" in {where}" if where else "") + " asks for hydro"
+    return None
+
+
 def resolve_launch(settings, *, requested, config_path, table=None, plan_only=False,
                    prepared_launch=False, decision=None, _failed=()):
     """Launcher entry: the decision, the settings to run, and the settings file.
@@ -859,6 +877,7 @@ def resolve_launch(settings, *, requested, config_path, table=None, plan_only=Fa
     when the caller already holds it (the launcher that prepares the fabric
     beside the fetch, woof.hydro.runtime), so the door does not decide twice.
     """
+    asked = explicit_request(requested, settings)
     if decision is None or _failed:
         decision = decide(settings=settings, requested=requested, config_path=config_path,
                           table=table, excluded_providers=[item['provider'] for item in _failed])
@@ -882,7 +901,7 @@ def resolve_launch(settings, *, requested, config_path, table=None, plan_only=Fa
         decision["build"] = {"deferred": "dry run: the covering fabric is prepared when this launch runs"}
         return dict(settings or {}), None, decision
     memo = _failure_memo(decision, config_path) if decision["reason"] == "fabric_covered" else None
-    if memo is not None and prepared_launch and memo.is_file() and requested != "":
+    if memo is not None and prepared_launch and memo.is_file() and asked is None:
         # A forecast from a prepared root takes the preparation's own answer:
         # it never fetches again what its --prepare-only step already tried.
         # Breakage it prevents: the Milton forecast retried 739 hydro inputs
@@ -909,8 +928,8 @@ def resolve_launch(settings, *, requested, config_path, table=None, plan_only=Fa
             alternative = fallback(f'{type(error).__name__}: {error}')
             if alternative is not None:
                 return alternative
-            if requested == "":
-                raise HydroDoorRefusal(f"--hydro was requested but preparing the covering fabric "
+            if asked is not None:
+                raise HydroDoorRefusal(f"{asked} but preparing the covering fabric "
                                        f"{decision['provider']} failed: {type(error).__name__}: {error}") from error
             # Default-on run: the forecast still runs, hydro is off for this run
             # only and the receipt and stderr name the failure and its owner.
@@ -935,9 +954,9 @@ def resolve_launch(settings, *, requested, config_path, table=None, plan_only=Fa
         merged = dict(settings or {})
         merged.update(composed)
         return merged, path, decision
-    if requested == "" and not decision["enabled"] and decision["reason"] != "cli_off":
+    if asked is not None and not decision["enabled"] and decision["reason"] != "cli_off":
         raise HydroDoorRefusal(
-            "--hydro was requested but no hydrofabric covers this domain: "
+            f"{asked} but no hydrofabric covers this domain: "
             + "; ".join(f"[{gap['owner']}] {gap['gap']}" for gap in decision["gaps"]))
     # The decision travels in WOOF_HYDRO_DOOR_DECISION_JSON, never inside the
     # settings: settings feed the realization identity sealed in checkpoints.

@@ -1802,7 +1802,28 @@ pub fn try_load_remap_cache(
     expect: &RemapCacheExpectation<'_>,
 ) -> Option<CachedRemapBundle> {
     let dir = remap_cache_dir()?;
-    try_load_remap_cache_in(&dir, key, mesh, expect)
+    let hit = try_load_remap_cache_in(&dir, key, mesh, expect);
+    if let Some(line) = unused_entry_line(&dir, key, hit.is_some()) {
+        eprintln!("{line}");
+    }
+    hit
+}
+
+/// The line that names a kept entry the caller is about to rebuild; `None` when the entry was used or there is none.
+/// THE BREAKAGE THIS PREVENTS: the caller rebuilds and rewrites a refused entry, so a cache folder that keeps being
+/// refused cost the slow build on every call with nothing said.
+fn unused_entry_line(dir: &Path, key: &str, used: bool) -> Option<String> {
+    if used || !is_valid_cache_key(key) {
+        return None;
+    }
+    let path = dir.join(format!("{key}.bin"));
+    path.is_file().then(|| {
+        format!(
+            "rw-mpas: remap cache entry {} was not used (it does not match the live mesh, is damaged, or is of another \
+             cache version); the map is rebuilt and the entry rewritten where the folder allows",
+            path.display()
+        )
+    })
 }
 
 pub fn try_load_remap_cache_in(
@@ -2464,6 +2485,12 @@ mod tests {
         valid_bytes[mid] ^= 0xFF;
         std::fs::write(&path, &valid_bytes).unwrap();
         assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(), "single-byte flip must fail checksum");
+        // The refused entry is named; a used one, and a key with no entry, say nothing.
+        let line = unused_entry_line(&dir, &key, false).expect("a refused entry is named");
+        assert!(line.contains(&path.display().to_string()) && line.contains("was not used"), "{line}");
+        assert!(unused_entry_line(&dir, &key, true).is_none());
+        assert!(unused_entry_line(&dir, &"0".repeat(64), false).is_none());
+        assert!(unused_entry_line(&dir, "../evil", false).is_none());
         save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
         assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_some(), "healing save must restore cache hit");
 

@@ -26,6 +26,13 @@ REVIEW_SECONDS = 900
 SLOW_ACTIONS = ("start", "resume", "start-plan", "review-plan", "stage-plan")
 #: The actions that create a job, and therefore name their attempt.
 LAUNCH_ACTIONS = ("start", "resume", "start-plan")
+#: What a stop is allowed to take. The node answers once the job's processes
+#: are proven gone, which on a loaded node can take most of a minute (the
+#: node's own bound is ``woof.remote_worker.STOP_CONFIRM_SECONDS``), and it
+#: says nothing while it waits; this covers that bound plus the SSH connection
+#: and a slow interpreter start on that node, so the client never gives up
+#: on a stop the node is still confirming.
+STOP_SECONDS = 150
 REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
@@ -402,7 +409,9 @@ def remote_main(args) -> int:
                 from woof.remote_input_transfer import verify_review_file
                 request["expected_source_blobs_sha256"] = verify_review_file(args.source_inputs_file)
             reply = (_transport(command, {**request, "keepalive": True}, timeout=REVIEW_SECONDS)
-                     if action in SLOW_ACTIONS else _transport(command, request))
+                     if action in SLOW_ACTIONS
+                     else _transport(command, request, timeout=STOP_SECONDS) if action == "stop"
+                     else _transport(command, request))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         reply = result(action, ok=False, error={"type": type(error).__name__, "message": str(error)})
     if action in SLOW_ACTIONS and not reply["ok"] and command is not None and isinstance(reply.get("error"), dict):
@@ -475,10 +484,10 @@ def register_cli(subparsers) -> None:
             command.add_argument("--profile", choices=("viewer-2d-v1", "full-science-v1"), default=None,
                                  help="native processing profile the gallery draws from; omit for the compact viewer profile")
             command.add_argument("--products", help="render catalog selectors separated by commas; omit for this run's own selection, empty for the node's default set")
-            command.add_argument("--width", type=int, help="panel width in pixels, 256..4096; default 1200")
-            command.add_argument("--height", type=int, help="panel height in pixels, 256..4096; default 900")
+            command.add_argument("--width", type=int, help="panel width in pixels, 256..4096; with neither size each canvas follows its domain (a height alone takes 1200)")
+            command.add_argument("--height", type=int, help="panel height in pixels, 256..4096; with neither size each canvas follows its domain (a width alone takes 900)")
             command.add_argument("--theme", help="built-in theme or theme JSON path on the node; files may extend woof-light or woof-dark")
-            command.add_argument("--layout", choices=("auto", "fixed"), help="auto sizes each canvas from its domain; fixed keeps the requested size, default 1200x900")
+            command.add_argument("--layout", choices=("auto", "fixed"), help="auto (the default when no size is given) sizes each canvas from its domain; fixed keeps the requested size, 1200x900 when none is given")
         if action == "sync-processed-frame":
             command.add_argument("--cache-root", required=True, help="owned local directory for immutable native processed stores")
             command.add_argument("--sequence", type=int, help="exact native output commit sequence; omit for latest")

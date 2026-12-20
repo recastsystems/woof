@@ -396,24 +396,219 @@ def test_leaf_move_receipt_carries_no_descendants_key():
     assert "descendants" not in receipt
 
 
-def test_mid_tree_move_refuses_when_it_would_strand_a_descendant():
+def test_mid_tree_move_reinitialises_a_descendant_it_strands(capsys):
     """The mover keeps overlap; a much finer descendant may not.
 
     The same physical step is a larger fraction of a finer domain, so the
-    disjoint test has to be applied per descendant and not inherited from
-    the mover's own plan.
+    disjoint test is applied per descendant and not inherited from the
+    mover's own plan.  A stranded descendant used to stop the forecast
+    ("off its own old ground"); it is now a new placement of THAT
+    descendant: its handler is handed the disjoint plan, re-initialises it
+    from its parent, and the receipt and the run log say so.  The mover,
+    which kept ground, is a plain move.
     """
     parent_plane, _parent, child = _cpu_tree()
-    _grandchild(child, ratio=3, nx=6, ny=6)
-    with pytest.raises(RelocationRefusal, match="off its own old ground"):
-        relocate_child(
-            child,
-            i_parent_start=int(child.cfg.i_parent_start) + 4,
-            j_parent_start=int(child.cfg.j_parent_start),
-            initializer=_initializer(parent_plane),
-            static_provenance="footprint-parametric synthetic statics (test)",
-            state_digest=lambda _s: "digest", staging="host",
-            reground_descendant=lambda **_k: {})
+    grand = _grandchild(child, ratio=3, nx=6, ny=6)
+    seen = []
+
+    def reground(*, node, plan, delta_parent_cells):
+        seen.append((int(node.cfg.grid_id), plan.disjoint))
+        return {"statics": "rebuilt (test)"}
+
+    receipt = relocate_child(
+        child,
+        i_parent_start=int(child.cfg.i_parent_start) + 4,
+        j_parent_start=int(child.cfg.j_parent_start),
+        initializer=_initializer(parent_plane),
+        static_provenance="footprint-parametric synthetic statics (test)",
+        state_digest=lambda _s: "digest", staging="host",
+        reground_descendant=reground)
+    assert seen == [(int(grand.cfg.grid_id), True)]
+    assert "new_placement" not in receipt          # the mover kept ground
+    assert receipt["donor_alignment"]["pass"] is True
+    (row,) = receipt["descendants"]
+    assert row["new_placement"] is True
+    assert row["plan"]["overlap_cells"] == 0
+    out = capsys.readouterr().out
+    assert (f"nest d{int(grand.cfg.grid_id):02d} re-initialised from its "
+            "parent at the new placement (no overlap)") in out
+    assert f"nest d{int(child.cfg.grid_id):02d} re-initialised" not in out
+
+
+# ---------------------------------------------------------------------------
+# A move with no overlap: a new placement of the nest (ENGINE-LIST row 42)
+# ---------------------------------------------------------------------------
+
+def _no_overlap_target(child):
+    """A placement on the parent that shares no cell with the child's."""
+    width = int(child.cfg.run.nx) // int(child.cfg.parent_grid_ratio)
+    return int(child.cfg.i_parent_start) - width - 1, int(child.cfg.j_parent_start)
+
+
+@pytest.mark.parametrize("staging", ["host", "device"])
+def test_a_move_with_no_overlap_reinitialises_the_child_from_its_parent(
+        staging, capsys):
+    """Nothing of the outgoing child survives, nothing refuses.
+
+    The child after the move is BITWISE the cold start at the new
+    placement (the initializer's output, i.e. the parent's): no transplant
+    wrote it, because there is no ground to carry state on.  The parent is
+    still witnessed unchanged, the coupler is rebuilt, and the receipt
+    names the move as a re-initialisation with no overlap.
+    """
+    parent_plane, _parent, child = _cpu_tree()
+    new_i, new_j = _no_overlap_target(child)
+    old_u = child.state.u.copy()
+    receipt = relocate_child(
+        child, i_parent_start=new_i, j_parent_start=new_j,
+        initializer=_initializer(parent_plane),
+        static_provenance="footprint-parametric synthetic statics (test)",
+        state_digest=lambda _s: "digest", staging=staging)
+
+    assert (child.cfg.i_parent_start, child.cfg.j_parent_start) == (new_i, new_j)
+    assert child.grid == "new-grid"
+    cold = _initializer(parent_plane)(child.cfg, None).state
+    for name in _FIELDS:
+        assert np.array_equal(getattr(child.state, name).view(np.uint32),
+                              getattr(cold, name).view(np.uint32)), name
+    assert not np.array_equal(child.state.u, old_u)
+
+    assert receipt["new_placement"] is True
+    assert receipt["plan"]["overlap_cells"] == 0
+    assert receipt["plan"]["spin_up_cells"] == receipt["plan"]["child_cells"]
+    assert receipt["transplant"]["stamped_field_count"] == 0
+    assert receipt["transplant"]["new_placement"] is True
+    assert receipt["donor_alignment"]["pass"] is None
+    assert receipt["donor_alignment"]["new_placement"] is True
+    assert receipt["parent_bitwise_unchanged"] is True
+    assert receipt["coupler"] == {"rolling_tables": "INVALID"}
+    block = receipt["reinitialization"]
+    assert block["reason"] == "no overlap"
+    assert block["overlap_cells"] == 0 and block["carried"] == []
+    assert block["placement_to"]["i_parent_start"] == new_i
+    # The segment chain still records the move, with overlap 0.
+    record = receipt["segment"]["records"][-1]
+    assert record["overlap_cells"] == 0
+    assert record["donor_alignment"]["pass"] is None
+    if staging == "host":
+        assert receipt["staging"]["snapshot_fields"] == 0
+    assert ("nest d02 re-initialised from its parent at the new placement "
+            "(no overlap)") in capsys.readouterr().out
+
+
+def test_a_move_with_no_overlap_uses_the_initializers_new_placement_form():
+    """A move's build skips the t=0 column-mass correction (its columns are
+    its own); a new placement's columns are all the parent's, so it asks
+    for the nest-birth form, and a move that keeps ground never does."""
+    parent_plane, _parent, child = _cpu_tree()
+    used = []
+    base = _initializer(parent_plane)
+
+    def move_build(new_dc, parent_node, **kwargs):
+        used.append("move")
+        return base(new_dc, parent_node, **kwargs)
+
+    def birth_build(new_dc, parent_node, **kwargs):
+        used.append("birth")
+        return base(new_dc, parent_node, **kwargs)
+
+    move_build.new_placement = birth_build
+    common = dict(initializer=move_build,
+                  static_provenance="footprint-parametric synthetic statics (test)",
+                  state_digest=lambda _s: "digest", staging="host")
+    relocate_child(child, i_parent_start=int(child.cfg.i_parent_start) + 1,
+                   j_parent_start=int(child.cfg.j_parent_start), **common)
+    new_i, new_j = _no_overlap_target(child)
+    relocate_child(child, i_parent_start=new_i, j_parent_start=new_j, **common)
+    assert used == ["move", "birth"]
+
+
+def test_a_mover_with_no_overlap_reinitialises_its_descendants_too(capsys):
+    """The mover lost its ground, so every descendant riding along did:
+    both are new placements, parent first, each named on the log."""
+    parent_plane, _parent, child = _cpu_tree()
+    grand = _grandchild(child, ratio=3, nx=60, ny=60)
+    seen = []
+
+    def reground(*, node, plan, delta_parent_cells):
+        seen.append(plan.disjoint)
+        return {"statics": "rebuilt (test)"}
+
+    new_i, new_j = _no_overlap_target(child)
+    receipt = relocate_child(
+        child, i_parent_start=new_i, j_parent_start=new_j,
+        initializer=_initializer(parent_plane),
+        static_provenance="footprint-parametric synthetic statics (test)",
+        state_digest=lambda _s: "digest", staging="host",
+        reground_descendant=reground)
+    assert seen == [True]
+    assert receipt["new_placement"] is True
+    assert receipt["descendants"][0]["new_placement"] is True
+    lines = [line for line in capsys.readouterr().out.splitlines()
+             if "re-initialised" in line]
+    assert lines == [
+        "nest d02 re-initialised from its parent at the new placement (no overlap)",
+        f"nest d{int(grand.cfg.grid_id):02d} re-initialised from its parent "
+        "at the new placement (no overlap)"]
+
+
+def test_leg_boundary_initializer_cold_starts_a_placement_with_no_overlap(capsys):
+    """The leg-boundary form (relocating_child_initializer) takes the same
+    rule: no shared cell is the cold start itself, not a refusal."""
+    from woof.core.nest_relocation import (placement_of,
+                                            relocating_child_initializer)
+
+    parent_plane, _parent, child = _cpu_tree()
+    new_i, new_j = _no_overlap_target(child)
+    initialize = relocating_child_initializer(
+        child.state, placement_from=placement_of(child.cfg),
+        initializer=_initializer(parent_plane))
+    new_dc = replace(child.cfg, i_parent_start=new_i, j_parent_start=new_j)
+    built = initialize(new_dc, None)
+    cold = _initializer(parent_plane)(new_dc, None).state
+    assert np.array_equal(built.state.thp, cold.thp)
+    (receipt,) = initialize.receipts
+    assert receipt["new_placement"] is True
+    assert receipt["transplant"]["stamped_field_count"] == 0
+    assert "re-initialised" in capsys.readouterr().out
+
+
+def test_no_overlap_continuation_takes_its_land_from_the_parent():
+    """The route preparer's staging: no shared ground means no statics
+    equality to assert and no donor column -- the land state is the
+    parent's masked interpolation, and a route that cannot supply one
+    refuses by name instead of cold-defaulting the soil."""
+    from woof.ingest.relocation_continuation import (
+        stage_relocation_continuation)
+
+    exp = _scaffold()
+    child_dc = exp.domains[1]
+    nx, ny = int(child_dc.run.nx), int(child_dc.run.ny)
+    width = nx // int(child_dc.parent_grid_ratio)
+    new_dc = replace(child_dc, i_parent_start=int(child_dc.i_parent_start) - width - 1)
+    captured = {"grid_id": int(child_dc.grid_id),
+                "i_parent_start": int(child_dc.i_parent_start),
+                "j_parent_start": int(child_dc.j_parent_start),
+                "fields": {"tsk": np.full((ny, nx), 290.0, np.float32)},
+                "static_fields": None}
+    static = {"LANDMASK": np.ones((ny, nx), np.float32)}
+    calls = []
+
+    def parent_land():
+        calls.append(True)
+        return {"fields": {"tsk": np.full((ny, nx), 301.0, np.float32)},
+                "receipt": {"source": "parent (test)"}}
+
+    staged = stage_relocation_continuation(captured, new_dc, static,
+                                           parent_land=parent_land)
+    assert calls == [True]
+    assert staged.new_placement and staged.fill is None
+    assert staged.statics_verdict["pass"] is None
+    assert staged.statics_verdict["compared_cells"] == 0
+    assert np.all(staged.land["tsk"] == 301.0)
+    assert staged.parent_land_receipt == {"source": "parent (test)"}
+    with pytest.raises(RelocationRefusal, match="parent land interpolator"):
+        stage_relocation_continuation(captured, new_dc, static)
 
 
 # ---------------------------------------------------------------------------
@@ -665,3 +860,65 @@ def test_descendant_statics_window_tracks_its_corridor_crop_origin():
 
 def replace_ns(obj, **kw):
     return SimpleNamespace(**{**vars(obj), **kw})
+
+
+def test_no_overlap_continuation_keeps_only_domain_clocks_and_accumulators():
+    """Per-column driver state is not written over a new placement (the
+    rebuilt driver's own initialization stands, as on a newborn); domain
+    clocks and the precipitation accumulators, by the archive rule, are."""
+    from woof.core.physics_continuation import (new_placement_continuation,
+                                                 shift_continuation)
+
+    exp = _scaffold()
+    child_dc = exp.domains[1]
+    nx, ny = int(child_dc.run.nx), int(child_dc.run.ny)
+    width = nx // int(child_dc.parent_grid_ratio)
+    plan = plan_relocation(
+        placement_from=Placement(grid_id=2, i_parent_start=85, j_parent_start=45),
+        placement_to=Placement(grid_id=2, i_parent_start=85 - width - 1,
+                               j_parent_start=45, generation=1),
+        parent_grid_ratio=3, child_nx=nx, child_ny=ny)
+    assert plan.disjoint
+    captured = {"mp_rainnc": np.full((ny, nx), 7.0, np.float32),
+                "pbl/qke": np.full((3, ny, nx), 0.5, np.float32),
+                "fields/nday": np.array(42.0)}
+    strip = {"mp_rainnc": np.zeros((ny, nx), np.float32)}
+    kept = new_placement_continuation(
+        shift_continuation(captured, plan, strip=strip))
+    assert set(kept) == {"mp_rainnc", "fields/nday"}
+    assert np.all(kept["mp_rainnc"] == 0.0)        # unvisited ground
+    assert float(kept["fields/nday"]) == 42.0      # the domain's calendar
+
+
+def test_parent_land_reads_the_statics_a_moved_parent_stands_on(monkeypatch):
+    """A descendant re-initialised in the same event as its parent's move
+    must read the land-use categories of the parent's NEW footprint: the
+    route's prepared-case record is refreshed only after the whole subtree
+    is rebuilt, so the node's own record wins when it has one."""
+    from woof import runtime
+    from woof.ingest import nest_spawn_init
+
+    seen = []
+
+    def fake(child_dc, parent_node, *, static_fields, parent_static_fields,
+             landuse_attrs, **_kwargs):
+        seen.append(parent_static_fields)
+        return {"fields": {}, "receipt": {}}
+
+    monkeypatch.setattr(nest_spawn_init, "spawn_land_state_from_parent", fake)
+    monkeypatch.setattr(runtime.PreparedTreeRelocationChildPreparer,
+                        "_landuse_attrs", lambda self, dc, static: {})
+    stale = {"LU_INDEX": np.zeros((2, 2))}
+    standing = {"LU_INDEX": np.ones((2, 2))}
+    model = SimpleNamespace(
+        _prepared_by_grid_id={2: SimpleNamespace(static_fields=stale)})
+    preparer = runtime.PreparedTreeRelocationChildPreparer(exp=None, model=model)
+    parent = SimpleNamespace(cfg=SimpleNamespace(grid_id=2))
+    child_dc = SimpleNamespace(grid_id=3)
+    preparer._parent_land(child_dc, parent, {"LU_INDEX": np.ones((6, 6))})
+    parent._footprint_static_fields = standing
+    preparer._parent_land(child_dc, parent, {"LU_INDEX": np.ones((6, 6))})
+    assert seen == [stale, standing]
+    orphan = SimpleNamespace(cfg=SimpleNamespace(grid_id=9))
+    with pytest.raises(RelocationRefusal, match="no statics on record"):
+        preparer._parent_land(child_dc, orphan, {"LU_INDEX": np.ones((6, 6))})

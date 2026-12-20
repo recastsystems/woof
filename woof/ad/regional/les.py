@@ -305,17 +305,18 @@ def lowpass_weights(ny: int, nx: int, gamma: float):
 
 
 def apply_lowpass(arr, gamma: float, *, ny: int, nx: int):
-    """The low-pass on the periodic core ``[..., :ny, :nx]`` of ``arr`` (float64 CuPy, in a new array).
+    """The low-pass on the periodic core ``[..., :ny, :nx]`` of ``arr`` (CuPy, in a new array of the derivative's type).
 
     A staggered field's duplicate face (index ``nx`` of u, ``ny`` of v) is left
     as it is, so the operator on the whole array is the filter on the core and
     the identity on the face: symmetric, hence its own transpose.
     """
     import cupy as cp
-    a = arr.astype(cp.float64, copy=True)
+    from woof.ad.regional.precision import W
+    a = arr.astype(W.dtype, copy=True)
     if gamma <= 0.0:
         return a
-    w = cp.asarray(lowpass_weights(ny, nx, gamma))
+    w = cp.asarray(lowpass_weights(ny, nx, gamma), dtype=W.dtype)
     core = a[..., :ny, :nx]
     a[..., :ny, :nx] = cp.fft.irfft2(cp.fft.rfft2(core, axes=(-2, -1)) * w, s=(ny, nx), axes=(-2, -1))
     return a

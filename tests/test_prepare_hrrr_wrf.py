@@ -1693,7 +1693,7 @@ def test_public_wrapper_rejects_mismatched_or_incomplete_physics_receipt():
 
 
 def test_public_wrapper_holds_correct_mode_morrison_nc_to_its_ndcnst_rule():
-    """WOOF 2026-11-02 run_a7dd82ef12cad0e4: member m0009-morrison-myj.
+    """WOOF 2026-11-02 the recorded run: member m0009-morrison-myj.
 
     The 2.9.7 producer receipts correct-mode (HN1) Morrison nc as the
     NDCNST droplet number; the consumer refused that receipt as missing
@@ -2021,6 +2021,15 @@ def test_the_wrapper_resolves_the_decoder_the_shared_ladder_resolves(
     monkeypatch.setattr(bridges, "crate_dir", lambda: tmp_path / "no-crate")
     monkeypatch.setattr(bridges, "_package_parent", lambda: site_packages)
     monkeypatch.setattr(bridges, "default_bridge_dir", lambda: staged)
+    # The wheel-bundled rung (woof/libexec/bridges, staged into a source
+    # tree by tools/stage_wheel_bridges.py) and the flat legacy
+    # ~/.woof/bridges rung are real places on a built machine; the
+    # negative control below is "nothing staged anywhere", so both are
+    # pointed at empty places too.
+    monkeypatch.setattr(bridges, "packaged_bridge_dir",
+                        lambda: tmp_path / "no-packaged")
+    monkeypatch.setattr(bridges, "legacy_bridge_candidates",
+                        lambda filename: ())
     monkeypatch.setattr(prepare, "BRIDGE_CRATE", tmp_path / "no-crate")
 
     # Negative control, watched firing: nothing staged, named refusal --

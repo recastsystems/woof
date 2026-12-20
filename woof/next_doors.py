@@ -6,7 +6,7 @@ breakage it prevents: the ArWen Global README's first step is a
 whole-globe GDAS analysis (``woof fetch --source gdas --hours 0 --mode
 full-file``), and the fetch then sent the reader to ``woof prep``, the
 regional route, which is not the global model's next step (gpuwm 3.0.5,
-found in a fresh-user test of woof global 0.3.0).
+found in a fresh-user test of gpuwm-global 0.3.0).
 
 A model that starts from a fetched folder is one row of :data:`ROWS`: the
 model's name, the package and module that say it is installed, the
@@ -73,7 +73,7 @@ def whole_globe_analysis(out: Path, manifest: dict) -> Path | None:
     return None
 
 
-#: The module of woof global, the package that ships ArWen Global.
+#: The module of gpuwm-global, the package that ships ArWen Global.
 GLOBAL_MODULE = "arwen_global"
 
 #: The suffix of a shipped experiment file.
@@ -83,11 +83,11 @@ CONFIG_SUFFIX = ".toml"
 def shipped_configs_folder(module: str = GLOBAL_MODULE) -> Path | None:
     """The folder of experiment files an installed model package ships.
 
-    woof global keeps its shipped experiments in the ``configs`` folder
+    gpuwm-global keeps its shipped experiments in the ``configs`` folder
     inside its package (``woof/globe/configs/<name>.toml``), the folder
     its own ``configs_dir.config_root()`` names.  The engine finds that
     folder by the package's location and reads the files as data; it
-    imports and runs none of woof global's code, so no engine module
+    imports and runs none of gpuwm-global's code, so no engine module
     depends on that package (``tests/test_obs_streams_in_engine.py``
     keeps it so).  None when the package is not installed or ships no
     such folder.
@@ -118,7 +118,7 @@ def shipped_config_names(folder: Path | None = None) -> tuple[str, ...]:
 def resolve_shipped_config(value) -> Path | None:
     """The shipped experiment a bare name means, or None.
 
-    The rule ``woof global`` applies to a name it is given: only a bare
+    The rule ``gpuwm-global`` applies to a name it is given: only a bare
     name (no folder) resolves, with or without ``.toml``, to the file of
     that name in the shipped folder.  A path with a folder is the
     caller's own file and never becomes the package's copy.
@@ -198,24 +198,24 @@ def _arwen_global_lines(source: str, out: Path,
     lines = []
     if len(shipped) == 1:
         name = shipped[0][1]
-        lines.append(f"  woof global go {name} --outdir OUT")
+        lines.append(f"  gpuwm-global go {name} --outdir OUT")
         lines.append(f"  # {name} reads this file as its [initial] "
                      f"analysis_grib from {Path.cwd()}.")
     elif shipped:
-        lines.append("  woof global go CONFIG --outdir OUT")
+        lines.append("  gpuwm-global go CONFIG --outdir OUT")
         lines.append(f"  # {len(shipped)} shipped configs read this file as "
                      f"their [initial] analysis_grib from {Path.cwd()}; one "
                      "per grid, smallest first:")
         lines.extend(f"  #   {name}" for name in one_per_grid(shipped))
-        lines.append("  # `woof global configs` lists every config.")
+        lines.append("  # `gpuwm-global configs` lists every config.")
     else:
-        lines.append("  woof global go CONFIG --outdir OUT")
+        lines.append("  gpuwm-global go CONFIG --outdir OUT")
         lines.append("  # CONFIG names this file in its [initial] table:")
         lines.append(f'  #   analysis_grib = "{analysis.as_posix()}"')
-        lines.append("  # `woof global configs` lists the shipped configs; "
+        lines.append("  # `gpuwm-global configs` lists the shipped configs; "
                      "copy one and edit it.")
-    lines.append("  # --outdir is yours; `woof global statics CONFIG` then "
-                 "`woof global run CONFIG` run the same day one stage at "
+    lines.append("  # --outdir is yours; `gpuwm-global statics CONFIG` then "
+                 "`gpuwm-global run CONFIG` run the same day one stage at "
                  "a time.")
     return tuple(lines)
 
@@ -223,7 +223,7 @@ def _arwen_global_lines(source: str, out: Path,
 #: Every model, other than the regional route, that starts from a fetched
 #: folder.  A new model is a row here, not a new branch in the fetch.
 ROWS: tuple[NextDoor, ...] = (
-    NextDoor(model="ArWen Global", package="woof global",
+    NextDoor(model="ArWen Global", package="gpuwm-global",
              module=GLOBAL_MODULE, sources=("gdas",),
              lines=_arwen_global_lines),
 )

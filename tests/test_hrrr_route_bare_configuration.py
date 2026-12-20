@@ -33,6 +33,7 @@ from woof.cli import main
 from woof.hrrr_route_inputs import render_namelist_input, route_input_paths
 from woof.runplan import PlanError, generate_intent_config
 from woof.toml_document import emit_experiment_toml
+from woof.provenance_gate import BANNER_ENV
 
 from test_runplan_hrrr_tree import _Observer, _plan, _stage
 
@@ -181,6 +182,9 @@ def test_the_dry_run_and_the_real_run_refuse_what_the_namelists_cannot_carry(
 
     with monkeypatch.context() as doors:
         _front_door_sees_the_gpu_runtime(doors)
+        # The startup banner is a "woof go:" line too, printed once per
+        # process: the count below would depend on which test ran first.
+        doors.setenv(BANNER_ENV, "0")
         assert main(["go", str(config), "--dry-run"]) == 2
         dry = refusal(capsys.readouterr().err)
         outdir = tmp_path / "real-run"
@@ -245,6 +249,48 @@ def test_an_imported_configuration_gets_the_namelists_it_was_imported_from(
     written = run_route_inputs(uploaded, exp, raw=raw,
                                into=tmp_path / "run" / "route-inputs")
     assert written["namelist_input"].read_text(encoding="utf-8") == rendered
+
+
+def test_a_parameter_set_rides_the_namelists_the_route_writes(tmp_path, authored):
+    """A [physics_params] set on the HRRR route reaches the run.
+
+    THE BREAKAGE: the route re-reads the namelists it writes, which have
+    no spelling for a parameter set, so the re-read declared no set in the
+    process the configuration had bound to one, and
+    :func:`woof.physics_params.declare` refused every set ("declares
+    physics parameter set none but this process already runs set ...")
+    before the fetch.  Measured on a 3 km HRRR `woof go` with
+    sas.tfac = 0.25, 17 Dec 2026.
+    """
+
+    from woof import physics_params as pp
+    from woof.hrrr_hierarchy_direct import _native_experiment
+    from woof.hrrr_route_inputs import run_route_inputs
+
+    _plan_unused, config = authored
+    values = {}
+
+    def add_set(raw):
+        # A constant of a scheme the authored suite runs.
+        surface = raw["shared"].get("sf_sfclay_physics")
+        values.update({"mynn.czil": 0.1} if surface == 5 else {"ruc.rs": 1.2})
+        raw["physics_params"] = {"name": "route-member", "values": dict(values)}
+
+    _bare(config, edit=add_set)
+    raw = tomllib.loads(config.read_text(encoding="utf-8"))
+    pp.reset_for_tests()
+    try:
+        exp = _experiment(config)
+        assert exp.physics_params is not None and pp.active() == exp.physics_params
+        assert run_route_inputs(config, exp, raw=raw) is None
+        written = run_route_inputs(config, exp, raw=raw,
+                                   into=tmp_path / "run" / "route-inputs")
+        native, _, _ = _native_experiment(written["wps_namelist"],
+                                          written["namelist_input"])
+        assert native.physics_params.sha256() == exp.physics_params.sha256()
+        assert pp.active().changed() == tuple(sorted(values))
+    finally:
+        pp.reset_for_tests()
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +413,7 @@ def test_a_set_written_before_the_configuration_changed_is_not_what_runs(
         tmp_path, monkeypatch, authored):
     """``[shared] gsd_diagnostics = 1`` added after the door wrote the set.
 
-    WOOF canary run_0771cd8814b6e7f8 (HRRR 2026-03-10 12Z, 3 km + 1 km):
+    WOOF a trial run (HRRR 2026-03-10 12Z, 3 km + 1 km):
     ``woof domain`` wrote the configuration and its complete set, the
     worker then turned on the hourly storm maxima in the TOML, and the run
     read the stale set.  The root preparation reads the TOML, the

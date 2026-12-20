@@ -254,7 +254,7 @@ def test_interrupted_body_retries_without_publishing_partial_bytes(tmp_path):
 
 
 def test_shared_download_is_reused_by_a_second_member_without_a_record_profile(tmp_path):
-    """WOOF 2026-11-01 run_f6d6c7bb888f5f85: an ensemble member that waits for
+    """a run on 2026-11-01: an ensemble member that waits for
     another member's download of the same cycle asks request_cached of that
     folder, which holds per-object recovery receipts.  A request without a
     record profile raised KeyError: 'record_profile' there."""

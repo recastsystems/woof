@@ -444,9 +444,9 @@ def _build(cfg, inventory: SourceInventory, *, state_on_card=True):
     residual = max(residual, retained_setup)
     # Candidate number arrays span the grid; all other closure scratch is
     # bounded by closure_device.COLD_START_CHUNK_CELLS. Reuse setup's budget.
-    if state_on_card and int(cfg.mp_physics) in (8, 28):
+    if state_on_card and int(cfg.mp_physics) in (8, 28, 29):
         cells = int(cfg.nz) * mass
-        numbers = 3 if int(cfg.mp_physics) == 28 else 2
+        numbers = 3 if int(cfg.mp_physics) in (28, 29) else 2
         # Supplied theta/pressure may still be host fields. Their lazy
         # f64 uploads cost 16 bytes per cell; on the device REAL route they
         # are already resident (real_columns) and are reused.

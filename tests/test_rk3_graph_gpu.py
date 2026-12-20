@@ -26,9 +26,12 @@ def _rk3_graph_fast_numerics(monkeypatch):
     ``tests/conftest.py`` sets ``GPUWM_NUMERICS=strict`` for the whole battery.
     This fixture resets ``numerics._mode = None``, sets ``GPUWM_NUMERICS=fast``
     and ``woof.wrf_exact.ENABLED = False``, clears graph/stats caches, and
-    restores strict numerics + CuPy memo cleanly on teardown so refusal tests
-    and subsequent battery files remain completely isolated.
+    restores strict numerics + CuPy memo on teardown.  Kernels an earlier
+    strict test left loaded are dropped here, so both arms really run fast;
+    conftest's ``_kernels_of_another_numerics_mode_dropped`` drops the fast
+    ones afterwards.
     """
+    from conftest import drop_kernel_handles
     from woof import numerics
     import woof.wrf_exact as exact
     from woof.core import rk3_graph
@@ -40,21 +43,11 @@ def _rk3_graph_fast_numerics(monkeypatch):
     monkeypatch.delenv("WOOF_RK3_GRAPH", raising=False)
     rk3_graph.reset_stats()
     rk3_graph.clear_graphs()
+    drop_kernel_handles()
     yield
     rk3_graph.reset_stats()
     rk3_graph.clear_graphs()
-    from woof.core import kernels as _kernels
     numerics._mode = None
-    for _fn in (
-        _kernels.load_module,
-        _kernels.load_module_int_defines,
-        _kernels.load_module_unflushed,
-        _kernels.load_module_no_ftz,
-        _kernels.get_kernel,
-        _kernels.get_kernel_int_defines,
-        _kernels.get_kernel_unflushed,
-    ):
-        _fn.cache_clear()
     cp.clear_memo()
 
 
@@ -219,10 +212,17 @@ def test_rk3_graph_restart_scratch_classified():
     assert classify_scratch_slot("rk3g_phy_ex_rqnwfa") == "rebuild"
 
 
-def test_rk3_graph_adaptive_dt_specified_matches_eager(monkeypatch):
+@pytest.mark.parametrize("qv_mass", ["standard", "step_start"])
+def test_rk3_graph_adaptive_dt_specified_matches_eager(monkeypatch, qv_mass):
     from woof.core import dycore, rk3_graph
 
     s_ref, cfg_ref = _make_domain(specified=True, use_theta_m=0)
+    cfg_ref = dataclasses.replace(cfg_ref, qv_relaxation_mass=qv_mass)
+    alternate = "standard" if qv_mass == "step_start" else "step_start"
+    other = dataclasses.replace(cfg_ref, qv_relaxation_mass=alternate)
+    # A graph captures the pointers for the vapor and mass pair.
+    assert (rk3_graph._lbc_step_info(s_ref, cfg_ref)[1]
+            != rk3_graph._lbc_step_info(s_ref, other)[1])
     s_gr, cfg_gr = _clone_state(s_ref, cfg_ref), dataclasses.replace(cfg_ref)
 
     bdt = float(cfg_ref.dt)

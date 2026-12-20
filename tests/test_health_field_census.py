@@ -153,14 +153,23 @@ CEILING_METADATA_BYTES_PER_DOMAIN = 61440
 #: started 12 workers and its memory limit killed them (BrokenProcessPool, 4 Dec
 #: 2026); a hosted 4-CPU, 16 GB runner gets 2.
 CENSUS_WORKER_BYTES = 3 * 1024 ** 3
+#: Windows commits what a process allocates, untouched pages included, and has no overcommit to lend. The
+#: neighbourhood arm's worker peaked at 3.93 GB resident on Linux (a 24-core host, 9 Dec 2026, 2 workers, 383 s), and on
+#: the hosted windows-2025 runner (16 GB) two of them, alone after the parallel passes, failed with
+#: ArrayMemoryError for 67.3 MiB (public ci 48251380541, 3 setup errors). On Windows a worker is budgeted 8 GB
+#: and one worker is allowed, so that runner gets 1.
+CENSUS_WORKER_BYTES_WINDOWS = 8 * 1024 ** 3
 
 
-def census_workers(cores=None, available=None):
+def census_workers(cores=None, available=None, windows=None):
     cores = cpu_budget()["available_cpus"] if cores is None else cores
-    by_cores = min(16, max(2, (cores or 8) // 2))
+    windows = (os.name == "nt") if windows is None else windows
+    floor = 1 if windows else 2
+    by_cores = min(16, max(floor, (cores or 8) // 2))
     if available is None:
         return by_cores
-    return max(2, min(by_cores, available // CENSUS_WORKER_BYTES))
+    per_worker = CENSUS_WORKER_BYTES_WINDOWS if windows else CENSUS_WORKER_BYTES
+    return max(floor, min(by_cores, available // per_worker))
 
 
 CENSUS_WORKERS = census_workers(available=host_available_bytes())
@@ -180,11 +189,15 @@ FULL_SWEEP_SCHEDULED = (
 
 
 def _run_census(args, *, cwd, timeout):
-    """Run the census tool in its own session; on timeout stop its whole pool.
+    """Run the census tool in its own session; stop its whole pool however the wait ends.
 
     ``subprocess.run`` kills only the tool on timeout and leaves its
     ProcessPoolExecutor workers running as orphans that hold the host's
-    memory, so the process group is killed instead.
+    memory, so the process group is killed instead, on this wait's own timeout
+    and on anything else that ends it.  Breakage it prevents: pytest-timeout
+    raised its own exception inside the wait, only TimeoutExpired was caught,
+    and ten orphaned workers held about 28 GB until a 123 GB host had 5 GB
+    left (15 Dec 2026).
     """
     proc = subprocess.Popen(
         [sys.executable, str(TOOL), *args], cwd=str(cwd),
@@ -193,9 +206,12 @@ def _run_census(args, *, cwd, timeout):
         start_new_session=(os.name == "posix"))
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException:
         if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # the whole session had already ended
         else:
             proc.kill()
         proc.communicate()
@@ -274,6 +290,58 @@ def neighbourhood_census(tmp_path_factory):
     return json.loads(completed.stdout)
 
 
+class _Interrupted(BaseException):
+    """What a test runner raises inside a wait it ends."""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups and SIGALRM are POSIX")
+@pytest.mark.parametrize("ended_by", ["timeout", "interrupt"])
+def test_an_interrupted_census_leaves_no_worker_behind(tmp_path, monkeypatch, ended_by):
+    """The pool is gone whether the wait times out or a test runner ends it."""
+    import time
+
+    pids = tmp_path / "pids"
+    tool = tmp_path / "pool_tool.py"
+    tool.write_text(
+        "import os, subprocess, sys, time\n"
+        "workers = [subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "           for _ in range(2)]\n"
+        f"open({str(pids)!r}, 'w').write(' '.join(str(w.pid) for w in workers))\n"
+        "time.sleep(120)\n")
+    monkeypatch.setitem(globals(), "TOOL", tool)
+
+    def interrupt(signum, frame):
+        raise _Interrupted
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        if ended_by == "interrupt":
+            signal.setitimer(signal.ITIMER_REAL, 5.0)
+        with pytest.raises(_Interrupted if ended_by == "interrupt" else subprocess.TimeoutExpired):
+            _run_census([], cwd=tmp_path, timeout=60 if ended_by == "interrupt" else 5)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous)
+
+    def running(pid):
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            # a worker that ends between the open and the read gives ESRCH
+            return False
+        return state != "Z"
+
+    workers = [int(pid) for pid in pids.read_text().split()]
+    assert len(workers) == 2
+    deadline = time.monotonic() + 10.0
+    while any(running(pid) for pid in workers) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    left = [pid for pid in workers if running(pid)]
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert not left, f"census workers still running: {left}"
+
+
 def _child_rows(report):
     """Rows by selection, each per-domain map keyed by int grid id."""
     return {row["selection"]: {int(k): v for k, v in row["per_domain"].items()}
@@ -311,11 +379,15 @@ def test_the_scheduled_receipt_is_accepted_only_for_the_tree_it_measured(tmp_pat
 def test_the_census_pool_fits_the_host_memory():
     """A 30 GB, 24-core host gets the pool its memory holds, not half its cores."""
     gib = 1024 ** 3
-    assert census_workers(cores=24, available=16 * gib) == 5
-    assert census_workers(cores=24, available=100 * gib) == 12
-    assert census_workers(cores=64, available=500 * gib) == 16
-    assert census_workers(cores=24, available=2 * gib) == 2
-    assert census_workers(cores=24, available=None) == 12
+    assert census_workers(cores=24, available=16 * gib, windows=False) == 5
+    assert census_workers(cores=24, available=100 * gib, windows=False) == 12
+    assert census_workers(cores=64, available=500 * gib, windows=False) == 16
+    assert census_workers(cores=24, available=2 * gib, windows=False) == 2
+    assert census_workers(cores=24, available=None, windows=False) == 12
+    # The hosted windows-2025 runner: 4 vCPU, 16 GB, about 12 GB available when the serial pass starts.
+    assert census_workers(cores=4, available=12 * gib, windows=True) == 1
+    assert census_workers(cores=24, available=100 * gib, windows=True) == 12
+    assert census_workers(cores=24, available=2 * gib, windows=True) == 1
 
 def test_parallel_batches_keep_every_measurement_and_refusal(tmp_path):
     """Cross a batch boundary with real constructors and invalid selectors."""

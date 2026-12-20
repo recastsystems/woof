@@ -44,7 +44,7 @@ from woof.experiment import load_experiment
 DECLARED_GIB = 16.0
 
 
-def _emit(tmp_path, *, card="16gb", ladder="12-3", source="hrrr"):
+def _emit(tmp_path, *, card="16gb", ladder="12-3", source="hrrr", suite=None):
     """The wizard's own emission, returned with its exit code.
 
     The files are written before the check runs, so an emitted
@@ -54,7 +54,8 @@ def _emit(tmp_path, *, card="16gb", ladder="12-3", source="hrrr"):
     out = tmp_path / "area.toml"
     rc = cli_main(["domain", "--point=39.7,-96.6", "--card", card,
                    "--ladder", ladder, "--source", source,
-                   "--cycle", "2026-07-28T05", "--out", str(out)])
+                   "--cycle", "2026-07-28T05", "--out", str(out),
+                   *(["--physics-profile", suite] if suite else [])])
     return rc, out
 
 
@@ -115,13 +116,18 @@ def test_a_measured_card_still_prices_its_own_workspace(tmp_path):
     reference: that is the mixing this repair exists to stop, in the
     other direction.
 
-    Emitted for ERA5: since 4193eb0da the HRRR default is the gsd41
-    template (MYNN, no cumulus), which selects no per-column scheme
-    workspace, so an HRRR emission prices none on either card.  ERA5's
-    default carries YSU and Kain-Fritsch, both priced per SM.
+    Emitted on a NAMED YSU + Kain-Fritsch suite, both schemes priced per
+    SM.  Since 4193eb0da the HRRR default is the gsd41 template (MYNN, no
+    cumulus), and ERA5's default has since become the same (mp 28, MYNN,
+    no cumulus), so a default emission of either selects no per-column
+    scheme workspace and prices none on either card: this test then
+    compared 0 with 0 and could not pass.  The suite is named, and the
+    first assertion below says the measured card prices one, so a default
+    that moves again cannot empty the comparison unseen.
     """
 
-    _, out = _emit(tmp_path, source="era5")
+    _, out = _emit(tmp_path, source="era5",
+                   suite="morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1")
     exp = load_experiment(out)
     measured = DeviceLocalMemoryProfile(
         name="present card", multiprocessor_count=128,
@@ -134,8 +140,9 @@ def test_a_measured_card_still_prices_its_own_workspace(tmp_path):
         profile=card_local_memory_profile(DECLARED_GIB))
 
     # The per-column scheme workspaces are what a card's SM count prices.
-    # The radiation workspace is not: on RTE+RRTMGP, every route's
-    # default, it is the fixed chunk workspace, so the total may tie.
+    # The radiation workspace is not: on RTE+RRTMGP, this suite's
+    # radiation, it is the fixed chunk workspace, so the total may tie.
+    assert on_card.column_workspace_bytes > 0
     assert on_card.column_workspace_bytes < reference.column_workspace_bytes
     assert on_card.workspace_bytes <= reference.workspace_bytes
     assert on_card.local_memory_profile is measured

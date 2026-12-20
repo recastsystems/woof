@@ -57,12 +57,12 @@ def _prep_coordinate(exp):
 
 
 def test_the_adaptation_reaches_every_derived_copy(adapted):
-    _, adapted_exp, adaptation = adapted
+    original, adapted_exp, adaptation = adapted
     assert adapted_exp.vertical.etac == adaptation.etac
     assert all(dc.run.etac == adaptation.etac for dc in adapted_exp.domains)
     # The eta ladder and the model top are untouched.
-    assert adapted_exp.vertical.eta_levels == adapted_exp.vertical.eta_levels
-    assert adapted_exp.vertical.p_top == adapted_exp.vertical.p_top
+    assert adapted_exp.vertical.eta_levels == original.vertical.eta_levels
+    assert adapted_exp.vertical.p_top == original.vertical.p_top
 
 
 def test_prep_and_model_coefficients_are_identical_for_an_adapted_run(adapted):

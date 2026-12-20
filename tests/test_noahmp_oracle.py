@@ -239,10 +239,11 @@ def test_slope_lookup_uses_genparm_slope_table(bundle, oracle_rows):
 
 
 def test_uncovered_transfer_blocks_are_explicitly_absent(bundle, oracle_rows):
-    """The gap is executable: these components are NOT yet oracle-validated.
+    """The gap is executable: this fixture does NOT validate these components.
 
     * the crop branch (`CROPTYPE > 0`) -- `opt_crop = 0` gives `croptype = 0`,
-      so WRF never assigns it and the fixture never emits it;
+      so WRF never assigns it and the fixture never emits it; it is ported
+      (296a630292) and transfers the native crop row only when asked;
     * the irrigation block -- `iopt_irr = 0` skips `read_mp_irrigation_
       parameters`, leaving `parameters%IRR_*` formally undefined;
     * `SLAREA` and `EPS1..EPS5` -- read from MPTABLE, never transferred.
@@ -264,11 +265,24 @@ def test_uncovered_transfer_blocks_are_explicitly_absent(bundle, oracle_rows):
         assert name not in parameters.values, (
             f"{name} became available without an oracle to validate it"
         )
-    with pytest.raises(NotImplementedError, match="crop branch"):
-        transfer_mp_parameters(
+    crop = bundle.mptable["noahmp_crop_parameters"]
+    for croptype in range(1, 6):
+        with_crop = transfer_mp_parameters(
             bundle, vegtype=12, soiltype=[8] * NSOIL, slopetype=1,
-            soilcolor=4, croptype=1,
+            soilcolor=4, croptype=croptype,
         )
+        assert set(UNCOVERED_CROP_BRANCH) <= set(with_crop.values)
+        for name in ("PLTDAY", "GDDS5", "BIO2LAI", "LFMR25"):
+            assert _bits(with_crop.scalar(name)) == _bits(
+                crop.values[name][croptype - 1]), (croptype, name)
+        for name in UNCOVERED_IRRIGATION_BLOCK + UNCOVERED_READ_BUT_NEVER_TRANSFERRED:
+            assert name not in with_crop.values
+    for croptype in (-1, 6):
+        with pytest.raises(ValueError, match="croptype"):
+            transfer_mp_parameters(
+                bundle, vegtype=12, soiltype=[8] * NSOIL, slopetype=1,
+                soilcolor=4, croptype=croptype,
+            )
 
 
 def test_frzx_is_undefined_for_the_water_soil_category(bundle):

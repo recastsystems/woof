@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -97,8 +96,9 @@ def fetch_arco_extras(valid: datetime, names, out: Path) -> Path:
 
 
 def _get(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:
-        return response.read()
+    # Fetched again on a transient failure or a body cut short (woof.hex.net_retry); a 404 stops at once.
+    from ..net_retry import read_url
+    return read_url(url, timeout=120)
 
 
 def arco_soil_type(valid: datetime, get=_get) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

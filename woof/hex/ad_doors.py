@@ -1961,13 +1961,51 @@ def refuse_card_too_small(card: str, need: int) -> None:
                           "(--need-mib N overrides the row's need, at your own risk)")
 
 
+def cgroup_room_mib(self_cgroup: Path = Path("/proc/self/cgroup"),
+                    root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """The memory this process may still take under its cgroup limits (MiB): over this process's cgroup v2 group and
+    every group above it that has a memory.max, the least of memory.max - memory.current + the group's page cache
+    (memory.stat file less shmem: the kernel reclaims it before it ends a process; shared memory, CUDA's pinned host
+    buffers among it, is counted in file and is not reclaimable). None where no group above this process sets a
+    limit, or none can be read.
+    THE BREAKAGE THIS PREVENTS: MemAvailable is the machine's; a process in a container or a pool lease with a
+    memory limit under it was admitted for memory its limit does not give it, and the kernel ended it there. All of
+    the page cache counts as room, not only inactive_file: the kernel reclaims active file pages too before it ends a
+    process in the group."""
+    try:
+        rel = [line.split("::", 1)[1].strip() for line in self_cgroup.read_text().splitlines()
+               if line.startswith("0::")][0]
+    except (OSError, IndexError):
+        return None
+    group, room = root / rel.lstrip("/"), None
+    while True:
+        try:
+            limit = (group / "memory.max").read_text().strip()
+            if limit != "max":
+                current = int((group / "memory.current").read_text())
+                stat = dict(line.split()[:2] for line in (group / "memory.stat").read_text().splitlines()
+                            if len(line.split()) >= 2)
+                cache = max(0, int(stat.get("file", 0)) - int(stat.get("shmem", 0)))
+                left = max(0, int(limit) - current + cache) // 2**20
+                room = left if room is None else min(room, left)
+        except (OSError, ValueError, IndexError):
+            pass
+        if group == root or group == group.parent:
+            return room
+        group = group.parent
+
+
 def host_available_mib(meminfo: Path = Path("/proc/meminfo")) -> int | None:
-    """The host memory available to a new process now (MemAvailable), in MiB; None where the kernel does not say."""
+    """The host memory available to a new process now, in MiB: MemAvailable, and no more than this process's cgroup
+    limits leave it (cgroup_room_mib); None where the kernel does not say."""
     try:
         for line in meminfo.read_text(encoding="ascii", errors="replace").splitlines():
             if line.startswith("MemAvailable:"):
-                held = int(_SESSION_HELD["host"]) if str(meminfo) == "/proc/meminfo" else 0
-                return int(line.split()[1]) // 1024 + held   # the kernel writes kB (KiB)
+                real = str(meminfo) == "/proc/meminfo"
+                held = int(_SESSION_HELD["host"]) if real else 0
+                avail = int(line.split()[1]) // 1024   # the kernel writes kB (KiB)
+                room = cgroup_room_mib() if real else None
+                return (avail if room is None else min(avail, room)) + held
     except (OSError, ValueError, IndexError):
         return None
     return None
@@ -2951,8 +2989,11 @@ def write_mesh_fields(path: Path, fields: dict, attrs: dict, coords: dict | None
             writer.write_var(number, data)
 
 
-def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, plane, source: str) -> None:
-    """One CF lat-lon plane for the Rust renderer's --cf mode, through woof's Rust NetCDF writer."""
+def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, plane, source: str,
+                   credit: str | None = None) -> None:
+    """One CF lat-lon plane for the Rust renderer's --cf mode, through woof's Rust NetCDF writer. The renderer heads
+    the map with ``source``, so the start's credit follows it (``credit``, else the line set for this command)."""
+    from .start_credit import on_source
     import numpy as np
     from woof.io.nc_writer_bridge import ClassicSchema
     schema = ClassicSchema()
@@ -2960,7 +3001,7 @@ def write_cf_plane(path: Path, cp, lat, lon, valid, variable: str, units: str, p
     y = schema.def_dim("lat", lat.shape[0])
     x = schema.def_dim("lon", lat.shape[1])
     schema.put_global_attr("Conventions", "CF-1.8")
-    schema.put_global_attr("source", source)
+    schema.put_global_attr("source", on_source(source, credit))
     payloads = []
 
     def var(name, unit, data, dims, standard=None):
@@ -3106,7 +3147,8 @@ def map_grid(xp, geometry: dict) -> dict:
             "masked_points": int(outside.sum())}
 
 
-def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: str, units: str, valid: str) -> dict:
+def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: str, units: str, valid: str,
+                    init: Any = None) -> dict:
     """A cell field drawn as a global map: GPU nearest-cell remap, Rust NetCDF plane, rw_wrfbatch CF renderer."""
     import cupy as cp
     from woof.rustwx import run_cf_renderer
@@ -3134,7 +3176,9 @@ def render_cell_map(out: Path, geometry: dict, values, *, variable: str, title: 
     data = out / f"{variable}.nc"
     when = datetime.strptime(valid, "%Y-%m-%dT%H:%M:%S")
     drawn = cp.clip(plane / scale, -0.999 * top, 0.999 * top) if chosen["cells_above_scale"] else plane / scale
-    write_cf_plane(data, cp, ylats, xlons, when, variable, shown, drawn, "woof hex sensitivity")
+    from .start_credit import for_maps
+    write_cf_plane(data, cp, ylats, xlons, when, variable, shown, drawn, "woof hex sensitivity",
+                   for_maps(init))
     images = out / f"map-{variable}"
     receipt = out / f"{variable}.render.json"
     if grid["bounds"] is not None:   # a limited-area mesh: the view is the mesh
@@ -3182,6 +3226,19 @@ def _init_xtime(path: str | None):
         return datetime.strptime(text.strip("\0 ")[:19], "%Y-%m-%d_%H:%M:%S")
     except (OSError, KeyError, ValueError, IndexError):
         return None
+
+
+def plan_init(fmap: FieldMap) -> str | None:
+    """The init file a plan was recorded from, as its allocation map or the record beside it names it."""
+    named = [fmap.doc.get("init")]
+    for base in (fmap.source.parent, fmap.source.parent.parent):
+        for record in ("from-state.json", "record-receipt.json"):
+            try:
+                doc = json.loads((base / record).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            named.append(doc.get("init") if isinstance(doc, dict) else None)
+    return next((name for name in named if isinstance(name, str) and name), None)
 
 
 def _valid_time(fmap: FieldMap, steps: int, dt: float) -> str:
@@ -4366,9 +4423,15 @@ def gfs_v17_window(args: argparse.Namespace, door: str) -> int | None:
         if getattr(args, "check_precision", "f32") != "f32":
             raise AdDoorError(f"{door}: --check-precision is a word of the gfs_v17 window's check (--suite gfs_v17); "
                               "this route's checks and bars are its own. Nothing ran")
+        if door == "sensitivity" and getattr(args, "check", "full") != "full":   # param-grad's --check is a flag
+            raise AdDoorError(f"{door}: --check one is a word of the gfs_v17 window's sensitivity (--suite gfs_v17); this "
+                              "route's checks are its own. Nothing ran")
         if getattr(args, "check_all", False):
             raise AdDoorError(f"{door}: --check-all is a word of the gfs_v17 window's sensitivity and param-grad "
                               "(--suite gfs_v17); this route's checks are its own. Nothing ran")
+        if getattr(args, "ad_preset", None):
+            raise AdDoorError(f"{door}: --ad-preset is a word of the gfs_v17 window (--suite gfs_v17); this route "
+                              "builds no gfs_v17 twins. Nothing ran")
         return None
     try:
         return _gfs.run(door, args)
@@ -7874,7 +7937,7 @@ def _sensitivity_answer(ctx: "Context", args: argparse.Namespace, objective: dic
                                    title=f"Sensitivity of {objective['metric']} at "
                                          f"+{window_length_words(ctx.steps * ctx.row['dt_s'])} "
                                          f"to {drawn['start']}, model level {level}",
-                                   units=drawn["units"], valid=valid)
+                                   units=drawn["units"], valid=valid, init=plan_init(ctx.fmap))
         ctx.stage("map (GPU remap + rw_wrfbatch)", t0, "GPU remap, Rust renderer")
     j_obj = (doc.get("objective") or {})
     summary = {f["name"]: {"max_abs": float(np.max(np.abs(grads[f["name"]]))), "units": f"{units} per {f['units']}"}
@@ -7981,7 +8044,7 @@ def _sensitivity_carried(args: argparse.Namespace, route: dict) -> int:
                                    title=f"Sensitivity of {objective['metric']} at +{window_length_words(nat['window_s'])} to "
                                          f"{drawn['start']}, model level {level}; made on the {route['name']} mesh, "
                                          "carried",
-                                   units=drawn["units"], valid=valid)
+                                   units=drawn["units"], valid=valid, init=plan_init(ctx.fmap))
         stages.append({"stage": "map (GPU remap + rw_wrfbatch)", "wall_s": round(time.monotonic() - t0, 3),
                        "parallelism": "GPU remap, Rust renderer"})
     nonfinite = int(sum((~np.isfinite(v[0])).sum() for v in carried.values()))
@@ -8217,6 +8280,12 @@ def _common(parser: argparse.ArgumentParser, steps_help: str) -> None:
                           "in some columns the check is also judged on the columns that kept theirs (at most 5 per "
                           "cent of the region set aside, every set-aside column named in the receipt); a result "
                           "offered that way reads AGREES ON N OF M COLUMNS and names what it did not judge")
+    gfs.add_argument("--ad-preset", choices=("6h",), default=None,
+                     help="EXPERIMENTAL, off by default: the engine's named stabilisation preset for the window's "
+                          "twins. 6h: the long-window setting (held convective and boundary-layer mass flux and TEMPO "
+                          "precipitation, Noah-MP's frozen-soil phase change and the orographic drag held, every "
+                          "damping scale times 0.25, binary64 gradient accumulation); the derivative is of that held "
+                          "and damped model, not the exact one. Its measured scope: docs/gfs-v17-sensitivity.md")
     gfs.add_argument("--chunk-cols", type=int, default=None,
                      help="columns the physics runs at a time (default: the most that fit the card's free memory, "
                           "by the door's measured cost)")
@@ -8233,7 +8302,7 @@ def _common(parser: argparse.ArgumentParser, steps_help: str) -> None:
     src = parser.add_argument_group("plan package (the recorded forecast the window replays)")
     src.add_argument("--plan", type=Path, default=None, help="a recorded plan package directory")
     src.add_argument("--init", type=Path, default=None,
-                     help="record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.9: use --row's example plans")
+                     help="record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.10: use --row's example plans")
     src.add_argument("--record-route", choices=RECORD_ROUTES, default=None,
                      help="with --init: the forecast's kernel forms the recording runs (derivative, the default: the "
                           "forms this release has derivative rows for; forecast: the forecast's own defaults, the "
@@ -8488,6 +8557,17 @@ def add_ad_parsers(commands: argparse._SubParsersAction) -> None:
                    help="1-based model level of the map (default: the level that carries most of the drawn field: "
                         "dJ/dqv for a qv measure, dJ/dtheta for any other)")
     s.add_argument("--no-map", action="store_true", help="write the fields only")
+    # on this door alone: param-grad has a --check of its own.  THE BREAKAGE THIS PREVENTS (19 Dec 2026): added to every
+    # derivative door, the second --check stopped the whole woof hex command at its start ("conflicting option string")
+    s.add_argument("--check", choices=("full", "one"), default="full",
+                   help="--suite gfs_v17: how the gradient is checked against the window's own forward. full (default): the "
+                        "temperature part on ten sizes and every other field on its own (about 36 forward runs), and a "
+                        "field those call wrong or cannot judge again at 1e-4 K and below in binary64. one: is the "
+                        "derivative right (one direction that moves every field at once, in binary64 at 1e-4 K and "
+                        "below, 5 to 7 runs), then how far it holds (the temperature alone at 1 and 0.3 K, 4 runs): it "
+                        "gives one verdict for the gradient, names any field with too small a share of the change to be "
+                        "judged, and cannot see two fields' errors that cancel each other. Both print the share of its "
+                        "prediction a 1 K edit gets")
     s.add_argument("--plant-error", default=None, help=argparse.SUPPRESS)   # refused in one sentence (plant_request)
     fast = s.add_argument_group("what a gradient costs (the table's gradient line and first-gradient routes)")
     fast.add_argument("--objectives", type=Path, default=None,

@@ -83,6 +83,9 @@ LBC_OPTIONAL_SCALAR_VARIABLES: Dict[str, Tuple[str, ...]] = {
     "lbc_nifa": ("Time", "nCells", "nVertLevels"),
     "lbc_nwfa": ("Time", "nCells", "nVertLevels"),
     "lbc_tke": ("Time", "nCells", "nVertLevels"),
+    # P3's rime mass and volume, which no MPAS package allocates: written by a kept hex parent that runs P3.
+    "lbc_qir": ("Time", "nCells", "nVertLevels"),
+    "lbc_qib": ("Time", "nCells", "nVertLevels"),
 }
 
 # MPAS-Model-rrfs Registry.xml:2500-2560 at 1d6e370e and 2659-2685 at 44c0849: the RRFS fork's lbc_scalars carry these too (NSSL 2-moment

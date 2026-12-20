@@ -55,7 +55,10 @@ def for_run(run):
     """The exchange for ``run`` (a RankedRun), or ``None`` where it does not
     apply: one rank, no seam, a sequential step, or a radiation adapter that
     cannot compute a column subset (it then keeps its whole-window call)."""
-    if run.step_mode != "threads" or run.ngpu < 2 or not run.seams:
+    # The domain's rank count and seams: on several hosts ([devices] hosts)
+    # a host may hold one rank, and its halo still comes from the others.
+    if (run.step_mode != "threads" or getattr(run, "global_count", run.ngpu) < 2
+            or not getattr(run, "global_seams", run.seams)):
         return None
     physics = getattr(run.tiles[0], "physics", None)
     radiation = getattr(physics, "radiation_callable", None)
@@ -191,7 +194,12 @@ class RadiationHaloExchange:
     def _decide(self) -> None:
         """Runs once per call, in the last rank thread to agree."""
         call = self._calls_seen[0]
-        self._decision = {call: all(self._verdicts)}
+        verdict = all(self._verdicts)
+        if getattr(self.run, "hosts", None):
+            # Every rank of the domain agrees, on every host.
+            from woof.core import multihost
+            verdict = all(multihost.session().agree("sweep", "radiation-verdict", bool(verdict)))
+        self._decision = {call: verdict}
 
     def agree(self, rank, verdict) -> bool:
         """Every rank's verdict for this radiation call, met at one barrier:
@@ -232,8 +240,16 @@ class RadiationHaloExchange:
             channels.append(multigpu._SeamChannel(
                 seam, run.devices[src], run.devices[dst], bands, size,
                 run._paths[(run.devices[src], run.devices[dst])]))
+        hosts = getattr(run, "hosts", None)
+        phase_ids = (run.phase_ids if hosts
+                     else sorted({ch.seam.phase for ch in channels}))
         phases = [[(k, ch) for k, ch in enumerate(channels) if ch.seam.phase == phase]
-                  for phase in sorted({ch.seam.phase for ch in channels})]
+                  for phase in phase_ids]
+        self.remote = None
+        if hosts:
+            from tilestream.crosshost import CrossHostSeams
+            self.remote = CrossHostSeams(run, "radiation")
+            self.remote.build(slots, names, "sweep")
 
         def per_device():
             row = []
@@ -248,8 +264,12 @@ class RadiationHaloExchange:
                 arrived.append(cp.cuda.Event(disable_timing=True))
         self._events = dict(arrived=arrived, packed=per_device(), unpacked=per_device(),
                             rounds=[per_device() for _ in range(max(0, len(phases) - 1))])
+        # Built inside the last rank's step, with the others at the barrier.
+        multigpu.settle_new_buffers(run.devices)
         self.channels, self._phases = channels, phases
-        self.halo_bytes = sum(ch.nbytes for ch in channels)
+        self.halo_bytes = sum(ch.nbytes for ch in channels) + (
+            0 if self.remote is None else
+            sum(h.nbytes for h in self.remote.halves if h.role == "send"))
         print(f"[devices] radiation: each rank computes its owned columns; "
               f"{len(names)} result arrays' halo columns come from their owners "
               f"({self.halo_bytes / 1e6:.1f} MB a call over {len(channels)} seams)",
@@ -269,6 +289,13 @@ class RadiationHaloExchange:
                     f"{sorted(names)}; the halo bands need the same members")
         signature = tuple(tuple((name, value.shape, value.dtype.str)
                                 for name, value in arrays.items()) for arrays in slots)
+        if getattr(run, "hosts", None):
+            # The far ranks' arrays are known by shape only; every host checks
+            # the signature its seams were built for is the others' too.
+            from woof.core import multihost
+            multihost.session().check_same(
+                "sweep", "radiation-names", [[n, list(v.shape[:-2]), v.dtype.str]
+                                             for n, v in slots[0].items()])
         if signature != self._signature:
             self._build(names, slots)
             self._signature = signature
@@ -299,6 +326,12 @@ class RadiationHaloExchange:
                     stream.wait_event(gate)
                     ch.transfer_finish(stream.ptr)
                     ch.unpack_batched(slots[d], stream)
+            if self.remote is not None:
+                self.remote.issue(
+                    p, gate=lambda g, p=p: (self._ready[g] if p == 0
+                                            else events["rounds"][p - 1][g]),
+                    arrays=slots, copy_streams=self.copy_streams,
+                    unpack_streams=self.unpack_streams)
             if p < last:
                 # The next phase packs rows whose x halo this phase filled
                 # (seam_plan's corner order).

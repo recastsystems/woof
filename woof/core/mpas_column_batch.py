@@ -1392,8 +1392,10 @@ class MpasColumnBatchPhysics:
         ``MAXVAL`` presence tests, the synthetic CCN/IN profile for
         each absent field, and -- inside the CCN fill -- ``nwfa2d``
         from the lowest level (:509-510).  When the caller brought its
-        own water-friendly aerosol the fill does not run and WRF's
-        ``nwfa2d`` comes from real.exe instead: the climatology branch
+        own water-friendly aerosol the fill does not run. The NOAA 3.9
+        initializer still sets ``nwfa2d`` using grid spacing and the
+        repaired lowest-level number (:587-603). In WRF 4.6.1 with a
+        supplied profile, ``nwfa2d`` comes from real.exe. The climatology branch
         derives it from the lowest level with the SAME expression
         (dyn_em/module_initialize_real.F:4518-4519, ``z1`` the lowest
         layer's geopotential depth), which is what runs here.
@@ -1405,7 +1407,7 @@ class MpasColumnBatchPhysics:
         state = self._state
         filled = thompson_aerosol_init_fill(state, self._cfg)
         ccn_filled, in_filled = bool(filled["ccn"]), bool(filled["in"])
-        if ccn_filled:
+        if ccn_filled or getattr(self._cfg, "thompson_version", "wrf_461") == "wrf_39_noaa":
             nwfa2d_source = "thompson_init"
         else:
             # module_initialize_real.F:4518-4519, in WRF's own
@@ -1439,7 +1441,8 @@ class MpasColumnBatchPhysics:
         ``ccn_filled``/``in_filled`` (which of WRF's two synthetic
         profile fills ran -- False means the caller brought that
         field) and ``nwfa2d_source`` (``"thompson_init"`` when the CCN
-        fill derived the surface emission at :509-510,
+        fill derived the surface emission at :509-510 or the NOAA 3.9
+        initializer set it at :587-603,
         ``"caller-aerosol"`` when real.exe's climatology-branch form
         derived it from the caller's lowest level).  Rides the restart
         payload.

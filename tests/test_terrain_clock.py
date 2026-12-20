@@ -619,8 +619,9 @@ def _snapshot(valid_time, jet):
     return Era5Snapshot(
         valid_time=valid_time, levels_hpa=levels, latitude=lat,
         longitude=lon, fields={
-            "UU": uu, "VV": np.zeros(shape),
-            "GHT": np.broadcast_to(heights[:, None, None], shape).copy()})
+            # As the ERA5 decoders name them: geopotential, not height.
+            "U": uu, "V": np.zeros(shape),
+            "Z": 9.81 * np.broadcast_to(heights[:, None, None], shape)})
 
 
 def test_the_run_route_reads_the_forcing_over_the_window(monkeypatch):
@@ -860,8 +861,9 @@ def _global_snapshot(lon, jet_lon, jet=90.0):
     return Era5Snapshot(
         valid_time=datetime(2025, 1, 10, 0), levels_hpa=levels,
         latitude=lat, longitude=lon, fields={
-            "UU": uu, "VV": np.zeros(shape),
-            "GHT": np.broadcast_to(heights[:, None, None], shape).copy()})
+            # As the ERA5 decoders name them: geopotential, not height.
+            "U": uu, "V": np.zeros(shape),
+            "Z": 9.81 * np.broadcast_to(heights[:, None, None], shape)})
 
 
 @pytest.mark.parametrize("axis, domain_lon, jet_lon", [

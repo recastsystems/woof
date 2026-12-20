@@ -53,6 +53,13 @@ silently substituting a table would change the requested science. The C/X
 tables represent a band, not the measured frequency of every individual radar.
 The generated 111 mm research S table is not substituted for the legacy operator.
 
+For gridded volumes of the same fields instead of a radar's scans (CF NetCDF
+and GRIB2, for AWIPS II), see [the radar-display export](awips-export.md).
+
+P3 (50, 51) has one ice. Its unrimed share scatters as crystals and its rimed
+share as graupel, or hail from 5 mm up. At C and X band its flakes lighter than
+the tables' 25 kg m-3 are scaled by their density.
+
 C/X require microphysics 8, 9, 18, 50 or 51 and their scheme-specific mass,
 number and density inputs. Unsupported physics is a named refusal, with no
 S-band fallback. The tables use equal-volume spheroids, a 0 C dielectric,

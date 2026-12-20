@@ -150,6 +150,34 @@ def _literal_divisors(source: str) -> list[str]:
 # ---------------------------------------------------------------------------
 # The source guard.  No card, no compiler -- it runs in every battery.
 # ---------------------------------------------------------------------------
+#: Compile switches that make a unit a fast-numerics request: its quotients are not held to the CPU authority's
+#: bits, so the literal-divisor rule (an exactness rule) is not asked of it.  THE BREAKAGE THIS PREVENTS (hex 0.7.7
+#: device run, 12 Dec 2026; the same on 0.7.6): the census captured the fast-float TEMPO column (-DTEMPO_FAST_FLOAT=1,
+#: the fast default's unit), whose source divides by 33 float literals, and the source rule failed every run.  Its
+#: strict and exact TEMPO units carry none, and NVRTC at compute_120 rewrites none of the fast unit's divisions
+#: either (audit.rewrite_sites: 0); test_no_translation_unit_is_rewritten_into_a_reciprocal_multiply still
+#: compiles every unit, fast ones included, and fails on any rewrite.
+FAST_SWITCHES = ("-DTEMPO_FAST_FLOAT=1", "-DHEX_NUMERICS_FAST=1", "--fmad=true", "-fmad=true", "--use_fast_math",
+                 "-use_fast_math")
+#: The switch every strict request names (woof.hex.numerics: strict is ``--fmad=false``; NVRTC's own default is
+#: ``--fmad=true``).  A request without it contracts multiply-adds, so its words are not the CPU authority's either.
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.7 census fold, 12 Dec 2026): the sixteen modules the coverage control named
+#: brought in requests that never ask for strict arithmetic -- the adjoint's simplified physics (``--std=c++14``), the
+#: MYNN surface parameter adjoint (refused in strict; the engine's fast boundary drops its ``--fmad=false``) and the
+#: live tape's binary32 SA-TKE-EDMF column -- whose sources divide by float literals, and the source rule failed on
+#: them while NVRTC at compute_120 rewrote none of those divisions (audit.rewrite_sites: 0 on each).
+STRICT_SWITCHES = ("--fmad=false", "-fmad=false")
+
+
+def _fast_unit(source) -> bool:
+    # A plain string is a core unit, which the census compiles with SHIPPED_OPTIONS (--fmad=false).
+    options = getattr(source, "options", None)
+    if options is None:
+        return False
+    return (any(option in FAST_SWITCHES for option in options)
+            or not any(option in STRICT_SWITCHES for option in options))
+
+
 def test_no_cuda_translation_unit_divides_by_a_float_literal() -> None:
     # The census compiles with CuPy's bundled headers and captures CuPy RawModule requests (ddedd76d).
     pytest.importorskip("cupy")
@@ -158,6 +186,8 @@ def test_no_cuda_translation_unit_divides_by_a_float_literal() -> None:
     units = 0
     for module_key, _anchor, source in audit.translation_units():
         units += 1
+        if _fast_unit(source):
+            continue
         found = _literal_divisors(source)
         if found:
             offenders[module_key] = found

@@ -1,6 +1,6 @@
 """Extra history fields (the 0-1/0-2/0-3/2-5 km UH maxima) on the LTS class executor are written on the global mesh.
 
-THE BREAKAGE THIS GUARDS (WOOF canary on woof hex 0.4.12, 2026-11-05 19:01Z, run_db17f6b76d9c7a74): every storm- and
+THE BREAKAGE THIS GUARDS (WOOF canary on woof hex 0.4.12, 2026-11-05 19:01Z, the recorded run): every storm- and
 setup-following run stopped in segment 1 with "updraft_helicity_max_01: nCells=75192 differs from authority 98108".
 A moving member rides the class executor (lts_v842.moving_admitted); each class's UH layers hold its local cells and
 class 0 handed its own local words to the global history writer.

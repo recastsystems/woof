@@ -138,6 +138,15 @@ compiled and how long that took (`--json` for a page, `--profile NAME` or
 in 1.1 s. Kernels only a real case uses (terrain, lateral boundaries)
 still compile on the first real forecast, in seconds.
 
+**Several runs on one cache.** Runs that start together on one cache
+compile each module once: the others wait and then read it. A wait
+longer than 10 s prints one line naming the process it waits for. The
+lock of a process that ended, or that stays stopped for 5 s, is taken
+over at once; any other wait ends after 30 minutes
+(`WOOF_KERNEL_LOCK_WAIT`, in seconds; 0 never waits) and the run
+compiles the module itself. Images are written whole and checked when
+read, so a run never loads part of one.
+
 **Watching the compile in `woof run-plan`.** While a run-plan forecast
 compiles a GPU module that was not cached, its event stream carries one
 `warning` per module with code `kernel_compile_progress` and message

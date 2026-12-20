@@ -65,6 +65,7 @@ class MassPolicy(unittest.TestCase):
         class AtmosphereCapture:
             def __init__(self, *args):
                 self.frames = []
+                self.common = None  # ThinCapture's cyclone common-wind slot; off here
             def __call__(self, **row):
                 self.frames.append({"grid_id": row["grid_id"]})
             def finish(self):
@@ -85,7 +86,9 @@ class MassPolicy(unittest.TestCase):
                 checkpoint.touch()  # Header/atmosphere boundary is injected.
                 parents.append(dict(parent_id=member, checkpoint=str(checkpoint),
                     prepared_root=str(root), experiment_config=str(runtime_config),
-                    provenance=dict(source="test", cycle="2024-01-01T00:00:00Z")))
+                    # Member lineage resolves the parent source through the source registry
+                    # (3e883f4505, 9f71105c9b): an unregistered name is refused.
+                    provenance=dict(source="hrrr", cycle="2024-01-01T00:00:00Z")))
             parent_file = root / "parents.json"
             parent_file.write_text(json.dumps(parents))
             out = root / "out"
@@ -103,7 +106,7 @@ class MassPolicy(unittest.TestCase):
                     if inherited:
                         self.assertEqual(runtime.current_settings()["member_tags"], [])
                         runtime.current_settings()["member_tags"].append(member)
-                    self.assertEqual(capture.provenance["parent"]["source"], "test")
+                    self.assertEqual(capture.provenance["parent"]["source"], "hrrr")
                     ids = cp.asarray([2**60+3, 7, 42, 99], dtype=cp.int64)
                     flow = cp.asarray(([2.5, 25., np.nan, 0.] if member == 0 else
                                        [0., 25., 30., 3.]), dtype=cp.float64)

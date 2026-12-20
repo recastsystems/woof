@@ -104,6 +104,7 @@ def test_rank_read_store_keeps_prior_writes_and_avoids_read_only_gather(monkeypa
     run = RankedRun.__new__(RankedRun)
     run._closed, run._ahead, run._exposed = False, True, False
     run._health = {}          # no rank health ledgers attached (RankedRun.__init__ sets the same)
+    run.hosts = None          # one machine ([devices] hosts, 3.0.15; RankedRun.__init__ sets the same)
     run._home = {'state/mup': np.zeros((2, 3), np.float32)}
     run.tiles = [{'state/mup': np.arange(6, dtype=np.float32).reshape(2, 3)}]
     run.devices, run.specs, run.compute_streams = [0], [None], [nullcontext()]

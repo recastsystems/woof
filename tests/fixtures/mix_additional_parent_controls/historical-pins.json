@@ -439,7 +439,7 @@
       "git_blob": "3cb8a6d48d614a49ab4fd5eed88e824c3bad4bcc",
       "git_mode": "100644",
       "path": "gpuwm/provenance.py",
-      "sha256": "4fd8945e9b6261f7ba1dd6d70a1a15859fb0d50a13a693820096481d588edb8f"
+      "sha256": "495172bc87824105ff457b9f9a6e80aba0819f689ad4622560bb6041d358681c"
     },
     "gpuwm.provenance_gate": {
       "bytes": 32350,
@@ -926,7 +926,7 @@
       "bytes": 40214,
       "git_blob": "3cb8a6d48d614a49ab4fd5eed88e824c3bad4bcc",
       "git_mode": "100644",
-      "sha256": "4fd8945e9b6261f7ba1dd6d70a1a15859fb0d50a13a693820096481d588edb8f"
+      "sha256": "495172bc87824105ff457b9f9a6e80aba0819f689ad4622560bb6041d358681c"
     },
     "gpuwm/provenance_gate.py": {
       "bytes": 32350,

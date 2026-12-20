@@ -94,7 +94,7 @@ def test_the_named_forecast_pair_is_masked_digest_identical(receipts):
 SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     "src/hexcore/cuda_driver.py": {
         "recorded": "cb6477ef2fd02ad551e9b6c8af0724c94fc4d90bdc712fff1378d218662f5d04",
-        "current": "e52639c9692256a9b433b95833b51f854cfbc1b889b9a712100c0439dd0ff3da",
+        "current": "3169e94c686f72aed553e86789592bff1ea5527ec0f7c76afab075f6dbdf4aa9",
         "why": (
             "the convection rule by spacing: _v841_physics_cadences reports "
             "convection: None when no cumulus scheme is selected instead of "
@@ -145,7 +145,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_regional_forecast_v841.py": {
         "recorded": "3aa30ec3c3a11c1152a67d1fcbc8b2d470fd8ac2446ec8f7ec34906873421e88",
-        "current": "4978064cdcc124d138617695c74591fd5d354c0e8943cdc62f2ca2ff3d9f33d7",
+        "current": "54827d5625e479b8c97d150187b9b220452101b08ecf293376f272ac6c187077",
         "why": (
             "Integration 2026-10-04 adds explicit rank constructor dispatch "
             "and preserves the ordinary constructor. The twelve arithmetic "
@@ -393,7 +393,7 @@ SOURCE_DRIFT_SINCE_CAMPAIGN: dict[str, dict[str, str]] = {
     },
     "src/hexcore/cuda_transport_v841.py": {
         "recorded": "55c66759d9c81f65ed71ce77570897c102fd64661da6ad6c37b438b27771ab23",
-        "current": "ce6ad0a5b3353ff563c724024fa9b238ad3c4fcf889339055f70f07cac521209",
+        "current": "d59485c78830d813b72b124b2214b15b2898ee423add98b40b87c098730d799d",
         "why": (
             "2026-10-28 level-parallel integer zero classification: cells then "
             "levels preserve uint32 OR exactly; fast and strict device "

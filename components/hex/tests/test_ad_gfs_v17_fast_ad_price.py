@@ -27,7 +27,9 @@ def test_switch_unset_leaves_the_price_as_it_was():
         for env in ({}, {"WOOF_GFS_V17_ANALYTICAL_AD": "0"}, {"WOOF_GFS_V17_ANALYTICAL_AD": ""}):
             base, record = price(mesh, 2, CARD96_TOTAL, CARD96_FREE, env)
             assert record == 0
-    assert price(KM60, 2, CARD96_TOTAL, CARD96_FREE, {})[0] == 87_562   # the price the box run printed
+    assert price(KM60, 2, CARD96_TOTAL, CARD96_FREE, {})[0] == g.need_card_mib(*KM60, 2048, False, True)
+    # the price the box run printed (0.7.8, before the derivative kernels' thread stacks were priced)
+    assert g.need_card_mib(*KM60, 2048, False, False, reverse=False) == 87_562
     assert g.fast_ad_refusal("adjoint-test", "x1.163842", 0, 87_562, 0, CARD96_TOTAL) is None
 
 

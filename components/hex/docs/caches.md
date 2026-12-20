@@ -13,6 +13,7 @@ artifact alone is about 25 GB.
 |---|---|---|
 | `vertical/` | constructed vertical artifacts, one per mesh and vertical declaration, reused by every init on the mesh | `--vertical-cache DIR`, `WOOF_HEX_VERTICAL_CACHE` (`off` builds one beside the init) |
 | `static/` | static files built once per mesh and geography | `WOOF_HEX_STATIC_CACHE` |
+| `mesh/` | a region's generated mesh (`mesh-plan --generate`: parent grid, cull, static, vertical and their receipts), one per plan, every file sha256-checked when a run reuses it; about 0.5 GB for a 3 km region of 30,000 cells | `WOOF_HEX_MESH_CACHE` (`off` generates every time) |
 | `global/` | the global door's meshes and statics | `WOOF_HEX_GLOBAL_CACHE`, `--cache-dir` |
 | `physics-resources/` | the physics tables and packets `woof hex physics-resources` installs | `--cache` |
 | `samehost-layouts/` | the partition of a mesh for a same-host multi-card run | |

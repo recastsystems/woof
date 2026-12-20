@@ -40,9 +40,13 @@ FAILED: list[str] = []
 
 
 def gate(name: str, ok: bool, detail: str = "") -> None:
-    (PASSED if ok else FAILED).append(name)
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}"
           + (f"  {detail}" if detail else ""))
+    if __name__ == "__main__":
+        # Only the standalone report consumes the accumulated results.
+        (PASSED if ok else FAILED).append(name)
+    elif not ok:
+        raise AssertionError(f"{name}  {detail}")
 
 
 # --------------------------------------------------------------------------
@@ -197,18 +201,10 @@ def test_pinning(store: HS.HostDomainStore) -> None:
     import cupy as cp
 
     pageable = np.empty(1024, np.float32)
-    try:
-        kind = int(cp.cuda.runtime.pointerGetAttributes(
-            pageable.__array_interface__["data"][0]).type)
-    except Exception:
-        kind = 0
+    kind = int(cp.cuda.runtime.pointerGetAttributes(
+        pageable.__array_interface__["data"][0]).type)
     gate("control: pageable memory reports 0, so the check discriminates",
          kind == 0, f"pageable type={kind}")
-    # Under pytest the two gate() lines above are prints, not assertions --
-    # the script runner counts them, pytest does not -- so the verdicts are
-    # re-stated as asserts AFTER both have printed their evidence.
-    assert report["all_pinned"], report["memory_types"]
-    assert kind == 0, f"pageable control reported type {kind}"
 
 
 def test_bandwidth(cfg_nx: int = 1024, cfg_ny: int = 1024,
@@ -297,10 +293,16 @@ def test_budget_guard() -> None:
         gate("budget_bytes cap refuses an over-large store", True, str(exc))
 
     # (b) machine guard: ask for more RAM than the box has, with no budget.
-    #     This must NOT be attempted -- an attempt is the failure.
-    huge = H.make_config(20000, 20000, 49)
+    #     This must NOT be attempted -- an attempt is the failure.  The side
+    #     is sized from this machine's MemTotal (never below 20000), so the
+    #     request exceeds the box on any host: a fixed 20000 x 20000 store
+    #     (588.6 GiB) is a legitimate fit on a 2 TB box, where the guard
+    #     rightly allowed it and the test pinned 588 GiB.
+    side = max(20000, HS.max_square_domain(
+        mem["total"], HS.build_manifest(H.make_config(8, 8, 49)), 49)["nx"] + 1)
+    huge = H.make_config(side, side, 49)
     plan = HS.HostDomainStore(huge, allocate=False)
-    print(f"    a 49x20000x20000 store would need "
+    print(f"    a 49x{side}x{side} store would need "
           f"{plan.nbytes / HS.GIB:.1f} GiB "
           f"(machine has {mem['total'] / HS.GIB:.1f} GiB)")
     try:
@@ -387,7 +389,8 @@ def test_larger_than_vram() -> None:
           f"{elapsed:.1f}s: {n}x{n}x49 = "
           f"{49 * n * n / 1e9:.2f} G cells, {len(store.names)} fields, "
           f"largest block {store.largest_field_bytes / HS.GIB:.2f} GiB")
-    if store.nbytes > total_vram:
+    exceeds_vram = store.nbytes > total_vram
+    if exceeds_vram:
         gate("host store exceeds total VRAM", True,
              f"{store.nbytes / HS.GIB:.2f} GiB store vs "
              f"{total_vram / HS.GIB:.1f} GiB VRAM "
@@ -421,14 +424,19 @@ def test_larger_than_vram() -> None:
          result["gb_per_s"] >= 35.0, f"{result['gb_per_s']:.1f} GB/s")
     store.free()
 
-    # The driver's pinned ceiling (46 GiB measured) is BELOW MemAvailable
-    # (91 GiB), so a request the /proc/meminfo gate alone would wave through
-    # must still be refused by the fraction cap.
-    over = H.make_config(6000, 6000, 49)          # ~53 GiB, past the wall
-    plan = HS.HostDomainStore(over, allocate=False)
+    # The driver's pinned ceiling (46 GiB measured on a 94 GiB box) is BELOW
+    # MemAvailable (91 GiB), so a request the /proc/meminfo gate alone would
+    # wave through must still be refused by the fraction cap.  The request is
+    # sized just past THIS machine's cap (never below 6000 x 6000, ~53 GiB):
+    # on a 2 TB box a fixed 53 GiB store sits far inside both gates and was
+    # rightly allocated.
     mem = HS.host_memory()
+    cap = int(HS.DEFAULT_MAX_TOTAL_FRACTION * mem["total"])
+    side = max(6000, HS.max_square_domain(cap, manifest, 49)["nx"] + 1)
+    over = H.make_config(side, side, 49)          # past the wall
+    plan = HS.HostDomainStore(over, allocate=False)
     fits_meminfo = plan.nbytes < mem["available"] - HS.DEFAULT_RESERVE_BYTES
-    print(f"    a 49x6000x6000 store needs {plan.nbytes / HS.GIB:.1f} GiB; "
+    print(f"    a 49x{side}x{side} store needs {plan.nbytes / HS.GIB:.1f} GiB; "
           f"MemAvailable-based gate alone would "
           f"{'ALLOW' if fits_meminfo else 'reject'} it")
     try:
@@ -442,6 +450,8 @@ def test_larger_than_vram() -> None:
         gate("request past the driver's pinned ceiling is refused", True,
              f"caught at the wall, cleanly: {str(exc)[:110]}")
     cp.get_default_pinned_memory_pool().free_all_blocks()
+    if not exceeds_vram and __name__ != "__main__":
+        pytest.skip("host allocation backed off below the size needed to exceed VRAM")
 
 
 def test_exact_allocator() -> None:
@@ -536,9 +546,11 @@ def test_copy_across_two_gib() -> None:
     mem = HS.host_memory()
     need = int(2.25 * HS.GIB)
     if mem["available"] - need < 20 * HS.GIB:
-        print(f"    SKIPPED: only {mem['available'] / HS.GIB:.1f} GiB "
-              f"available; this gate wants {need / HS.GIB:.2f} GiB free plus "
-              f"a 20 GiB margin")
+        reason = (f"only {mem['available'] / HS.GIB:.1f} GiB available, "
+                  f"the copy requires {need / HS.GIB:.2f} GiB plus a 20 GiB margin")
+        if __name__ != "__main__":
+            pytest.skip(reason)
+        print(f"    SKIPPED: {reason}")
         return
 
     # Geometry chosen so byte 2^31 falls STRICTLY INSIDE an x-row that the

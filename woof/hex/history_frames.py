@@ -23,6 +23,9 @@ class ProcessHistoryFrames:
         # The frame's own clock goes with it: the child wrote no xtime, and its frame's hour was its name alone.
         if snapshot.get("valid_time") is not None:
             payload["valid_time"] = snapshot["valid_time"]
+        # And the run's start (config_start_time), so a frame read alone is titled from its run.
+        if snapshot.get("start_time") is not None:
+            payload["start_time"] = snapshot["start_time"]
         self.pending[step] = (path, self.writer.submit(path, payload, static))
 
     def drain(self, *, until_step=None, ready_only=False):

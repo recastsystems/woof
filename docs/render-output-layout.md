@@ -226,9 +226,26 @@ Byte-identical output, both ways.
 
 The Rust renderer's default `--size auto` sizes each canvas from its
 domain's projected shape. All products on that domain share one canvas
-size. `--size 1200x900` or another explicit pixel size draws a fixed
-canvas. The reference-model `--compare` renderer keeps its 1200x900
-default when no pixel size is given.
+size: the map fills about 70 to 80 % of it whatever the domain's shape, with the
+colour bar under a map at least 1.35 times as wide as it is tall and
+beside any other. `--size 1200x900` or another explicit pixel size draws a
+fixed canvas.
+
+Every other map door follows the same rule when no pixel size is given:
+the reference sheets of `--compare`, `--cf` grids, hub-height, solar, fire
+and smoke, ocean, surge and inundation maps, `woof enprod`, ensemble
+family sheets, `rw_obsgrid`, `rw_probgrid`, `rw_refsnow`, `rw_href_maps`,
+unstructured-mesh (`mesh:`) maps, storm-track and storm-diagnostic maps and
+remote galleries. Where one of them takes a width or a height, naming one
+draws that fixed canvas, as before. `woof enprod --dpi N` draws the same
+planned canvas N/150 times its standard size.
+
+`--bounds W,E,S,N` draws the box it names. A projected domain is not a
+box of degrees, so the degree box that holds it is wider than it is; a box
+that is the whole domain written in degrees (no side further past the grid
+than a tenth of its span) draws the domain's own frame instead, and the
+renderer says so. A wider box, or any box with an explicit `--size`, is
+drawn as asked.
 
 `woof render --diff RUN_A RUN_B --products t2 --out pictures` draws
 run A minus run B. Each input is a history folder or one history frame.
@@ -238,16 +255,27 @@ only one run are reported. The difference keeps the native grid and uses
 a symmetric color bar; it does not regrid one run onto the other.
 `--diff-labels A_NAME B_NAME` sets the run labels, and `--diff-sheet`
 also draws an A, B and A minus B sheet for each product.
+Only the field a map fills is subtracted; contours and barbs are left
+out. A map of several fields is therefore the difference of its fill, and
+its title, units and printed extent are that field's: `mslp_10m_winds`
+fills and differences the 10 m wind speed, `500mb_height_winds` the 500 mb
+wind speed, `2m_temperature_10m_winds` the temperature. The pressure
+itself is the stored plane `var:mslp`.
 Every difference panel prints the largest |A - B| and how many cells
-differ, or says the runs are identical on every cell. The colour bar of
-temperature, dewpoint, wind, pressure, CAPE and reflectivity has a fixed
+differ, or says the runs are identical on every cell. The middle of the
+bar is neutral to the same distance on both sides of zero, and a value
+exactly on an edge is in the band farther from zero. The colour bar of
+temperature, dewpoint, 10 m wind, CAPE and reflectivity has a fixed
 range so the frames of a loop share one bar; when a difference is too
 small to leave that bar's neutral middle bands anywhere, the bar is
 fitted to the difference instead and the receipt line names the rule
 (`adaptive(table=10,...)`). `--diff-table auto` fits every bar to its
 own difference, and `--diff-table FILE` replaces the fixed ranges with
 a JSON table in the schema of
-`tools/rustwx/crates/rustwx-render/data/difference.json`.
+`tools/rustwx/crates/rustwx-render/data/difference.json`. A row of that
+file with `"fixed": true` keeps its bar in every frame, also where the
+frame's differences would all be drawn neutral. An end of the bar is
+pointed when a difference on the map lies past it.
 The valid times come from the history records. `--timeidx N` selects
 run A's record and matches run B at that time, even when it is a
 different record number in run B. Files use the per-file record number;
@@ -261,6 +289,38 @@ rendered PNG directories. The native pair-sheet renderer preserves
 each panel's pixels and dimensions, adds run labels, and stacks wide
 panels vertically. `--pair`, `--compare` and `--diff` each take their own
 comparison inputs; choose one per invocation.
+
+### A strip of observations, a reference and the run
+
+Experimental, opt-in:
+
+```sh
+woof render RUN/wrfout --compare mrms,hrrr --strip --products refc,qpf1h,t2m --out pictures
+```
+
+draws one picture per product and frame: MRMS, HRRR and the run side by
+side on the run's grid, at one size, on one colour scale with one bar.
+Nothing is written on a map. Each map's name stands over it with its start
+and lead, or its observation time, the message it was read from and its
+source, on as many rows as a narrow map needs: a source line or a licence
+credit is never cut. The observations come first, then the forecast references in the
+order given, then the run.
+
+- `--strip` sets the maps side by side, or stacked when the domain is so
+  wide that a row would be a thin band. `--strip row` and `--strip column`
+  force one.
+- A reference with no such product is left out of that product's strip
+  and named on the terminal and in the record: MRMS has reflectivity and
+  rain and no 2 m temperature, so `t2m` above is HRRR beside the run.
+- Grey cells are cells a reference does not cover.
+- The record beside each picture (`.json`, `gpuwm.compare-strip.v1`)
+  carries each map's pixel box, its resolved projection and projected
+  extent (`rustwx.panel-georeference/v1`), its source and its valid time.
+- `--size` and `--compare-difference on` are refused with it: the canvas
+  follows the domain, and a difference needs a scale of its own. The
+  sheet (`--compare` without `--strip`) draws differences.
+
+A strip shows the fields; it computes no score.
 
 ## What already understands the layout
 

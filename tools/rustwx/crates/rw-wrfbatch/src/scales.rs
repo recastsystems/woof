@@ -71,6 +71,22 @@ pub fn probability_scale() -> ColorScale {
     })
 }
 
+/// The same ladder in percent (0, 10, ... 100): for maps whose title and bar speak in percent, as the site does
+/// (the ensemble neighbourhood probabilities). The colours and the transparent zero are the fraction
+/// ladder's, so a percent map and a fraction map of one value look the same.
+pub fn probability_percent_scale() -> ColorScale {
+    let levels: Vec<f64> = (0..=10).map(|step| f64::from(step) * 10.0).collect();
+    ColorScale::Discrete(DiscreteColorScale {
+        levels,
+        colors: PROBABILITY_COLORS
+            .iter()
+            .map(|[r, g, b]| Color::rgba(*r, *g, *b, 255))
+            .collect(),
+        extend: ExtendMode::Neither,
+        mask_below: Some(10.0),
+    })
+}
+
 /// Ensemble spread, `0 .. upper` in nine steps.
 ///
 /// `upper` is the caller's, not the data's: an auto-ranged spread panel

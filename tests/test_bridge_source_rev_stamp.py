@@ -342,6 +342,8 @@ _STAMP_SOURCES = {
     # The ensemble reducer the AQ line bundled: same crate, same build.rs
     # stamp; its entry point black_boxes SOURCE_REV_STAMP in main.
     "rw_ensbatch": "crates/rw-wrfbatch/src/bin/ensbatch.rs",
+    # The NBM snow-to-liquid ratio step (3.0.14 site rows): same crate, same build.rs stamp.
+    "rw_nbm_slr": ("crates/rw-wrfbatch/src/bin/nbm_slr.rs", 'env!("GPUWM_BRIDGE_SOURCE_REV")'),
     # Fixed-ladder probability maps (WOOF severe ML); same crate, same build.rs stamp.
     "rw_probgrid": "crates/rw-wrfbatch/src/bin/probgrid.rs",
     "rw_verify": "crates/rw-wrfbatch/src/bin/verify.rs",

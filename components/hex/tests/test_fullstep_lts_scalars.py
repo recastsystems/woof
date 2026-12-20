@@ -232,7 +232,7 @@ def _kernels():
     from woof.hex import cuda_fullstep_lts_scalars as scalars
 
     cache = KernelCache(capability=require_cuda(min_compute=(12, 0)))
-    return {name: cache.raw_kernel(name, scalars._SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars")
+    return {name: scalars._scalar_kernel(cache, name)
             for name in scalars._KERNEL_NAMES}
 
 

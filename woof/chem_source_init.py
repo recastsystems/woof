@@ -408,7 +408,8 @@ def fill_boundary_sources(state, cfg, *, valid_time, latlon, pressure,
         cycle = files_cycle(source_row, files)
         fields, receipt = boundary_fields_for_grid(
             chem.table, source_row, frames, target, _utc(valid_time),
-            backend=backend, available=enabled, frame=frame, cycle=cycle)
+            backend=backend, available=enabled, frame=frame, cycle=cycle,
+            cfg=cfg)
         for name, values in fields.items():
             destination = getattr(state, chem.table.row(name).state_attr)
             # NumPy 2 arrays carry .device too, so ask the type's module.

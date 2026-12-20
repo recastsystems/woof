@@ -100,7 +100,9 @@ def test_door_cut_for_a_pacific_northwest_mesh_takes_the_fitted_box(tmp_path):
 def test_door_cut_in_the_middle_of_conus_is_the_cut_it_was(tmp_path):
     grid = _lattice_grid(tmp_path / "plains.grid.nc", 31.0, 41.0, -104.0, -91.0, 0.1, rings=3)
     box, plan, choice = blend.choose_cut(grid, "rrfs", blend.start_region(grid), 400.0)
-    assert (box, choice) == (WHOLE_MAP, {"box": "whole map"})
+    # The whole-map box and its cut; the fitted box is only named beside it, for a cut RRFS's map would not hold.
+    assert (box, choice["box"]) == (WHOLE_MAP, "whole map")
+    assert set(choice) <= {"box", "boxes"}
     assert plan == blend.plan_cut(grid, WHOLE_MAP)
 
 
@@ -150,3 +152,63 @@ def test_blend_core_is_a_cap():
 def test_a_fitted_box_needs_the_taper():
     with pytest.raises(blend.BlendRefusal, match="taper_km"):
         blend.inscribed_box("rrfs", region=blend.cap_region((45.0, -120.0), 300.0))
+
+
+@pytest.mark.parametrize("reflect", [False, True])
+def test_cut_does_not_trim_a_face_for_a_corner_already_outside_it(reflect):
+    # The first cell is nearer the south side, but the second cell forces
+    # the west side past them both. Only the third cell still binds south.
+    lat = np.array([1., 4., .2, .7, 5.])
+    lon = np.array([1.2, 1.5, 5., 4., 4.])
+    if reflect:
+        lat, lon = -lat, -lon
+    hops = np.array([7, 7, 7, 8, 9])
+    lo, hi = (-10., 0.) if reflect else (0., 10.)
+    box = dict(south=lo, north=hi, west=lo, east=hi)
+    cut = blend.cut_box(lat, lon, hops, box, 8)
+    np.testing.assert_array_equal(blend._in_box(lat, lon, cut), hops >= 8)
+
+
+def test_cut_rechecks_the_other_sides_before_recovering_a_corner():
+    # Two sides can each be extended alone but extending both admits a
+    # forbidden corner. No expansion may drop an already selected cell.
+    lat = np.array([.1, .10001, .06, 5., 6.])
+    lon = np.array([.10001, .1, 5., .06, 6.])
+    hops = np.array([7, 7, 8, 8, 9])
+    cut = blend.cut_box(lat, lon, hops, dict(south=0., north=10., west=0., east=10.), 8)
+    kept = blend._in_box(lat, lon, cut)
+    assert kept[-1] and not kept[:2].any() and kept[2:4].sum() == 1
+
+
+@pytest.mark.parametrize("outer_edge, accepted", [(29.05, True), (25.0, False)])
+def test_fitted_cut_reuses_the_decoder_grid_only_if_every_edge_fits(tmp_path, monkeypatch, outer_edge, accepted):
+    from netCDF4 import Dataset
+    from woof.hex import cull_door
+
+    def write_grid(path, edge):
+        _lattice_grid(path, 29., 31., -85., -83., .25)
+        with Dataset(path, "r+") as d:
+            d.createDimension("nEdges", 1)
+            d.createVariable("latEdge", "f8", ("nEdges",))[:] = np.radians(edge)
+            d.createVariable("lonEdge", "f8", ("nEdges",))[:] = np.radians(-84.)
+
+    decoder = tmp_path / "original.grid.nc"
+    write_grid(decoder, 29.1)
+    initial = decoder.read_bytes()
+    box = dict(south=29., north=31., west=-85., east=-83.)
+    taken = {"box": box, "plan": {"region_box": dict(box, south=29.5)},
+             "attempts": [{"guard_rings": 3}]}
+
+    def plan(grid, candidate, *, guard_rings, recover_corners):
+        assert guard_rings == 3 and recover_corners
+        return {"region_box": candidate, "region": {}}
+
+    def cull(engine, grid, region_path, out, **options):
+        write_grid(out, outer_edge)
+        return {"output": str(out)}
+
+    monkeypatch.setattr(blend, "plan_cut", plan)
+    monkeypatch.setattr(cull_door, "cull_one", cull)
+    result = blend._recover_fitted_cut(decoder, decoder, taken, blend.cap_region((29.6, -84.), 50.), 100., None)
+    assert (result is not None) == accepted
+    assert decoder.read_bytes() == initial

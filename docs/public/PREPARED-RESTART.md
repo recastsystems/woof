@@ -8,7 +8,13 @@ Use the existing prepared bundle and its exact configuration for continuation, w
 woof sim prepared --experiment-config prepared/experiment.toml --wps-namelist prepared/namelist.wps --restart previous/gpuwmrst_d01_<instant>.npz --outdir continued
 ```
 
-For `go`, name the existing bundle explicitly:
+For a checkpoint `woof go` wrote, give `go` the configuration the run was launched with and the checkpoint:
+
+```console
+woof go run.toml --restart run-go/run-<stamp>/chain/run/gpuwmrst_d01_<instant>.npz
+```
+
+`go` reads the run's record beside the checkpoint (`events.jsonl`) for the prepared bundle, the WPS namelist and the experiment config the bundle binds (an HRRR preparation publishes its own `experiment.toml` there), and checks each against the digests the checkpoint recorded. The configuration is the run's when its bytes are the ones the run loaded, or when its resolved settings are; otherwise each differing setting is named with the run's value and the configuration's. `go` keeps only the newest checkpoint set unless launched with `--keep-checkpoints N` (0 keeps every set); the newest set of a finished run is at its stop, and `go` refuses it with that remedy. Other prepared bundles are named explicitly:
 
 ```console
 woof go prepared/experiment.toml --prepared-root prepared --wps-namelist prepared/namelist.wps --restart previous/gpuwmrst_d01_<instant>.npz --outdir continued --products none

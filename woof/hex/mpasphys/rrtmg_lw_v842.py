@@ -1177,8 +1177,31 @@ def _lw_wrapper_chunk(ncol, nlayers):
     budget = min(_LW_WRAPPER_BUDGET_BYTES // ranks, available // 8)
     width = max(quantum, budget // per_column // quantum * quantum)
     from ..device_memory_release import shared_card_memory
-    ceiling = max(quantum, 1024 // ranks // quantum * quantum) if shared_card_memory() else max(1, ncol)
+    if shared_card_memory() and not radiation_wide_on():
+        ceiling = max(quantum, 1024 // ranks // quantum * quantum)
+    else:
+        ceiling = max(1, ncol)
     return int(min(max(1, ncol), ceiling, width))
+
+
+def radiation_wide_on():
+    """Whether the compact member policy batches radiation columns by memory alone, as the single policy does.
+
+    THE WAIT THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB RTX 50-series card, 16 Dec
+    2026): the compact policy (WOOF_HEX_MEMBER_MEMORY's default) also capped each long-wave and short-wave batch at
+    1024 columns.  A radiation call then ran its ~3,500 launches over about 127 narrow batches, many of them a 16 x 64
+    or 32 x 32 grid on a card with 170 multiprocessors; the single policy's batches (long-wave by its 1 GiB transient
+    budget, 1280 columns here; short-wave by half the free memory up to SUNLIT_CHUNK_CAP, 4096) took about 0.05 s
+    less a radiation step (0.918 against 0.972 s, same run mode).  Batch width is storage only: each column has its
+    own KISS state and its own sums, so every word is the same at any width.  The bounds still divide among same-host
+    ranks, are read from the card's free memory at each call, and stay inside a member's pool limit.
+    Members that share a card (WOOF_HEX_MEMBER_MEMORY=shared-card, which the ensemble doors set when more than one
+    member sits on a card) keep the 1024-column cap: each sizes its batch from the free memory it reads, and two
+    reading at once would both count the same free bytes.  WOOF_HEX_RADIATION_WIDE=0 restores the cap for every run."""
+    import os
+    if os.environ.get("WOOF_HEX_MEMBER_MEMORY", "compact").strip().lower() == "shared-card":
+        return False
+    return os.environ.get("WOOF_HEX_RADIATION_WIDE", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def rrtmg_lwrad_device(model, interfaces, surface, tables, *, icloud,

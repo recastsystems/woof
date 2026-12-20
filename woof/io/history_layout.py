@@ -89,6 +89,37 @@ _Z_STAGGERED_MASS_FIELDS = frozenset(
 CHEM_VAR_META: dict[str, tuple[str, str]] = {}
 
 
+P3_SPECIFIED_NC_DIAGNOSTICS = (
+    ("V_ICE", "p3_vmi"), ("D_ICE", "p3_di"), ("RHO_ICE", "p3_rhopo"),
+)
+P3_TWO_CATEGORY_DIAGNOSTICS = (
+    ("v_ice", "p3_vmi"), ("d_ice", "p3_di"), ("rho_ice", "p3_rhopo"),
+    ("v_ice2", "p3_vmi2"), ("d_ice2", "p3_di2"), ("rho_ice2", "p3_rhopo2"),
+)
+
+#: Hail-aware Thompson's (mp_physics = 38) graupel-hail size rows, as
+#: (history name, scratch slot).  stash_hail_size
+#: (woof/core/thompson_aerosol_state.py) writes them at initialization and on
+#: every output-due reflectivity call, and nothing reads them back.  One tuple
+#: for the history writer below and for the [tiles] transport
+#: (tilestream/output.py), so a tiled run carries every row it publishes.
+THOMPSON_HAIL_SIZE_DIAGNOSTICS = (
+    ("GRAUPEL_MVD", "mp_thompson_graupel_mvd"),
+    ("GRAUPEL_MVD_MAX", "mp_thompson_graupel_mvd_max"),
+    ("GRAUPEL_DENSITY", "mp_thompson_graupel_density"),
+)
+
+
+def p3_history_diagnostics(state):
+    """Map live P3 state to history names, retaining the existing MP52 spelling."""
+    if getattr(state, "qi2", None) is not None:
+        return P3_TWO_CATEGORY_DIAGNOSTICS
+    # MP50 is the only P3 package without transported droplet number.
+    if getattr(state, "qir", None) is not None and getattr(state, "nc", None) is None:
+        return P3_SPECIFIED_NC_DIAGNOSTICS
+    return ()
+
+
 def live_state_history_fields(state) -> dict[str, object]:
     """Map live model arrays to their WRF Registry history names.
 
@@ -192,18 +223,14 @@ def live_state_history_fields(state) -> dict[str, object]:
         value = getattr(state, state_name, None)
         if value is not None:
             fields[output_name] = value
-    if getattr(state, "qi2", None) is not None and hasattr(state, "existing_scratch"):
-        for name, slot in (("v_ice", "p3_vmi"), ("d_ice", "p3_di"),
-                           ("rho_ice", "p3_rhopo"), ("v_ice2", "p3_vmi2"),
-                           ("d_ice2", "p3_di2"), ("rho_ice2", "p3_rhopo2")):
+    if hasattr(state, "existing_scratch"):
+        for name, slot in p3_history_diagnostics(state):
             value = state.existing_scratch(slot)
             if value is not None:
                 fields[name] = value
     existing = getattr(state, "existing_scratch", None)
     if existing is not None:
-        for output, slot in (("GRAUPEL_MVD", "mp_thompson_graupel_mvd"),
-                             ("GRAUPEL_MVD_MAX", "mp_thompson_graupel_mvd_max"),
-                             ("GRAUPEL_DENSITY", "mp_thompson_graupel_density")):
+        for output, slot in THOMPSON_HAIL_SIZE_DIAGNOSTICS:
             value = existing(slot)
             if value is not None:
                 fields[output] = value
@@ -1172,9 +1199,8 @@ def produced_history_shapes(cfg, *, include_reflectivity: bool = True
         frame.update({name: getattr(state, attribute)
                       for name, attribute in MOISTURE_STATE_FIELDS.items()})
     frame.update(live_state_history_fields(state))
-    if cfg.mp_physics == 52:
-        for name in ("v_ice", "d_ice", "rho_ice", "v_ice2", "d_ice2", "rho_ice2"):
-            frame[name] = carrier(mass)
+    for name, _ in p3_history_diagnostics(state):
+        frame[name] = carrier(mass)
 
     if state.physics is not None:
         frame.update(physics_history_fields(state.physics))

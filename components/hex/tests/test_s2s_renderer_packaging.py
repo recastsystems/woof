@@ -3,6 +3,9 @@ import ast
 import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -78,3 +81,55 @@ def test_prebuilt_requires_matching_ensemble_sibling(monkeypatch, tmp_path):
     reducer.write_bytes(b'stale native reducer')
     with pytest.raises(SystemExit, match='matching S2S diagnostics'):
         namespace['s2s_renderer_bridge'](root)
+
+
+def recipe():
+    return (Path(__file__).parents[1]/'tools/build_s2s_diagnostics.sh').read_text(encoding='utf-8')
+
+
+def test_the_recipe_applies_every_renderer_patch_from_0042_by_name():
+    """The receipt lists every patch file of the folder, so a file the recipe does not apply would be recorded as built
+    in. 0027 to 0041 are applied by one loop over the folder; each later one has its own step."""
+    folder = Path(__file__).parents[1]/'docs/s2s/engine-patches'
+    commands = '\n'.join(line for line in recipe().splitlines() if not line.lstrip().startswith('#'))
+    later = [p.name for p in sorted(folder.glob('*.patch')) if int(p.name[:4]) >= 42]
+    assert later and [name for name in later if name not in commands] == []
+    for name in later:
+        variable = re.search(r'^(p\d+)="\$root/docs/s2s/engine-patches/' + re.escape(name) + '"$', commands, re.M)
+        assert variable, name
+        assert re.search(r'(patch -p1|git apply)[^\n]*"\$' + variable[1] + '"', commands), name
+
+
+WORDS = ['height-lines', 'label-decimal', 'contours-end-at-frame', 'barbs-by-cells-shown', 'mesh-difference-range',
+         'quivers', 'curved-quivers']
+
+
+@pytest.mark.parametrize('lacking', [None, 'the flag itself', *WORDS])
+def test_the_recipe_stops_on_a_renderer_without_the_map_work(tmp_path, lacking):
+    """The recipe's own lines, run on a stand-in renderer that prints --maps-abi with one word missing, or refuses the
+    flag as an older build does. curved-quivers does not stand in for quivers."""
+    bash = shutil.which('bash')
+    if bash is None:
+        pytest.skip('no bash on this machine')
+    said = '\\t'.join(['gpuwm-rw-wrfbatch-maps-v1', *(w for w in WORDS if w != lacking)])
+    program = tmp_path/'rw_wrfbatch'
+    program.write_text('#!/bin/sh\n[ "$1" = --maps-abi ] || exit 2\n' +
+                       ('exit 2\n' if lacking == 'the flag itself' else f"printf '{said}\\n'\n"))
+    program.chmod(0o755)
+    block = recipe().split('# renderer-words\n')[1].split('# end renderer-words\n')[0]
+    done = subprocess.run([bash, '-euo', 'pipefail', '-c', 'out=$1 engine=source\n' + block + 'echo built', 'recipe',
+                           str(tmp_path)], capture_output=True, text=True)
+    if lacking is None:
+        assert (done.returncode, done.stdout, done.stderr) == (0, 'built\n', '')
+    else:
+        first = WORDS[0] if lacking == 'the flag itself' else lacking
+        assert done.returncode == 1 and done.stdout == '' and f'lacks {first};' in done.stderr
+
+
+def test_the_renderer_this_distribution_ships_has_the_map_work():
+    from woof.hex import engines
+    path, where = engines.locate(engines.RENDERER)
+    if path is None or where == "woof's bridge directories":
+        pytest.skip(f'no rw_wrfbatch of this distribution (found: {where}); set WOOF_HEX_RW_WRFBATCH to a built one')
+    said = subprocess.run([str(path), '--maps-abi'], capture_output=True, text=True, timeout=60).stdout.split()
+    assert [word for word in WORDS if word not in said] == []

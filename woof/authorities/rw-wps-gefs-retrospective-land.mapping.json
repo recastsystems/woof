@@ -554,8 +554,8 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "published_under_a_55_percent_ocean_bitmap_whose_surface_semantics_are_not_a_declared_engine_shape",
-      "snow_depth": "published_under_a_55_percent_ocean_bitmap_whose_surface_semantics_are_not_a_declared_engine_shape"
+      "snow_water_equivalent": "read_from_the_member_file_not_from_this_land_file",
+      "snow_depth": "read_from_the_member_file_not_from_this_land_file"
     }
   }
 }

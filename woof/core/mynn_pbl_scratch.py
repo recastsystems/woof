@@ -552,9 +552,14 @@ def mynn_pbl_scratch_shapes(chunk: int, nz: int, *,
         shapes.update(scratch_shapes(chunk, nz))
     if bl_mynn_version == "gsd_41":
         shapes[SLOT_GSD41_DIAGNOSTICS] = (len(GSD41_DIAGNOSTICS) * chunk,)
-        # Ten plume classes, eight state vectors and three work vectors.
-        shapes[SLOT_PLUME_WORK] = (80 * chunk * (nz + 1),)
-        shapes[SLOT_PLUME_SCRATCH] = (13 * chunk * nz,)
+        from woof.core import arwen_plus
+        if arwen_plus.on("ARWEN_PLUS_MYNN"):
+            # ARWEN_PLUS (experimental, opt-in): the plumes march in registers.
+            shapes[SLOT_PLUME_WORK] = shapes[SLOT_PLUME_SCRATCH] = (1,)
+        else:
+            # Ten plume classes, eight state vectors and three work vectors.
+            shapes[SLOT_PLUME_WORK] = (80 * chunk * (nz + 1),)
+            shapes[SLOT_PLUME_SCRATCH] = (13 * chunk * nz,)
         for slot, (count, _names) in _GSD41_LAYER_GROUPS.items():
             shapes[slot] = (count * chunk * nz,)
     return shapes
@@ -988,6 +993,13 @@ def mynn_column_chunk_for_memory(nz: int, *, total_bytes: int,
     override = mynn_column_chunk_override(environ)
     if override is not None:
         return _chunk_choice(override, "override", nz)
+    from woof.core import arwen_plus
+    if (arwen_plus.on("ARWEN_PLUS_MYNN") and int(total_bytes) >= (23 << 30)
+            and int(free_bytes) >= (14 << 30)):
+        # ARWEN_PLUS (experimental, opt-in): without plume work rows a whole domain of up to this many
+        # columns fits one launch, which then reads and writes the state in place.
+        return _chunk_choice(147456, "arwen-plus", nz, vram_ceiling=147456,
+                             free_bytes=int(free_bytes), total_bytes=int(total_bytes))
     vram_ceiling = mynn_pbl_vram_chunk_ceiling(
         nz, free_bytes=free_bytes, total_bytes=total_bytes,
         total_fraction=MYNN_PBL_RUN_WIDTH_TOTAL_VRAM_FRACTION)

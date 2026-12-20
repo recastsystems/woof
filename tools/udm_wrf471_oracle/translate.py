@@ -234,6 +234,31 @@ def normalized_body(routine):
     return out
 
 
+#: The reflectivity's rain number, as the transcription leaves it (module_mp_udm.F:3752).
+REFL_RAIN_NUMBER = ("// source:3752\n"
+    "nr[0+(k-(kts))*(1)] = (nr1d[0+(k-(kts))*(1)]*rho[0+(k-(kts))*(1)]);\n")
+#: THE BREAKAGE THIS PREVENTS: rain that carries mass and no drop number gives lamr = 0, ilamr = 1/lamr = inf and
+#: ze_rain = 0*inf = NaN, so REFL_10CM is NaN there and the echo of the cell's hail, graupel and snow is lost
+#: with it. WRF 4.7.1 and 4.8.0 make the same NaN; their driver's
+#: max(-35., NaN) then writes -35. A number above 0 and at or below nrmin gives hundreds of dBZ. The scheme itself
+#: treats rain at or below nrmin as having no number and gives it the number of di1000 (1 mm) drops
+#: (adjust_number_concent, :3526-3528, called at :988 and :2501). The reflectivity now asks the same routine.
+#: Strict numerics (GPUWM_WRF_EXACT=1) compiles the transcription alone.
+REFL_RAIN_NUMBER_REPAIR = ("#if !GPUWM_WRF_EXACT\n"
+    "// repair, not WRF's: rain at or below nrmin takes the number adjust_number_concent gives it\n"
+    "if((nr1d[0+(k-(kts))*(1)]<=nrmin)) { float qrk=qr1d[0+(k-(kts))*(1)],nrk=nr1d[0+(k-(kts))*(1)],rhok=rho[0+(k-(kts))*(1)]; "
+    "adjust_number_concent(1,1,&qrk,&nrk,&rhok,pidnr,drcoeff,qrmin,nrmin,nrmax,di1000,drmin,drmax); "
+    "nr[0+(k-(kts))*(1)] = (nrk*rhok); }\n"
+    "#endif\n")
+
+
+def repair_reflectivity_rain_number(text):
+    """Add the one statement of the generated header that is not WRF's; a moved anchor fails the generation."""
+    if text.count(REFL_RAIN_NUMBER) != 1:
+        raise ValueError("the UDM reflectivity's rain number statement moved")
+    return text.replace(REFL_RAIN_NUMBER, REFL_RAIN_NUMBER+REFL_RAIN_NUMBER_REPAIR)
+
+
 def generate(source, directory, output, radar_source=None):
     global _function,_routines
     import numpy as np
@@ -366,7 +391,8 @@ def generate(source, directory, output, radar_source=None):
             lines.append("return result;")
         lines.append("}")
     lines.append("};")
-    output.write_text(re.sub(r"\btc_(exp|log|log10|pow)\b", r"udm_\1", "\n".join(lines))+"\n")
+    output.write_text(repair_reflectivity_rain_number(
+        re.sub(r"\btc_(exp|log|log10|pow)\b", r"udm_\1", "\n".join(lines))+"\n"))
     (directory/"udm-tables.bin").write_bytes(table_raw)
     (directory/"table-schema.json").write_text(json.dumps(table_schema,indent=2)+"\n")
 

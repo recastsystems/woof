@@ -26,6 +26,58 @@ def bind_window(state,spec,domain_nx):
     y,x=spec.interior_in_tile('mass')
     state._misc_print_window=(x.start,x.stop,y.start,y.stop)
     state._misc_print_origin=(spec.ci0,spec.cj0,domain_nx)
+
+class _RankPrint:
+    """One update's owned cells. Never retain a borrowed rank scratch view."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.planes = None
+
+    def capture(self, elapsed, dt, args, copy):
+        if self.planes is not None:
+            raise ValueError("duplicate rank diagnostic")
+        self.clock = (float(elapsed), float(dt))
+        y, x = self.spec.interior_in_tile("mass")
+        self.planes = tuple(copy(field[y, x]) for field in args)
+
+
+def begin_rank(state, spec):
+    state._misc_print_records = _RankPrint(spec)
+
+
+def finish_ranks(tiles, cfg, owner=None):
+    """Reproduce the whole-domain FP32 reduction and global tie order.
+
+    Workers may be on different devices and do not inherit the output
+    context. Transfer only owned 2D operands on their producing streams,
+    then run the ordinary kernels once in the forecast thread.
+    """
+    parts = [tile._misc_print_records for tile in tiles]
+    if not any(p.planes is not None for p in parts):
+        return  # step zero initializes the previous pressure
+    if any(p.planes is None for p in parts):
+        raise ValueError("incomplete rank diagnostic")
+    elapsed, dt = parts[0].clock
+    if dt != float(cfg.dt) or any(p.clock != (elapsed, dt) for p in parts):
+        raise ValueError("rank diagnostic clock mismatch")
+    planes = np.empty((9, cfg.ny, cfg.nx), dtype=np.float32)
+    covered = np.zeros((cfg.ny, cfg.nx), dtype=bool)
+    for part in parts:
+        s = part.spec
+        region = np.s_[s.j0:s.j1, s.i0:s.i1]
+        if covered[region].any():
+            raise ValueError("overlapping rank diagnostics")
+        covered[region] = True
+        planes[:, region[0], region[1]] = part.planes
+        part.planes = None
+    if not covered.all():
+        raise ValueError("incomplete rank diagnostic coverage")
+    import cupy as cp
+    _reduce(owner, cfg, elapsed, tuple(cp.asarray(planes)),
+            (0, cfg.nx, 0, cfg.ny), (0, 0, cfg.nx))
+
+
 def update(state,cfg):
     if not cfg.diag_print:return
     import cupy as cp
@@ -42,13 +94,24 @@ def update(state,cfg):
         a=getattr(owner,key,None);return zero if a is None else a
     args=(s('misc_dpsdt'),s('misc_dmudt'),amount(p,'cu_raincv'),amount(micro,'rainncv'),
           amount(p,'rainc'),amount(micro,'rainnc'),f.get('sfcevp',zero),f.get('hfx',zero),f.get('lh',zero))
-    window=getattr(state,'_misc_print_window',None)
-    if window is None:x0,x1,y0,y1=0,cfg.nx,0,cfg.ny
-    else:x0,x1,y0,y1=window
+    rank = getattr(state, "_misc_print_records", None)
+    if isinstance(rank, _RankPrint):
+        rank.capture(state.elapsed_seconds, cfg.dt, args, cp.asnumpy)
+        return
+    window = getattr(state, "_misc_print_window", (0, cfg.nx, 0, cfg.ny))
+    origin = getattr(state, "_misc_print_origin", (0, 0, cfg.nx))
+    _reduce(state, cfg, state.elapsed_seconds, args, window, origin)
+
+
+def _reduce(state, cfg, elapsed, args, window, origin):
+    import cupy as cp
+    from woof.core.kernels import get_kernel
+    i32 = np.int32
+    x0, x1, y0, y1 = window
+    ox, oy, dnx = origin
     blocks=((x1-x0)*(y1-y0)+255)//256
     partial=cp.empty((14,blocks),dtype='f4');out=cp.empty(14,dtype='f4')
     indices=cp.empty((3,blocks),dtype='i4');index=cp.empty(3,dtype='i4')
-    ox,oy,dnx=getattr(state,'_misc_print_origin',(0,0,cfg.nx))
     get_kernel('misc_diag_print','misc_print_partial')((blocks,14),(256,),
         (*args,partial,indices,np.float32(cfg.dt),i32(cfg.nx),i32(x0),i32(x1),i32(y0),i32(y1),i32(cfg.diag_print),i32(ox),i32(oy),i32(dnx)))
     get_kernel('misc_diag_print','misc_print_finish')((14,),(128,),(partial,indices,out,index,i32(blocks)))
@@ -61,7 +124,7 @@ def update(state,cfg):
             (*owned,out,np.float32(cfg.dt),i32((x1-x0)*(y1-y0))))
         if cfg.diag_print==1:out[2:13]=0.
     event=cp.cuda.Event();event.record()
-    record=(int(cfg.grid_id),float(state.elapsed_seconds)/60.,float(cfg.dt),int(cfg.diag_print),
+    record=(int(cfg.grid_id),float(elapsed)/60.,float(cfg.dt),int(cfg.diag_print),
             (x1-x0)*(y1-y0),out,index,event,partial,indices,dnx)
     sink=_sink.get()
     if sink is None:

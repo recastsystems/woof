@@ -14,7 +14,8 @@ sequence, for example `--skip products --skip score`. Stages run in the same ord
 when others are omitted. Forecast, products and score need the registered mesh
 from prepare. Static preparation defaults to `rw_mpas_static`'s geography lookup,
 the same root `woof fetch-geog` stages. Use `--geog WPS_GEOG` to override it.
-If the archive is absent, run `woof fetch-geog --datasets mesh`. You can also
+If the archive is absent the run fetches it first and says how large it is; `WOOF_GEOG_FETCH=off` stops
+there instead, and `woof fetch-geog --datasets mesh` stages it beforehand. You can also
 supply existing `--grid`, `--static` and `--init` to register and reuse them instead.
 
 Run forecasts through the host's GPU queue. For separate CPU and GPU scheduling,

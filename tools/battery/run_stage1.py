@@ -25,12 +25,22 @@ expected failures (see stage1_select). (Handing pytest the 1,131 paths in an ``@
 Windows pytest 9.2 compares every file argument with every sibling through
 samefile(), and each worker was still collecting after 24 minutes.)
 
-On Windows the files named in SERIAL_WINDOWS run after the parallel pass, in one pytest process with no xdist
-workers beside them. Each sizes its own process pool to the whole machine; on the hosted windows-2025 runner
-(16 GB, no memory overcommit) with three xdist siblings their pools ran out of memory: public ci 48102746724
-on 3.0.13, numpy ArrayMemoryError for 496 MiB in tools/health_field_census.py and BrokenProcessPool in the
-composition pricing fixture, 6 errors. Every one of their tests still runs; only the order and the company
-change. Linux, with overcommit and its native artifacts, keeps them in the parallel pass.
+A leg runs up to three pytest passes over disjoint parts of its selection, and its status is the worst of them:
+
+1. the files named in BY_TEST, with ``--dist worksteal`` in place of ``--dist loadfile``: each of their tests is a
+   unit of work, so one long file is spread over every worker instead of holding one worker to the end;
+2. every other selected file, by file (``--dist loadfile``), as before;
+3. the files named in SERIAL, in one pytest process with no xdist workers beside them. Each sizes its own
+   process pool to the whole machine; on the hosted windows-2025 runner (16 GB, no memory overcommit) with
+   three xdist siblings their pools ran out of memory: public ci 48102746724 on 3.0.13, numpy ArrayMemoryError
+   for 496 MiB in tools/health_field_census.py and BrokenProcessPool in the composition pricing fixture, 6
+   errors. The Linux leg runs four workers since 3.0.14 and takes the same pass.
+
+Every selected file is in exactly one pass, so every test still runs; only the order and the company change.
+Each pass writes its own JUnit file: ``X.xml`` for the by-file pass, ``X-by-test.xml`` and ``X-serial.xml``.
+THE BREAKAGE THE SPLIT PREVENTS: public ci 48102746724 (3.0.13) cancelled the two-worker Linux cpu job at its
+300-minute limit at [ 96%], and the four-worker Windows job took 262 of 300 minutes, because by-file
+scheduling left the long files of the selection to a few workers at the end of the run.
 """
 from __future__ import annotations
 
@@ -48,7 +58,8 @@ from tools.battery import stage1_select  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 KNOWN_WINDOWS = "tools/battery/stage1_windows_known.txt"
-SERIAL_WINDOWS = "tools/battery/stage1_windows_serial.txt"
+SERIAL = "tools/battery/stage1_serial_files.txt"
+BY_TEST = "tools/battery/stage1_by_test_files.txt"
 MANIFEST = "tools/battery/stage1_files.txt"
 NATIVE_MANIFEST = "tools/battery/stage1_native_files.txt"
 # These controls keep the public job coupled to the maintained release list.
@@ -123,8 +134,17 @@ def native_files(root: pathlib.Path = ROOT, manifest: str = NATIVE_MANIFEST) -> 
     return entries
 
 
-def serial_files(root: pathlib.Path = ROOT, manifest: str = SERIAL_WINDOWS) -> dict[str, str]:
-    """The ``file # why`` rows run after the parallel pass on Windows (none when the list is absent)."""
+def serial_files(root: pathlib.Path = ROOT, manifest: str = SERIAL) -> dict[str, str]:
+    """The ``file # why`` rows run after the parallel passes, alone (none when the list is absent)."""
+    return _annotated(root, manifest, "serial")
+
+
+def by_test_files(root: pathlib.Path = ROOT, manifest: str = BY_TEST) -> dict[str, str]:
+    """The ``file # why`` rows whose tests are scheduled one by one (none when the list is absent)."""
+    return _annotated(root, manifest, "by-test")
+
+
+def _annotated(root: pathlib.Path, manifest: str, kind: str) -> dict[str, str]:
     path = pathlib.Path(root) / manifest
     if not path.is_file():
         return {}
@@ -136,11 +156,11 @@ def serial_files(root: pathlib.Path = ROOT, manifest: str = SERIAL_WINDOWS) -> d
         filename, reason = filename.strip(), reason.strip()
         name = pathlib.PurePosixPath(filename)
         if not separator or not reason:
-            raise ValueError("serial entry names no reason: " + filename)
+            raise ValueError(f"{kind} entry names no reason: " + filename)
         if name.is_absolute() or ".." in name.parts or not filename.endswith(".py"):
-            raise ValueError("serial entry names a non-repository test path: " + filename)
+            raise ValueError(f"{kind} entry names a non-repository test path: " + filename)
         if filename in entries:
-            raise ValueError("serial entry duplicated: " + filename)
+            raise ValueError(f"{kind} entry duplicated: " + filename)
         entries[filename] = reason
     return entries
 
@@ -166,9 +186,35 @@ def serial_arguments(passthrough: list[str]) -> list[str]:
     return out
 
 
+def by_test_arguments(passthrough: list[str]) -> list[str]:
+    """The passthrough options for the by-test pass: ``--dist worksteal``, its own junit file.
+
+    Not ``--dist load``: it hands each worker a queue up front and never takes it back, and on a 24-core host one worker was
+    left with most of tests/test_wrf461_compatibility.py's cases, 100 to 195 s each: that pass took 64.5 min while
+    the other three workers were idle after 21 min (9 Dec 2026). worksteal lets an idle worker take queued tests.
+    """
+    out = []
+    for index, item in enumerate(passthrough):
+        previous = passthrough[index - 1] if index else None
+        if previous == "--dist":
+            item = "worksteal"
+        elif item.startswith("--dist="):
+            item = "--dist=worksteal"
+        elif item.startswith("--junitxml="):
+            item = "--junitxml=" + _pass_junit(item.split("=", 1)[1], "by-test")
+        elif previous == "--junitxml":
+            item = _pass_junit(item, "by-test")
+        out.append(item)
+    return out
+
+
 def _serial_junit(path: str) -> str:
+    return _pass_junit(path, "serial")
+
+
+def _pass_junit(path: str, tag: str) -> str:
     stem, dot, suffix = path.rpartition(".")
-    return f"{stem}-serial.{suffix}" if dot and "/" not in suffix and "\\" not in suffix else path + "-serial"
+    return f"{stem}-{tag}.{suffix}" if dot and "/" not in suffix and "\\" not in suffix else f"{path}-{tag}"
 
 
 def selected_files(root: pathlib.Path = ROOT, manifest: str = MANIFEST,
@@ -210,10 +256,19 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             raise ValueError("Stage 1/publication coverage would run zero tests because files are missing: "
                              + ", ".join(missing))
-        serial = list(serial_files(args.root)) if args.platform == "windows" else []
+        serial = list(serial_files(args.root))
         unselected = [name for name in serial if name not in files]
         if unselected:
             raise ValueError("the serial list names files this leg does not select: " + ", ".join(unselected))
+        # A by-test row the leg does not select is a native file on Windows; a row in no Stage 1 list is a typo.
+        by_test_rows = by_test_files(args.root)
+        unknown = [name for name in by_test_rows if name not in stage1 and name not in files]
+        if unknown:
+            raise ValueError("the by-test list names files no Stage 1 list selects: " + ", ".join(unknown))
+        both = sorted(set(by_test_rows) & set(serial))
+        if both:
+            raise ValueError("a file is on both the serial and the by-test list: " + ", ".join(both))
+        by_test = [name for name in by_test_rows if name in files]
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -245,11 +300,14 @@ def main(argv: list[str] | None = None) -> int:
         plugin = ["-p", stage1_select.PLUGIN]
         print(f"Stage 1: {count} tests named in {KNOWN_WINDOWS} fail on Windows for the reason given there; they run "
               "and are reported as expected failures, and one that passes fails the run", flush=True)
+    if by_test:
+        print(f"Stage 1: {len(by_test)} long files named in {BY_TEST} run first, scheduled test by test "
+              "(--dist worksteal): " + ", ".join(by_test), flush=True)
     if serial:
-        files = [name for name in files if name not in serial]
-        print(f"Stage 1: {len(serial)} files named in {SERIAL_WINDOWS} run after the parallel pass with no xdist "
+        print(f"Stage 1: {len(serial)} files named in {SERIAL} run after the parallel passes with no xdist "
               "worker beside them: " + ", ".join(serial), flush=True)
-    if not serial:
+    files = [name for name in files if name not in serial and name not in by_test]
+    if not serial and not by_test:
         return _run(args.root, files, passthrough, plugin, environment)
     # Each pass carries only the known failures of its own files: the plugin stops a session in which a listed
     # test was not collected.
@@ -267,12 +325,18 @@ def main(argv: list[str] | None = None) -> int:
             pass_environment[stage1_select.KNOWN_VARIABLE] = str(listing)
             return ["-p", stage1_select.PLUGIN], pass_environment
 
+        statuses = []
+        if by_test:
+            by_test_plugin, by_test_environment = own("by-test.txt", set(by_test))
+            statuses.append(_run(args.root, by_test, by_test_arguments(passthrough), by_test_plugin,
+                                 by_test_environment))
         parallel_plugin, parallel_environment = own("parallel.txt", set(files))
-        status = _run(args.root, files, passthrough, parallel_plugin, parallel_environment)
-        serial_plugin, serial_environment = own("serial.txt", set(serial))
-        command = [sys.executable, "-m", "pytest", *serial_plugin, *serial_arguments(passthrough), *serial]
-        serial_status = subprocess.call(command, cwd=args.root, env=serial_environment)
-    return status or serial_status
+        statuses.append(_run(args.root, files, passthrough, parallel_plugin, parallel_environment))
+        if serial:
+            serial_plugin, serial_environment = own("serial.txt", set(serial))
+            command = [sys.executable, "-m", "pytest", *serial_plugin, *serial_arguments(passthrough), *serial]
+            statuses.append(subprocess.call(command, cwd=args.root, env=serial_environment))
+    return next((status for status in statuses if status), 0)
 
 
 def _run(root: pathlib.Path, files: list[str], passthrough: list[str], plugin: list[str],

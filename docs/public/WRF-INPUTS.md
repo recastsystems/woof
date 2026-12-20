@@ -94,6 +94,29 @@ controls fail with the missing capability named; the adapter does not silently
 replace explicit physics. `--run-seconds 600` shortens a run within its supplied
 forcing coverage.
 
+A met_em domain bigger than the card streams through host memory with
+`--tiles`, the switch `woof downscale --tiles` already has:
+
+```console
+woof check --met-em metgrid-run --tiles auto
+woof run --met-em metgrid-run --tiles auto --outdir forecast
+```
+
+`--tiles auto` writes `[tiles] mode = "auto"` into the run's configuration, so
+a domain the card cannot hold is kept in pinned host RAM and stepped through the
+card a tile at a time, and a domain that fits runs resident; `--tiles on` always
+streams. It is the `[tiles]` table a TOML run reads (see
+[TILES.md](TILES.md)), written by the same function `woof import-namelist
+--tiles` writes it with. A streamed met_em domain is restored straight into the
+host store, as a prepared TOML run's is. Without the flag the run is unchanged:
+no table is written. `woof check --met-em DIR --tiles MODE` prices the
+streamed run. On a card shared with other work, `--tiles-vram-gib GIB` adds the
+table's `vram_budget_bytes`, so the tile planner uses that much card memory
+instead of all the card's free memory. `--tiles on` is refused with the digital
+filter (`dfi_opt`), which runs with every domain held whole on the card, and
+with `sst_update = 1`, which reads its sea-surface temperatures for the whole
+domain at once; `auto` still runs both on a card that holds them.
+
 Both routes use WOOF-ArWen's shared clocks, physics setup, output, health checks, and
 restart machinery. Input hashes, actual humidity/soil interpretation, selected
 physics, and initialization choices are recorded under `forecast/input`; users
@@ -158,7 +181,7 @@ files do not establish compatibility with other mesh layouts.
 
 ## `use_theta_m` on the WRF doors
 
-`use_theta_m = 1` selects moist potential temperature for dynamics. Physics and physical-temperature products use dry theta. `T` in history remains dry theta minus 300 K; `THM` holds the selected prognostic minus 300 K. Set `use_theta_m = 1` in the namelist or shared TOML configuration, or `RunConfig(use_theta_m=1)` in Python. The engine's own configuration default remains 0. Both choices use fast numerics by default.
+`use_theta_m = 1` (experimental) selects moist potential temperature for dynamics. Physics and physical-temperature products use dry theta. `T` in history remains dry theta minus 300 K; `THM` holds the selected prognostic minus 300 K. Set `use_theta_m = 1` in the namelist or shared TOML configuration, or `RunConfig(use_theta_m=1)` in Python. The engine's own configuration default remains 0. Both choices use fast numerics by default.
 
 An omitted namelist key takes the default of the declared WRF version: WRF 4 defaults to 1 and WRF 3.9 defaults to 0. `run --wrfinput` reads the version from the files' `TITLE`; `import-namelist` assumes WRF 4 unless given `--wrf-version 3`. The log and import receipt record the resolved value and its source.
 
@@ -176,4 +199,49 @@ What the files hold: WRF 4.0 through 4.7.1 `real.exe` writes `wrfinput` `T` as d
 
 ## `fine_input_stream` on the WRF doors
 
-`fine_input_stream = 2` is WRF's delayed-nest-start stream: the nest takes only its static and masked land-surface fields from its own input and interpolates the rest from the parent. `import-namelist`, `run --wrfinput` and `run --met-em` all accept it and announce it at the terminal as a declared divergence. The delayed child starts at its declared start time either way; what differs is where its masked surface state comes from, which in WOOF-ArWen is the child's own-grid analysis rather than a `real.exe` `wrfinput`. `fine_input_stream = 0`, WRF's other defined value, is what WOOF-ArWen already does for every domain and is recorded without a divergence. An index WRF does not define is refused by name, with both defined values stated. The RW-WPS support report and the importer read this answer from one function, so a namelist pair the report passes is a pair the importer imports.
+`fine_input_stream = 2` is WRF's delayed-nest-start stream: the nest takes only its static and masked land-surface fields from its own input and interpolates the rest from the parent. `import-namelist`, `run --wrfinput` and `run --met-em` all accept it and announce it at the terminal as a declared divergence, except for a delayed nest on `run --met-em`, which is started as WRF starts it (below). The delayed child starts at its declared start time either way; what differs is where its masked surface state comes from, which in WOOF-ArWen is the child's own-grid analysis rather than a `real.exe` `wrfinput`.
+
+On `woof run --met-em` (and `woof check --met-em`) a nest that starts later
+than d01 is started as WRF starts it. Run metgrid with that domain's
+`namelist.wps start_date` at its start, keep the `met_em.d02.*` it writes beside
+d01's files, and set the domain's `start_*` in `namelist.input` to that time:
+
+```text
+namelist.wps    start_date = '2026-03-02_12:00:00','2026-03-02_15:00:00',
+namelist.input  start_hour = 12, 15,
+                fine_input_stream = 2, 2,
+```
+
+Both commands then print, before anything is prepared, when each late nest
+starts and what it is born from:
+
+- with `fine_input_stream = 2`, when d01 reaches the nest's start, the whole
+  nest is interpolated from d01's state at that time and moved onto its own
+  met_em terrain with WRF's column-mass adjustment (`adjust_tempqv` and the
+  base-state re-derivation of `start_domain`); its land use, soil, skin,
+  canopy water, snow and sea ice come from its met_em file at that time. The
+  start need only be a d01 step. One difference from `wrf.exe`: the nest's outer
+  rows keep its own terrain instead of being blended toward d01's, because
+  every nest on this door stands on its unblended met_em terrain, and a resumed
+  run must rebuild exactly that ground;
+- with `fine_input_stream = 0`, every field comes from the nest's own met_em at
+  its start, which must then be a forcing time (a multiple of
+  `interval_seconds` after d01's start).
+
+The run writes `nest-births.json` beside the history: for each late nest its
+time, its stream, the met_em file it read, the terrain shift and the digest of
+the parent state it was born from. A run stopped before or after the birth
+resumes with `--restart`; after the birth it continues in its own `--outdir`,
+where d01 keeps the strip of the nest's box. With `--tiles`, or on a card too
+small for the tree, d01, the nest or both stream, and the nest is born into its
+host store a slab at a time.
+
+A column that mixes the two (`fine_input_stream = 2, 2, 2`, d02 starting with
+d01 and d03 later) is recorded apart: d03 as honoured, d02 as the divergence
+above. Refused by name before anything is prepared: a nest with no met_em file
+at its start, for example `d02: namelist.input starts this domain at
+2026-03-02_13:00:00, so it needs .../met_em.d02.2026-03-02_13:00:00.nc, which is
+not there` (files before the start are left out); a nest that starts before its
+parent, between two parent steps, or at or after the end of the run, also when
+`--run-seconds` shortens it; and a `fine_input_stream = 0` nest off a forcing
+time. `fine_input_stream = 0`, WRF's other defined value, is what WOOF-ArWen already does for every domain and is recorded without a divergence. An index WRF does not define is refused by name, with both defined values stated. The RW-WPS support report and the importer read this answer from one function, so a namelist pair the report passes is a pair the importer imports.

@@ -30,7 +30,7 @@ theta (latent heating) and the active water mass/number moments in place;
 surface precipitation accumulates in persistent ``mp_*`` scratch slots
 (mm, matching WRF's RAINNC/SNOWNC/GRAUPELNC and per-call ``*NCV`` fields).
 
-h_diabatic (audit finding R7): each scheme adapter brackets its column
+h_diabatic: each scheme adapter brackets its column
 kernel with WRF's prep/finish pair.  :func:`save_pre_mp_theta` parks the
 pre-microphysics full theta in ``state.h_diabatic`` (moist_physics_prep_em,
 module_big_step_utilities_em.F:5503/:5523-5526) and
@@ -352,6 +352,15 @@ def _restore_spec_zone_ring(state: DomainState, slices, saved,
             continue
         for slc in slices:
             put(arr, slc, None)
+    # P3 writes these diagnostics afresh on each call. WRF clips the
+    # microphysics tile (solve_em.F:3618-3639), so their specified strip
+    # stays at its allocated zero. No previous value needs a snapshot.
+    for slot in ("p3_vmi", "p3_di", "p3_rhopo",
+                 "p3_vmi2", "p3_di2", "p3_rhopo2"):
+        arr = state.existing_scratch(slot)
+        if arr is not None:
+            for slc in slices:
+                put(arr, slc, None)
     if state.h_diabatic is not None:
         for slc in slices:
             put(state.h_diabatic, slc, None)
@@ -1636,7 +1645,7 @@ def _scheme_init(state: DomainState, cfg: RunConfig) -> dict[str, object]:
         # aerosol (the named first-call init is inert when the host passes
         # aerosol arrays, so the host must seed them).
         from woof.core.microphysics_aerosol import aerosol_profile_fill
-        return {"aerosol_profile": aerosol_profile_fill(state)}
+        return {"aerosol_profile": aerosol_profile_fill(state, cfg)}
     if cfg.mp_physics not in THOMPSON_AEROSOL_FAMILY:
         # Kessler/WSM6/Thompson/Morrison/NSSL have no domain-construction
         # step in woof: their tables are loaded lazily at first launch and
@@ -1733,10 +1742,14 @@ def _ring_guard_width(cfg: RunConfig) -> int:
 
 
 #: Two-moment rain schemes whose rain number a cumulus scheme's feedback
-#: does not supply: classic Thompson (8) and aerosol-aware Thompson (28).
+#: does not supply: Milbrandt-Yau (9), UDM (27) and every Thompson lineage
+#: (classic 8, aerosol-aware 28, RCON 29, hail-aware 38, TEMPO 900).  Fed
+#: 5e-8 kg/kg/s for 30 minutes with no number, 9, 27, 38 and 900 drew 41,
+#: 45, 28 and 28 dBZ from under 0.03 g/kg of rain, and under 0 dBZ with it.
 #: Morrison (10) seeds its own inside the scheme (woof.core.morrison's
-#: kernel, WRF module_mp_morr_two_moment.F:1332-1343), so it is not listed.
-CUMULUS_RAIN_NUMBER_SCHEMES = frozenset({8, 28, 29})
+#: kernel, WRF module_mp_morr_two_moment.F:1332-1343), so it is not listed;
+#: P3 and ISHMAEL take theirs from woof.core.fed_numbers.
+CUMULUS_RAIN_NUMBER_SCHEMES = frozenset({8, 9, 27, 28, 29, 38, 900})
 
 #: Cells per slab of :func:`seed_cumulus_rain_number`: its few float32
 #: temporaries stay near 8 MB each on any grid.
@@ -1825,6 +1838,88 @@ def seed_cumulus_rain_number(state: DomainState, cfg: RunConfig,
     return True
 
 
+#: Schemes that keep the 5 um number they give cloud ice that arrives with none: TEMPO (900).  Thompson
+#: (8, 28) sizes such ice at 5 um for the call's own process rates too, and the same two 3 km cases ran
+#: with and without :func:`renumber_transported_ice` to the same cloud ice (within 2 percent), so it
+#: keeps WRF's entry.
+TRANSPORTED_ICE_NUMBER_SCHEMES = frozenset({900})
+
+
+def _transported_ice_number_kernel():
+    """make_IceNumber where ``qi > R1`` and ``ni * rho <= R2``, every other ``ni`` untouched (built on first
+    use, for the reason :func:`_mp_zero_out_kernel` gives)."""
+    kernel = _MP_ZERO_OUT_KERNELS.get("transported_ice_number")
+    if kernel is None:
+        kernel = cp.ElementwiseKernel(
+            "float32 qi, float32 ni0, float32 p, float32 thp, float32 thb, float32 qv, raw float32 retab, "
+            "bool theta_m, float32 rvovrd, float32 p0, float32 rcp, float32 rd",
+            "float32 ni", """
+            ni = ni0;
+            if (qi > 1.0e-12f) {
+              float theta = thp + thb;
+              if (theta_m) theta /= 1.0f + rvovrd * qv;
+              const float temp = theta * powf(p / p0, rcp);
+              const float rho = 0.622f * p / (rd * temp * (fmaxf(qv, 1.0e-10f) + 0.622f));
+              if (ni0 * rho <= 1.0e-6f) {
+                // make_IceNumber (module_initialize_real.F:9044-9114): retab is the ice effective radius in um
+                int row = (int)(temp - 179.0f);
+                row = row < 1 ? 1 : (row > 94 ? 94 : row);
+                const float corr = temp - truncf(temp);
+                const float reice = retab[row - 1] * (1.0f - corr) + retab[row] * corr;
+                const double lambda = (double)(3.0f / (2.0f * reice * 1.0e-6f));
+                ni = (float)((double)qi * lambda * lambda * lambda / (3.1415926536 * 890.0));
+              }
+            }""", "gpuwm_transported_ice_number")
+        _MP_ZERO_OUT_KERNELS["transported_ice_number"] = kernel
+    return kernel
+
+
+def renumber_transported_ice(state: DomainState, cfg: RunConfig) -> bool:
+    """Give cloud ice whose number the transport cut to zero the number of its mass and temperature.
+
+    THE DEFECT.  The positive-definite transport (WRF's ``moist_adv_opt = 1``) holds the ice number at
+    exactly zero where the fifth-order fluxes undershoot beside a strong gradient, and leaves the ice mass
+    of the same cell.  TEMPO sizes ice that arrives with no number at 5 um (``lami = cie(2)/5.E-6``, at most
+    4999e3 per m3) and hands that number back: a cell that held 2.5e3 crystals per kg left the next call
+    with 6.5e6.  Such a spike makes the next step undershoot in its
+    neighbours, they take 5 um ice in turn, and the cloud fills with it.  Measured on the 3.0.16 release
+    (E1 1294b517d3, fast numerics, RTX 5090, 3 km 192 x 160 x 49, HRRR start 2025-12-10 14Z, Ohio Valley,
+    TEMPO): the domain's cloud-ice path went from 0.0024 to 0.220 kg m-2 and its crystal count from 5.5e7
+    to 5.5e9 per m2 in 30 minutes, and the winter stratus lost 79 percent of its liquid (0.111 to
+    0.023 kg m-2); the same columns run without transport keep both through the same 120 calls, in this
+    port and in TEMPO v3.2.5's own Fortran, bit for bit alike.
+
+    THE RULE.  Before TEMPO runs, a cell with more ice mass than the scheme's floor (R1 = 1e-12 kg/kg)
+    and a number at or below its number floor (R2 = 1e-6 per m3) takes ``make_IceNumber``
+    (dyn_em/module_initialize_real.F, :func:`woof.core.thompson_entry.make_ice_number`), the number WRF's
+    own cold start gives ice that has a mass and no number: the crystal size then comes from the
+    temperature (about 70 um at -50 C, 325 um at -10 C).  Mass, heat and every cell that kept a number are
+    untouched.  It is the in-run half of correct-mode finding HN1 and follows its key
+    (``hydrometeor_handover_numbers``): off with ``physics.mode = "exact"``.  It holds in fast numerics at
+    WOOF-ArWen's own doors (:func:`woof.core.thompson_closed.default_fix_holds`): off under strict numerics,
+    GPUWM_WRF_EXACT and the regional adjoint's tape, and in a program that imports the engine's physics
+    directly (woof hex, whose transport is monotonic).
+    """
+    if int(getattr(cfg, "mp_physics", 0) or 0) not in TRANSPORTED_ICE_NUMBER_SCHEMES:
+        return False
+    ni = getattr(state, "ni", None)
+    if ni is None or getattr(state, "qi", None) is None:
+        return False
+    from woof.core.thompson_closed import default_fix_holds
+    from woof.ingest.handover_numbers import closure_active
+    if not default_fix_holds() or not closure_active(cfg):
+        return False
+    table = _MP_ZERO_OUT_KERNELS.get("ice_retab")
+    if table is None:
+        from woof.core.thompson_entry import ICE_RETAB
+        table = _MP_ZERO_OUT_KERNELS["ice_retab"] = cp.asarray(ICE_RETAB, dtype=cp.float32)
+    thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
+    _transported_ice_number_kernel()(state.qi, ni, state.p, state.thp, thb, state.qv, table,
+                                     bool(getattr(state, "use_theta_m", 0)), DTYPE(c.RVOVRD), DTYPE(c.P0),
+                                     DTYPE(c.RCP), DTYPE(c.RD), ni)
+    return True
+
+
 def _apply_scheme(state: DomainState, cfg: RunConfig, dt: float, *,
                   refl_10cm_due: bool = False
                   ) -> MicrophysicsDiagnostics | None:
@@ -1866,8 +1961,13 @@ def _apply_scheme(state: DomainState, cfg: RunConfig, dt: float, *,
         from woof.core.nssl2_runtime import pin_absent_nssl2_fields
         pin_absent_nssl2_fields(state, resolve_nssl2_mode_for_config(cfg))
     slices = _ring_guard_slices(state, cfg)
+    # Mass alone from a convection scheme, a start or a boundary gets its
+    # number before P3 or ISHMAEL sizes it at the largest particle they hold.
+    from woof.core.fed_numbers import number_unnumbered_mass
     if slices is None:
         seed_cumulus_rain_number(state, cfg, dt)
+        number_unnumbered_mass(state, cfg, dt)
+        renumber_transported_ice(state, cfg)
         result = _dispatch_scheme(state, cfg, dt, refl_10cm_due=refl_10cm_due)
     else:
         saved, captured_slots = _capture_spec_zone_ring(state, slices)
@@ -1879,6 +1979,8 @@ def _apply_scheme(state: DomainState, cfg: RunConfig, dt: float, *,
             # dispatches at all.  The seeded rain number is inside the
             # guard, so the ring keeps the number WRF's clipped tiles keep.
             seed_cumulus_rain_number(state, cfg, dt)
+            number_unnumbered_mass(state, cfg, dt)
+            renumber_transported_ice(state, cfg)
             result = _dispatch_scheme(state, cfg, dt,
                                       refl_10cm_due=refl_10cm_due)
         finally:

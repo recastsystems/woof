@@ -738,6 +738,113 @@ class _Class:
         self.interior_weight: Any | None = None
 
 
+def _mass_terms(cp, columns, *, residual=True):
+    """Return the mass and the low words needed for an exact sum across owners.
+
+    A rounded total per device loses information before the host can add it.
+    Each pass sums the original FP64 columns with every previously reported
+    word subtracted, in the same accurate sum. Only column totals cross from
+    device to host. Only nonzero residuals need to travel with a rank row.
+    """
+    from itertools import chain
+    import math
+
+    host = cp.asnumpy(columns)
+    values = memoryview(host).cast('B').cast('d')
+    words = [math.fsum(values)]
+    if residual:
+        while math.isfinite(words[-1]):
+            tail = math.fsum(chain(values, (-x for x in words)))
+            if not tail:
+                break
+            words.append(tail)
+    return words
+
+
+def _bind_boundary_edges(cp, klass, mask, coe_global, slots_used):
+    """Assign each interior/zone edge once, on the block owning its accepted flux."""
+    layout = klass.tables.layout
+    c_l2g = np.asarray(layout.cell_l2g, dtype=np.int64)
+    e_l2g = np.asarray(layout.edge_l2g, dtype=np.int64)
+    klass.interior_weight = klass.mass_weight * cp.asarray(
+        mask[c_l2g[:klass.n_owned_cells]].astype(np.float64))[None, :]
+    pair = coe_global[e_l2g[:layout.n_owned_edges]]
+    both = (pair >= 0).all(axis=1)
+    inside = mask[np.where(pair >= 0, pair, 0)] & (pair >= 0)
+    local_edges = np.flatnonzero(both & (inside[:, 0] != inside[:, 1]))
+    if local_edges.size == 0:
+        klass.budget_edge = None
+        return 0
+    cells = layout.cell_g2l().astype(np.int64)[pair[local_edges]]
+    if np.any(cells < 0):
+        raise AssertionError(f"class {klass.index}: an interior boundary edge has a non-local cell")
+    klass.budget_edge = cp.asarray(local_edges.astype(np.int32))
+    klass.budget_cells = cp.asarray(cells.astype(np.int32).reshape(-1))
+    klass.budget_slot = cp.asarray(np.arange(slots_used, slots_used + local_edges.size, dtype=np.int32))
+    # positive normal velocity runs from cellsOnEdge[0] to [1]: outward when [0] is interior
+    klass.budget_sign = np.where(inside[local_edges, 0], 1.0, -1.0)
+    return int(local_edges.size)
+
+
+def _boundary_outflow(cp, owners, *, blocks):
+    from contextlib import nullcontext
+    import math
+
+    words = []
+    for owner in owners:
+        if getattr(owner, "budget_mass", None) is None:
+            continue
+        with cp.cuda.Device(owner.device) if blocks else nullcontext():
+            field = owner.budget_dzw[:, None] * owner.budget_sign[None, :] * owner.budget_mass
+            words.extend(_vertical_terms(cp, field))
+    return math.fsum(words)
+
+
+def _vertical_terms(cp, field):
+    # A device reduction over a 2-D view can choose a different tree
+    # when its width changes. Add in the same order at every width.
+    column = field[0].copy()
+    for level in range(1, field.shape[0]):
+        column += field[level]
+    return _mass_terms(cp, column)
+
+
+def _owned_integrals(cp, units, ntr, *, blocks):
+    """Reduce levels in column order and round once for the complete domain."""
+    from contextlib import nullcontext
+    import math
+
+    dry, theta, interior = [], [], []
+    tracer = [[] for _ in range(ntr)]
+    low, high = np.full(ntr, np.inf), np.full(ntr, -np.inf)
+    for unit in units:
+        with cp.cuda.Device(unit.device) if blocks else nullcontext():
+            state = unit.driver.atmosphere.state
+            n = unit.n_owned_cells
+            if not n:
+                continue
+            rho = state.rho[:, :n].astype(cp.float64)
+            air = rho * unit.mass_weight
+            dry.extend(_vertical_terms(cp, air))
+            if getattr(unit, "interior_weight", None) is not None:
+                interior.extend(_vertical_terms(cp, rho * unit.interior_weight))
+            del rho
+            theta.extend(_vertical_terms(cp, state.rho_theta[:, :n].astype(cp.float64) * unit.mass_weight))
+            for index in range(ntr):
+                q = state.scalars[index, :, :n]
+                tracer[index].extend(_vertical_terms(cp, q.astype(cp.float64) * air))
+                low[index] = min(low[index], float(cp.min(q)))
+                high[index] = max(high[index], float(cp.max(q)))
+            del air
+    result = dict(dry_mass=math.fsum(dry), rho_theta=math.fsum(theta))
+    if interior:
+        result["interior_dry_mass"] = math.fsum(interior)
+    if ntr:
+        result.update(tracer_mass=[math.fsum(row) for row in tracer],
+                      tracer_min=low.tolist(), tracer_max=high.tolist())
+    return result
+
+
 class FullStepLtsActive:
     """Fine-first conservative subcycling of the dry dynamics over rate classes."""
 
@@ -1303,26 +1410,7 @@ class FullStepLtsActive:
         coe_global = np.asarray(cells_on_edge, dtype=np.int64)
         slots_used = 0
         for klass in self.classes:
-            layout = klass.tables.layout
-            c_l2g = np.asarray(layout.cell_l2g, dtype=np.int64)
-            e_l2g = np.asarray(layout.edge_l2g, dtype=np.int64)
-            klass.interior_weight = klass.mass_weight * cp.asarray(
-                mask[c_l2g[:klass.n_owned_cells]].astype(np.float64))[None, :]
-            pair = coe_global[e_l2g[:layout.n_owned_edges]]
-            both = (pair >= 0).all(axis=1)
-            inside = mask[np.where(pair >= 0, pair, 0)] & (pair >= 0)
-            local_edges = np.flatnonzero(both & (inside[:, 0] != inside[:, 1]))
-            if local_edges.size == 0:
-                continue
-            cells = layout.cell_g2l().astype(np.int64)[pair[local_edges]]
-            if np.any(cells < 0):
-                raise AssertionError(f"class {klass.index}: an interior boundary edge has a non-local cell")
-            klass.budget_edge = cp.asarray(local_edges.astype(np.int32))
-            klass.budget_cells = cp.asarray(cells.astype(np.int32).reshape(-1))
-            klass.budget_slot = cp.asarray(np.arange(slots_used, slots_used + local_edges.size, dtype=np.int32))
-            # positive normal velocity runs from cellsOnEdge[0] to [1]: outward when [0] is interior
-            klass.budget_sign = np.where(inside[local_edges, 0], 1.0, -1.0)
-            slots_used += int(local_edges.size)
+            slots_used += _bind_boundary_edges(cp, klass, mask, coe_global, slots_used)
         self.budget_mass = cp.zeros((self.nlev, max(slots_used, 1)), dtype=cp.float64)
         self.budget_theta = cp.zeros_like(self.budget_mass)
         sign_all = np.zeros(max(slots_used, 1))
@@ -1338,23 +1426,12 @@ class FullStepLtsActive:
         """FP64 owned-union integrals of dry mass and coupled theta (area * dzw weights)."""
 
         cp = self.cp
-        mass = theta = 0.0
-        interior = None
-        for klass in self.classes:
-            state = klass.driver.atmosphere.state
-            n = klass.n_owned_cells
-            mass += float(cp.sum(state.rho[:, :n].astype(cp.float64) * klass.mass_weight))
-            theta += float(cp.sum(state.rho_theta[:, :n].astype(cp.float64) * klass.mass_weight))
-            if klass.interior_weight is not None:
-                interior = (interior or 0.0) + float(cp.sum(state.rho[:, :n].astype(cp.float64)
-                                                            * klass.interior_weight))
-        result: dict[str, Any] = {"dry_mass": mass, "rho_theta": theta}
-        if interior is not None:
-            outflow = float(cp.sum(self.budget_dzw[:, None] * self.budget_sign[None, :] * self.budget_mass))
-            result.update({"interior_dry_mass": interior, "interior_boundary_outflow": outflow,
-                           "interior_mass_plus_outflow": interior + outflow})
-        if self.scalars is not None:
-            result.update(self.scalars.totals())
+        ntr = self.scalars.ntr if self.scalars is not None else 0
+        result = _owned_integrals(cp, self.classes, ntr, blocks=False)
+        if "interior_dry_mass" in result:
+            outflow = _boundary_outflow(cp, [self], blocks=False)
+            result.update(interior_boundary_outflow=outflow,
+                          interior_mass_plus_outflow=result["interior_dry_mass"] + outflow)
         return result
 
     def health(self) -> dict[str, Any]:

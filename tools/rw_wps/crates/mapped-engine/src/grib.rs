@@ -390,6 +390,8 @@ pub fn regular_latlon_window(
 pub fn regular_latlon_frame(
     message: &Grib2Message,
     raw: &[f64],
+    index: usize,
+    source_label: &str,
 ) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
     let grid = &message.grid;
     let scan = grid.scan_mode;
@@ -399,7 +401,7 @@ pub fn regular_latlon_frame(
              GDT 0 with scan mode 0x40 (rows south-to-north) or 0x00 (rows \
              north-to-south, normalized at decode), or a mapping.grid \
              declaration for a supported projected family; got GDT {} scan \
-             mode 0x{scan:02x}",
+             mode 0x{scan:02x} in field {index} of {source_label}",
             grid.template
         )));
     }
@@ -772,8 +774,10 @@ pub fn declared_lambert_axes(
     declaration: &GridDeclaration,
     source: &str,
 ) -> Option<(Vec<f64>, Vec<f64>)> {
-    let template = declared_template(declaration)?;
-    if message.grid.template != template || message.grid.scan_mode != 0x40 {
+    declared_template(declaration)?;
+    if !published_under_declared_template(declaration, message.grid.template)
+        || message.grid.scan_mode != 0x40
+    {
         return None;
     }
     require_declared_grid(message, index, declaration, source).ok()?;
@@ -793,6 +797,20 @@ fn declared_template(declaration: &GridDeclaration) -> Option<u16> {
         Some(1)
     } else {
         None
+    }
+}
+
+/// Whether a message's grid definition template is one the declared
+/// family is published under.  A rotated lattice is published under 3.1
+/// and, by NCEP for RAP's full domain, under the local template 3.32769,
+/// which grib-core restates in 3.1's vocabulary (southern pole, rotated
+/// first point): the declaration and every check below read the same
+/// numbers for both.
+fn published_under_declared_template(declaration: &GridDeclaration, observed: u16) -> bool {
+    match declared_template(declaration) {
+        Some(1) => matches!(observed, 1 | 32769),
+        Some(template) => observed == template,
+        None => false,
     }
 }
 
@@ -1304,13 +1322,15 @@ fn grib2_record(
     })?;
     if raw.len() != nx * ny {
         return Err(decode_failed(format!(
-            "GRIB2 field {index} decoded count {} differs from grid {nx}x{ny}",
+            "GRIB2 field {index} in {source_label} decoded count {} differs from grid {nx}x{ny}",
             raw.len()
         )));
     }
     let (latitude, longitude, values) = if declaration.is_projected() {
         let template = declared_template(declaration).expect("projected family");
-        if message.grid.template != template || message.grid.scan_mode != 0x40 {
+        if !published_under_declared_template(declaration, message.grid.template)
+            || message.grid.scan_mode != 0x40
+        {
             return Err(grid_mismatch(format!(
                 "the mapping declares a {} source grid, \
                  which requires GRIB2 GDT {template} with scan mode 0x40; field \
@@ -1324,7 +1344,7 @@ fn grib2_record(
             .expect("projected declarations carry parameters");
         (y, x, raw)
     } else {
-        regular_latlon_frame(message, &raw)?
+        regular_latlon_frame(message, &raw, index, source_label)?
     };
     if let Some(window) = projected_window {
         let (ny, nx) = (latitude.len(), longitude.len());
@@ -1526,6 +1546,46 @@ mod tests {
         message.grid.lat2 += 0.05;
         let refused = require_declared_grid(message, 0, &declaration, "fixture").unwrap_err().to_string();
         assert!(refused.contains("last point"), "{refused}");
+    }
+
+    /// A record whose Section 3 size disagrees with the values it packs is
+    /// refused naming the file and both counts.  Found by fuzzing a real RRFS
+    /// prslev f012 (Nx doubled in one message): the refusal said which field
+    /// and not which file, and a time is read from two files.
+    #[test]
+    fn a_record_whose_grid_size_disagrees_with_its_values_names_the_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json");
+        let bytes = text.as_bytes().to_vec();
+        let mapping = crate::model::Mapping {
+            sha256: crate::digest::bytes_sha256(&bytes),
+            doc: Node::parse(&bytes).unwrap(),
+            path: "<packaged>".to_owned(),
+        };
+        let declaration = mapping.grid_declaration().unwrap();
+        let path = root.join("tests/fixtures/rrfs-2p5km-hi-landmask-20261207t00z-f000.grib2");
+        let label = path.to_str().unwrap();
+        let mut file = Grib2File::from_path(label).unwrap();
+        grib2_records(&file, label, &[0], &declaration).unwrap();
+        file.messages[0].grid.nx *= 2;
+        let refused = grib2_records(&file, label, &[0], &declaration).unwrap_err().to_string();
+        assert!(refused.contains(&format!("GRIB2 field 0 in {label} decoded count ")), "{refused}");
+    }
+
+    /// A record that is not regular latitude/longitude, read without a
+    /// mapping.grid declaration, is refused naming the field and the file.
+    /// Found by fuzzing a real GEFS member file (its GDT changed in one
+    /// message): the refusal said which GDT and not where.
+    #[test]
+    fn a_record_that_is_not_regular_latlon_names_the_field_and_file() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root.join("tests/fixtures/rrfs-2p5km-hi-landmask-20261207t00z-f000.grib2");
+        let label = path.to_str().unwrap();
+        let file = Grib2File::from_path(label).unwrap();
+        let message = &file.messages[0];
+        let raw = vec![0.0; message.grid.nx as usize * message.grid.ny as usize];
+        let refused = regular_latlon_frame(message, &raw, 0, label).unwrap_err().to_string();
+        assert!(refused.contains(&format!("in field 0 of {label}")), "{refused}");
     }
 
     /// A Mercator record whose grid is turned (GDT 3.10 octets 61-64, the
@@ -1754,7 +1814,7 @@ mod tests {
                 raw_data: (0..40).map(|value| value * 3 + 1).collect(),
             };
             let raw = unpack_message(&message).unwrap();
-            let (latitude, longitude, values) = regular_latlon_frame(&message, &raw).unwrap();
+            let (latitude, longitude, values) = regular_latlon_frame(&message, &raw, 0, "test").unwrap();
             let axes = regular_latlon_axes(&message).unwrap();
             assert_eq!(axes.latitude, latitude);
             assert_eq!(axes.longitude, longitude);
@@ -1812,9 +1872,9 @@ mod tests {
                         _ => i as f64,
                     })
                     .collect();
-                let (latitude, longitude, actual) = regular_latlon_frame(&message, &raw).unwrap();
+                let (latitude, longitude, actual) = regular_latlon_frame(&message, &raw, 0, "test").unwrap();
                 let (_, _, worker_actual) = crate::threads::install(|| {
-                    regular_latlon_frame(&message, &raw).unwrap()
+                    regular_latlon_frame(&message, &raw, 0, "test").unwrap()
                 });
                 let (expected_longitude, order) = regular_longitude_axis(lon1, dx, nx);
                 assert_eq!(longitude, expected_longitude);

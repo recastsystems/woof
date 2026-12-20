@@ -1,0 +1,69 @@
+# Test files that no battery list runs, each with the reason no gate runs it.
+#
+# What it prevents: a test file that no gate runs, unseen. On 15 Dec 2026 1,333 of 3,634 test files were on no
+# list, and one of them had failed since before the 3.0.16 cut began. tests/test_every_test_file_is_listed.py fails
+# when a test file is on no list in tools/battery/ and not named here; a row here needs its reason after "#".
+# A file leaves this list when a gate can run it: tools/battery/stage1_files.txt (CPU),
+# tools/battery/gpu_shard_files.txt (card). tools/battery/run_full_estate_260.ps1 sweeps everything occasionally.
+#
+# Needs data or a capture that no gate stages (each skips without it)
+tests/test_aigefs_member_hybrid_real_bytes.py  # needs the model-gauntlet staged samples
+tests/test_cross_source_real_bytes.py  # needs the model-gauntlet staged samples
+tests/test_annulus_condensate_instrument.py  # needs the arm-2 diagnostic output
+tests/test_cam_native_runtime.py  # needs a real WRF table root
+tests/test_gf_downdraft_origin.py  # needs a Grell-Freitas input capture and the native leaf log
+tests/test_posted_model_source.py  # needs real posted GRIB2 and a built native reader
+tests/test_real74_wrfinput_mass_gate.py  # needs the retained real.exe wrfinput copies
+tests/test_recorded_cumulus_history.py  # recorded-history check: needs a real first-step history named by WOOF_EXACT_HISTORY
+tests/test_recorded_ice_tendency_history.py  # recorded-history check: needs a real forecast history and its native control
+tests/test_recorded_radiation_sizing_history.py  # recorded-history check: needs a real emitted history and its native history
+tests/test_recorded_replay_completion.py  # recorded-history check: needs the real CLI's verdict JSONL
+tests/test_recorded_replay_scoring.py  # recorded-history check: needs a real score-only verdict
+tests/test_recorded_ruc_initial_history.py  # recorded-history check: needs a real initial history and its native reference
+tests/test_recorded_solar_history.py  # recorded-history check: needs a real history, its native reference and step
+tests/test_recorded_surface_accumulation_history.py  # recorded-history check: needs a real emitted history and its native reference
+tests/test_recorded_surface_flux_history.py  # recorded-history check: needs a real history, its stock reference and step
+tests/test_recorded_surface_inventory.py  # recorded-history check: needs a real initial history and its native reference
+tests/test_restart_compression.py  # needs TEST_RESTART_ZIP_TOOL naming the compiled compressor
+tests/test_rrtmg_lw_numpy.py  # needs the RRTMG LW oracle fixtures (tools/rrtmg_wrf461_oracle/lw_build.sh)
+tests/test_tempo_rust_init.py  # needs TEMPO_BLOB and TEMPO_TABLE_DIR
+#
+# Windows only (they skip elsewhere; the public Windows job does not select them)
+tests/test_exfat_volume.py  # Windows with WOOF_EXFAT_TEST_DIR on an exFAT or FAT32 volume
+tests/test_fetch_json_sharing.py  # Windows delete-sharing behaviour
+tests/test_wrfout_unicode_recovery.py  # Windows NetCDF-C filename decoding
+#
+# Needs Node or a browser (Playwright)
+tests/test_gui_dateline_recovery.py  # needs Node
+tests/test_gui_geo.py  # needs Node
+tests/test_gui_mapviewer_requests.py  # needs Node
+tests/test_gui_physics_start.py  # needs Node
+tests/test_gui_files_async_browser.py  # needs Playwright and a browser
+tests/test_gui_map_controls_browser.py  # needs Playwright and a browser
+tests/test_gui_notices_browser.py  # needs Playwright and a browser
+tests/test_gui_run_updates_browser.py  # needs Playwright and a browser
+tests/test_gui_search_replies_browser.py  # needs Playwright and a browser
+tests/test_gui_search_routes_browser.py  # needs Playwright and a browser
+#
+# Needs the wrf-rust package (woof render)
+tests/test_render.py  # needs the wrf package (wrf-rust), which no gate installs
+tests/test_render_georef_record.py  # needs the wrf package (wrf-rust), which no gate installs
+#
+# Slow, network or card-and-slow: outside every gate's selection by marker
+tests/test_ensemble_go_door_gpu.py  # card, slow and network: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_ensemble_member_inputs_gpu.py  # card, slow and network: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_ensemble_packing_launch_gpu.py  # card, slow and network: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_ensemble_recipe_door_gpu.py  # card, slow and network: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_icechunk_door_gpu.py  # card, slow and network: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_ensemble_tiny_domain_gpu.py  # card and slow: hand-run card sweep (python -m tools.battery.extra_gpu --run)
+tests/test_multigpu_forced_gpu.py  # card and slow, two cards: hand-run card sweep
+tests/test_fetch_routes_live.py  # network: live hosts
+tests/test_geog_coverage_mask_vectorization.py  # slow
+tests/test_noahmp_energy.py  # slow
+tests/test_pip_install_reachability.py  # slow: installs from the package index
+tests/test_rrtmg_sw_oracle.py  # slow
+#
+# Red in the sweep of 15 Dec 2026; each leaves this list when its owner's fix puts it on a gate
+#
+# Import a release-excluded module, so they run only where that module exists (the private release tree)
+tests/test_wheel_size_cut_private.py  # imports a release-excluded module; private release tree only

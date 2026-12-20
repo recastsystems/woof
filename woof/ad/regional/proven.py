@@ -8,8 +8,9 @@ and right on sm_120).  So a family's checks hold for the architectures its card
 gates ran on, and ``PROVEN.json`` says which, family by family
 (``woof/ad/regional/families/<family>``): its ``proven_on`` list, and the
 sha256 of every file that makes up its derivative kernels (the family's
-handlers and kernel sources, generated and hand-written, and the AD header they
-compile against) as they were when those gates ran.  An entry may also say, per architecture, under
+handlers and kernel sources, generated and hand-written, the AD header they
+compile against and the module that builds them in single precision) as they were when those gates ran.  Its
+``single`` entry says the same of the single-precision build (``woof.ad.regional.precision``).  An entry may also say, per architecture, under
 which CUDA majors (the NVRTC that compiles the kernels) its gates passed (``proven_with``); then a
 major not listed gets the same one line an unmeasured architecture does.
 
@@ -31,14 +32,16 @@ from pathlib import Path
 
 __all__ = ["RECORD", "KERNEL_FILES_ROOT", "SEPARATELY_PROVEN", "OUTSIDE_FILES", "family_names", "kernel_files",
            "file_sha256",
-           "proven_on", "proven_with", "kernels_not_proven", "nvrtc_major", "require"]
+           "proven_on", "single_proven_on", "proven_with", "kernels_not_proven", "nvrtc_major", "require",
+           "require_single"]
 
 RECORD = Path(__file__).with_name("PROVEN.json")
 #: paths in the record are relative to this folder (woof/ad)
 KERNEL_FILES_ROOT = Path(__file__).resolve().parents[1]
 FAMILIES_DIR = KERNEL_FILES_ROOT / "regional" / "families"
-#: the AD header every family's kernels compile against
-SHARED_FILES = ("headers/ad_dual_rev.cuh",)
+#: what every family's kernels are built with: the AD header they compile against, and the module that makes the
+#: single-precision build of each (and gives the double build its source unchanged)
+SHARED_FILES = ("headers/ad_dual_rev.cuh", "regional/precision.py")
 #: Files outside a family's folder that its derivative rules are built from, relative to woof/ad: hashed with the
 #: family, so a change to one calls for the family's proof again.  ``smag_branches.py`` compiles the kernel that
 #: takes the forward's binary32 Smagorinsky decisions which ``diff_lbc``'s tangent and reverse of
@@ -79,6 +82,11 @@ def proven_on(family: str) -> tuple[str, ...]:
     return tuple(_record().get("families", {}).get(family, {}).get("proven_on", ()))
 
 
+def single_proven_on(family: str) -> tuple[str, ...]:
+    """The card architectures ``family``'s single-precision gates (``--ad-grad-prec f32``) passed on."""
+    return tuple(_record().get("families", {}).get(family, {}).get("single", {}).get("proven_on", ()))
+
+
 def proven_with(family: str, arch: str) -> tuple[int, ...] | None:
     """The CUDA majors (the NVRTC that compiles the kernels) ``family``'s gates passed under on ``arch``,
     or None when the record does not say (the architecture alone is then the proof's key)."""
@@ -99,6 +107,16 @@ def nvrtc_major() -> int:
     """The CUDA major of the NVRTC that compiles the derivative kernels in this process."""
     import cupy as cp
     return int(cp.cuda.nvrtc.getVersion()[0])
+
+
+def require_single(families) -> None:
+    """Note, once each, the ``families`` whose single-precision gates were not run on this card's architecture."""
+    from woof.ad.kernels import card_arch, note_unmeasured_arch
+    arch = card_arch()
+    for fam in families:
+        if arch not in single_proven_on(fam):
+            note_unmeasured_arch(f"the regional adjoint's {fam} derivative kernels in single precision "
+                                 "(--ad-grad-prec f32)", arch, single_proven_on(fam))
 
 
 def require(families, *, allow_unproven_arch: bool = False) -> str:

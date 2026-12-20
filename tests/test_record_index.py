@@ -150,7 +150,7 @@ def test_a_malformed_selection_is_refused_at_load(bad):
         record_index.validate_declaration(bad, "t")
 
 
-def test_the_ifs_routes_select_records_and_take_icec_alone():
+def test_the_ifs_routes_select_records_and_take_ice_and_snow_from_gfs():
     cycle = datetime(2026, 10, 28, 12)
     for source in ("ecmwf-open-data", "ecmwf-open-data-0p1"):
         plan = fetch_routes.resolve_request(source, cycle=cycle, hours=6)
@@ -160,14 +160,14 @@ def test_the_ifs_routes_select_records_and_take_icec_alone():
         assert fetch_routes.resolve_mode(source, "idx-subset") == "idx-subset"
     for source in ("ecmwf-open-data", "ecmwf-open-data-0p1", "ecmwf-ens", "aifs"):
         (donor,) = fetch_routes.route_for(source).donors
-        assert donor.records["select"] == [["ICEC", "surface"]], source
+        assert donor.records["select"] == [["ICEC", "surface"], ["WEASD", "surface"], ["LAND", "surface"]], source
     # Every parameter the IFS mapping binds is in the selection (current and
-    # 2024 names): 2t/2d/10u/10v, sp, skt, lsm, surface z, soil, and the
+    # 2024 names): 2t/2d/10u/10v, sp, skt, lsm, surface z, snow, soil, and the
     # pressure-level height, temperature, humidity and wind.
     (row,) = fetch_routes.route_for("ecmwf-open-data").files
     clauses = {clause["levtype"]: set(clause["param"]) for clause in row.record_index["select"]}
     assert {"gh", "q", "t", "u", "v"} == clauses["pl"]
-    assert {"10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "swvl1"} <= clauses["sfc"]
+    assert {"10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "swvl1"} <= clauses["sfc"]
     assert {"sot", "vsw"} == clauses["sol"]
 
 
@@ -242,7 +242,8 @@ def test_a_substituted_transport_still_moves_whole_objects(tmp_path):
 #: wgrib2's names for the GRIB2 codes the GEFS mapping binds.
 _NCEP_NAMES = {(0, 0, 0): "TMP", (0, 1, 0): "SPFH", (0, 2, 2): "UGRD", (0, 2, 3): "VGRD",
                (0, 3, 0): "PRES", (0, 3, 5): "HGT", (2, 0, 0): "LAND", (2, 0, 2): "TSOIL",
-               (2, 0, 192): "SOILW", (10, 2, 0): "ICEC"}
+               (2, 0, 192): "SOILW", (10, 2, 0): "ICEC",
+               (0, 1, 13): "WEASD", (0, 1, 11): "SNOD"}
 
 
 def _gefs_bound_records():
@@ -274,8 +275,8 @@ def _gefs_bound_records():
 
 def test_the_gefs_halves_select_exactly_the_records_the_mapping_binds():
     bound = _gefs_bound_records()
-    # 5 fields on 31 pressure levels, 5 surface, 2 at 2 m, 2 at 10 m, 2 x 4 soil.
-    assert len(bound) == 155 + 5 + 2 + 2 + 8
+    # 5 fields on 31 pressure levels, 7 surface, 2 at 2 m, 2 at 10 m, 2 x 4 soil.
+    assert len(bound) == 155 + 7 + 2 + 2 + 8
     # Records each half also carries that the decode never reads.
     decoys = {("RH", "500 mb"), ("VVEL", "500 mb"), ("O3MR", "10 mb"), ("TMP", "0.4 mb"),
               ("TMP", "80 m above ground"), ("SPFH", "30-0 mb above ground"),

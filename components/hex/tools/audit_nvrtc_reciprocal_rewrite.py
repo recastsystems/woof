@@ -400,6 +400,8 @@ def translation_units() -> Iterator[tuple[str, str, str]]:
                 build(*args)
                 for source, options in captured:
                     add(name, source, options)
+    for name, source, options in module_requests():
+        add(name, source, options)
     definitions = re.compile(r'extern\s+"C"\s+__global__\s+(?:__launch_bounds__\([^)]*\)\s*)?void\s+(\w+)')
     contributors = {}
     for relative in source_bearing_files():
@@ -414,11 +416,255 @@ def translation_units() -> Iterator[tuple[str, str, str]]:
             phased = (relative == "woof/hex/mpasphys/rrfs/nssl_phases.py" and
                       "struct NsslPhaseState" in source and "nssl_phase_body<" in source)
             if direct or phased or names & entries:
-                identity = (digest, relative)
+                # The options are part of the request: one source compiled under two option sets (the boundary
+                # scatter's strict and fast paths, the deterministic scatter's float and double words) is two units.
+                identity = (digest, tuple(getattr(source, "options", SHIPPED_OPTIONS)), relative)
                 if identity in emitted:
                     continue
                 emitted.add(identity)
                 yield key, "src/" + relative + "::assembled", source
+
+
+#: What NVRTC receives beyond a request's own options.  CuPy's cached route (cp.RawModule, cp.RawKernel) appends
+#: -ftz=true in cupy.cuda.compiler._compile_with_cache_cuda and the execution-space flag in compile_using_nvrtc; the
+#: direct route (woof.nvrtc_ptx_cache.compile_using_nvrtc, which calls CuPy's compile_using_nvrtc) appends only the
+#: second.  woof.numerics.effective_options then applies the engine's numerics boundary to the whole list.
+CUPY_ROUTE_TAIL = ("-ftz=true", "--device-as-default-execution-space")
+DIRECT_ROUTE_TAIL = ("--device-as-default-execution-space",)
+
+
+def module_requests() -> Iterator[tuple[str, str, tuple[str, ...]]]:
+    """``(module name, source, NVRTC options)`` for the modules that compile outside the declared inventory.
+
+    THE GAP THIS CLOSES (hex 0.7.7 cut, 12 Dec 2026; the same on 0.7.6): sixteen modules carrying inline kernel
+    literals were in no translation unit, so the coverage control failed and nobody asked the compiler what it does
+    with them.  Each request is the module's own: a ``RawModule``/``RawKernel`` call whose code and options are
+    module-level values is evaluated in the module's namespace (as ``aot_build.inventory`` resolves a declaration);
+    a request built from local values is captured by calling the module's own builder with CuPy's compile entry
+    points, the device query and the direct NVRTC route replaced by recorders, so no card and no compiler is used.
+    Each request is taken in the numerics mode it runs in: strict where the module runs in strict (the bytes the
+    identity proofs measure), fast where strict refuses it, both where the module's source itself switches on it.
+    """
+    import builtins
+    import importlib
+    from contextlib import ExitStack, contextmanager
+    from unittest.mock import patch
+
+    import cupy
+    import woof.numerics as engine_numerics
+    from woof import nvrtc_ptx_cache
+    from woof.hex import numerics as hex_numerics
+
+    def module(name):
+        return importlib.import_module("hexcore." + name)
+
+    class Device:
+        id = 0
+        compute_capability = ABOVE_BOUNDARY_ARCH
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class Loaded:
+        """Stands where a compiled module or kernel would; nothing is launched."""
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load(self, *args, **kwargs):
+            pass
+
+        def compile(self, *args, **kwargs):
+            pass
+
+        def get_function(self, name):
+            return self
+
+        def __call__(self, *args, **kwargs):
+            pass
+
+    @contextmanager
+    def capturing(mode):
+        requests: list[tuple[str, tuple[str, ...]]] = []
+
+        def record(source, options, tail):
+            requests.append((str(source), tuple(engine_numerics.effective_options((*map(str, options), *tail)))))
+
+        class Request(Loaded):
+            def __init__(self, code=None, name=None, *, options=(), **kwargs):
+                record(code, options, CUPY_ROUTE_TAIL)
+
+        def direct(source, options=(), arch=None, filename="kern.cu", **kwargs):
+            record(source, options, DIRECT_ROUTE_TAIL)
+            return "", {}
+
+        with ExitStack() as stack:
+            for target, value in (("cupy.RawModule", Request), ("cupy.RawKernel", Request),
+                                  ("cupy.cuda.Device", Device), ("cupy.cuda.function.Module", Loaded)):
+                stack.enter_context(patch(target, value))
+            stack.enter_context(patch.object(nvrtc_ptx_cache, "compile_using_nvrtc", direct))
+            stack.enter_context(patch.object(hex_numerics, "_mode", mode))
+            stack.enter_context(patch.object(hex_numerics, "_bound", True))
+            stack.enter_context(patch.object(engine_numerics, "mode", lambda: mode))
+            yield requests
+
+    def declared(name, mode="strict"):
+        """The module's RawModule/RawKernel calls whose code and options are module-level values."""
+        m = module(name)
+        path = Path(m.__file__)
+        namespace = vars(m)
+        found = []
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("RawModule", "RawKernel")):
+                continue
+            keywords = {k.arg: k.value for k in node.keywords}
+            code = keywords.get("code", node.args[0] if node.args else None)
+            parts = [part for part in (code, keywords.get("options")) if part is not None]
+            local = ({n.id for part in parts for n in ast.walk(part) if isinstance(n, ast.Name)}
+                     - set(namespace) - set(dir(builtins)))
+            if code is None or local:
+                continue  # built from local values: its builder is called below
+            value = lambda expr: eval(compile(ast.Expression(expr), str(path), "eval"), namespace)  # noqa: E731
+            found.append((value(code), value(keywords["options"]) if "options" in keywords else ()))
+        assert found, f"hexcore.{name} declares no RawModule or RawKernel request from module-level values"
+        with capturing(mode) as requests:
+            for source, options in found:
+                cupy.RawModule(code=source, options=options)
+        return requests
+
+    def captured(build, mode="strict", refusals=()):
+        """Requests ``build`` makes in ``mode``; with ``refusals``, strict that refuses is asked in fast."""
+        try:
+            with capturing(mode) as requests:
+                build()
+        except refusals:
+            assert mode == "strict"
+            return captured(build, "fast")
+        assert requests, f"{build} made no compile request"
+        return requests
+
+    out: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def emit(name, requests):
+        out.extend((name, source, options) for source, options in requests)
+
+    # Module-level sources and options.
+    for name in ("ad.compiled.halo_ad", "ad.compiled.kernels.det_scatter_parallel", "ad.compiled.simplified_model",
+                 "ad.compiled.tempo_fast", "ad.window_rules", "gfs_history", "hailcast"):
+        emit(name, declared(name))
+    # The vertical-Courant counts run only where substepping is on, which strict numerics turns off.
+    emit("scalar_substep", declared("scalar_substep", "fast"))
+
+    # Builders: each called as the module calls it, its caches set aside for the call.
+    physics = module("ad.compiled.simplified_physics")
+
+    def simplified_physics():
+        with patch.dict(physics._MODULES, clear=True):
+            for scheme in ("radiation", "surface-bl", "land"):
+                for precision in physics.PRECISIONS:
+                    physics.module(scheme, precision)
+    emit("ad.compiled.simplified_physics", captured(simplified_physics))
+
+    seeds = module("mpasphys.mcica_seed_rule")
+
+    def mcica():
+        with patch.dict(seeds._MODULES, clear=True):
+            seeds._kernel()
+    emit("mpasphys.mcica_seed_rule", captured(mcica))
+
+    # The boundary-state scatter compiles a different source path in each mode (HEX_BDY_STRICT).
+    graphs = module("cuda_subcycle_graphs")
+
+    def subcycle():
+        with patch.dict(graphs._BDY_3STAGE_KERNEL_CACHE, clear=True):
+            graphs._get_bdy_3stage_kernel(cupy)
+    for mode in ("strict", "fast"):
+        emit("cuda_subcycle_graphs", captured(subcycle, mode))
+
+    # Parameter adjoints: two precisions each (--reverse-precision); MYNN surface and SAS refuse strict numerics.
+    param = module("ad.compiled.param_ad")
+    for cls in (param.MynnSurfaceParamAD, param.UgwpOroParamAD, param.GfsSasParamAD, param.UgwpNgwParamAD):
+        evaluator = cls()
+        for precision in ("f64", "f32"):
+            def build(evaluator=evaluator, precision=precision):
+                # refuse_architecture names the cards the drag adjoint was checked on; the request is the same.
+                with patch.dict(param._MOD_CACHE, clear=True), \
+                        patch.object(param, "refuse_architecture", lambda *args, **kwargs: None):
+                    evaluator._mod(precision)
+            emit("ad.compiled.param_ad", captured(build, refusals=(param.ParamADRefusal,)))
+
+    # Window rules: the generated interface-TKE and host-temperature derivatives, through woof's loader.
+    rules = module("ad.window_rules")
+    import woof.ad.kernels as derivative_loader
+    # woof.certify re-exports a function under the module's name, so the module is taken by its import path.
+    kernel_manifest = importlib.import_module("woof.certify.kernel_manifest")
+
+    def window_rule(stem):
+        def build():
+            with patch.object(derivative_loader, "_module", derivative_loader._module.__wrapped__), \
+                    patch.object(kernel_manifest, "record_module", lambda *args, **kwargs: None):
+                kernels = rules.rules.__wrapped__(stem)
+                for direction in ("tl", "ad"):
+                    kernels._function(direction, rules.RULES[stem][0])
+        return captured(build)
+    for stem in (rules.TKE_STEM, rules.TEMPERATURE_STEM):
+        emit("ad.window_rules", window_rule(stem))
+
+    # The gfs_v17 PBL slots: the live-tape SA-TKE-EDMF column units of its option words and the interface-TKE rule.
+    pbl = module("ad.livetape.gfs_v17_pbl")
+    livetape = module("ad.livetape.kernels")
+
+    def pbl_columns():
+        prefix = livetape.OPTION_UNITS[pbl.OPTIONS][1]
+        for direction in ("tl", "ad"):
+            livetape._module.__wrapped__(f"{prefix}_{direction}")
+        with patch.dict(livetape._S2S_MOD_CACHE, clear=True):
+            for kind in ("tl", "ad"):
+                livetape._s2s_f32_fn(kind)
+    emit("ad.livetape.gfs_v17_pbl", captured(pbl_columns))
+    emit("ad.livetape.gfs_v17_pbl", window_rule(rules.TKE_STEM))
+
+    # The opt-in fast dycore (GPUWM_FWD_SPEED=1, refused in strict): KernelCache requests, which compile the
+    # cache's base options (woof.hex.numerics.kernel_base) and the call's own through cp.RawModule.
+    class Cache:
+        def raw_kernel(self, name, source, *, module_key, options=()):
+            cupy.RawModule(code=source, options=(*hex_numerics.kernel_base(), *options))
+            return Loaded()
+
+    cache = Cache()
+    acoustic, dycore, transport = (module(name) for name in
+                                   ("cuda_acoustic_fast_v841", "cuda_dycore_fast_v841", "cuda_transport_fast_v841"))
+
+    def fast_acoustic():
+        with patch.dict(acoustic._FAST_AC_KERNELS, clear=True):
+            acoustic._get_kernel("acoustic_edge_pack_v841", cache)
+            acoustic._get_coeffs_kernel("acoustic_coefficients_fast_v841", cache)
+            acoustic._get_l59_kernel("acoustic_column_solve_l59_s1_noavg", cache)
+
+    def fast_dycore():
+        with patch.dict(dycore._KERNELS, clear=True):
+            dycore._get_kernel("tangential_velocity_fast_v841", cache)
+            dycore._get_wind_fp32_kernel(cache)
+
+    def fast_transport():
+        # One translation unit per tracer pack width; the widest pack (_PACK_CHUNK_MAX) is the one asked here.
+        nt = transport._PACK_CHUNK_MAX
+        with patch.dict(transport._FAST_KERNELS, clear=True):
+            transport._get_target_kernel(cache)
+            transport._get_kernel("transport_pack_skc_to_kcs_v841", nt, cache)
+            transport._get_kernel("fct_source_old_hybrid_v841", nt, cache)
+            transport._get_kernel("fct_vh_low_order_scale_split_hybrid_v841", nt, cache)
+    for name, build in (("cuda_acoustic_fast_v841", fast_acoustic), ("cuda_dycore_fast_v841", fast_dycore),
+                        ("cuda_transport_fast_v841", fast_transport)):
+        emit(name, captured(build, "fast"))
+    return iter(out)
 
 
 def inline_kernel_literals(relative: str) -> list[str]:

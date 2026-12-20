@@ -177,7 +177,7 @@ def test_the_fork_static_reads_era5_deep_soil_by_default(tmp_path, monkeypatch):
 
 
 def test_the_fork_static_gives_a_sub_kilometre_cell_a_terrain_sample(tmp_path):
-    """hrrrv5 at 937.5 m (WOOF run_c117e774c73a40c7, 2026-10-31): at the recipe's supersample_30s of 1, 1,134 of 14,875
+    """hrrrv5 at 937.5 m (a recorded run, 2026-10-31): at the recipe's supersample_30s of 1, 1,134 of 14,875
     cells narrower than a 30-arc-second pixel had terrain 0/0, smoothing spread the NaN, and the init stopped on "4367 of
     8424 land cells with a soil temperature of 0 K". The init passes the hex static's own factor for the mesh."""
     import inspect

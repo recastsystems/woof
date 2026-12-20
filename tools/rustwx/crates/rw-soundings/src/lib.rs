@@ -10,9 +10,12 @@ pub mod store;
 pub mod tables;
 
 pub mod batch;
+pub mod cape;
 pub mod columns;
 pub mod input;
+pub mod nbm;
 pub mod surface;
+pub mod typed;
 
 /// The fewest grid cells (or values) one task of a per-cell parallel loop takes (`with_min_len`).
 ///

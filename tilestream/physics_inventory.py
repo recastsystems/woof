@@ -70,7 +70,7 @@ config previously surveyed.  ``mp_physics=28`` cannot be measured here --
 repository --
 but its ALLOCATION is 271.65 B/cell in the MYNN+Noah-MP stack, below mp18.
 
-FOUR THINGS THAT ARE NOT ARRAYS
+FIVE THINGS THAT ARE NOT ARRAYS
 -------------------------------
 1. ``state.elapsed_seconds`` decides every physics cadence.
    ``PhysicsDriver.compute`` (woof/core/physics.py:3399) computes
@@ -96,7 +96,12 @@ FOUR THINGS THAT ARE NOT ARRAYS
    step of its second frame).  :func:`carrier_scalars` carries the
    records with the clock; :func:`set_carrier_scalars` restores them
    through :func:`merge_carrier_records`.
-4. ``refl_10cm_due``, threaded into ``step()`` by the model's own caller.
+4. The step counter a microphysics adapter keeps on the state itself
+   (:data:`SCHEME_STEP_COUNTERS`): P3's ``p3_itimestep`` and the spectral
+   bin scheme's ``fast_sbm_itimestep``.  Both schemes do something on the
+   first step alone, and a buffer that served tile 1 of the first sweep
+   would call tile 2's first step its second.
+5. ``refl_10cm_due``, threaded into ``step()`` by the model's own caller.
    MEASURED trajectory-inert (four steps, True vs False, identical carrier
    digest ``492581bfa65bdd2b``) -- but it must still be uniform across
    tiles, and the stash raises ``REFL_10CM stash was not consumed before
@@ -620,6 +625,22 @@ def carrier_locators(state, inventory) -> tuple[dict, list]:
     return located, unlocated
 
 
+#: Step counters a microphysics adapter keeps on the ``DomainState`` itself:
+#: WRF's ITIMESTEP as the scheme was last called, ``None`` before its first
+#: call.  ``woof/io/restart.py`` files them as clock-derived, because a
+#: resumed state has no counter and the adapter then starts from the model
+#: clock.  A tile buffer is not resumed, it is REUSED: it keeps the counter
+#: the previous tile left, so it needs the domain's before every tile.
+#:
+#: THE DEFECT.  P3's saturation adjustment at ``it <= 1``
+#: (module_mp_p3.F:3348) ran in the first tile each buffer served in the
+#: first step and in no other, so a ``[tiles]`` P3 run left the resident one
+#: at step 1.  On a 3 km Plains storm case 10 m wind differed by up to
+#: 4.5 m/s at 1 h.  The spectral bin scheme fills its bins from the
+#: analysis at the same step and lost that fill in the same tiles.
+SCHEME_STEP_COUNTERS: tuple[str, ...] = ("p3_itimestep", "fast_sbm_itimestep")
+
+
 def carrier_scalars(state) -> dict[str, object]:
     """The non-array carriers -- exactly restart's JSON header fields.
 
@@ -661,6 +682,9 @@ def carrier_scalars(state) -> dict[str, object]:
     for name in ("_nwp_itimestep", "_native_nwp_prepared"):
         if hasattr(state, name):
             out[name] = getattr(state, name)
+    for name in SCHEME_STEP_COUNTERS:
+        if getattr(state, name, None) is not None:
+            out[name] = int(getattr(state, name))
     driver = getattr(state, "physics", None)
     if driver is not None:
         from woof.core.radiation_composition import radiation_adapters
@@ -755,6 +779,11 @@ def set_carrier_scalars(state, values) -> None:
     restart.py's own legacy remedy, one off-cadence radiation call.
     """
     state.elapsed_seconds = float(values["elapsed_seconds"])
+    if "domain_start_offset" in values:
+        # When the DOMAIN started, imposed with its clock by the model loop:
+        # a buffer that counted its steps from the run's start took a late
+        # nest's first step for one in the middle of every physics cadence.
+        state.domain_start_offset = float(values["domain_start_offset"])
     if "wrf_mass_carriers_cold" in values:
         state._wrf_mass_carriers_cold = bool(values["wrf_mass_carriers_cold"])
     elif hasattr(state, "_wrf_mass_carriers_cold"):
@@ -774,6 +803,14 @@ def set_carrier_scalars(state, values) -> None:
     for name in ("_nwp_itimestep", "_native_nwp_prepared"):
         if name in values:
             setattr(state, name, values[name])
+    for name in SCHEME_STEP_COUNTERS:
+        # Absent means the domain has not called the scheme yet, or resumed
+        # without a counter: the adapter starts from the clock, so the one
+        # the buffer kept from its previous tile has to go.
+        if name in values:
+            setattr(state, name, int(values[name]))
+        elif getattr(state, name, None) is not None:
+            setattr(state, name, None)
     driver = getattr(state, "physics", None)
     if driver is not None and "wrf_rthraten_coupled" in values:
         driver._wrf_rthraten_coupled = bool(values["wrf_rthraten_coupled"])

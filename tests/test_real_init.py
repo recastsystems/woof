@@ -1298,7 +1298,11 @@ def test_mp28_real_ingest_retains_every_analyzed_hydrometeor(mp_physics,
         import woof.ingest.real as real_ingest
         monkeypatch.setattr(real_ingest, "validate_run_preparation",
                             lambda cfg: None)
-    result, _ = _analyzed_hrrr_real_init(mp_physics, mp28_aerosol_source="synthetic")
+    # Exact mode's 38: correct mode seeds its numbers and its graupel volume
+    # (tests/test_graupel_hail_start_numbers.py).
+    exact = {"hydrometeor_handover_numbers": False} if mp_physics == 38 else {}
+    result, _ = _analyzed_hrrr_real_init(
+        mp_physics, mp28_aerosol_source="synthetic", **exact)
     state = result.state
 
     evidence = result.hydrometeor_initialization
@@ -1491,14 +1495,23 @@ def test_mp50_real_ingest_retains_the_condensate_p3_can_hold():
             _host_array(getattr(state, name)),
             _host_array(getattr(control.state, name)))
 
-    # P3's Registry scalars are source-absent, so they arrive at exact FP32
-    # zero and the scheme owns their first update -- it floors nitot at
-    # nsmall before any mean size is taken (module_mp_p3.F:2572-2573) and
-    # zeroes an unsupported rime pair in calc_bulkRhoRime (:6799-6813).
-    for name in ("ni", "nr", "qir", "qib"):
+    # P3's Registry scalars are source-absent.  The rime pair arrives at exact
+    # FP32 zero.  The two numbers are closed from their masses (correct-mode
+    # HN1, woof/ingest/handover_numbers.py): left at zero, P3 floors nitot
+    # at nsmall and sizes the analysed ice at 48.8 mg and its rain at 5 mm.
+    for name in ("qir", "qib"):
         live = _host_array(getattr(state, name))
         assert int(live.view(np.uint32).max()) == 0, (
             f"state.{name} is not exact FP32 zero")
+    for mass_name, name in (("qi", "ni"), ("qr", "nr")):
+        mass = _host_array(getattr(state, mass_name))
+        live = _host_array(getattr(state, name))
+        assert np.isfinite(live).all()
+        assert np.array_equal(live > 0, mass > 0), name
+    closure = evidence["cold_start_moment_closure"]
+    for key, name in (("ice_number_seed", "ni"), ("rain_number_seed", "nr")):
+        assert closure[key]["seeded_cells"] == np.count_nonzero(
+            _host_array(getattr(state, name)))
 
 
 def test_mp50_real_ingest_discards_snow_and_graupel_by_name():

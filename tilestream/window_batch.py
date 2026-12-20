@@ -110,6 +110,12 @@ class WindowBatch:
                 self.events.append(cp.cuda.Event(disable_timing=True))
         self.host = gather.pinned_empty((host_bytes,), np.uint8) if host_bytes else None
         self.upload = cp.empty(device_bytes, cp.uint8)
+        # These arrays came from the caller's pool, where a block its queued
+        # kernels still write (the parent's step runs just before FORCE reads
+        # here) is free to be handed out; the slabs fill them on their own
+        # streams, which do not wait for the caller's.
+        from tilestream.multigpu import settle_new_buffers
+        settle_new_buffers((self.coordinator_device, *run.devices))
         self.peer_bytes = sum(nbytes for (_, _, nbytes), path
                               in zip(self.transfers, self.rank_paths) if path == 'peer')
         self.host_bytes = host_bytes

@@ -8,9 +8,9 @@
   "steps": 2,
   "dt_s": 720.0,
   "precision": "f32",
-  "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "card": "32 GB",
   "metric": {
-    "J": 307.08883855024385,
+    "J": 307.0893388137668,
     "levels": [
       1,
       2,
@@ -26,10 +26,19 @@
     "name": "theta_m",
     "region": "box 30.0..45.0 N, -100.0..-80.0 E"
   },
-  "exit": 4,
-  "verdict": "NOT JUDGEABLE",
-  "hex_commit": "b2bc4745b",
-  "engine_commit": "6c05ac9492",
-  "source_receipt_sha256": "d813a3fe2b3eef707de28d65f93e667b75239085206721b4c26f3ffd0759836c",
-  "map_sha256": "30c2fc0369a634201416f22c4f3e1007facb4ec995376dc9434e817ec4313ab2"
+  "exit": 0,
+  "verdict": "AGREES TO FIRST ORDER",
+  "offered_fields": [
+    "dJ_dtheta_m"
+  ],
+  "withheld_fields": [
+    "dJ_dqv",
+    "dJ_drho",
+    "dJ_drho_u",
+    "dJ_drho_w"
+  ],
+  "hex_commit": "3340c2a46",
+  "engine_version": "3.0.17",
+  "source_receipt_sha256": "19c373db22215aaafba97e344e6a2f50c8cb62a339619786a169c5aa1b01d555",
+  "map_sha256": "a3770087fb9ffec3243a92063d15433ae26fe778dcee099f3d093d500d26e92c"
 }

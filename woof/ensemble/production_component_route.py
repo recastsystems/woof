@@ -76,7 +76,14 @@ def run_production_component_wave(session, runner, *, member_inputs, output_dire
     control.check()
     root = Path(output_directory).resolve()
     directories = {member: root / "members" / f"member-{member:04d}" for member in ids}
-    if any(path.exists() or path.is_symlink() for path in directories.values()):
+    def claimed(path):
+        # The session claims each member directory before execution with
+        # member-provenance.json alone (PreparedEnsembleSession.run_prepared);
+        # the ordinary runner accepts that claim, and so does this route.
+        # Anything else in it belongs to another run.
+        return (path.is_dir() and not path.is_symlink()
+                and {entry.name for entry in path.iterdir()} <= {"member-provenance.json"})
+    if any((path.exists() or path.is_symlink()) and not claimed(path) for path in directories.values()):
         raise FileExistsError("component routes require fresh original member output directories")
     if array_module is None:
         array_module = session.array_module
@@ -109,7 +116,7 @@ def run_production_component_wave(session, runner, *, member_inputs, output_dire
         members.append(RouteMember(member, inputs, directories[member], capture,
             lambda *, _member=member, **kwargs: operation_authority(member_id=_member, **kwargs), selected))
     for directory in directories.values():
-        directory.mkdir(parents=True, exist_ok=False)
+        directory.mkdir(parents=True, exist_ok=claimed(directory))
     reports, lock = {}, threading.Lock()
     def original_route(inputs, *, output_directory, schedule_dispatch, **member_options):
         member = current_capture().member_id

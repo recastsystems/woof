@@ -54,7 +54,16 @@ def synthetic_preparation(run=None, *, specific=True):
     # The offline fixture also has no external composition catalog for its
     # synthetic date: chemistry allocations/kernels stay, but the real source
     # binding is not asked to fetch an unrelated historical analysis.
-    cfg = replace(template, nx=33, ny=32, nz=7, dx=12000.0,
+    # THE PROBE HOLDS THE RUN'S BOUNDARY ROWS.  Breakage it prevents (3.0.18
+    # fold check, an RRFS v1 profile, spec_bdy_width = 21): the 33 x 32 probe
+    # is narrower than the 2 x 21 rows a boundary frame takes, so every
+    # preparation pre-warm job refused with "domain is too small for the
+    # requested boundary width" and the preparation compiled its kernels
+    # cold.  The probe grows to 2 x width + 4 cells a side (a width of 5,
+    # the default, keeps 33 x 32), and the source's span grows with it.
+    nx = max(33, 2 * int(getattr(template, "spec_bdy_width", 5) or 5) + 4)
+    span = 3.0 * nx / 33
+    cfg = replace(template, nx=nx, ny=nx - 1, nz=7, dx=12000.0,
                   dy=12000.0, moist=True, terrain_opt=1,
                   mp28_aerosol_source="analysis" if aerosol_aware else "synthetic",
                   wif_climatology_path="", use_rap_aero_icbc=False, chem_sources="")
@@ -90,8 +99,8 @@ def synthetic_preparation(run=None, *, specific=True):
     if aerosol_aware:
         fields.update(_aerosol_number_profile(fields["Z"] / 9.81))
     source = Era5Snapshot(valid_time=datetime(2000, 1, 1), levels_hpa=levels,
-                          latitude=np.linspace(37.0, 43.0, shape[1]),
-                          longitude=np.linspace(-3.0, 3.0, shape[2]), fields=fields)
+                          latitude=np.linspace(40.0 - span, 40.0 + span, shape[1]),
+                          longitude=np.linspace(-span, span, shape[2]), fields=fields)
     return source, grid, cfg
 
 

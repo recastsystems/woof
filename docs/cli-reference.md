@@ -90,6 +90,8 @@ can run for each trusted row.
 | `20crv3-cf` | ordered NOAA PSL NetCDF files plus the recovered invariant supplement | The publicly downloadable 20CRv3.  Packaged profile supplies mapping/composition/provenance; ENSEMBLE MEAN, not a member; not stock-WRF certified |
 | `hrrr-prs` | ordered hourly `wrfprs` GRIB2 files | HRRR's public pressure-level product through the generic mapped route.  Packaged profile supplies mapping/composition/provenance -- the Lambert grid, grid-relative wind rotation, nine-node RUC soil and the five hydrometeor masses (cloud water, cloud ice, rain, snow, graupel, mapped with the bilinear owner) are table data; in-band terrain; vertical velocity starts at zero; not stock-WRF certified |
 | `rap` | ordered hourly `awip32` GRIB2 files | RAP's 32 km Lambert North-America product through the same packaged-profile route as `hrrr-prs`: complete state in one file per valid time, in-band terrain, nine-node RUC soil, RH-derived humidity; JPEG2000-packed and decoded by the bridge's own codec; not stock-WRF certified |
+| `rap13` | ordered hourly `wrfprs` GRIB2 files | RAP's pressure-level product on the model's own 13 km rotated lat-lon grid (NCEP GDT 3.32769, 953 x 834, all of North America), through the same packaged-profile route: the 39-level ladder with specific humidity read directly, in-band terrain, nine-node RUC soil; a start also reads the file's cloud, ice, rain, snow and graupel; not stock-WRF certified |
+| `rap-native-na` | ordered hourly `wrfnat` GRIB2 files | RAP's fifty hybrid levels on the same 13 km rotated grid: explicit pressure, vertical velocity, hydrometeors, droplet, ice, rain and aerosol numbers, nine-node RUC soil; not stock-WRF certified |
 | `rrfs` | hourly `prslev` + `2dfld` GRIB2 file PAIRS | RRFS, HRRR's operational successor, through the same packaged-profile route: the 3 km CONUS grid is bit-for-bit HRRR's Lambert; `prslev` carries the 45-level upper air and `2dfld` carries surface/soil/terrain, so both files are passed per valid time; direct SPFH, nine-node RUC soil; not stock-WRF certified |
 | `gem-gdps` | per-valid-time GDPS GRIB2 (Datamart per-variable files, concatenable) plus the analysis terrain record | ECCC's global GDPS through the generic mapped route.  Packaged profile supplies mapping/composition/provenance -- 33 pressure levels, the single 0-10 cm ISBA soil layer, and the once-per-cycle analysis invariants (orography, land mask, ice) broadcast by the generic invariant grammar; not stock-WRF certified |
 | `ecmwf-open-data` | ordered three-hourly `oper` GRIB2 step files | ECMWF's open-data IFS at 0.25 degrees through the generic mapped route.  Packaged profile supplies mapping/composition/provenance -- 14 pressure levels (earlier publications: 13 levels, depth-below-land soil and no surface geopotential, read through the same mapping), dewpoint-derived 2 m humidity, index-addressed IFS soil and cycle-analysis in-band terrain are table data; 0.25-degree open data (CC-BY-4.0), the 9 km HRES is access-restricted; not stock-WRF certified |
@@ -265,6 +267,8 @@ test refuses any drift between the two.
 | `rap-native` | `rap-awp130bgrb` |
 | `hrrr-native` | `hrrr-mapped-native` |
 | `rap` | `rap-awip32` |
+| `rap13` | `rap-wrfprs` |
+| `rap-native-na` | `rap-wrfnat` |
 | `nam` | `nam-12km`, `nam12`, `nam-awphys` |
 | `nam218` | `nam-218`, `nam218-analysis`, `namanl` |
 | `narr` | `narr-221`, `narr-a` |
@@ -313,6 +317,11 @@ test refuses any drift between the two.
 | `earth2-gencast-mini` | -- |
 | `earth2-weathernext2` | -- |
 | `earth2-weathernext2-mini` | -- |
+| `earth2-weathernext2-model2` | -- |
+| `earth2-weathernext2-model3` | -- |
+| `earth2-weathernext2-model4` | -- |
+| `earth2-weathernext-cyclones` | -- |
+| `earth2-weathernext-cyclones-mini` | -- |
 | `earth2-dlesym` | -- |
 | `earth2-ace2` | -- |
 | `earth2-ucast` | -- |
@@ -611,12 +620,18 @@ nine-depth RUC soil column.  Pass `--input` once per awip32 file and
 `--supplement` once per file again (in-band terrain, exactly as
 `hrrr-prs`).  Pressure-level humidity arrives as RH and is converted by
 the mapping's declared derivation -- the same one the GFS profile uses.
-Two accurate limits: RAP's 13 km CONUS products are not reachable as
-tables (`awp130pgrb` carries no soil state, and its `awp130bgrb`
-companion duplicates the surface records octet-for-octet so no selector
-separates the pair), and the native `wrfprs` grid is rotated lat-lon
-(GDT 32769), outside the declared grid families.  The route is not yet
-accepted by unchanged stock WRF.
+RAP's 13 km CONUS pressure product (`awp130pgrb`) carries no soil state, so it
+is not a source.  The route is not yet accepted by unchanged stock WRF.
+
+RAP at 13 km is three more sources on the same route.  `rap13` reads `wrfprs`
+and `rap-native-na` reads `wrfnat`, both on RAP's own rotated lat-lon grid over
+all of North America (NCEP's local grid template 3.32769, 953 x 834 points at
+0.121833 degree, centred 54N 106W): pressure levels in the first, the model's
+fifty hybrid levels in the second.  `rap-native` reads the hybrid levels NCEP
+interpolates onto the 13 km CONUS Lambert grid (`awp130bgrb`).  The template
+states its increments 0.00002 degree short of its own corner points, so the
+reader takes the spacing from the corners.  Winds are turned from the rotated
+grid to east and north at decode.
 
 ## The GDAS route
 
@@ -701,12 +716,40 @@ rows in the packaged documents.
 Three limits belong in the same breath as the command.  The published
 soil column stops at 0.28 m, so the deeper Noah layers are WRF's own
 shallow-column interpolation anchored by the skin and static deep-soil
-temperatures.  No snow state and no sea-ice fraction are published, so
-runs initialise bare-ground and open-water everywhere -- a winter or
-polar case should not start from this product.  And an AI emulator
-publishes no hydrometeors, so precipitation fields begin from zero and
-carry the documented spin-up cost.  The route is not yet accepted by
-unchanged stock WRF.
+temperatures.  No snow on the ground and no sea-ice fraction are
+published, so both come from the same cycle's GFS analysis, which the
+fetch takes with the forecast; preparation says so in one line.  And an
+AI emulator publishes no hydrometeors, so precipitation fields begin
+from zero and carry the documented spin-up cost.  The route is not yet
+accepted by unchanged stock WRF.
+
+## Snow on the ground at the start
+
+`ecmwf-open-data`, `ecmwf-open-data-0p1` and `ecmwf-ens` start with the
+snow water and snow density of their own files.  ECMWF publishes snow
+water from 2025-11-20 12Z; an older cycle takes it from the same cycle's
+GFS analysis.  `aifs` publishes none and takes GFS's, `aigfs` and
+`aigefs` take snow water, snow depth and sea ice from the GDAS analysis
+that lends them their land surface.  Where a file gives water and no
+density, the depth is real.exe's: five times the water, 200 kg m-3.
+
+These sources, and `gdas` and `gefs`, place snow by height.  Their points
+stand 11 to 110 km apart, so a single glacier point would spread snow
+over the valleys round it.  A cell between source points with and without
+snow keeps the average only as far as its height allows: none at or below
+the highest bare point, all of it from the lowest snowy one up.  The rule
+acts where the snowy points stand at least 100 m above the bare ones and
+the bare ground is warmer than 5 C (in full from 300 m and 10 C), never
+adds snow, and leaves land ice alone; a cell that loses its snow takes
+skin and soil temperature from the bare points.  Preparation prints how
+many cells it lowered.  Snow from GFS, HRRR, RRFS and ERA5 is mapped as
+before, and the US snow analysis (SNODAS) still has the last word where
+it reaches.
+
+A source that gives neither snow water nor snow depth starts on bare
+ground, and preparation prints `snow: the ground begins bare` with the
+source's name.
+
 ## The ECMWF open-data route
 
 `woof prep --source ecmwf-open-data` (aliases `ecmwf`, `ifs`) reads
@@ -735,8 +778,9 @@ changes what the column is built from.  LICENSING:
 this profile is authored against the 0.25-degree open-data distribution
 (CC-BY-4.0, attribution required).  ECMWF's native 9 km HRES is
 access-restricted -- a data-licensing fact about the feed, not a
-capability limit.  Snow and sea-ice fields remain policy-controlled, and
-the route is not yet accepted by unchanged stock WRF.
+capability limit.  Snow is the files' own (see "Snow on the ground at
+the start"); sea ice comes from the same cycle's GFS analysis.  The route
+is not yet accepted by unchanged stock WRF.
 
 The distribution is the ENSEMBLE MEAN analysis, not one of the 80 members. For a member state use `--source 20crv3` over the every-member GRIB2 archive. `woof fetch --source 20crv3-cf` downloads the public annual archive, splits year boundaries and binds published invariant surface height and land fraction in Rust. Soil uses the four published Noah layers. The published skin temperature supplies an explicit SST proxy over water; there is no separate sub-daily SST variable in this collection.
 

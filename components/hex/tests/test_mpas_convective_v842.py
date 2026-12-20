@@ -380,8 +380,13 @@ def test_varied_gpu(references,receipt,gpu,nl):
 
 
 @pytest.mark.gpu
-def test_parallel_workspace(references,receipt,gpu):
-    """Independent columns retain their workspace boundaries across launches."""
+def test_parallel_workspace(references,receipt,gpu,monkeypatch):
+    """Independent columns retain their workspace boundaries across launches.
+
+    The resident workspace exists only under the single card-memory policy; the default (compact) allocates it per
+    launch, so this boundary test selects single.
+    """
+    monkeypatch.setenv('WOOF_HEX_MEMBER_MEMORY','single')
     from woof.hex.mpasdiag.convective_v842 import ConvectiveDiagnostics
     native,_=references;cp=gpu
     arrays=varied_columns(55,nc=259);nc,nl=arrays['theta_m'].shape

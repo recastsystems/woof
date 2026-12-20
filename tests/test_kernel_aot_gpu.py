@@ -31,14 +31,16 @@ def test_real_cupy_bridge_preserves_template_name_mapping(tmp_path, monkeypatch)
     original = compiler._compile_with_cache_cuda
     monkeypatch.setattr(compiler, "_compile_with_cache_cuda", original)
     monkeypatch.setattr(compiler, "compile_using_nvrtc", compiler.compile_using_nvrtc)
-    install(cp, Pack(path))
     calls = []
     compile_original = compiler._compile_using_nvrtc_no_warning
     def count(text, *a, **kw):
         if text.startswith(source):
             calls.append(text)
         return compile_original(text, *a, **kw)
+    # Counted below the bridge on either route: up to CuPy 14.2 the bridge serves the cached request above this
+    # function; on 14.3 (kernel_aot.cupy_header_route) it wraps this function, the final NVRTC request.
     monkeypatch.setattr(compiler, "_compile_using_nvrtc_no_warning", count)
+    install(cp, Pack(path))
     monkeypatch.setenv("CUPY_CACHE_DIR", str(tmp_path / "empty-cupy"))
     results = []
     words = np.array([1, 0x80000001, 0x7fc00001], dtype=np.uint32)

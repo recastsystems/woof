@@ -68,7 +68,7 @@ use crate::mesh::derive::Rings;
 use crate::mesh::geom::{EARTH_RADIUS_M, V3, add, arc, circumcenter, cross, scale, tri_area, unit};
 use crate::mesh::hull::{
     Triangulation, TriangulationMode, apply_edits_or_rebuild, delaunay_rings,
-    delaunay_triangulation, repair_or_rebuild,
+    delaunay_triangulation, repair_rings,
 };
 
 use serde::Serialize;
@@ -449,6 +449,10 @@ pub struct SurgeryLedger {
     /// (and absent from every receipt) on a drain that held first time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retried_at_ship_floor: Option<String>,
+    /// Edges opened in place, with no change of count, when both drains left a
+    /// stubborn site ([`drain_with_retry`]). Absent on every other drain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_in_place: Option<usize>,
 }
 
 /// The words a stubborn-site refusal starts with, so [`drain_with_retry`]
@@ -474,6 +478,14 @@ pub const STUBBORN_REFUSAL: &str = "surgery leaves ";
 /// it still asserts the ship floor on the whole level, and a second
 /// refusal is reported with the first. Only a drain that REFUSED takes this
 /// path, so every mesh that built before builds to the same bytes.
+///
+/// AND WHEN THAT LEAVES ONE TOO (2026-12-15), the pinched edges are opened
+/// where they are ([`crate::mesh::pinch`]) and the drain runs once more on
+/// what is left. THE BREAKAGE: the 24-to-3 km globe of 2.38 million cells was
+/// refused at its last level over ONE site at dv/dc 0.033, which four
+/// insertions and deletions and a cavity resample had not cured. A quad like
+/// that is not short of a cell or over by one; its four centres share a
+/// circle, and moving them a few percent of a cell apart is the whole repair.
 pub fn drain_with_retry<F: DensityField + Sync>(
     points: &mut Vec<V3>,
     field: &F,
@@ -485,7 +497,7 @@ pub fn drain_with_retry<F: DensityField + Sync>(
         Err(MpasError::Refusal(first))
             if first.starts_with(STUBBORN_REFUSAL) && opts.flag_floor > opts.ship_floor =>
         {
-            *points = before;
+            points.clone_from(&before);
             let at_ship_floor = SurgeryOptions {
                 flag_floor: opts.ship_floor,
                 ..*opts
@@ -495,10 +507,28 @@ pub fn drain_with_retry<F: DensityField + Sync>(
                     ledger.retried_at_ship_floor = Some(first);
                     Ok((rings, ledger))
                 }
-                Err(MpasError::Refusal(second)) => Err(MpasError::Refusal(format!(
-                    "{first}. Drained once more from the same points with the flag floor at the {} ship floor, so quads that already clear it are left alone, and that drain refused too: {second}",
-                    opts.ship_floor
-                ))),
+                Err(MpasError::Refusal(second)) => {
+                    *points = before;
+                    let rings = delaunay_rings(points)?;
+                    let open = crate::mesh::pinch::PinchOptions {
+                        floor: opts.repair_floor,
+                        ..Default::default()
+                    };
+                    let (_, opened) =
+                        crate::mesh::pinch::finish_edge_ratio(points, &rings, field, &open, |_| {})?;
+                    match drain(points, field, &at_ship_floor, drift_budget_points) {
+                        Ok((rings, mut ledger)) => {
+                            ledger.retried_at_ship_floor = Some(first);
+                            ledger.opened_in_place = Some(opened.edges_below_floor_before);
+                            Ok((rings, ledger))
+                        }
+                        Err(MpasError::Refusal(third)) => Err(MpasError::Refusal(format!(
+                            "{first}. Drained once more from the same points with the flag floor at the {} ship floor, so quads that already clear it are left alone, and that drain refused too: {second}. Its {} pinched edges were then opened in place and the rest drained, and that refused as well: {third}",
+                            opts.ship_floor, opened.edges_below_floor_before
+                        ))),
+                        Err(other) => Err(other),
+                    }
+                }
                 Err(other) => Err(other),
             }
         }
@@ -539,7 +569,8 @@ impl SiteTracker {
     }
 }
 
-/// Index of the generator nearest `to`, by great-circle arc.
+/// Index of the generator nearest `to`, by great-circle arc, asked of every
+/// generator: the referee [`walk_to_nearest`] is held against.
 ///
 /// The TIE RULE IS THE CONTRACT: the lowest index among equal distances, which
 /// is what a `d < best` linear scan from index 0 returns. Surgery keys sites,
@@ -547,15 +578,8 @@ impl SiteTracker {
 /// tie is a different repair and a different mesh. The reduction below is
 /// therefore written to that rule explicitly rather than left to whatever
 /// order rayon happens to join in -- `min_by` alone would not be enough.
+#[cfg(test)]
 fn nearest_generator(points: &[V3], to: V3) -> usize {
-    crate::mesh::profile::timed(
-        &crate::mesh::profile::NEAREST,
-        points.len() as u64,
-        || nearest_generator_inner(points, to),
-    )
-}
-
-fn nearest_generator_inner(points: &[V3], to: V3) -> usize {
     points
         .par_iter()
         .enumerate()
@@ -572,6 +596,59 @@ fn nearest_generator_inner(points: &[V3], to: V3) -> usize {
         )
         .1
         .min(points.len().saturating_sub(1))
+}
+
+/// The index of the generator nearest `to`, walked: from `start`, always to the neighbour
+/// nearest `to`, until none is nearer. `rings` is the Delaunay of `points`, on
+/// which that descent has no false floor.
+///
+/// THE BREAKAGE THIS REMOVES (measured 2026-12-15, a 24-to-3 km globe of 1.0
+/// to 2.4 million cells): the drain asked the scan above for every site of
+/// every polish sweep, 127,967 times over the whole mesh, 274 s of a 522 s
+/// build.
+///
+/// Same answer, same tie rule: the order is (distance, index), and the walk
+/// ends only when nothing within two rings comes before where it stands, which
+/// covers centres that tie without being neighbours (the far corners of a
+/// cocircular quad).
+fn walk_to_nearest(points: &[V3], rings: &Rings, to: V3, start: usize) -> usize {
+    let before = |a: (f64, usize), b: (f64, usize)| a.0 < b.0 || (a.0 == b.0 && a.1 < b.1);
+    let mut at = (arc(to, points[start]), start);
+    loop {
+        let mut next = at;
+        for &j in rings.ring(at.1) {
+            let c = (arc(to, points[j as usize]), j as usize);
+            if before(c, next) {
+                next = c;
+            }
+        }
+        if next.1 == at.1 {
+            for &j in rings.ring(at.1) {
+                for &k in rings.ring(j as usize) {
+                    let c = (arc(to, points[k as usize]), k as usize);
+                    if before(c, next) {
+                        next = c;
+                    }
+                }
+            }
+            if next.1 == at.1 {
+                return at.1;
+            }
+        }
+        at = next;
+    }
+}
+
+/// The nearest generator of every position, each walked from its own last
+/// answer (`from`, updated in place); all cores, since the first walk of a
+/// round starts from wherever the round before left off.
+fn nearest_of_each(points: &[V3], rings: &Rings, to: &[V3], from: &mut Vec<usize>) {
+    crate::mesh::profile::timed(&crate::mesh::profile::NEAREST, to.len() as u64, || {
+        from.resize(to.len(), 0);
+        from.par_iter_mut().zip(to.par_iter()).for_each(|(at, &p)| {
+            *at = walk_to_nearest(points, rings, p, (*at).min(points.len() - 1));
+        });
+    })
 }
 
 /// Local Lloyd polish: only cells within `radius` ring hops of the given
@@ -597,11 +674,12 @@ fn local_polish<F: DensityField + Sync>(
         Some(t) => t.rings()?,
         None => delaunay_rings(points)?,
     };
+    let mut nearest_of: Vec<usize> = Vec::new();
     for _ in 0..sweeps {
         // Nearest cell to each seed position, then BFS out `radius` hops.
         let mut active = vec![false; points.len()];
-        for &s in seeds {
-            let nearest = nearest_generator(points, s);
+        nearest_of_each(points, &rings, seeds, &mut nearest_of);
+        for &nearest in &nearest_of {
             let mut frontier = vec![nearest];
             active[nearest] = true;
             for _ in 0..radius {
@@ -625,13 +703,12 @@ fn local_polish<F: DensityField + Sync>(
         for (i, c) in moves {
             points[i] = c;
         }
-        rings = match tri.as_mut() {
+        match tri.as_mut() {
             Some(t) => {
-                repair_or_rebuild(points, t)?;
-                t.rings()?
+                repair_rings(points, t, &mut rings)?;
             }
-            None => delaunay_rings(points)?,
-        };
+            None => rings = delaunay_rings(points)?,
+        }
     }
     Ok(rings)
 }
@@ -1163,7 +1240,7 @@ pub fn drain<F: DensityField + Sync>(
 /// site is re-measured after its indices have changed.
 fn site_quality(points: &[V3], rings: &Rings, site: V3) -> f64 {
     // Nearest generator, then the worst quad touching its 2-ring.
-    let nearest = nearest_generator(points, site);
+    let nearest = walk_to_nearest(points, rings, site, 0);
     let mut zone = vec![nearest];
     for &nb in rings.ring(nearest) {
         zone.push(nb as usize);
@@ -1250,6 +1327,31 @@ mod tests {
                 e, edge,
                 "{n} generators: the parallel monitor named edge {e:?} where the serial scan named {edge:?}; surgery keys its sites off this edge"
             );
+        }
+    }
+
+    /// THE BREAKAGE: the walk replaced a scan of every generator, and surgery
+    /// keys its sites, its polish and its cured count off the index. A walk
+    /// that stopped early, or broke a tie another way, is a different mesh.
+    #[test]
+    fn the_walk_finds_the_generator_the_scan_finds() {
+        let pts = crate::mesh::icosa::seed(9, 4).unwrap();
+        let rings = delaunay_rings(&pts).unwrap();
+        // Scattered places, and the places that tie: the generators
+        // themselves, the midpoints of edges, the corners of triangles.
+        let mut at: Vec<V3> = (0..400).map(|k| crate::mesh::density::fibonacci_point(400, k)).collect();
+        for i in (0..pts.len()).step_by(7) {
+            let ring = rings.ring(i);
+            let (a, b) = (pts[ring[0] as usize], pts[ring[1] as usize]);
+            at.push(pts[i]);
+            at.push(unit(add(pts[i], a)).unwrap());
+            at.push(circumcenter(pts[i], a, b).unwrap());
+        }
+        for (k, &p) in at.iter().enumerate() {
+            let want = nearest_generator(&pts, p);
+            for start in [0, k % pts.len(), pts.len() - 1] {
+                assert_eq!(walk_to_nearest(&pts, &rings, p, start), want, "place {k} from {start}");
+            }
         }
     }
 
@@ -1394,6 +1496,40 @@ mod tests {
         assert_eq!(rings.n_cells(), pts.len());
         let (q_final, _) = min_dv_over_dc(&pts, &rings);
         assert!(q_final >= 0.03);
+    }
+
+    /// THE DEFECT: one site two drains could not cure refused a 2.38 million
+    /// cell globe at its last level. Here the operators are tied down until
+    /// they cannot cure anything (no operation but the bare cavity resample,
+    /// and no polish after it), so the drain refuses the site by name; the
+    /// retry then opens the edge where it is and hands back the same number of
+    /// cells, with nothing under the ship floor.
+    #[test]
+    fn a_site_no_drain_can_cure_is_opened_in_place() {
+        let (pts0, spec, worst) = mesh_with_forced_dislocation();
+        // Floors the fixture's edge is under, so the ship-floor retry sees it too.
+        let opts = SurgeryOptions {
+            site_op_cap: 0,
+            polish_sweeps: 0,
+            ship_floor: 0.06,
+            flag_floor: 0.07,
+            repair_floor: 0.08,
+            ..SurgeryOptions::default()
+        };
+        assert!(worst.q < opts.ship_floor);
+        let refused = drain(&mut pts0.clone(), &spec, &opts, 10).unwrap_err().to_string();
+        assert!(refused.contains(STUBBORN_REFUSAL), "{refused}");
+        let mut pts = pts0.clone();
+        let (rings, ledger) =
+            drain_with_retry(&mut pts, &spec, &opts, 10).unwrap_or_else(|e| panic!("still refused: {e}"));
+        assert!(ledger.opened_in_place.is_some_and(|n| n >= 1));
+        assert_eq!(pts.len(), pts0.len());
+        let (q, _) = min_dv_over_dc(&pts, &rings);
+        assert!(q > worst.q && q >= opts.ship_floor, "{q:.3e}");
+        assert!(cells_below_coordination(&rings).is_empty());
+        // A drain that cures its own sites never takes this road.
+        let (_, ledger) = drain_with_retry(&mut pts0.clone(), &spec, &SurgeryOptions::default(), 10).unwrap();
+        assert!(ledger.opened_in_place.is_none());
     }
 
     #[test]
@@ -1558,6 +1694,8 @@ pub struct SurgerySummary {
     pub min_coordination_after: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retried_at_ship_floor: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_in_place: Option<usize>,
 }
 
 impl From<&SurgeryLedger> for SurgerySummary {
@@ -1577,6 +1715,7 @@ impl From<&SurgeryLedger> for SurgerySummary {
             coordination_deletions: l.coordination_deletions,
             min_coordination_after: l.min_coordination_after,
             retried_at_ship_floor: l.retried_at_ship_floor.is_some(),
+            opened_in_place: l.opened_in_place,
         }
     }
 }

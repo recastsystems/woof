@@ -30,6 +30,13 @@ class Patch:
             raise ValueError("regional vortex patch must span less than 180 degrees")
 
 
+def frame_module():
+    """``(module, source)`` as :func:`_module` compiles them (raw vortex_init.cu,
+    ``--std=c++17``, no kernels/__init__ preamble), for the frame census
+    (preflight.PRODUCTION_LOADED_KERNEL_UNITS)."""
+    return _module(), (Path(__file__).parents[1] / "core/kernels/vortex_init.cu").read_text()
+
+
 @lru_cache(maxsize=1)
 def _module():
     import cupy as cp

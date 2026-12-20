@@ -5,6 +5,7 @@ import subprocess
 import shutil
 from argparse import Namespace
 from pathlib import Path
+from .netcdf_lock import NETCDF
 
 
 SUITE_INIT_FLAG = "--aerosol-status"
@@ -383,12 +384,12 @@ def _replay_keeps_its_source_clock(replayed, source_init, start_time) -> None:
     clock (``start_time`` when the source names none); the text is the same 19 characters, so the classic header is
     rewritten in place at constant size."""
     from netCDF4 import Dataset
-    with Dataset(source_init) as source:
+    with NETCDF, Dataset(source_init) as source:
         clock = (str(source.getncattr("config_start_time")).strip()
                  if "config_start_time" in source.ncattrs() else (str(start_time).strip() if start_time else None))
     if not clock:
         return
-    with Dataset(replayed, "r+") as dataset:
+    with NETCDF, Dataset(replayed, "r+") as dataset:
         held = (str(dataset.getncattr("config_start_time")).strip()
                 if "config_start_time" in dataset.ncattrs() else None)
         if held != clock:
@@ -425,7 +426,7 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
                 .get("carried", {}).get("requires_aerosol_climatology", False))
     provenance_source = Path(source_init) if source_init is not None else Path(init)
     synthetic_source = required and _synthetic_source(provenance_source)
-    with Dataset(init) as ds:
+    with NETCDF, Dataset(init) as ds:
         soil = len(ds.dimensions["nSoilLevels"])
         missing = set(names) - set(ds.variables)
         if start_time is None:
@@ -553,7 +554,7 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
                 raise ValueError("source-analysis soil replay failed: " + completed.stderr)
             _replay_keeps_its_source_clock(target, provenance_source, start_time)
             if in_place and init != provenance_source:
-                with Dataset(init) as src_o3, Dataset(target, "a") as dst_o3:
+                with NETCDF, Dataset(init) as src_o3, Dataset(target, "a") as dst_o3:
                     if "o3mr" in src_o3.variables:
                         o3 = src_o3.variables["o3mr"]
                         if "o3mr" not in dst_o3.variables:

@@ -5,6 +5,22 @@ import json
 import subprocess
 import sys
 
+# NCAR/noahmp commits this oracle may fetch: the v4.x line WRF v4.6.1 and v4.7.x pin (no licence file).
+ALLOWED_NOAHMP = ("848f54ad3d28c4303151fe5ad83724e232694422", "e5c0859874407859936739e8be8741f9aed369ee")
+NOAHMP_REFUSAL = ("the WRF v4.8.0 phys/noahmp gitlink (NCAR/noahmp 5da0b241) is UCAR-licensed Noah-MP v5 "
+                  "and is not fetched; see licences.md")
+
+
+def noahmp_refusal(tag, pin):
+    """Why a phys/noahmp gitlink is not fetched, or None for an allowed v4.x commit."""
+    if pin in ALLOWED_NOAHMP:
+        return None
+    if pin.startswith("5da0b241"):  # walled: UCAR-licensed Noah-MP v5
+        return NOAHMP_REFUSAL
+    return (f"the WRF {tag} phys/noahmp gitlink (NCAR/noahmp {pin}) is not a vetted v4.x commit "
+            "and is not fetched; see licences.md")
+
+
 root = Path(sys.argv[1]).resolve()
 root.mkdir(parents=True, exist_ok=True)
 repo = root / "WRF"
@@ -36,7 +52,7 @@ for tag in ("v4.6.1", "v4.7.0", "v4.7.1", "v4.8.0"):
     receipt[tag] = {"commit": git(repo, "rev-parse", f"{tag}^{{commit}}").decode().strip(), "files": hashes}
 pins = {"GFL":"873b414670323ae766ec4fe1f4b6b5ab891358ed", "MYNN-EDMF":"8f8e8b59021249949c04d1686edc5a02ca325627",
         "MYNN-SFC":"b66187f54a0c169e36592552634867474e603ac0", "TEMPO":"881614f68aa65de8f383d56139162049baf600fa",
-        "fire_behavior":"eb7758055a5d436f022a634cae780f5512c42bb5", "noahmp":"5da0b241e48ecfd9a2a1bd667ed554765856d589",
+        "fire_behavior":"eb7758055a5d436f022a634cae780f5512c42bb5",
         "physics_mmm":"550b5b494758ad2756394e93cb08b5709b8feb83"}
 import configparser
 modules = configparser.ConfigParser()
@@ -74,16 +90,25 @@ for rel in git(mmm, "ls-tree", "-r", "--name-only", "FETCH_HEAD").decode().split
         receipt["mmm47_urban_sha256"] = hashlib.sha256(data).hexdigest()
 receipt["mmm47_materialized"] = mmm_files
 # WRF's Noah-MP root entries can be links or old forwarding files. Pin and
-# compare the actual urban wrapper in each release's Noah-MP gitlink.
+# compare the actual urban wrapper in each release's Noah-MP gitlink, v4.x only:
+# v4.8.0's gitlink is UCAR-licensed Noah-MP v5 and is refused by name.
 noahmp = root / "submodule-noahmp"
+if not (noahmp / ".git").exists():
+    noahmp.mkdir(exist_ok=True)
+    git(noahmp, "init", "-q")
+    git(noahmp, "remote", "add", "origin", "https://github.com/NCAR/noahmp")
 for tag in ("v4.6.1", "v4.7.0", "v4.7.1", "v4.8.0"):
     link = git(repo, "ls-tree", tag, "phys/noahmp").decode().split()[2]
+    refusal = noahmp_refusal(tag, link)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        receipt[tag]["effective_noahmp_wrapper"] = {"gitlink": link, "refused": refusal}
+        continue
     git(noahmp, "fetch", "--depth=1", "--filter=blob:none", "origin", link)
     paths = git(noahmp, "ls-tree", "-r", "--name-only", link).decode().splitlines()
-    candidates = [p for p in paths if Path(p).name in
-                  ("module_sf_noahmpdrv.F", "NoahmpUrbanDriverMainMod.F90")]
+    candidates = [p for p in paths if Path(p).name == "module_sf_noahmpdrv.F"]
     assert candidates, f"{tag}: no Noah-MP urban wrapper in gitlink {link}"
-    chosen = next((p for p in candidates if p.endswith("NoahmpUrbanDriverMainMod.F90")), candidates[0])
+    chosen = candidates[0]
     data = git(noahmp, "show", f"{link}:{chosen}")
     (root / tag / "noahmp-urban-wrapper.F90").write_bytes(data)
     receipt[tag]["effective_noahmp_wrapper"] = {

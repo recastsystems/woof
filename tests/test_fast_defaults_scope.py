@@ -6,7 +6,7 @@ directly (its ArWen physics arm runs the engine's legacy RRTMG; its MPAS shortwa
 3.0.13 its forecasts took the fast parts where 3.0.12 ran the ordinary arithmetic, and changed words (or stopped, see
 tests/test_rrtmg_fast_sw_own_kernels.py) with nothing asked.  The defaults now apply only in a process that entered
 one of WOOF-ArWen's doors (regional_speed.arwen_door_scope): the ``woof`` command, the prepared runners' command lines
-and the library entry points run_prepared_forecast and run_prepared_tree.
+and the library entry points run_prepared_forecast, run_prepared_tree and woof.ad.regional.attach.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import os
 
 import pytest
 
+from conftest import CUPY_INSTALLED
 from woof.core import dycore_fast, regional_speed as rs, rrtmg_fast, thompson_fast_pow
 
 
@@ -93,3 +94,69 @@ def test_the_library_forecast_entry_points_enter_the_scope(module, name):
     first = [line.strip() for line in body.splitlines() if line.strip() and not line.strip().startswith("#")][:2]
     assert first == ["from woof.core import regional_speed as _regional_speed",
                      "_regional_speed.arwen_door_scope()"], first
+
+
+@pytest.fixture
+def _attach_without_a_card(monkeypatch):
+    """``regional.attach()`` with the parts that need a card, or that would stay attached in this process, stood in."""
+    # Not importorskip("cupy"): conftest would mark the whole file as card tests, and Stage 1 would run none of it.
+    if not CUPY_INSTALLED:
+        pytest.skip("no CuPy in this install")
+    from woof.ad import observer
+    from woof.ad.regional import proven, session
+    from woof.core import ad_seams
+    monkeypatch.setitem(session._SESSION, "recorder", None)
+    monkeypatch.setattr(proven, "require", lambda *a, **k: None)
+    monkeypatch.setattr(session, "_loaders_untouched", lambda: True)
+    monkeypatch.setattr(session, "load_handlers", lambda: ({}, None, {}))
+    monkeypatch.setattr(observer, "attach", lambda rec: None)
+    monkeypatch.setattr(ad_seams, "attach", lambda handler: None)
+    from woof.ad.regional import seams
+    monkeypatch.setattr(seams, "set_recorder", lambda rec: None)
+    return session
+
+
+@pytest.mark.parametrize("entry", ["pytorch_front", "python_api"])
+def test_the_adjoints_library_entries_run_the_plain_forecasts_thompson(monkeypatch, _attach_without_a_card, entry):
+    """Breakage this prevents (3.0.16 cut): ``python -m woof.ad.torch.check`` and a Python program using the regional
+    adjoint enter no ``woof`` command, so their process had no mark and ran WRF's Thompson limiter, while a plain
+    forecast runs the closed one: G1 failed by 353,649 and 355,552 bytes (storm32-radstep, 1 and 6 steps)."""
+    from woof.ad.regional.families.thompson_mp import handlers
+    from woof.ad.regional.gates import reference_environment
+    from woof.core import thompson_closed
+    from woof.core.kernels import module_source
+    monkeypatch.delenv(thompson_closed.ENV, raising=False)
+    assert thompson_closed.enabled() is False                    # an unmarked process: WRF's limiter
+    rs.arwen_door_scope()                                        # a forecast's door
+    forecast = module_source("thompson")                         # what a plain forecast compiles
+    monkeypatch.delenv(rs.FAST_DEFAULTS_ENV)
+    assert module_source("thompson") != forecast
+    if entry == "pytorch_front":
+        from woof.ad.torch import registry
+        registry.get("arwen-regional").prepare()                 # what EngineModel calls first
+    else:
+        _attach_without_a_card.attach()
+    assert module_source("thompson") == forecast and handlers._form() == "closed"
+    for name, value in reference_environment().items():          # and the G1 reference process compiles the same
+        if name == rs.FAST_DEFAULTS_ENV:
+            monkeypatch.setenv(name, value)
+    assert module_source("thompson") == forecast
+
+
+def test_attaching_keeps_a_setting_the_user_made(monkeypatch, _attach_without_a_card):
+    from woof.core import thompson_closed
+    monkeypatch.setenv(rs.FAST_DEFAULTS_ENV, "0")
+    monkeypatch.setenv(thompson_closed.ENV, "0")
+    _attach_without_a_card.attach()
+    assert os.environ[rs.FAST_DEFAULTS_ENV] == "0" and thompson_closed.enabled() is False
+
+
+def test_attaching_after_a_kernel_loaded_is_refused_and_leaves_the_process_unmarked(monkeypatch, _attach_without_a_card):
+    """A program that steps the engine first has WRF limiter kernels loaded: marking it then would mix two limiters in
+    one process, so ``attach()`` refuses by name before it marks."""
+    from woof.core import thompson_closed
+    monkeypatch.delenv(thompson_closed.ENV, raising=False)
+    monkeypatch.setattr(_attach_without_a_card, "_loaders_untouched", lambda: False)
+    with pytest.raises(RuntimeError, match="must run before the first model step"):
+        _attach_without_a_card.attach()
+    assert rs.FAST_DEFAULTS_ENV not in os.environ and thompson_closed.enabled() is False

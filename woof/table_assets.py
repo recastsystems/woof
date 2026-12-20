@@ -1026,8 +1026,11 @@ def fetch_tables_main(args) -> int:
         except (TableAssetError, OSError, ValueError) as error:
             print(f"woof fetch-tables: ISHMAEL REFUSED: {error}")
             return 2
-    wif_requested = bool(getattr(args, "wif", False))
     wif_only = bool(getattr(args, "wif_only", False))
+    # --wif-only implies --wif, as --ocean-only and --thompson-fork-only imply theirs. THE BREAKAGE THIS PREVENTS
+    # (a runner on the published gpuwm 3.0.14, 9 Dec 2026): `woof fetch-tables --wif-only` staged nothing and exited 0,
+    # so a fresh install's first hrrrv5 start found no aerosol climatology.
+    wif_requested = bool(getattr(args, "wif", False)) or wif_only
     fork_requested = bool(getattr(args, "thompson_fork", False))
     fork_only = bool(getattr(args, "thompson_fork_only", False))
     fork_code: int | None = None
@@ -1208,7 +1211,7 @@ def register_cli(subparsers) -> None:
              "fetches acquire it automatically when selected physics needs it")
     parser.add_argument(
         "--wif-only", dest="wif_only", action="store_true",
-        help="with --wif, stage only that dataset and leave the "
+        help="stage only the --wif dataset (implies --wif) and leave the "
              "coefficient tables alone")
     parser.add_argument(
         "--wif-root", dest="wif_root", metavar="DIR", default=None,

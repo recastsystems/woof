@@ -474,7 +474,8 @@
     "land_fraction": "nearest cell centre",
     "sea_ice": "nearest on water; zero on land",
     "soil": "nearest native column on land; missing on water",
-    "surface": "same land/water class IDW over the same four candidates"
+    "surface": "same land/water class IDW over the same four candidates",
+    "winds": "each wind pair (U/V, U_10M/V_10M) as one Earth-relative vector: every donor's (u, v) taken into 3-D in its own cell's east/north frame, averaged with the same weights and land/water donors as its level's method, and stated in the target point's east/north frame; poles included"
   },
   "name": "icon-gdt101-pressure-v1",
   "native_grid": {
@@ -505,10 +506,18 @@
   "source_id": "icon-global",
   "target": {
     "halo_degrees": 1.0,
-    "max_abs_latitude": 88.0,
-    "max_longitude_span_degrees": 180.0,
     "max_points": 2000000,
     "step_degrees": 0.125
   },
-  "title": "DWD ICON global R03B07 native GDT-101 to a regional regular lat-lon intermediate"
+  "title": "DWD ICON global R03B07 native GDT-101 to a regional regular lat-lon intermediate",
+  "vectors": [
+    [
+      "U",
+      "V"
+    ],
+    [
+      "U_10M",
+      "V_10M"
+    ]
+  ]
 }

@@ -22,11 +22,16 @@ WHAT THIS DOES.  Where a child scheme's number is at or below zero and its
 paired mass is above the scheme's activity floor, the number is diagnosed
 from the mass with relations of that scheme's family; a number the state
 already holds above zero (one carried from the parent) is kept.  Thompson
-(mp 8 and 28) keeps its own real.exe seeding, already exact in
+(mp 8 and 28) and RCON (mp 29) keep their own real.exe seeding, already exact in
 :mod:`woof.ingest.real` for the analysed-state routes; this module applies
 the same make_RainNumber / make_IceNumber / make_DropletNumber
 (:mod:`woof.core.thompson_entry`) on the routes that do not pass through
-that initializer (``woof downscale``).  Morrison has no mass-to-number
+that initializer (``woof downscale``).  TEMPO (mp 900), Thompson's
+successor, carries the same three numbers under the same bounds and takes
+the same seeding, start and ring, under this module's switch: real.exe seeds
+it nothing.  So does Thompson graupel-hail (mp 38).  The graupel number and
+volume of both are closed too, each by its own scheme's relation
+(:func:`graupel_moments`).  Morrison has no mass-to-number
 relation of its own, so its closure is written here, from the distributions
 the scheme itself assumes (inverse-exponential, mu = 0, the scheme's own
 densities and lambda bounds):
@@ -102,6 +107,46 @@ PAIRED_NUMBER_OF_MASS = {"qc": "nc", "qr": "nr", "qi": "ni", "qs": "ns", "qg": "
 HANDOVER_NUMBERS_KEY = "hydrometeor_handover_numbers"
 
 
+#: What a scheme takes graupel to be where its host carries neither a number
+#: nor a volume: ``(density in kg m^-3, log10 of the intercept in m^-4 at
+#: 1e-8 kg m^-3)``, from the scheme's own branch for such a host.
+#:
+#: * 900: TEMPO, module_mp_tempo_main.F90 graupel_check_and_update and
+#:   module_mp_tempo_params.F90:27.
+#: * 38: WRF v4.6.1 module_mp_thompson.F:1267-1277, the driver's branch that is
+#:   not hail aware; its density is rho_g(idx_bg1), :78-79.
+GRAUPEL_RELATIONS = {38: (400.0, 3.0), 900: (500.0, 3.4)}
+#: The intercept's bounds (gonv_min and gonv_max), the same in both.
+GRAUPEL_INTERCEPT_BOUNDS = (1.0e2, 1.0e6)
+
+
+def graupel_moments(mp_physics: int, mass, rho):
+    """``(number, volume)`` per kg (m^3 per kg) of a graupel mass that has none.
+
+    The relation the scheme itself uses for a host that carries no graupel
+    number (:data:`GRAUPEL_RELATIONS`): an exponential whose intercept is
+    10**(a + 2/7 (log10(q rho) + 8)), at one density.  It is the relation of
+    single-moment Thompson graupel, which is what HRRR's graupel is, so a
+    start from HRRR keeps graupel that is small where there is a trace of it
+    and large in a storm: median volume 0.8 mm at 1e-8 kg m^-3 and 2.8 mm at
+    1e-5 for TEMPO; 1.1 mm, 3.8 mm, and 8.6 mm at 1e-3 for graupel-hail.
+    """
+    density, at_1e8 = GRAUPEL_RELATIONS[int(mp_physics)]
+    xp = _xp(mass)
+    q = xp.asarray(mass, dtype=xp.float64)
+    rho64 = xp.asarray(rho, dtype=xp.float64)
+    per_m3 = q * rho64
+    intercept = xp.clip(
+        10.0 ** (at_1e8 + 2.0 / 7.0 * (xp.log10(xp.maximum(per_m3, 1.0e-9)) + 8.0)),
+        *GRAUPEL_INTERCEPT_BOUNDS)
+    am = np.pi * density / 6.0
+    # N = N0/lambda with q rho = am N0 Gamma(4) / lambda^4 (mu = 0, bm = 3).
+    number = intercept * (per_m3 / (6.0 * am * intercept)) ** 0.25 / rho64
+    floor = 1.1754944e-38          # the smallest normal FP32, never a zero
+    return (xp.maximum(number, floor).astype(xp.float32),
+            xp.maximum(q / density, floor).astype(xp.float32))
+
+
 def closure_active(cfg) -> bool:
     """Whether ``cfg`` (a RunConfig, a mapping, or None) runs the closure.
 
@@ -127,19 +172,31 @@ def closure_active(cfg) -> bool:
 def _closure_pairs(mp: int) -> tuple[tuple[str, str], ...]:
     if mp == 10:
         return MORRISON_HANDOVER_NUMBERS
-    from woof.boundary_fields import COLD_START_SEEDED_NUMBERS
-    return tuple(COLD_START_SEEDED_NUMBERS.get(mp, ()))
+    from woof.boundary_fields import (
+        COLD_START_SEEDED_NUMBERS, HANDOVER_GRAUPEL_MOMENTS,
+        HANDOVER_SEEDED_NUMBERS)
+    return (*COLD_START_SEEDED_NUMBERS.get(
+        mp, HANDOVER_SEEDED_NUMBERS.get(mp, ())),
+        *(("qg", name) for name in HANDOVER_GRAUPEL_MOMENTS.get(mp, ())[:1]))
 
 
 def handover_number_pairs(mp_physics: int, cfg) -> tuple[tuple[str, str], ...]:
     """The (mass, number) pairs a child of ``mp_physics`` under ``cfg`` seeds.
 
     Thompson's rows are real.exe's own seeds and hold in every mode; the
-    Morrison row is this module's closure and only where it is on.
+    Morrison, TEMPO and graupel-hail rows are this module's closure and only
+    where it is on.
     """
     mp = int(mp_physics)
-    if mp == 10 and not closure_active(cfg):
+    from woof.boundary_fields import (
+        COLD_START_SEEDED_NUMBERS, HANDOVER_SEEDED_NUMBERS,
+        cold_start_number_pairs, handover_graupel_moments)
+    if mp not in COLD_START_SEEDED_NUMBERS and not closure_active(cfg):
         return ()
+    if mp in HANDOVER_SEEDED_NUMBERS and int(
+            getattr(cfg, "mp_physics", 0) or 0) == mp:
+        return (*cold_start_number_pairs(cfg),
+                *(("qg", name) for name in handover_graupel_moments(cfg)[:1]))
     return _closure_pairs(mp)
 
 
@@ -253,8 +310,10 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
     child already holds (:func:`_bound_thompson_numbers`); the offline
     child asks for it, because its numbers are carried across a scheme edge.
 
-    ``masses`` and ``numbers`` map state names to same-shaped uncoupled
-    arrays (per kg); ``rho`` (kg m^-3) and ``temperature`` (K) match them.
+    ``numbers`` may also hold the scheme's graupel volume (TEMPO's ``volg``,
+    graupel-hail's ``qvolg``), closed with its number.  ``masses`` and
+    ``numbers`` map state names to same-shaped uncoupled arrays (per kg);
+    ``rho`` (kg m^-3) and ``temperature`` (K) match them.
     Only cells with mass above the activity floor and a number at or below
     zero are written.  Returns a receipt, or None when the scheme closes
     nothing here (no pairs, or a strict process).  The caller gates on the
@@ -308,6 +367,8 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
         kind = _SPECIES_KIND[mass_name]
         if mp == 10:
             value = morrison_number_per_kg(kind, qs, rs, ts, rimed=rimed)
+        elif kind == "graupel":
+            value, _ = graupel_moments(mp, qs, rs)
         else:
             host = (lambda a: a.get() if xp is not np else np.asarray(a))
             aero = None if nwfa is None else host(take(nwfa, idx, seed.shape))
@@ -315,13 +376,43 @@ def close_numbers(mp_physics: int, masses: Mapping[str, object],
             land = None if xland is None else host(take(xland, idx, seed.shape))
             value = xp.asarray(_thompson_number_per_kg(
                 kind, host(qs), host(rs), host(ts), nwfa=aero, xland=land))
-        if not bool(xp.isfinite(value).all()) or bool((value <= 0).any()):
-            raise FloatingPointError(
-                f"the {number_name} closure produced a non-finite or non-positive "
-                f"number in {count} seeded cell(s); refusing rather than handing "
-                "the child a broken moment")
+        bad = ~xp.isfinite(value) | (value <= 0)
+        if bool(bad.any()):
+            # A trace mass at or below Thompson's activity floor R1 (a parent
+            # frame's 1e-45 kg/kg rain beside a zero count) overflows the
+            # size relation to NaN.  The scheme treats such a cell as holding
+            # none of the species, so its number is left as handed; a broken
+            # moment above the floor still refuses the child.
+            from woof.core.thompson_entry import R1
+            if bool((bad & (qs > R1)).any()):
+                raise FloatingPointError(
+                    f"the {number_name} closure produced a non-finite or non-positive "
+                    f"number in {count} seeded cell(s); refusing rather than handing "
+                    "the child a broken moment")
+            keep = ~bad
+            trace = int(bad.sum())
+            receipt["species"][number_name] = count - trace
+            receipt[f"{kind}_number_seed"] = {"seeded_cells": count - trace,
+                                              "trace_cells_left": trace}
+            receipt["cells_total"] -= trace
+            idx = tuple(i[keep] for i in idx)
+            value = value[keep]
         n[idx] = value.astype(n.dtype)
-    if mp in (8, 28) and bound_thompson:
+    from woof.boundary_fields import graupel_volume_field
+    volume_name = graupel_volume_field(mp)
+    if volume_name in numbers and "qg" in masses:
+        # Graupel volume, wherever its mass has none.
+        q, volume = masses["qg"], numbers[volume_name]
+        xp = _xp(volume)
+        idx = xp.nonzero((xp.asarray(q) > 0) & (xp.asarray(volume) <= 0))
+        receipt["graupel_volume_seed"] = {"seeded_cells": int(idx[0].size)}
+        if idx[0].size:
+            _, value = graupel_moments(mp, xp.asarray(q)[idx], 1.0)
+            volume[idx] = value.astype(volume.dtype)
+    if mp in (8, 28, 29, 38, 900) and bound_thompson:
+        # TEMPO's rain and ice checks are the same bounds (tempo_column.cuh
+        # rain_check_and_update, ice_check_and_update), and graupel-hail and
+        # RCON (module_mp_rcon.F:1895-1948) run the very block.
         _bound_thompson_numbers(masses, numbers, rho=rho, at=at,
                                 receipt=receipt)
     return receipt
@@ -388,5 +479,6 @@ __all__ = [
     "HANDOVER_NUMBERS_KEY", "MORRISON_HANDOVER_NUMBERS", "close_numbers",
     "closure_active",
     "density_from_state", "handover_number_pairs", "morrison_droplet_number",
-    "morrison_number_per_kg", "temperature_from_theta",
+    "morrison_number_per_kg", "graupel_moments",
+    "temperature_from_theta",
 ]

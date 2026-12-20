@@ -8,7 +8,8 @@ import pytest
 
 
 @pytest.mark.gpu
-def test_reserved_physics_reconstruction_and_post_transplant_match_full(monkeypatch):
+@pytest.mark.parametrize("prec_acc_dt", [0., 60.])
+def test_reserved_physics_reconstruction_and_post_transplant_match_full(monkeypatch, prec_acc_dt):
     import cupy as cp
     from test_nest_window_gpu import _real_window_case
     from woof.core.nest_relocation import transplant_overlap
@@ -22,6 +23,7 @@ def test_reserved_physics_reconstruction_and_post_transplant_match_full(monkeypa
     from tilestream import test_nest_executor as executor
 
     initialize, moved, parent = _real_window_case(monkeypatch, size=72, complete_statics=True)
+    moved = replace(moved, run=replace(moved.run, prec_acc_dt=prec_acc_dt))
     old_dc = replace(moved, i_parent_start=moved.i_parent_start-1)
     old = initialize(old_dc, parent)
     exp = executor.experiment(parent.cfg.run, old_dc.run, steps=2)
@@ -33,6 +35,8 @@ def test_reserved_physics_reconstruction_and_post_transplant_match_full(monkeypa
     old.state.physics.microphysics_updates = 9
     take = streamed_store_inventory()
     source = {key: cp.asnumpy(value) for key, value in take(old.state).items()}
+    if prec_acc_dt:
+        source["scratch/prec_acc_epoch"][:] = (12., 1.e-7)
     # Deliberately nonzero held rates and timer memory must survive slicing.
     for key, value in source.items():
         if key.startswith("pbl/") or key in ("scratch/cu_nca", "driver/rthratenlw"):
@@ -60,6 +64,9 @@ def test_reserved_physics_reconstruction_and_post_transplant_match_full(monkeypa
     full.state.physics.recouple_after_relocation(full.state, moved.run)
     prime_lazy_carriers(full.state, moved.run)
     expected = {key: cp.asnumpy(value) for key, value in take(full.state).items()}
+    if prec_acc_dt:
+        np.testing.assert_array_equal(expected["scratch/prec_acc_epoch"],
+                                      source["scratch/prec_acc_epoch"])
 
     preparer._captured = captured
     footprint = initialize.prepare_footprint(moved, parent)

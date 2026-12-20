@@ -297,6 +297,7 @@ fn complete_hydro_history_contract_and_reference_fixture() {
         origin: "2026-10-21 12:00:00".into(),
         interval_seconds: 1200,
         cadence_steps: 1,
+        final_time_seconds: None,
         frames: 3,
         capacity: 4,
         reaches: 3,

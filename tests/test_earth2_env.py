@@ -1,9 +1,24 @@
 """The managed Earth2Studio environment `woof setup --with-earth2` builds; no network or GPU."""
 
+import re
+import sys
+
+import pytest
+
 from woof import earth2_env
 
+# earth2studio 0.19.0's extras (Provides-Extra of its wheel), and those that name a distribution PyPI
+# gives to another project (makani) or to nobody (weathernext, earth2grid, cbottle).
+EARTH2STUDIO_EXTRAS = set("""ace2 aifs aifs2 aifs2ens aifsens all atlas aurora camulator cbottle climatenet
+    corrdiff corrdiff-era5-hrrr cosmo cyclone da-cosmo da-healda da-interp da-stormcast data derived dlesym dlwp
+    fcn fcn3 fengwu fuxi gencast graphcast interp-modafno orbit pangu perturbation precip-afno precip-afno-v2
+    samudrace serve sfno solarradiation-afno statistics stormcast stormcast-conus stormscope ucast utils
+    weathernext windgust-afno""".split())
+NAMES_A_STRANGER = {"fcn3", "sfno", "gencast", "graphcast", "weathernext", "dlesym", "utils", "cbottle",
+                    "da-healda", "stormscope", "all"}
 
-def _built_argv(monkeypatch, tmp_path, recipe):
+
+def _built_argv(monkeypatch, tmp_path, recipe, extras=None):
     monkeypatch.setenv(earth2_env.ROOT_ENV, str(tmp_path / "env"))
     monkeypatch.setattr(earth2_env, "recipe_name", lambda: recipe)
     monkeypatch.setattr(earth2_env, "_uv", lambda base, log: "uv")
@@ -15,7 +30,7 @@ def _built_argv(monkeypatch, tmp_path, recipe):
         envs.append(env)
 
     monkeypatch.setattr(earth2_env, "_run", run)
-    receipt = earth2_env._build_python(earth2_env.table()["default_extras"], lambda line: None,
+    receipt = earth2_env._build_python(extras or earth2_env.table()["default_extras"], lambda line: None,
                                        tmp_path / "build.log")
     return calls, receipt, envs
 
@@ -29,12 +44,12 @@ def test_setup_builds_the_default_models_extra(monkeypatch, tmp_path):
     default_extra = table["models"][table["runtime"]["default_model"]]["earth2studio_extra"]
     assert default_extra == "fcn3"
     assert default_extra in earth2_env.table()["default_extras"]
-    assert {"torch_harmonics", "makani"} <= set(earth2_env.required_modules(["fcn3"]))
+    assert {"torch_harmonics", "makani.models"} <= set(earth2_env.required_modules(["fcn3"]))
     for recipe in ("cu12", "cu13"):
         calls, receipt, envs = _built_argv(monkeypatch, tmp_path, recipe)
         install = next(argv for argv in calls if any(a.startswith("earth2studio") for a in argv))
         spec = next(a for a in install if a.startswith("earth2studio"))
-        # makani is not on PyPI: earth2studio[fcn3] cannot resolve, so the pinned sources install.
+        # PyPI's makani is another project, so the pinned sources install in the extra's place.
         assert "fcn3" not in spec, (recipe, spec)
         assert "--no-build-isolation" in install
         pins = [a for a in install if " @ git+" in a]
@@ -100,3 +115,91 @@ def test_setup_with_earth2_fails_when_the_earth2_build_fails(monkeypatch, capsys
     args = argparse.Namespace(with_earth2=True, with_geog=False, from_dir=None, explain=False)
     assert setup_cli.setup_main(args) == 2
     assert "FAILED  earth2" in capsys.readouterr().out
+
+
+def _rows():
+    from woof.earth2_run import model_table
+    return model_table()["models"]
+
+
+@pytest.mark.parametrize("recipe", ["cu12", "cu13"])
+def test_no_line_or_build_takes_a_package_pypi_gives_to_another_project(monkeypatch, tmp_path, recipe):
+    # Defect (2026-12-19): earth2studio[fcn3] and [sfno] name makani. PyPI's makani is a package of Dubai
+    # addresses, so the printed remedy, and a managed environment built for sfno alone, installed that.
+    # Some rows also named an extra earth2studio does not have, which pip skips with a warning.
+    monkeypatch.setattr(earth2_env, "recipe_name", lambda: recipe)
+    source = {name: row["requirement"] for name, row in earth2_env.table()["own_source"].items() if name != "note"}
+    asked = [earth2_env.model_extras(row) for row in _rows().values()] + [["transformers"], ["cyclone"], []]
+    asked += [[e] for e in sorted(NAMES_A_STRANGER & set(earth2_env.table()["extra_substitutes"][recipe]))]
+    for extras in asked + [list(earth2_env.table()["default_extras"]) + ["sfno"]]:
+        calls, _receipt, _envs = _built_argv(monkeypatch, tmp_path, recipe, extras or ["cyclone"])
+        build = next(" ".join(argv) for argv in calls if any(a.startswith("earth2studio") for a in argv))
+        for line in (earth2_env.install_line(extras), build):
+            named = set(",".join(re.findall(r"earth2studio\[([^\]]*)\]", line)).split(",")) - {""}
+            assert named <= EARTH2STUDIO_EXTRAS - NAMES_A_STRANGER, (extras, line)
+            for name, requirement in source.items():
+                assert name not in line.replace(requirement, ""), (extras, line)
+    for extra in ("fcn3", "sfno"):
+        line = earth2_env.install_line([extra])
+        assert source["makani"] in line and "--no-build-isolation" in line
+        assert line.index("torch==") < line.index("setuptools-scm") < line.index("torch-harmonics @ git+")
+    assert "'transformers==" in earth2_env.install_line(["transformers"])
+
+
+def _site(tmp_path, *modules, **distributions):
+    site = tmp_path / "site"
+    for module in modules:
+        folder = site.joinpath(*module.split("."))
+        folder.mkdir(parents=True, exist_ok=True)
+        for level in (folder, *folder.parents):
+            if level == site:
+                break
+            # A check reads what is there; importing a package of unknown origin would run it.
+            (level / "__init__.py").write_text("raise RuntimeError('imported')\n", encoding="utf-8")
+    for name, version in dict(distributions, earth2studio=earth2_env.pinned_version()).items():
+        info = site / f"{name}-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+    return site
+
+
+@pytest.mark.parametrize("extra", ["fcn3", "sfno"])
+def test_the_check_refuses_another_projects_makani_and_names_it(monkeypatch, tmp_path, extra):
+    # Defect (2026-12-19): the check asked whether a module called makani exists, and PyPI's does.
+    needed = [m for m in earth2_env.required_modules([extra]) if not m.startswith("makani")]
+    monkeypatch.setenv("PYTHONPATH", str(_site(tmp_path / "pypi", *needed, "makani.address", makani="1.0.0")))
+    ok, why = earth2_env.probe(sys.executable, [extra], exact=True)
+    assert not ok
+    assert "makani 1.0.0 is not NVIDIA's makani" in why and "uninstall" in why
+    assert "makani @ git+https://github.com/NVIDIA/makani.git@" in why
+    monkeypatch.setenv(earth2_env.PYTHON_ENV, sys.executable)
+    from woof.earth2_run import earth2_python
+    with pytest.raises(ValueError, match="is not NVIDIA's makani"):
+        earth2_python(_rows()[extra])
+    monkeypatch.setenv("PYTHONPATH", str(_site(tmp_path / "nvidia", *needed, "makani.models", makani="0.2.0")))
+    assert earth2_env.probe(sys.executable, [extra], exact=True) == (
+        True, f"earth2studio {earth2_env.pinned_version()}")
+    assert earth2_python(_rows()[extra]) == sys.executable
+
+
+def test_the_check_names_a_missing_nested_module(monkeypatch, tmp_path):
+    # find_spec("ecmwf.opendata") raises when there is no ecmwf, and the check printed that traceback.
+    needed = [m for m in earth2_env.required_modules(["transformers"]) if not m.startswith("ecmwf")]
+    monkeypatch.setenv("PYTHONPATH", str(_site(tmp_path, *needed)))
+    ok, why = earth2_env.probe(sys.executable, ["transformers"], exact=True)
+    if not ok:  # an interpreter that itself holds ecmwf.opendata answers yes
+        assert why.startswith("lacks ecmwf.opendata")
+
+
+@pytest.mark.parametrize("model", ["fcn3", "sfno"])
+def test_a_run_without_an_interpreter_prints_the_pinned_sources(monkeypatch, tmp_path, model):
+    # Defect (2026-12-19): it pointed at runtime.install_recipes, whose command with the row's extra
+    # in it installs PyPI's makani.
+    from woof.earth2_run import model_python
+    monkeypatch.setattr(earth2_env, "recipe_name", lambda: "cu13")
+    monkeypatch.setattr(earth2_env, "find_python", lambda *a, **k: (None, ["python: earth2studio is not installed"]))
+    with pytest.raises(ValueError) as refused:
+        model_python(_rows()[model])
+    text = str(refused.value)
+    assert earth2_env.SETUP_COMMAND in text and earth2_env.install_line([model]) in text
+    assert "install_recipes" not in text

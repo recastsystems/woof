@@ -2520,7 +2520,7 @@ mod tests {
     fn packaged_mapping(name: &str, edit: impl FnOnce(&mut Value)) -> Mapping {
         let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
         let mut document: Value = serde_json::from_slice(
-            &std::fs::read(repository.join("gpuwm").join("authorities").join(name)).unwrap(),
+            &std::fs::read(repository.join("woof").join("authorities").join(name)).unwrap(),
         )
         .unwrap();
         edit(&mut document);

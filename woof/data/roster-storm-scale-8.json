@@ -1,0 +1,169 @@
+{
+ "schema": "gpuwm.roster.v1",
+ "roster": "storm-scale-8",
+ "label": "Storm-scale WOOF-ArWen ensemble, 3 km, 48 h; the cycle, domain and length are stamped from the run's own config",
+ "cycle": "2026-11-18T06",
+ "hours": 48,
+ "centre": {
+  "regional": {
+   "initialSource": "hrrr-gfs",
+   "cycle": "C",
+   "source": "gfs-pressure",
+   "boundaryCycle": "C-6"
+  }
+ },
+ "regional": {
+  "domain": {
+   "lat": 37.0,
+   "lon": -97.0,
+   "widthKm": 1500,
+   "heightKm": 1100
+  },
+  "dxKm": 3,
+  "physics": "hrrr",
+  "diagnostics": {
+   "nwp_diagnostics": 1,
+   "gsd_diagnostics": 1,
+   "prec_acc_dt": 60
+  }
+ },
+ "lattice": {
+  "kind": "regional-domain"
+ },
+ "donors": {
+  "gefs": {
+   "cycle": "C-6",
+   "validAt": "C",
+   "select": {
+    "fields": [
+     "z500",
+     "u850",
+     "v850",
+     "mslp"
+    ],
+    "leadsHours": [
+     12,
+     48
+    ],
+    "box": "regional.domain"
+   }
+  }
+ },
+ "rows": [
+  {
+   "id": "m1",
+   "label": "HRRR start, the control",
+   "engine": "regional",
+   "start": "centre"
+  },
+  {
+   "id": "m2",
+   "label": "RRFS start",
+   "engine": "regional",
+   "start": {
+    "initialSource": "rrfs-gfs",
+    "cycle": "C"
+   },
+   "boundary": {
+    "source": "gfs-pressure",
+    "cycle": "C-6"
+   }
+  },
+  {
+   "id": "m3",
+   "label": "HRRR start, start and edges nudged toward a global ensemble member",
+   "engine": "regional",
+   "start": "centre",
+   "perturbation": {
+    "kind": "anomaly",
+    "donor": "gefs",
+    "member": "eof2",
+    "sign": 1,
+    "scale": 1.0,
+    "at": [
+     "start",
+     "boundaries"
+    ]
+   },
+   "stochastic": {
+    "sppt": true,
+    "skeb": true,
+    "seed": 3
+   }
+  },
+  {
+   "id": "m4",
+   "label": "HRRR start, start and edges nudged away from that member",
+   "engine": "regional",
+   "start": "centre",
+   "perturbation": {
+    "kind": "anomaly",
+    "donor": "gefs",
+    "member": "eof2",
+    "sign": -1,
+    "scale": 1.0,
+    "at": [
+     "start",
+     "boundaries"
+    ]
+   },
+   "stochastic": {
+    "sppt": true,
+    "skeb": true,
+    "seed": 4
+   }
+  },
+  {
+   "id": "m5",
+   "label": "RRFS start with stochastic physics",
+   "engine": "regional",
+   "start": {
+    "initialSource": "rrfs-gfs",
+    "cycle": "C"
+   },
+   "boundary": {
+    "source": "gfs-pressure",
+    "cycle": "C-6"
+   },
+   "stochastic": {
+    "sppt": true,
+    "skeb": true,
+    "seed": 5
+   }
+  },
+  {
+   "id": "m6",
+   "label": "HRRR start, ECMWF edges",
+   "engine": "regional",
+   "start": {
+    "initialSource": "hrrr-gfs",
+    "cycle": "C"
+   },
+   "boundary": {
+    "source": "ifs",
+    "cycle": "C-6"
+   }
+  },
+  {
+   "id": "m7",
+   "label": "HRRR start from 6 hours earlier",
+   "engine": "regional",
+   "start": {
+    "initialSource": "hrrr-gfs",
+    "cycle": "C-6"
+   },
+   "boundary": {
+    "source": "gfs-pressure",
+    "cycle": "C-12"
+   },
+   "hours": 54
+  },
+  {
+   "id": "m8",
+   "label": "HRRR start, second physics (Thompson and MYJ)",
+   "engine": "regional",
+   "start": "centre",
+   "physics": "thompson-myj"
+  }
+ ]
+}

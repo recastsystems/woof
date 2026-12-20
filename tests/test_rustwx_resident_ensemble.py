@@ -27,6 +27,9 @@ def test_resident_ensemble_sends_aggregate_file_only(tmp_path, monkeypatch, extr
     written,_=rustwx.run_ensemble_product_renderer(Path('rw_wrfbatch'),tmp_path/'aggregate.nc',
              out_dir=tmp_path/'case',fields=('wind10','temperature2'), source_label='ABI fixture')
     assert written==[image]
+    # Run from a git checkout, provenance makes one git call per process before the first probe; only the
+    # renderer's own calls are this contract's.
+    calls=[command for command in calls if command[0]=='rw_wrfbatch']
     assert calls[1][1:3]==['--ensemble-products',str(tmp_path/'aggregate.nc')]
     assert '--member' not in calls[1]
     assert '--store-root' not in calls[1]
@@ -218,3 +221,29 @@ def test_cpu_reduction_gate_checks_the_installed_native_binary(tmp_path, monkeyp
         with pytest.raises(RuntimeError, match="before starting the forecast"):
             rustwx.require_ensemble_diagnostic_reducer()
     assert commands == [[str(selected), "--ensemble-diagnostic-reduce-abi"]]
+
+
+def test_ensemble_maps_are_sized_from_their_domain_unless_a_sheet_names_a_size(tmp_path, monkeypatch):
+    """No pixel size by default: the renderer plans each map's canvas from its domain, as the control maps are.
+    Breakage this prevents (a 10-member HRRR ensemble, 14 Dec 2026): every site ensemble map was forced to 1200 x 900,
+    so its two domains sat as boxes in it beside their 968 x 796 and 978 x 786 control maps."""
+    monkeypatch.setattr(rustwx, 'find_ensemble_product_renderer', lambda renderer: renderer)
+    monkeypatch.setattr(rustwx, 'product_source_label', lambda: 'WOOF test')
+    image = tmp_path / 'map.png'
+    image.write_bytes(b'native-event-fixture')
+    commands = []
+    monkeypatch.setattr(rustwx.subprocess, 'run', lambda command, **kwargs:
+                        SimpleNamespace(returncode=0, stdout=rustwx.RESIDENT_ENSEMBLE_ABI + '\n', stderr=''))
+
+    class Child:
+        returncode = 0
+        def __init__(self, command, **kwargs): commands.append(command)
+        def communicate(self): return f'RENDERED\t{image}\n', ''
+        def poll(self): return self.returncode
+    monkeypatch.setattr(rustwx.subprocess, 'Popen', Child)
+    rustwx.run_ensemble_product_renderer(Path('rw_ensbatch'), tmp_path / 'aggregate.nc', out_dir=tmp_path)
+    assert '--width' not in commands[-1] and '--height' not in commands[-1]
+    rustwx.run_ensemble_product_renderer(Path('rw_ensbatch'), tmp_path / 'aggregate.nc', out_dir=tmp_path,
+                                         width=1000, height=700)
+    sized = commands[-1]
+    assert sized[sized.index('--width') + 1] == '1000' and sized[sized.index('--height') + 1] == '700'

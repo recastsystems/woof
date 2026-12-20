@@ -225,7 +225,8 @@ def test_every_mapped_domain_binds_the_same_composition_and_its_own_grid(tmp_pat
         runner._validate_source_identity(identity=identity, **kwargs)
 
 
-@pytest.mark.parametrize("mutation", [None, "policy", "overlay", "incomplete", "extra", "config-pin"])
+@pytest.mark.parametrize("mutation", [None, "gfs-snow", "policy", "overlay", "incomplete", "extra", "config-pin",
+                                      "other-gfs-snow"])
 def test_mapped_preparation_case_identity_binds_current_pinned_authority(tmp_path, mutation):
     from woof.case_data import preparation_case_policy
     config = tmp_path / "case.toml"
@@ -248,13 +249,16 @@ def test_mapped_preparation_case_identity_binds_current_pinned_authority(tmp_pat
         identity.pop("water_temperature_overlay")
     elif mutation == "extra":
         identity["unrecognized"] = True
+    elif mutation in ("gfs-snow", "other-gfs-snow"):
+        # A start on NCEP's snow water binds how it was read; a config that asks for the other reading is refused.
+        identity["gfs_snow_convention"] = "wps" if mutation == "gfs-snow" else "raw"
     elif mutation == "config-pin":
         pin = "f"*64
     kwargs = dict(source="mapped", identity=identity, manifest_sha256="d"*64,
                   manifest_files={}, proof={}, layout="mapped-direct-v1",
                   mapped_authority=authority, experiment_config=config,
                   experiment_config_sha256=pin)
-    if mutation is None:
+    if mutation in (None, "gfs-snow"):
         assert runner._validate_source_identity(**kwargs) is identity
     else:
         with pytest.raises(ValueError):
@@ -367,3 +371,34 @@ def test_a_mapped_proof_carrying_the_soil_temperature_rebuild_passes_the_invento
             manifest=manifest,
             manifest_sha256=fixtures._sha256(fixture.source_manifest),
             experiment_config=None, wps_namelist=None, source="mapped")
+
+
+@pytest.mark.parametrize("where", ["both", "identity-only", "proof-only", "differs"])
+def test_a_roster_members_anomaly_binds_its_prepared_cache_to_the_proof(tmp_path, where):
+    # A roster member's prepared cache names its anomaly (woof.ensemble.roster_anomaly); the forecast
+    # reader takes it only when the proof names the same one. Before the reader knew the key,
+    # every perturbed member was refused at the forecast.
+    fixture = _generic_fixture(tmp_path)
+    proof, manifest = _json(fixture.proof), _json(fixture.source_manifest)
+    paths, authority, _ = runner._validate_packaged_mapped_evidence(
+        prepared_root=fixture.prepared, proof=proof, manifest=manifest,
+        manifest_sha256=fixtures._sha256(fixture.source_manifest),
+        experiment_config=None, wps_namelist=None, source="mapped")
+    identity = _json(fixture.domain_bundle / "prepared-cache" / "header.json")["identity"]["source_identity"]
+    identity.update(grid_id=1, target_contract=authority["target_contract"],
+                    nested_source_orography={}, hierarchy_implementation_sha256={})
+    anomaly = {"schema": "gpuwm.member-anomaly.v1", "declaration_sha256": "e" * 64,
+               "donor_store_sha256": "f" * 64, "member": "p20", "sign": 1, "scale": 1.0,
+               "at": ["start", "boundaries"]}
+    if where != "proof-only":
+        identity["member_anomaly"] = anomaly
+    if where != "identity-only":
+        proof["member_anomaly"] = dict(anomaly, sign=-1) if where == "differs" else anomaly
+    kwargs = dict(source="mapped", manifest_sha256=fixtures._sha256(fixture.source_manifest),
+                  manifest_files={}, proof=proof, layout="mapped-hierarchy-d01-v1",
+                  mapped_authority=authority, grid_id=1)
+    if where == "both":
+        runner._validate_source_identity(identity=identity, **kwargs)
+    else:
+        with pytest.raises(ValueError, match="member anomaly differs"):
+            runner._validate_source_identity(identity=identity, **kwargs)

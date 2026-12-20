@@ -82,8 +82,13 @@ broken checkout rather than a missing asset.
 ## Tier 3 (`gpu_gates.txt`) needs a big card
 
 ```sh
+# On a reserved CUDA device, run the device tests including the opt-in kernel comparisons.
+HEX_TEST_CUDA=1 PYTHONPATH=src python -m pytest -q -m 'gpu and not bigcard' $(awk '/^tests\/.*\.py$/ {print $1}' tools/battery/gpu_gates.txt)
 PYTHONPATH=src python -m pytest -q -m bigcard        # the capacity preflight
 # then the harnesses named in gpu_gates.txt
+# Optional extra device gate for gpu cases outside this list, including slow cases.
+# Omit --run for collection alone. The capacity checks stay on the bigcard gate.
+PYTHONPATH=.:src python tools/battery/extra_gpu.py --run
 ```
 
 The x4.163842 full-physics tier peaks at **20,446 MiB** on a 170 SM card and

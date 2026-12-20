@@ -575,12 +575,12 @@ def test_the_cascade_knows_nothing_about_any_phenomenon():
     )
 
 
-def test_a_late_swath_with_no_parent_stream_refuses_rather_than_starting_early():
+def test_a_late_swath_with_no_parent_stream_refuses_rather_than_starting_early(tmp_path):
     """The refusal names what it prevents: hours of fine forecast over
     atmosphere nobody placed a grid for."""
 
     config = chain.CascadeConfig(
-        out=Path("."), parent_row="x1.40962",
+        out=tmp_path, parent_row="x1.40962",
         parent_grid=Path("g"), parent_static=Path("s"), parent_init=Path("i"),
         parent_history=None, coarse_history=Path("c"),
         coarse_parent_grid=Path("p"), gpuwm_checkout=Path("a"), repo=ROOT,
@@ -598,7 +598,7 @@ def test_a_late_swath_with_no_parent_stream_refuses_rather_than_starting_early()
             cycle_start=datetime(2026, 8, 12, 6, 0, 0),
             coarse=chain.ParentStream(Path("c"), Path("g"), Path("s"), ()),
             parent=None,
-            work=Path("."),
+            work=tmp_path,
             ledger=Path("."),
         )
     message = str(excinfo.value)

@@ -236,6 +236,11 @@ def publish(name, document):
     os.replace(staged, os.path.join(posting, name))
 
 
+# The fetch names the folder it chose before it schedules anything.
+with open(os.environ["WOOF_FETCH_FOLDER_NOTE"] + ".tmp", "w", encoding="utf-8") as handle:
+    json.dump({"schema": "gpuwm-fetch-folder-v1", "folder": out, "asked": out,
+               "request": "r", "used": [], "left": {}, "why": None}, handle)
+os.replace(os.environ["WOOF_FETCH_FOLDER_NOTE"] + ".tmp", os.environ["WOOF_FETCH_FOLDER_NOTE"])
 publish("schedule.json", {
     "schema": "gpuwm.posting-schedule.v1", "source": "gfs", "cycle": cycle,
     "table_sha256": "7" * 64,
@@ -603,6 +608,7 @@ def test_which_chains_prepare_beside_the_fetch(change, beside):
     assert go_cli.posts_beside_preparation(plan) is beside
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_the_dry_run_shows_the_as_posted_order(tmp_path, capsys, monkeypatch,
                                                 gfs_config):
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: Path("bridge"))

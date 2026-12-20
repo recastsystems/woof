@@ -52,7 +52,7 @@ def test_incremental_plots_reuse_compact_store_and_do_not_retry_published_frames
     assert plots.work_once(c.tmp_path, c.record["id"])["pending"] == 1
     assert len(prepared.renders) == 1 and len(prepared.native.calls) == 1
     assert prepared.renders[0]["products"] == list(NODE_DEFAULT_PRODUCTS)
-    assert prepared.renders[0]["width"] == 1200 and prepared.renders[0]["height"] == 900
+    assert prepared.renders[0]["width"] is None and prepared.renders[0]["height"] is None
     c.status["state"] = "completed"
     state = plots.work_once(c.tmp_path, c.record["id"])
     assert state["done"] and state["ready"] == 1 and state["panels"] == 20
@@ -267,11 +267,19 @@ def test_a_sections_only_run_draws_no_gallery_of_default_maps(prepared):
 
 def test_explicit_theme_and_auto_layout_reach_the_compact_renderer(prepared):
     c = prepared.case
+    # A gallery nobody sized is drawn on the domain's own canvas. At
+    # 1200 x 900 a wide or tall domain was a box in the middle of its panel.
     generic = plots.render_selection(c.record)
-    assert generic["width"] == 1200 and generic["height"] == 900
-    assert "theme" not in generic and "layout" not in generic
-    assert generic["render_id"] == ra._sha(ra._encoded({
-        "selection_id": generic["selection_id"], "width": 1200, "height": 900}))
+    assert generic["width"] is None and generic["height"] is None
+    assert "theme" not in generic and generic["layout"] == "auto"
+    assert generic["render_id"] == plots.render_selection(c.record, {"layout": "auto"})["render_id"]
+    # A named size, and a fixed layout with none, keep the canvas they had.
+    fixed = plots.render_selection(c.record, {"width": 1200})
+    assert fixed["width"] == 1200 and fixed["height"] == 900 and "layout" not in fixed
+    assert fixed["render_id"] == ra._sha(ra._encoded({
+        "selection_id": fixed["selection_id"], "width": 1200, "height": 900}))
+    named = plots.render_selection(c.record, {"layout": "fixed"})
+    assert (named["width"], named["height"]) == (1200, 900)
     public = plots.render_selection(c.record, {"theme": "woof-light", "layout": "auto"})
     assert public["width"] is None and public["height"] is None
     assert public["render_id"] != generic["render_id"]

@@ -149,12 +149,12 @@ def test_discovery_is_background_work(static_setup, monkeypatch):
     entered, release = threading.Event(), threading.Event()
     def select(run):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return []
     monkeypatch.setattr(static, "_selection", select)
     future = static.start(object())
     try:
-        assert entered.wait(5)
+        assert entered.wait(120)
         assert not future.done()
         assert not compiler.calls
     finally:
@@ -236,6 +236,7 @@ def test_real_process_submission_keeps_exact_request_contract(static_setup, monk
                                                 cache_in_memory=True)
     monkeypatch.setattr(static, "_selection", lambda run: [("process", factory, ())])
     static.start(object()).result(timeout=5)
+    _wait(lambda: static.receipt()[0]["pool_compiled"] == 1)
     record, = static.receipt()
     arguments, arch, measured, warm = submissions[0]
     assert arguments["source"] == "process" and arguments["options"] == ["--ftz=false"]

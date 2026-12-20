@@ -102,7 +102,11 @@ def frame(valid, packs, members, *, status="pending", products=()):
         "products": list(products), "maps": [], "available_fields": ["wind10"], "unavailable_fields": []}
 
 
-def test_snapshot_waits_for_inflight_retirement_and_retains_finished_product(tmp_path):
+def test_snapshot_saves_an_inflight_frame_pending_with_its_packs(tmp_path):
+    # The checkpoint hold does not wait for a frame being drawn (THE BREAKAGE in
+    # NativeDiagnosticSpool.save_resume: members stood still at every checkpoint
+    # while one consumer drew): the frame is saved still pending, its packs named,
+    # and a resumed run draws it again.
     original = collector(tmp_path)
     output = spool(original)
     diagnostic = tmp_path / "diagnostic.nc"
@@ -124,13 +128,15 @@ def test_snapshot_waits_for_inflight_retirement_and_retains_finished_product(tmp
     assert entered.wait(5)
     writer = Thread(target=lambda: saved.append(original.save_resume(timeout=5)))
     writer.start()
-    assert writer.is_alive()
-    release.set()
     writer.join(5)
-    assert not writer.is_alive() and len(saved) == 1
-    assert "product.nc" in saved[0]["files"] and "diagnostic.nc" not in saved[0]["files"]
+    try:
+        assert not writer.is_alive() and len(saved) == 1
+        assert "diagnostic.nc" in saved[0]["files"] and "product.nc" not in saved[0]["files"]
+    finally:
+        release.set()
     assert not original.product_consumer.receipt()["closed"]
     original.product_consumer.close()
+    assert product.read_bytes() == b"verified aggregate product" and not diagnostic.exists()
 
 
 def test_fresh_process_snapshot_keeps_retired_history_identity_and_pending_pack(tmp_path):

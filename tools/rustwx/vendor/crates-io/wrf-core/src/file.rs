@@ -112,6 +112,168 @@ mod backend {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Column sample (gpuwm local addition, tools/rustwx/VENDOR.md, 2026-12-17)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Points per horizontal side of the column sample every file opened after
+/// [`set_column_sample`] reads; 0 is off, the default.
+static COLUMN_SAMPLE_POINTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Open every later file as a column sample of at most `points_per_side`
+/// columns on each horizontal axis (0 turns it off).  Process-wide: it is
+/// meant for a process that answers one question about a frame's fields
+/// (which planes an import of it writes), never for one that draws them.
+///
+/// THE BREAKAGE THIS SERVES: `rw_wrfbatch --list-products` imported every
+/// plane of the whole grid to say which products a frame can draw: 25 s and
+/// 200 CPU-s for one 560x557x59 hex frame, 36-44 s for two, against 1.8 s
+/// to draw the four maps the caller then asked for.  Which planes an import
+/// writes is decided by the variables, dimensions and attributes the file
+/// carries, which a sample keeps unchanged, and by the code that runs over
+/// them, which runs unchanged on the sampled columns.
+pub fn set_column_sample(points_per_side: usize) {
+    COLUMN_SAMPLE_POINTS.store(points_per_side, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The points per side set by [`set_column_sample`], or `None` when off.
+pub fn column_sample_points() -> Option<usize> {
+    match COLUMN_SAMPLE_POINTS.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => None,
+        points => Some(points),
+    }
+}
+
+/// The columns a sampled file reads: evenly spaced indices on each
+/// horizontal axis that keep both edges, and on a staggered axis the same
+/// indices plus its last point, so `stag = mass + 1` holds and every
+/// destaggering in this crate runs on the sample as it does on the grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnSample {
+    pub full_nx: usize,
+    pub full_ny: usize,
+    pub full_nx_stag: usize,
+    pub full_ny_stag: usize,
+    xs: Vec<usize>,
+    ys: Vec<usize>,
+    xs_stag: Vec<usize>,
+    ys_stag: Vec<usize>,
+}
+
+impl ColumnSample {
+    /// The sample of a grid, or `None` when no axis is longer than
+    /// `points` (the file is read whole, exactly as without a sample).
+    pub fn new(nx: usize, ny: usize, nx_stag: usize, ny_stag: usize, points: usize) -> Option<Self> {
+        let points = points.max(2);
+        if nx <= points && ny <= points {
+            return None;
+        }
+        let xs = Self::axis(nx, points);
+        let ys = Self::axis(ny, points);
+        let xs_stag = Self::stag_axis(&xs, nx, nx_stag, points);
+        let ys_stag = Self::stag_axis(&ys, ny, ny_stag, points);
+        Some(Self { full_nx: nx, full_ny: ny, full_nx_stag: nx_stag, full_ny_stag: ny_stag, xs, ys, xs_stag, ys_stag })
+    }
+
+    fn axis(n: usize, points: usize) -> Vec<usize> {
+        if n <= points {
+            return (0..n).collect();
+        }
+        let mut indices: Vec<usize> = (0..points)
+            .map(|k| ((k as f64) * ((n - 1) as f64) / ((points - 1) as f64)).round() as usize)
+            .collect();
+        indices.dedup();
+        indices
+    }
+
+    fn stag_axis(mass: &[usize], n: usize, n_stag: usize, points: usize) -> Vec<usize> {
+        if mass.len() == n {
+            return (0..n_stag).collect();
+        }
+        if n_stag == n + 1 {
+            let mut indices = mass.to_vec();
+            indices.push(n);
+            return indices;
+        }
+        Self::axis(n_stag, points + 1)
+    }
+
+    /// Sampled mass-grid sizes `(nx, ny)` and staggered sizes `(nx_stag, ny_stag)`.
+    pub fn dims(&self) -> (usize, usize, usize, usize) {
+        (self.xs.len(), self.ys.len(), self.xs_stag.len(), self.ys_stag.len())
+    }
+
+    /// Columns of the whole mass grid (what a size-dependent decision about
+    /// the real frame, such as a memory ceiling, has to be asked with).
+    pub fn full_cells(&self) -> usize {
+        self.full_nx * self.full_ny
+    }
+
+    fn x_axis(&self, len: usize) -> Option<&[usize]> {
+        if len == self.full_nx {
+            Some(&self.xs)
+        } else if len == self.full_nx_stag {
+            Some(&self.xs_stag)
+        } else {
+            None
+        }
+    }
+
+    fn y_axis(&self, len: usize) -> Option<&[usize]> {
+        if len == self.full_ny {
+            Some(&self.ys)
+        } else if len == self.full_ny_stag {
+            Some(&self.ys_stag)
+        } else {
+            None
+        }
+    }
+
+    /// `values` laid out with trailing dimensions `[.., ny_len, nx_len]`,
+    /// sampled on both, or `None` when those are not this grid's horizontal
+    /// dimensions (a scalar, a profile, a soil column table) or the length
+    /// is not a whole number of planes.
+    pub fn sample_planes<T: Copy>(&self, values: &[T], ny_len: usize, nx_len: usize) -> Option<Vec<T>> {
+        let (ys, xs) = (self.y_axis(ny_len)?, self.x_axis(nx_len)?);
+        let plane = ny_len.checked_mul(nx_len)?;
+        if plane == 0 || values.len() % plane != 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(values.len() / plane * ys.len() * xs.len());
+        for chunk in values.chunks_exact(plane) {
+            for &j in ys {
+                let row = &chunk[j * nx_len..(j + 1) * nx_len];
+                out.extend(xs.iter().map(|&i| row[i]));
+            }
+        }
+        Some(out)
+    }
+
+    /// `values` read from a dataset of `shape` (with or without its Time
+    /// dimension), sampled when its last two dimensions are this grid's.
+    pub fn sample_dataset<T: Copy>(&self, values: Vec<T>, shape: &[usize]) -> Vec<T> {
+        if shape.len() < 2 {
+            return values;
+        }
+        let (ny_len, nx_len) = (shape[shape.len() - 2], shape[shape.len() - 1]);
+        self.sample_planes(&values, ny_len, nx_len).unwrap_or(values)
+    }
+
+    /// `shape` as a sampled read of it returns it.
+    pub fn sample_shape(&self, shape: &[usize]) -> Vec<usize> {
+        let mut out = shape.to_vec();
+        let n = out.len();
+        if n >= 2 {
+            if let (Some(ys), Some(xs)) = (self.y_axis(out[n - 2]), self.x_axis(out[n - 1])) {
+                out[n - 2] = ys.len();
+                out[n - 1] = xs.len();
+            }
+        }
+        out
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // WrfFile -- unified struct
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -147,6 +309,14 @@ pub struct WrfFile {
     /// Memoization cache keyed by `"{field}_{timeidx}"`.
     cache: Mutex<HashMap<String, SharedField>>,
     cache_timeidx: Mutex<Option<usize>>,
+    /// The column sample this file reads ([`set_column_sample`]); `None`
+    /// reads the whole grid.  When set, `nx`/`ny`/`nx_stag`/`ny_stag` above
+    /// are the sample's sizes.
+    sample: Option<ColumnSample>,
+    /// A sampled file's reads, kept: a sampled record is small, and the
+    /// whole record is decoded to sample it, so a field several products
+    /// read is decoded once.  Empty without a sample.
+    sampled_reads: Mutex<HashMap<(String, usize), SharedField>>,
 }
 
 pub type SharedField = Arc<[f64]>;
@@ -186,6 +356,9 @@ impl WrfFile {
             dy,
             cache: Mutex::new(HashMap::new()),
             cache_timeidx: Mutex::new(None),
+            // The column sample is read by the pure-Rust reader only.
+            sample: None,
+            sampled_reads: Mutex::new(HashMap::new()),
         })
     }
 
@@ -292,6 +465,13 @@ impl WrfFile {
         let dx = hdf5.global_attr_f64("DX").unwrap_or(1000.0);
         let dy = hdf5.global_attr_f64("DY").unwrap_or(1000.0);
 
+        let sample = column_sample_points()
+            .and_then(|points| ColumnSample::new(nx, ny, nx_stag, ny_stag, points));
+        let (nx, ny, nx_stag, ny_stag) = match &sample {
+            Some(sample) => sample.dims(),
+            None => (nx, ny, nx_stag, ny_stag),
+        };
+
         Ok(Self {
             path,
             hdf5,
@@ -307,7 +487,15 @@ impl WrfFile {
             dy,
             cache: Mutex::new(HashMap::new()),
             cache_timeidx: Mutex::new(None),
+            sample,
+            sampled_reads: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The column sample this file reads, when one is set
+    /// ([`set_column_sample`]).
+    pub fn column_sample(&self) -> Option<&ColumnSample> {
+        self.sample.as_ref()
     }
 
     /// The frame named by the global attribute GPUWM_STATIC_FRAME (a path relative to this file's folder),
@@ -372,10 +560,23 @@ impl WrfFile {
     /// Returns data with the Time dimension removed.
     /// Only reads the bytes for the requested timestep (not the whole variable).
     pub fn read_var(&self, name: &str, t: usize) -> WrfResult<Vec<f64>> {
-        if let Some(frame) = self.static_frame_for(name) {
-            return frame.read_f64_slice(name, 0);
+        let (reader, record) = match self.static_frame_for(name) {
+            Some(frame) => (frame, 0),
+            None => (&self.hdf5, t),
+        };
+        let Some(sample) = &self.sample else {
+            return reader.read_f64_slice(name, record);
+        };
+        let key = (name.to_string(), t);
+        if let Some(values) = self.sampled_reads.lock().unwrap().get(&key) {
+            return Ok(values.to_vec());
         }
-        self.hdf5.read_f64_slice(name, t)
+        let values = sample.sample_dataset(reader.read_f64_slice(name, record)?, &reader.dataset_shape(name)?);
+        self.sampled_reads
+            .lock()
+            .unwrap()
+            .insert(key, Arc::<[f64]>::from(values.as_slice()));
+        Ok(values)
     }
 
     /// Check if a variable exists in the file (or, for a static field, in its static frame).
@@ -872,6 +1073,10 @@ impl WrfFile {
         #[cfg(feature = "pure-rust-reader")]
         {
             let dims = self.hdf5.dataset_shape(name)?;
+            let dims = match &self.sample {
+                Some(sample) => sample.sample_shape(&dims),
+                None => dims,
+            };
             Ok(trim_time_dim(dims, self.nt))
         }
     }

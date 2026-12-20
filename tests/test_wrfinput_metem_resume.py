@@ -165,7 +165,7 @@ def test_a_metem_resume_adopts_its_own_directory(tmp_path, monkeypatch):
         return inputs
 
     monkeypatch.setattr(metem_forecast, 'prepare_metem_run', prepare)
-    monkeypatch.setattr(metem_forecast, 'MetemInitialization', lambda inputs: object())
+    monkeypatch.setattr(metem_forecast, 'MetemInitialization', lambda inputs, **_: object())
 
     def run_prepared_tree(inputs, *, output_directory, **kwargs):
         recorded['outdir'] = canonical_path(output_directory)

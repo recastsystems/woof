@@ -6,7 +6,7 @@ import pytest
 from woof.config import RunConfig
 from woof.core.dfi_graph import PassInterval, DfiBoundaryClock, CompiledModelPass
 from woof.core.dfi_model import backward_configuration
-from woof.dfi_control import validate_dfi, import_dfi
+from woof.dfi_control import validate_dfi_controls, import_dfi
 
 
 def test_backward_fractional_clock_keeps_signed_native_fraction():
@@ -55,12 +55,12 @@ def test_backward_disables_native_physics_without_mutating_forecast():
 def test_native_broken_filter_is_an_explicit_optin_with_nyquist_validation():
     cfg=replace(RunConfig(nx=12,ny=12,nz=8,dx=3000,dy=3000,ztop=15000,dt=15,run_seconds=3600),dfi_opt=3,dfi_nfilter=8,
         dfi_bckstop_seconds=-120,dfi_fwdstop_seconds=120)
-    validate_dfi(cfg)
+    validate_dfi_controls(cfg)
     from woof.dfi_control import registry_parameters, RHO_LABEL
     assert registry_parameters()['dfi_nfilter']['enum']==list(range(9))
     assert RHO_LABEL in registry_parameters()['dfi_nfilter']['warnings'][0]
     with pytest.raises(ValueError,match='Nyquist'):
-        validate_dfi(replace(cfg,dfi_cutoff_seconds=30))
+        validate_dfi_controls(replace(cfg,dfi_cutoff_seconds=30))
 
 
 def test_native_restart_does_not_request_another_filter():

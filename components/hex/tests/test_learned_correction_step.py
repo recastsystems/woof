@@ -65,3 +65,39 @@ def test_relative_paths_are_read_where_the_door_was_started(checkpoint, tmp_path
     monkeypatch.chdir(elsewhere)
     assert callback.init_path == (tmp_path / "init.nc").resolve() and callback.init_path.is_file()
     assert callback.checkpoint == (tmp_path / "net.pt").resolve() and callback.checkpoint.is_file()
+
+
+def test_owned_columns_are_in_local_order_with_one_model_per_slot(tmp_path):
+    import numpy as np
+    root = lc.LearnedCorrection(tmp_path / "net.pt", tmp_path / "ic.nc", dt_seconds=15)
+    a, b = (root.bind_partition({"owned_l2g": np.array(ids)}) for ids in ([2, 0], [3, 1]))
+    assert a is not root and a is not b and a.dt_seconds == b.dt_seconds == 15
+    np.testing.assert_array_equal(np.arange(4)[a._columns(4, 2)], [2, 0])
+    np.testing.assert_array_equal(np.arange(4)[b._columns(4, 2)], [3, 1])
+    with pytest.raises(RuntimeError, match="without an owned cell map"):
+        root._columns(4, 2)
+    for bad in ([1, 1], [0, 4], [-1, 1], [0], [0., 1.]):
+        with pytest.raises(RuntimeError, match="distinct owned"):
+            root.bind_partition({"owned_l2g": np.array(bad)})._columns(4, 2)
+
+
+def test_process_rank_installs_the_resolved_callback(checkpoint, tmp_path, monkeypatch):
+    import json
+    init = tmp_path / "start.nc"
+    init.touch()
+    monkeypatch.setenv(lc.WORD_SCALE, ".25")
+    monkeypatch.setenv(lc.WORD_ARCH, "ColumnNet")
+    parent = lc.install_from_env(init, "row")
+    lc.bind_step(Fraction(18))
+    settings = json.loads(json.dumps(lc.rank_settings()))
+    external_tendency.uninstall()
+    monkeypatch.delenv(lc.WORD)
+    worker = lc.install_on_rank(settings)
+    assert worker is not parent and worker is external_tendency.installed().callback
+    assert (worker.dt_seconds, worker.scale, worker.arch) == (18., .25, "ColumnNet")
+    assert worker.checkpoint == checkpoint and worker.init_path == init and not worker.ready
+    with pytest.raises(RuntimeError, match="already installed"):
+        lc.install_on_rank(settings)
+    external_tendency.uninstall()
+    with pytest.raises(FileNotFoundError, match="this rank cannot read"):
+        lc.install_on_rank({**settings, "init_path": str(tmp_path / "absent.nc")})

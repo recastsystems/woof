@@ -15,12 +15,46 @@ NAMES = ("rw_ensbatch", "rw_compare", "rw_verify", "rw_scorecard", "rw_nowcast_f
 
 @pytest.fixture(scope="module")
 def binaries():
-    root = Path(os.environ.get("RW_LAUNCHER_TEST_DIR", Path(__file__).resolve().parents[1] /
-                               "tools/rustwx/target/release"))
+    """The folder where the five launchers and rw_wrfbatch were built together.
+
+    A launcher runs the rw_wrfbatch beside it, so all six must share a folder.
+    RW_LAUNCHER_TEST_DIR names one outright and must hold them.  Otherwise the
+    folders woof resolves its renderer from, best first: WOOF_RW_WRFBATCH's
+    (every staged-natives environment sets it), this checkout's
+    tools/rustwx/target/release, the staged bridges.  This looked only in
+    target/release, so a machine with every native staged elsewhere errored
+    11 times (3.0.16 run of 15 Dec 2026); a machine with none says so.
+    """
+    from woof import rustwx
+
     suffix = ".exe" if os.name == "nt" else ""
-    for name in (*NAMES, "rw_wrfbatch"):
-        assert (root / (name + suffix)).is_file(), f"build rw-wrfbatch before launcher proof: {root / (name + suffix)}"
-    return root, suffix
+    wanted = [name + suffix for name in (*NAMES, "rw_wrfbatch")]
+    explicit = os.environ.get("RW_LAUNCHER_TEST_DIR")
+    if explicit:
+        root = Path(explicit)
+        for name in wanted:
+            assert (root / name).is_file(), f"RW_LAUNCHER_TEST_DIR holds no {name}: {root / name}"
+        return root, suffix
+    folders = list(dict.fromkeys(path.parent for path in rustwx.renderer_candidates()))
+    for root in folders:
+        if all((root / name).is_file() for name in wanted):
+            return root, suffix
+    pytest.skip("needs rw_ensbatch, rw_compare, rw_verify, rw_scorecard, rw_nowcast_frames and "
+                "rw_wrfbatch built side by side; none of " + ", ".join(map(str, folders))
+                + " holds all six. Build them: " + bridges.rustwx_build_hint())
+
+
+def _rustc():
+    """rustc as woof finds cargo: PATH, else the rustup shim beside cargo (a non-login shell)."""
+    found = shutil.which("rustc")
+    if found:
+        return found
+    cargo = bridges.cargo_executable()
+    if cargo:
+        sibling = Path(cargo).with_name("rustc" + (".exe" if os.name == "nt" else ""))
+        if sibling.is_file():
+            return str(sibling)
+    return None
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -35,14 +69,19 @@ def test_launcher_contains_its_contract_and_stamp(binaries, name):
 
 
 @pytest.fixture(scope="module")
-def probe(tmp_path_factory):
+def probe(tmp_path_factory, binaries):
+    """A stand-in rw_wrfbatch. A launcher asks its renderer for its version first and runs only a matching one, so the
+    stand-in gives the real renderer's answer."""
     root = tmp_path_factory.mktemp("launcher-probe")
+    renderer = binaries[0] / ("rw_wrfbatch" + binaries[1])
+    version = subprocess.run([str(renderer), "--abi-version"], check=True, capture_output=True, text=True).stdout.strip()
     source = root / "probe.rs"
     source.write_text(r'''
 use std::{io::{self, Read}, time::Duration};
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("--abi-version") => println!("{}", r#"@VERSION@"#),
         Some("block") => {
             std::fs::write(&args[2], std::process::id().to_string()).unwrap();
             loop { std::thread::sleep(Duration::from_secs(1)); }
@@ -54,10 +93,14 @@ fn main() {
         }
     }
 }
-''')
+'''.replace("@VERSION@", version))
     suffix = ".exe" if os.name == "nt" else ""
     executable = root / ("rw_wrfbatch" + suffix)
-    subprocess.run(["rustc", str(source), "-o", str(executable)], check=True, capture_output=True)
+    rustc = _rustc()
+    if rustc is None:
+        pytest.skip("the stand-in renderer is compiled with rustc, and no Rust toolchain is "
+                    "reachable here (PATH, $CARGO_HOME/bin, ~/.cargo/bin)")
+    subprocess.run([rustc, str(source), "-o", str(executable)], check=True, capture_output=True)
     return root
 
 

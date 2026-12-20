@@ -272,6 +272,15 @@ def build_block_plan(
     n_cells = int(cls.size)
     coe = np.asarray(cells_on_edge, dtype=np.int64)
     cov = np.asarray(cells_on_vertex, dtype=np.int64)
+    # Open boundaries have absent (-1) incidences. For min/max, membership
+    # and stencil completeness, repeating a present incidence has exactly
+    # the effect of omitting the absent one. A one-sided edge cannot be a
+    # rate interface, or a velocity recovery between two cells.
+    both = (coe >= 0).all(axis=1)
+    if not both.all():
+        coe = np.where(coe < 0, coe.max(axis=1, keepdims=True), coe)
+    if np.any(cov < 0):
+        cov = np.where(cov < 0, cov.max(axis=1, keepdims=True), cov)
     n_edges, n_vertices = int(coe.shape[0]), int(cov.shape[0])
     offsets, flat = _csr(cells_on_cell, n_edges_on_cell)
     neighbour_of = np.repeat(np.arange(n_cells, dtype=np.int64), np.diff(offsets))
@@ -370,9 +379,20 @@ def build_block_plan(
             carried = np.flatnonzero(zone & (part == j)).astype(np.int32)
             if owned.size == 0:
                 raise ValueError(f"class {c} block {j} owns no cells; use fewer blocks for this class")
+            # Match the class plan's donor and its stencil on every block.
+            # Only the assigned scratch cells belong to this block's writable
+            # prefix. A replicated donor owned elsewhere stays in the halo.
+            seeds = carried
+            if plan.replicated_cells:
+                seeds = np.union1d(carried, np.asarray(plan.replicated_cells, dtype=np.int32))
             l2g, ring = _cell_rings(owned, offsets, flat, n_cells=n_cells, halo_rings=HALO_RINGS,
-                                    replicated_cells=carried if carried.size else None)
+                                    replicated_cells=seeds if seeds.size else None)
             head = owned.size + carried.size
+            if plan.replicated_cells:
+                end = int(np.count_nonzero(ring == 0))
+                extra = np.setdiff1d(l2g[owned.size:end], carried, assume_unique=True)
+                l2g[owned.size:head] = carried
+                l2g[head:end] = extra
             tail, tail_ring = l2g[head:], ring[head:]
             peer = in_set[tail]
             l2g = np.concatenate((l2g[:head], tail[peer], tail[~peer])).astype(np.int32)
@@ -513,7 +533,7 @@ def build_block_plan(
             reflux_cells_g = np.unique(reg_coarse_cell[coarse_slots]).astype(np.int64)
             reflux_slot, reflux_coef = rows_of(reflux_cells_g, (reg_coarse == c) & np.isin(reg_coarse_cell, reflux_cells_g))
             refluxed_class_cells = interface_cells[c]
-            reflux_edge = np.flatnonzero(refluxed_class_cells[coe[owned_e]].any(axis=1))
+            reflux_edge = np.flatnonzero(refluxed_class_cells[coe[owned_e]].any(axis=1) & both[owned_e])
             packet_slots = np.flatnonzero((reg_coarse == c) & both_local[register] & (e_g2l[register] >= 0)).astype(np.int32)
             packet_e = register[packet_slots]
             # guard rows: owned (== reflux rows, same order) then local halo rows with complete stencils

@@ -187,7 +187,20 @@ pub(crate) struct SnowfallMemo {
 }
 
 fn snowfall_key(window: &str) -> Option<PathBuf> {
+    if computed_values_sampled() {
+        return None;
+    }
     key_path("snowfall-windows", window, ".bin")
+}
+
+/// Whether files open as a column sample (`wrf_core::file::
+/// set_column_sample`, a listing's import).  Values computed from a sample
+/// are neither memoized nor answered from a memo: a memo is keyed by the
+/// source file, and a sampled plane saved there would replace the whole
+/// grid's for the next render of that file.  A file's fingerprint is of its
+/// bytes, which a sample does not change, and stays memoized.
+fn computed_values_sampled() -> bool {
+    wrf_core::file::column_sample_points().is_some()
 }
 
 fn planes_to_bytes(header: &str, previous: &[f32], accumulated: &[f32]) -> Vec<u8> {
@@ -266,6 +279,9 @@ fn frame_plane_key(stamp: &str, timeidx: usize, kind: &str) -> String {
 /// than 420 s at F024 against 140-170 s for the rest.  Each frame's own
 /// render saves its plane, so a replay reads two-dimensional memos.
 pub(crate) fn recall_frame_plane(path: &Path, timeidx: usize, kind: &str, cells: usize) -> Option<Vec<f32>> {
+    if computed_values_sampled() {
+        return None;
+    }
     let stamp = file_stamp(path)?;
     let key = frame_plane_key(&stamp, timeidx, kind);
     let bytes = std::fs::read(key_path("frame-planes", &key, ".bin")?).ok()?;
@@ -293,6 +309,9 @@ pub(crate) fn recall_frame_plane(path: &Path, timeidx: usize, kind: &str, cells:
 /// `stamp_before` is the file's stamp taken before it was read; nothing is
 /// written unless the file still carries it.
 pub(crate) fn remember_frame_plane(path: &Path, timeidx: usize, kind: &str, stamp_before: &str, values: &[f32]) {
+    if computed_values_sampled() {
+        return;
+    }
     let Some(stamp) = file_stamp(path) else { return };
     if stamp != stamp_before {
         return;
@@ -372,4 +391,91 @@ mod tests {
         assert_eq!(recall_fingerprint(&file, "wrfout_d01_2026-10-17_00_00_00"), None);
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+const SERIES_SCHEMA: &str = "rw-ptype-series-v1";
+
+/// One saved total since the run start of a member's or a single run's amount by type (crate::ptype_series): through
+/// `until`, over the history files whose stamps are `sources`, with the last frame's snow, graupel and precipitation
+/// counters (double, as read) and the running total (float32).
+pub(crate) struct SeriesMemo {
+    pub(crate) until: i64,
+    pub(crate) sources: Vec<String>,
+    pub(crate) previous: [Vec<f64>; 3],
+    pub(crate) accumulated: Vec<f32>,
+}
+
+/// The saved total named `series`, if any; the caller decides whether its `until` and `sources` still describe the
+/// history.
+///
+/// WHAT BREAKAGE THIS PREVENTS: a single run draws its amounts by type at every frame, and each frame's total re-read
+/// every earlier frame's counters (and recalled every earlier frame's type planes): a 48 h run of 15-minute frames
+/// read about 18,000 frame planes per amount.  With the memo a frame folds the intervals since the last one drawn.
+pub(crate) fn recall_series(series: &str, cells: usize) -> Option<SeriesMemo> {
+    let bytes = std::fs::read(key_path("ptype-series", series, ".bin")?).ok()?;
+    let length = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?) as usize;
+    let header: serde_json::Value = serde_json::from_slice(bytes.get(8..8 + length)?).ok()?;
+    if header.get("schema")?.as_str()? != SERIES_SCHEMA
+        || header.get("series")?.as_str()? != series
+        || header.get("cells")?.as_u64()? as usize != cells
+    {
+        return None;
+    }
+    let body = bytes.get(8 + length..)?;
+    if body.len() != 3 * 8 * cells + 4 * cells {
+        return None;
+    }
+    let (doubles, singles) = body.split_at(3 * 8 * cells);
+    let doubles: Vec<f64> = doubles
+        .chunks_exact(8)
+        .map(|c| f64::from_bits(u64::from_le_bytes(c.try_into().unwrap())))
+        .collect();
+    let accumulated = singles
+        .chunks_exact(4)
+        .map(|c| f32::from_bits(u32::from_le_bytes(c.try_into().unwrap())))
+        .collect();
+    Some(SeriesMemo {
+        until: header.get("until")?.as_i64()?,
+        sources: header
+            .get("sources")?
+            .as_array()?
+            .iter()
+            .map(|value| value.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()?,
+        previous: [
+            doubles[..cells].to_vec(),
+            doubles[cells..2 * cells].to_vec(),
+            doubles[2 * cells..].to_vec(),
+        ],
+        accumulated,
+    })
+}
+
+/// Save the total named `series`.
+pub(crate) fn remember_series(series: &str, memo: &SeriesMemo) {
+    let Some(path) = key_path("ptype-series", series, ".bin") else { return };
+    let cells = memo.accumulated.len();
+    if memo.previous.iter().any(|plane| plane.len() != cells) {
+        return;
+    }
+    let header = serde_json::json!({
+        "schema": SERIES_SCHEMA,
+        "series": series,
+        "cells": cells,
+        "until": memo.until,
+        "sources": memo.sources,
+    })
+    .to_string();
+    let mut bytes = Vec::with_capacity(header.len() + 8 + 28 * cells);
+    bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(header.as_bytes());
+    for plane in &memo.previous {
+        for value in plane {
+            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+    }
+    for value in &memo.accumulated {
+        bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+    }
+    write_atomically(&path, &bytes);
 }

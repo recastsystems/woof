@@ -6,7 +6,10 @@ from woof.kernel_dependencies import include_tree_dependencies
 
 def test_refused_tree_is_scanned_once_and_stays_refused(tmp_path, monkeypatch):
     root = tmp_path / 'include'; root.mkdir()
-    (root / 'escape.h').write_text('#include "../outside.h"\n')
+    # A COMPUTED include naming a file outside the roots is what is refused. A literal quoted
+    # one ('#include "../outside.h"') is bound by its bytes since d5dc758cf8 (TEMPO's headers
+    # include ../glibc_flt64.cuh), so this fixture used to raise nothing and the test failed.
+    (root / 'escape.h').write_text('#define OUTSIDE "../outside.h"\n#include OUTSIDE\n')
     (tmp_path / 'outside.h').write_text('int outside;\n')
     scans = []
     original = Path.rglob

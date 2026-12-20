@@ -9,6 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from woof.hex.checkpoint_io import checkpoint_time
+from woof.hex.uh_layers import checkpoint_words
+
 SCHEMA = "gpuwm-hex.samehost-checkpoint/v1"
 
 
@@ -97,9 +100,9 @@ def validate(checkpoint, *, expected, schedule, rank_count, detail=None, earlier
     if len(checkpoint.get("ranks", [])) != rank_count:
         raise ValueError("same-host checkpoint rank count differs from the requested partition")
     step = int(checkpoint["step"])
-    if step not in schedule["capture_steps"] or not 0 <= step < int(schedule["steps"]):
-        raise ValueError("checkpoint must be a history boundary before the end; --start-time/--hours name the ORIGINAL run")
-    if schedule["valid_times"][step] != checkpoint["valid_time"]:
+    if not 0 <= step < int(schedule["steps"]):
+        raise ValueError("checkpoint must be at a committed step before the end; --start-time/--hours name the ORIGINAL run")
+    if checkpoint_time(schedule, step) != checkpoint["valid_time"]:
         raise ValueError("same-host checkpoint valid time differs from the requested original schedule")
     expected_seconds = step * float(checkpoint["dt_seconds"])
     for entry in checkpoint["ranks"]:
@@ -127,6 +130,7 @@ def download_rank(stack, layout, forcing):
             "backend_state": stack["backend"].restart_state(), "forcing": carrier,
             "stochastic": (stack["driver"].stochastic.process.snapshot()
                            if hasattr(stack["driver"], "stochastic") else None),
+            "uh_layers": checkpoint_words(stack.get("uh_layers")),
             gfs_history.CHECKPOINT_KEY: gfs_history.rank_checkpoint(stack)}
 
 
@@ -186,7 +190,7 @@ def restore_forcing(entry, stack):
 
 def write(path, *, entries, expected, step, schedule, dt, extra=None, detail=None):
     payload = {"schema": SCHEMA, "identity": expected, "identity_detail": detail, "ranks": entries,
-               "step": step, "valid_time": schedule["valid_times"][step], "dt_seconds": dt}
+               "step": step, "valid_time": checkpoint_time(schedule, step), "dt_seconds": dt}
     # ``extra``: records a restart reads besides the rank state (the IAU window, woof.hex.iau_native).
     payload.update(extra or {})
     from woof.hex.checkpoint_io import write_checkpoint

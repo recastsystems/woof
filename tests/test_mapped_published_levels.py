@@ -153,6 +153,9 @@ def test_a_published_level_the_file_leaves_out_still_refuses_by_name():
             mapping, _publication(mapping, hydrometeor_levels=gappy)))
     assert "vertical coverage mismatch; missing=[50000.0], extra=[]" \
         in str(refusal.value)
+    # ... and names the file the field's records came from (a time is read
+    # from more than one file; a damaged copy is found by its name).
+    assert "come from /staged/gfs.pgrb2.0p25" in str(refusal.value)
 
 
 def test_a_record_on_an_unpublished_level_is_read():

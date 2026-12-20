@@ -530,6 +530,20 @@ def test_the_hrrr_route_admission_is_derived_not_respelled():
         "with its mapping named")
 
 
+def _keep_the_microphysics_tables(monkeypatch):
+    """The scheme's own tables stay where this machine staged them; only the aerosol dataset is taken away.
+
+    The doors look at the tables first.  With an empty home they stopped on those (and tried to download them), so
+    these cases never reached the dataset sentence they read.
+    """
+    from woof import physics_compat
+
+    staged = physics_compat.user_thompson_table_root()
+    if not physics_compat._table_root_is_complete(staged):
+        pytest.skip(f"needs the Thompson tables under {staged} (woof fetch-tables)")
+    monkeypatch.setattr(physics_compat, "user_thompson_table_root", lambda: staged)
+
+
 def _unpreparable_mp28_config(tmp_path, monkeypatch):
     """A loadable mp=28 experiment on a machine with no WIF dataset.
 
@@ -548,6 +562,7 @@ def _unpreparable_mp28_config(tmp_path, monkeypatch):
 
     monkeypatch.delenv(wif_climatology.WIF_CLIMATOLOGY_PATH_ENV, raising=False)
     monkeypatch.delenv(wif_climatology.WIF_CLIMATOLOGY_ROOT_ENV, raising=False)
+    _keep_the_microphysics_tables(monkeypatch)
     monkeypatch.setenv("WOOF_WIF_DATA_ROOT", str(tmp_path / "no-staged-wif"))
     monkeypatch.setenv("HOME", str(tmp_path / "no-staged-wif"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-staged-wif"))
@@ -693,6 +708,7 @@ def _named_stub_mp28_config(tmp_path, monkeypatch, *, via):
 
     monkeypatch.delenv(wif_climatology.WIF_CLIMATOLOGY_PATH_ENV, raising=False)
     monkeypatch.delenv(wif_climatology.WIF_CLIMATOLOGY_ROOT_ENV, raising=False)
+    _keep_the_microphysics_tables(monkeypatch)
     monkeypatch.setenv("WOOF_WIF_DATA_ROOT", str(tmp_path / "no-staged-wif"))
     monkeypatch.setenv("HOME", str(tmp_path / "no-staged-wif"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "no-staged-wif"))

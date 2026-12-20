@@ -95,3 +95,18 @@ This separate-analysis interface prepares a single domain, including an
 as-posted boundary window. The analysis evidence travels in its head and seal.
 A tree still requires the separate analysis to be applied to every child's
 initial state and is refused until that propagation is implemented.
+
+## From the domain wizard (experimental, opt-in)
+
+`woof domain --initial-source SOURCE` writes `[fetch].initial_source`: the run starts from SOURCE's analysis while
+`--source` gives the boundaries. `hrrr-native` is HRRR's own analysis. `hrrr-gfs` is a blended start: HRRR's analysis
+where HRRR's grid reaches, the boundary source's own start everywhere else, tapered over 300 km (the rows are in
+`woof/data/initial-blends.v1.json`). `--boundary-cycle YYYY-MM-DDTHH` names the boundary run, at or before
+`--cycle`; a run that does not reach the end of the forecast is refused by name. `--source` must run the staged
+(mapped) chain, for example `gfs-pressure` for GFS 0.25 degree. A blend over a domain outside HRRR's grid, and a plain
+initial source whose grid does not hold the domain, are refused before any download.
+
+```sh
+woof domain --point 35.5,-97.5 --root-dx 3 --grid 518x380 --hours 3 --cycle 2026-11-18T06 \
+  --source gfs-pressure --initial-source hrrr-gfs --boundary-cycle 2026-11-18T00
+```

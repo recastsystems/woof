@@ -8,9 +8,8 @@ per-model adapter file fails the test (section 1.6).
 
 ## 5.1 The source registry: ids, coverage, horizons
 
-The registry (`woof/source_adapters.py`) holds 92 rows. 65 are runnable;
-63 of them launch through `woof go` (62 on the prepared route, `era5` on the
-experiment chain; section 5.8), and 73 ids have a `woof fetch --source` door. The other
+The registry (`woof/source_adapters.py`) holds 102 rows. 75 are runnable; 73 of them launch through `woof go` (72 on the prepared route, `era5` on the
+experiment chain; section 5.8), and 83 ids have a `woof fetch --source` door. The other
 29 rows are registered and refused at the door with their own reason. Every
 count here is a live read of the registry through the functions the doors use
 (`woof.source_drivability.intent_drivability`, `woof.fetch_routes.all_fetchable_sources`),
@@ -48,9 +47,14 @@ held to the text by [tests/test_manual_registry_counts.py].
 | `hrrr-native` | `hrrr-mapped-native` | 1 h | f048 | `prepared:staged` | yes | HRRR native hybrid analysis (mapped) |
 | `nam218` | `nam-218`, `nam218-analysis`, `namanl` | 6 h | analysis only | `prepared:staged` | yes | NAM 12 km analyses (AWIPS grid 218, CONUS) |
 | `rap` | `rap-awip32` | 1 h | f051 | `prepared:staged` | yes | RAP (32 km North America) |
+| `rap13` | `rap-wrfprs` | 1 h | f051 | `prepared:staged` | yes | RAP (13 km North America, rotated lat-lon) |
+| `rap-native-na` | `rap-wrfnat` | 1 h | f051 | `prepared:staged` | yes | RAP hybrid levels (13 km North America, rotated lat-lon) |
 | `nam` | `nam-12km`, `nam12`, `nam-awphys` | 3 h | f084 | `prepared:staged` | yes | NAM 12 km forecasts (AWIPS grid 218, CONUS) |
 | `rrfs` | `rrfs-ops` | 1 h | f084 | `prepared:staged` | yes | RRFS (operational 3 km CONUS) |
 | `rrfs-ens` | `rrfsens` | 1 h | f060 | `prepared:staged` | yes | RRFS ensemble (public member subset) |
+| `rrfs-ens-ak` | `rrfsens-ak`, `refs-ak` | 1 h | f060 | `prepared:staged` | yes | RRFS ensemble, Alaska (public member subset) |
+| `rrfs-ens-hi` | `rrfsens-hi`, `refs-hi` | 1 h | f060 | `prepared:staged` | yes | RRFS ensemble, Hawaii (public member subset) |
+| `rrfs-ens-pr` | `rrfsens-pr`, `refs-pr` | 1 h | f060 | `prepared:staged` | yes | RRFS ensemble, Puerto Rico (public member subset) |
 | `rrfs-public` | `rrfs-retro`, `rrfs-retrospective` | 1 h | f084 | `prepared:staged` | yes | RRFS v1 public retrospectives (3 km CONUS) |
 | `era5` |  | 6 h | analysis only | `experiment (`[case_data]`)` | yes | ERA5 reanalysis (ECMWF) |
 | `era5-l137` | `era5-model-level`, `era5-ml` | 1 h | analysis only | `prepared:staged` (local bytes only) | no | ERA5 reanalysis (native 137 model levels) |
@@ -74,8 +78,13 @@ held to the text by [tests/test_manual_registry_counts.py].
 | `earth2-aurora15-ensemble` |  | 1 h | f8784 | `prepared:staged` | yes | Aurora1p5Ensemble |
 | `earth2-aurora15-ensemble-6h` |  | 6 h | f8784 | `prepared:staged` | yes | Aurora1p5Ensemble_6h |
 | `earth2-gencast-mini` |  | 12 h | f8784 | `prepared:staged` | yes | GenCastMini |
-| `earth2-weathernext2` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2Cyclones |
-| `earth2-weathernext2-mini` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2CyclonesMini |
+| `earth2-weathernext2` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext 2 (transformers) |
+| `earth2-weathernext2-mini` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext 2 Mini (transformers) |
+| `earth2-weathernext2-model2` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext 2 training run 2 (transformers) |
+| `earth2-weathernext2-model3` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext 2 training run 3 (transformers) |
+| `earth2-weathernext2-model4` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext 2 training run 4 (transformers) |
+| `earth2-weathernext-cyclones` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2Cyclones |
+| `earth2-weathernext-cyclones-mini` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2CyclonesMini |
 | `earth2-ucast` |  | 12 h | f8784 | `prepared:staged` | yes | UCast |
 | `earth2-graphcast-operational` | `earth2-graphcast` | 6 h | f8784 | `prepared:staged` | yes | GraphCastOperational |
 | `earth2-graphcast-small` |  | 6 h | f8784 | `prepared:staged` | yes | GraphCastSmall |
@@ -92,12 +101,12 @@ directions [tests/test_documented_source_spellings.py].
 
 ## 5.2 Fetch: which sources download, which refuse by name
 
-`woof fetch --source` accepts 73 ids (`woof.fetch_routes.all_fetchable_sources`, read live; the table in 5.1 marks which). `era5` downloads keyless from the ARCO
+`woof fetch --source` accepts 83 ids (`woof.fetch_routes.all_fetchable_sources`, read live; the table in 5.1 marks which). `era5` downloads keyless from the ARCO
 store with `--era5-provider arco`. With the CDS provider, it emits the exact
 two-part `cdsapi` request (pressure-level z/t/u/v/r at all 37 levels plus 16
 single-level fields), or retrieves it with `--retrieve` and configured
 credentials. Validate the CDS retrieval with `--validate`
-[docs/public/SOURCES.md; docs/public/DATA.md]. 33 sources ride a packaged route
+[docs/public/SOURCES.md; docs/public/DATA.md]. 38 sources ride a packaged route
 table (`woof/authorities/rw-wps-fetch-routes.v1.json`, one engine;
 `woof.fetch_routes.table_route_sources`, read live); `gfs`, `gdas`,
 `hrrr`, and `era5` keep hand-written transports predating the table.
@@ -418,12 +427,11 @@ in section 6.6.
 The single-command chain (`woof go`, fetch through render) launches a source
 through the chain its registry row declares, not through a list of model names
 [woof/runplan.py `prepared_chain_for_source`; woof/source_drivability.py
-`intent_drivability`]. Read from the registry, of its 92 source rows:
+`intent_drivability`]. Read from the registry, of its 102 source rows:
 
-- **62 sources launch on the prepared route**: `gfs` on its own preparation
-  chain (`prepared:go`), `hrrr` on its own (`prepared:hrrr`), and 60 on the
-  mapped preparation chain (`prepared:staged`) from their packaged profiles.
-  2 of the 62 (`20crv3`, `era5-l137`) take local bytes only: `data_dir` in the
+- **72 sources launch on the prepared route**: `gfs` on its own preparation
+  chain (`prepared:go`), `hrrr` on its own (`prepared:hrrr`), and 70 on the mapped preparation chain (`prepared:staged`) from their packaged profiles.
+  2 of the 72 (`20crv3`, `era5-l137`) take local bytes only: `data_dir` in the
   plan, `woof go --data-dir DIR`, or `[fetch].source_root`.
 - **1 source (`era5`) launches on the experiment chain** (`[case_data]`
   inputs).

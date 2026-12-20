@@ -21,6 +21,11 @@ import tomllib
 from woof.earth2_door import canonical_json, diagnostic_rows
 from woof.earth2_run import model_table
 
+#: The job's maps: radar, 10 m wind, MSLP and rain (each hour's, each 6 hours' and the
+#: run total so far, the windows `woof go` draws). A rain map is a window between two
+#: stored whole-hour frames, so the render reads the job's history as one series.
+JOB_RENDER_PRODUCTS = "refl,wind10,mslp_10m_winds,qpf_1h,qpf_6h,qpf_total"
+
 
 def _write(path, value):
     Path(path).write_text(json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -75,6 +80,9 @@ def _command(stage, command, root, receipt):
     with log.open("w", encoding="utf-8") as stream:
         environment = dict(os.environ)
         environment.setdefault("WOOF_KERNEL_PLAN_DIR", str(root / "kernel-plans"))
+        if receipt.get("map_credit"):
+            from woof.rustwx import SOURCE_CREDIT_ENV
+            environment.setdefault(SOURCE_CREDIT_ENV, receipt["map_credit"])
         process = subprocess.Popen(record["command"], stdout=stream, stderr=subprocess.STDOUT, env=environment)
         seen, stalls, previous = {}, {}, time.monotonic()
         while True:
@@ -165,6 +173,57 @@ def _preflight(spec):
         raise ValueError("a regional forecast needs --area, or --storm with --nest")
 
 
+def input_roster(spec, earth2_input):
+    """One-to-one ensemble members from a completed multi-member fetch, or None.
+
+    Applies when the job's ensemble is one family, the job's own model, and a
+    completed fetch was named: member k of that fetch starts and bounds WOOF-ArWen
+    member k. Each trajectory names the fetch (verified, never re-run) and its
+    receipt (the member's seed and weights enter the member's lineage).
+    """
+    ensemble = spec["ensemble"]
+    if earth2_input is None or not ensemble or ensemble["mix"] != [
+            {"source": spec["model"], "members": ensemble["members"]}]:
+        return None
+    from woof.earth2_run import RECEIPT, resolve_model
+    root = Path(earth2_input).expanduser().resolve()
+    receipt = json.loads((root / RECEIPT).read_text())
+    _, row = resolve_model(spec["model"])
+    wanted = list(range(ensemble["members"]))
+    held = receipt.get("members", [])
+    if receipt.get("schema") != "gpuwm-earth2-fetch-v2" or receipt.get("model") != spec["model"]:
+        raise ValueError(f"--earth2-input {root} is not a completed {spec['model']} fetch")
+    if receipt.get("model_row") != row:
+        raise ValueError(f"--earth2-input {root} was made by another {spec['model']} row declaration")
+    if receipt.get("initial_condition_source") != spec["ic_source"]:
+        raise ValueError(f"--earth2-input {root} starts from {receipt.get('initial_condition_source')}, "
+                         f"the job from {spec['ic_source']}")
+    produced = datetime.fromisoformat(str(receipt["cycle"]).replace("Z", "+00:00"))
+    produced = produced if produced.tzinfo else produced.replace(tzinfo=timezone.utc)
+    if produced != datetime.fromisoformat(spec["cycle"].replace("Z", "+00:00")):
+        raise ValueError(f"--earth2-input {root} holds cycle {receipt['cycle']}, the job {spec['cycle']}")
+    missing = [k for k in wanted if k not in held]
+    if missing:
+        raise ValueError(f"--earth2-input {root} holds members {held}; the {len(wanted)}-member ensemble "
+                         f"needs members {wanted} (missing {missing}). Fetch them first, e.g. "
+                         f"`woof fetch --source earth2-{spec['model']} --member "
+                         f"{','.join(map(str, wanted))} ...`, or ask for fewer members")
+    if receipt.get("forecast_start_hour", 0) != 0 or receipt["hours"] < spec["hours"]:
+        raise ValueError(f"--earth2-input {root} covers leads {receipt.get('forecast_start_hour', 0)}"
+                         f"..{receipt['hours']} h; the job needs 0..{spec['hours']} h")
+    cycle = produced.strftime("%Y-%m-%dT%H")
+    # The ensemble door names an Earth-2 member by its noise id (its generation
+    # seed): fetch member k was drawn from seed first_seed + k, n0333 for k = 0.
+    from woof.earth2_members import noise_id
+    seeds = {k: {frame.get("seed") for frame in receipt["runner"]["files"] if frame["member"] == k}
+             for k in wanted}
+    unsealed = [k for k, values in seeds.items() if len(values) != 1 or None in values]
+    if unsealed:
+        raise ValueError(f"--earth2-input {root} records no single generation seed for members {unsealed}")
+    return [dict(source="earth2-" + spec["model"], cycle=cycle, member=noise_id(seeds[k].pop()),
+                 fetch_root=str(root), parent_receipt=str(root / RECEIPT)) for k in wanted]
+
+
 def run_job(spec, out, *, earth2_input=None, geog_root=None):
     root = Path(out).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -179,6 +238,10 @@ def run_job(spec, out, *, earth2_input=None, geog_root=None):
                    spec_sha256=hashlib.sha256(spec_path.read_bytes()).hexdigest(), status="running", stages=[],
                    wall_times_seconds={key: None for key in ("fetch", "model", "prep", "sim", "render")},
                    peak_vram_mib=None, products={})
+    credit = model_table()["models"][spec["model"]].get("map_credit")
+    if credit:
+        # What the model's and its start data's licences ask for on every map of this forecast.
+        receipt["map_credit"] = credit.format(year=spec["cycle"][:4])
     from woof.earth2_licensing import accepted_licences
     receipt["accepted_licences"] = list(accepted_licences())
     from woof.cyclone_search import resolve_region
@@ -193,7 +256,12 @@ def run_job(spec, out, *, earth2_input=None, geog_root=None):
         # The job contract uses full UTC ISO; existing public setup flags
         # deliberately accept only YYYY-MM-DDTHH.
         cycle_token = datetime.fromisoformat(spec["cycle"].replace("Z", "+00:00")).strftime("%Y-%m-%dT%H")
-        history_interval = str(min(21600, spec["hours"] * 3600))
+        # Hourly frames on the root and on a storm nest: the root cadence of `woof domain`,
+        # which every `woof go` run writes. The 1 h rain window needs a frame every hour.
+        # Named breakage: the job wrote a frame every 6 h (min(21600, hours x 3600)), so no
+        # hourly rain could be drawn and a 24 h job kept 5 frames of 25.
+        from woof.domain_wizard import DEFAULT_ROOT_HISTORY_INTERVAL_S
+        history_interval = f"{DEFAULT_ROOT_HISTORY_INTERVAL_S:g}"
         hardware_args = ["--card", spec["card"]] if "card" in spec else []
         # --geog-root names the tree every preparation of this job reads (domain, prep, ensemble).
         geog_args = ([] if geog_root is None
@@ -278,7 +346,20 @@ def run_job(spec, out, *, earth2_input=None, geog_root=None):
             raise ValueError(f"setup did not publish {config} and {wps}; inspect {root / 'setup.log'} for a fit proposal or admission refusal; no proposed shrink is accepted automatically")
         from woof.earth2_fetch_cache import check_domain_coverage
         check_domain_coverage(fetched, config)
-        if spec["ensemble"]:
+        roster = input_roster(spec, earth2_input) if spec["ensemble"] else None
+        if roster:
+            # Member k of the completed fetch starts and bounds member k: the
+            # member-roster door binds each trajectory's fetch as reuse_fetch.
+            receipt["ensemble_input"] = dict(recipe="member-roster", fetch_root=roster[0]["fetch_root"],
+                                             members=[t["member"] for t in roster])
+            rows = ", ".join("{" + ", ".join(f"{key} = {json.dumps(value)}" for key, value in t.items()) + "}"
+                             for t in roster)
+            with config.open("a") as stream:
+                stream.write('\n[ensemble]\nrecipe = "member-roster"\nmembers = ' + str(len(roster))
+                             + '\ntrajectories = [' + rows + ']\n')
+            _command("sim", [*cli, "ensemble", config, "--outdir", root / "ensemble", *geog_args], root, receipt)
+            history = root / "ensemble"
+        elif spec["ensemble"]:
             # Configuration and all family selection stay in the ensemble door.
             # JSON inline objects are also valid TOML inline tables after using '='.
             rows = ", ".join('{source = ' + json.dumps(_source_token(r["source"])) + ', members = ' + str(r["members"]) + '}'
@@ -317,14 +398,32 @@ def run_job(spec, out, *, earth2_input=None, geog_root=None):
             _command("prep", prep, root, receipt)
             history = root / "forecast"
             _command("sim", [*cli, "sim", prepared, "--experiment-config", config, "--wps-namelist", wps, "--outdir", history], root, receipt)
-        # A nested job renders the child. A regional job renders its root.
-        from woof.render_layout import history_frames
         domain = "d02" if spec["nest_km"] is not None else "d01"
-        frames = [frame.path for frame in history_frames(history) if frame.grid == domain]
-        if not frames:
-            raise ValueError(f"simulation produced no {domain} history under {history}")
-        _command("render", [*cli, "render", *frames, "--engine", "rust", "--products", "refl,wind10,mslp_10m_winds", "--out", root / "maps"], root, receipt)
-        receipt["products"].update(history=str(history), maps=[str(p) for p in sorted((root / "maps").rglob("*.png"))])
+        if spec["ensemble"]:
+            # The ensemble door renders its own products (member stamps, mean, spread,
+            # probabilities) and keeps members as column stores, not frames; one render of
+            # every member's frames would put the members' pictures on one path. Named
+            # breakage: every `woof earth2 --ensemble` stopped after a complete ensemble at
+            # "simulation produced no d01 history".
+            receipt["products"].update(history=str(history), maps=[
+                str(p) for p in sorted(history.glob("run-*/run/maps/**/*.png"))])
+        else:
+            # A nested job renders the child. A regional job renders its root.
+            from woof.render_layout import history_frames
+            frames = [frame.path for frame in history_frames(history) if frame.grid == domain]
+            if not frames:
+                raise ValueError(f"simulation produced no {domain} history under {history}")
+            # One series, as `woof go` renders it (`--series`): a file rendered on its own
+            # holds one hour, and a rain window closes only between two stored hours. Named
+            # breakage: every frame was rendered alone, each window was refused ("windowed
+            # accumulations need more than one stored whole-hour frame") and no Earth-2 job
+            # had a rain map. The frames travel in a file, as `woof go` hands them over: an
+            # hourly history of a long job passes Windows' 32,767-character command line.
+            from woof.render import write_render_inputs
+            inputs = write_render_inputs(root / "render-inputs.json", frames)
+            _command("render", [*cli, "render", "--inputs-from", inputs, "--series", "--engine", "rust",
+                                "--products", JOB_RENDER_PRODUCTS, "--out", root / "maps"], root, receipt)
+            receipt["products"].update(history=str(history), maps=[str(p) for p in sorted((root / "maps").rglob("*.png"))])
         if spec["export"] or spec["diagnose"]:
             if history is None:
                 exported = Path(fetched["forecast"])

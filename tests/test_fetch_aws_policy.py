@@ -580,7 +580,7 @@ def test_native_aws_fetch_starts_its_prefix_before_the_final_hour(
 
 
 def test_a_throttling_aws_pin_keeps_the_other_mirrors_behind_it(aws_policy):
-    """WOOF run_19793057ff2979e3 (2026-10-29): ECMWF's AWS mirror answered
+    """a recorded run (2026-10-29): ECMWF's AWS mirror answered
     HEAD 200 and GET 503 SlowDown while Google and data.ecmwf.int served the
     same keys; the AWS-only ladder ended every IFS 9 km run at fetch (75)."""
     cycle = datetime(2026, 10, 28, 18)

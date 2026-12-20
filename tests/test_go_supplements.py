@@ -67,6 +67,7 @@ def test_bad_hrrr_donor_refuses_before_output_or_fetch(tmp_path, monkeypatch, ca
     assert not out.exists()
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_unused_gfs_supplement_refuses_at_the_human_door(tmp_path, capsys):
     config = emit(tmp_path, source="gfs")
     donor = tmp_path / "donor"

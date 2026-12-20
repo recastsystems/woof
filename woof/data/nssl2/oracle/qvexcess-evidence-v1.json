@@ -32,7 +32,7 @@
   "implementation": {
     "woof/core/nssl2_qvexcess.py": "0545889ab980beaaa8a01af13c787d72bfdf47e7ff132ea6ad1a55bc95af06bd",
     "woof/core/kernels/nssl2_qvexcess.cu": "6906dcd9f8822d73d87ff3cb6e545a1b1ddef567c16c658435d4f669f1f369dc",
-    "tests/test_nssl2_qvexcess.py": "4a344804b7fcea21bae2d0dffe86bb1de369af94c07735e2a96e17d6c1317f8a"
+    "tests/test_nssl2_qvexcess.py": "39313172b7604f7f05e5fc69f65455031e4adf578bd2a5bb843400d7630cd3c3"
   },
   "contracts": {
     "pure_api": "Reads direct FP32 workspace concentration views and writes only caller-owned qvex output; qv, qc, theta, number, and CCN inputs are immutable.",
@@ -54,7 +54,8 @@
     "changed_file_ruff_gate": {
       "command": "python -m ruff check gpuwm/core/nssl2_qvexcess.py tests/test_nssl2_qvexcess.py",
       "result": "passed"
-    }
+    },
+    "release_tree_repin": "Re-pinned tests/test_nssl2_qvexcess.py on 2026-12-12 when the manifest test learned to run in a release tree with no .git (a git archive, as on the 3.0.15 rented-box GPU leg): every pinned input and the fixture are still checked by content there, and the base-commit ancestry and frozen seam blob digests, which need git history, are skipped with that reason; in a checkout they are checked as before. No kernel, fixture, oracle build input or WRF source hash changed."
   },
   "frozen_integration_seams": {
     "woof/core/nssl2.py": "3bd1f16e1973ee41f0eaf07dc6db359f63932b8862c5ee1274ab91ad93910347",

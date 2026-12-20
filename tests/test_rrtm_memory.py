@@ -55,10 +55,13 @@ def test_factory_forwards_selected_cap_to_classic_leaf(monkeypatch, sw):
     monkeypatch.setattr(rrtm_lw, 'RRTMLongwaveRadiation', Leaf)
     monkeypatch.setattr(rrtm_lw, 'RRTMDudhiaRadiation', Leaf)
     monkeypatch.setitem(sys.modules, 'cupy', np)
-    # The selected other leaf is irrelevant to this constructor seam.
+    # The selected other leaf is irrelevant to this constructor seam.  The
+    # variant is the registered name: an unregistered one selects RTE+RRTMGP,
+    # whose constructor uploads to a card this CPU test does not have.
     import woof.core.rrtmg_legacy as legacy
+    from woof.physics_compat import RRTMG_VARIANT_LEGACY
     monkeypatch.setattr(legacy, 'RRTMGLegacyRadiation', Leaf)
-    cfg = replace(_radiation_config(1, sw), ra_rrtmg_variant='legacy')
+    cfg = replace(_radiation_config(1, sw), ra_rrtmg_variant=RRTMG_VARIANT_LEGACY)
     scheme = factory.make_radiation(cfg, datetime(2021, 1, 1), np.zeros((20, 20)),
                                     np.zeros((20, 20)), p_top=1000, column_chunk=19)
     leaves = factory.radiation_adapters(scheme)

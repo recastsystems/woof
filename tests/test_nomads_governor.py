@@ -155,6 +155,27 @@ def test_a_cooldown_outlasts_the_gap(monkeypatch, isolated_state):
     assert abs(sum(clock.slept) - 60.0) < 0.2
 
 
+def test_a_long_hold_is_said_once_and_ordinary_spacing_is_not(
+        monkeypatch, isolated_state, capsys):
+    """A 15 minute hold was silent, so the command looked hung."""
+
+    monkeypatch.setattr(governor, "_warned", set())
+    clock = _Clock(monkeypatch)
+    governor.pace(NOMADS, sleeper=clock)
+    governor.pace(NOMADS, sleeper=clock)           # the 2.5 s gap
+    assert capsys.readouterr().err == ""
+    hold = clock.now_ms + 900_000
+    governor.write_state(isolated_state, clock.now_ms, hold)
+    with pytest.raises(governor.PaceBudgetExceeded):
+        governor.pace(NOMADS, sleeper=clock, max_wait_s=60.0)
+    assert capsys.readouterr().err == ""           # gave up: nothing is held
+    governor.pace(NOMADS, sleeper=clock)
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "held for 15.0 min" in said
+    governor._say_hold(hold, 900.0)                # another request, same hold
+    assert capsys.readouterr().err == ""
+
+
 def test_mark_rate_limited_records_a_node_wide_cooldown(monkeypatch,
                                                         isolated_state):
     monkeypatch.setenv(governor.COOLDOWN_ENV, "30000")
@@ -351,20 +372,36 @@ def test_a_free_lock_is_taken_and_released_as_before(isolated_state):
 # ---------------------------------------------------------------------------
 
 _PACE_CHILD = """
-    import json, sys, time
+    import json, sys
     from woof import nomads_governor as governor
 
+    # Each request's slot is the instant the pacer records for it, under
+    # its lock, in the state every process reads.  A clock read after
+    # pace() returns is not that slot: it also carries however long this
+    # process then waited to be scheduled, so on a loaded host two such
+    # stamps bunched (0.665 s, then 0.0002 s) around slots a full gap
+    # apart.
+    slots = []
+    record = governor.write_state
+
+    def recorded(path, last_request_ms, cooldown_until_ms):
+        landed = record(path, last_request_ms, cooldown_until_ms)
+        if landed:
+            slots.append(last_request_ms)
+        return landed
+
+    governor.write_state = recorded
     url = sys.argv[1]
-    stamps = []
     for _ in range(int(sys.argv[2])):
+        before = len(slots)
         governor.pace(url)
-        stamps.append(time.time())
-    print(json.dumps(stamps))
+        assert len(slots) == before + 1, "pace returned without recording a slot"
+    print(json.dumps(slots))
 """
 
 
 def test_two_processes_share_one_pacer(tmp_path, isolated_state):
-    """No live request: pacing is proved by the wall-clock spacing."""
+    """No live request: pacing is proved by the slots the pacer grants."""
 
     env = dict(os.environ)
     env[governor.MIN_INTERVAL_ENV] = "300"
@@ -374,19 +411,19 @@ def test_two_processes_share_one_pacer(tmp_path, isolated_state):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=env, cwd=str(Path(__file__).resolve().parents[1]))
         for _ in range(2)]
-    stamps: list[float] = []
+    slots: list[int] = []
     for child in children:
         out, err = child.communicate(timeout=180)
         assert child.returncode == 0, err
-        stamps.extend(json.loads(out.strip().splitlines()[-1]))
-    stamps.sort()
-    gaps = [later - earlier for earlier, later in zip(stamps, stamps[1:])]
-    assert len(stamps) == 6
+        slots.extend(json.loads(out.strip().splitlines()[-1]))
+    slots.sort()
+    gaps = [later - earlier for earlier, later in zip(slots, slots[1:])]
+    assert len(slots) == 6
     # Six requests from two independent processes, every consecutive pair
-    # at least the configured gap apart (a little slack for clock
-    # granularity).  Without a shared pacer the two runs interleave and
-    # several gaps land near zero.
-    assert min(gaps) >= 0.28, gaps
+    # of granted slots at least the configured gap apart, to the
+    # millisecond the state records.  Without a shared pacer the two runs
+    # interleave and several gaps land near zero.
+    assert min(gaps) >= 300, gaps
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +629,7 @@ def test_a_slowdown_answer_keeps_its_code_after_the_governor_closes_it(
         monkeypatch, isolated_state):
     """The governor closes an HTTPError before re-raising it; S3's
     ``<Code>SlowDown</Code>`` must still match the host's throttle row
-    (WOOF run_19793057ff2979e3, ECMWF's AWS mirror, 2026-10-29)."""
+    (a recorded run, ECMWF's AWS mirror, 2026-10-29)."""
     import io
 
     from woof import fetch_endpoints

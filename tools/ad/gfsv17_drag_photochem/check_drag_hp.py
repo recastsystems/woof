@@ -42,7 +42,7 @@ def main(argv=None):
     from woof.ad.gfs_v17 import check as CK
     from woof.ad.gfs_v17 import columns as C
     from woof.ad.gfs_v17 import step as S
-    from woof.ad.gfs_v17.pool import DerivPool, forward_record, pool_shapes, snapshot
+    from woof.ad.gfs_v17.pool import DerivPool, pool_shapes, record_slot
     from woof.ad.gfsv17_drag_photochem import host_probe as HP
     from woof.core import gfs_group as G
     from woof.core import gfs_v17_bind as B
@@ -70,17 +70,15 @@ def main(argv=None):
     seed = seed if a.seed is None else a.seed
     pre = CK.deep_copy(pool)
     post = CK.deep_copy(pre)
-    ctx.iteration = it_slot
-    bind[SLOT](GfsState(fields=post), ctx)
-    cp.cuda.Device().synchronize()
     tw = twins[SLOT]()
+    ctx.iteration = it_slot
+    snap = record_slot(bind[SLOT], tw, GfsState(fields=post), ctx)
+    cp.cuda.Device().synchronize()
     shapes = pool_shapes(pre)
     lay = pool_shapes(post)
     own = shapes.pop("__own__") | lay.pop("__own__")
     shapes.update(lay)
     shapes["__own__"] = own
-    snap = snapshot(pre, tw.reads)
-    snap.update(forward_record(tw, bind[SLOT]))
     inputs = [n for n in tw.inputs_for(snap) if B.get(pre, n) is not None]
     outputs = [n for n in tw.outputs_for(snap) if B.get(post, n) is not None]
     dtp = float(ctx.dt)

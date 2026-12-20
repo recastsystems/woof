@@ -230,11 +230,90 @@ def test_target_rounds_outward_and_adds_halo(spec):
 
 
 @pytest.mark.parametrize("lat,lon", [([], []), ([0.], []), ([float("nan")], [0.]),
-                                     ([91.], [0.]), ([88.], [0.]),
-                                     ([0., 0., 0.], [0., 120., 240.])])
+                                     ([91.], [0.])])
 def test_unsupported_geometry_fails_instead_of_silent_cropping(lat, lon, spec):
     with pytest.raises(ValueError):
         norm.target_from_points(spec, lat, lon)
+
+
+def test_a_window_reaching_a_pole_or_wider_than_a_hemisphere_is_admitted(spec):
+    """Production run_fa754b4f0a205461 (18 Dec 2026): a 12 km polar
+    stereographic Yukon domain whose north edge passes within about 120 km of
+    the pole failed its preparation with 'a regional longitude window
+    narrower than 180 degrees is required' (and would next have met the
+    88-degree row limit).  Both envelopes existed only because the winds were
+    averaged as two scalars; they are carried as vectors now."""
+
+    near = norm.target_from_points(spec, [88.], [0.])
+    assert near.south + (near.ny - 1) * near.dy == 89.
+    # The halo stops at the pole: its row is the last row there is.
+    cap = norm.target_from_points(spec, [89.5], [0.])
+    assert cap.south + (cap.ny - 1) * cap.dy == 90.
+    wide = norm.target_from_points(spec, [0., 0., 0.], [0., 120., 240.])
+    assert (wide.nx - 1) * wide.dx == 242.
+    # A footprint around the pole closes the circle: one full circle of
+    # columns, no meridian twice, rows to the pole.
+    ring = norm.target_from_points(spec, [80.] * 360, [float(x) for x in range(360)])
+    assert ring.west == -180. and ring.nx * ring.dx == 360.
+    assert ring.south + (ring.ny - 1) * ring.dy == 81.
+    around = norm.target_from_points(spec, [80., 89.9] * 180, [float(x) for x in range(360)])
+    assert around.nx * around.dx == 360. and around.south + (around.ny - 1) * around.dy == 90.
+    with pytest.raises(ValueError, match="one full circle"):
+        norm.TargetWindow(spec, -180., 80., ring.nx + 1, 3, ring.dx, ring.dx)
+
+
+def test_the_yukon_order_takes_every_longitude_and_the_pole_row(tmp_path, spec):
+    """The 18 Dec 2026 order itself: 12 km polar stereographic, 580 x 526,
+    centred at 60.768 N 130.822 W.  Its corner points cover only 345 degrees
+    of longitude, yet a target point near the pole lies in the gap (89.73 N
+    61.6 E: the window of the corners' arc refused it at preparation); the
+    window is the whole circle, rows from 26.875 N to the pole, under the
+    two-million-point bound."""
+
+    p = tmp_path / "namelist.wps"
+    p.write_text("""&share
+ max_dom = 1,
+ start_date = '2026-09-15_00:00:00',
+ end_date = '2026-09-15_06:00:00',
+ interval_seconds = 10800,
+/
+&geogrid
+ parent_id=1,
+ parent_grid_ratio=1,
+ i_parent_start=1,
+ j_parent_start=1,
+ e_we=581,
+ e_sn=527,
+ dx=12000,
+ dy=12000,
+ map_proj='polar',
+ ref_lat=60.768,
+ ref_lon=-130.822,
+ truelat1=60.77,
+ truelat2=60.77,
+ stand_lon=-130.822,
+/
+""")
+    t = norm.target_from_wps(spec, p)
+    assert (t.west, t.nx * t.dx) == (-180., 360.)
+    assert t.south == 26.875 and t.south + (t.ny - 1) * t.dy == 90.
+    assert t.nx * t.ny < int(spec.target["max_points"])
+
+
+def test_the_window_envelope_is_the_document_s_and_the_shipped_one_has_none(spec):
+    assert "max_abs_latitude" not in spec.target
+    assert "max_longitude_span_degrees" not in spec.target
+    assert spec.vector_pairs == (("U", "V"), ("U_10M", "V_10M"))
+
+
+def test_a_scalar_only_remapper_is_refused_by_name_for_a_document_with_winds(tmp_path, spec):
+    objects = inventory(spec, tmp_path / "raw", write=True)
+    bridge = tmp_path / "scalar-only"
+    bridge.write_bytes(spec.contract.encode())
+    step = float(spec.target["step_degrees"])
+    with pytest.raises(RuntimeError, match="no wind-pair mode"):
+        norm.normalize(spec, objects, norm.TargetWindow(spec, -100., 30., 2, 2, step, step),
+                       tmp_path / "cache", bridge=bridge)
 
 
 def test_target_limits_match_native_contract(spec):
@@ -328,7 +407,7 @@ def staged(tmp_path, monkeypatch, spec):
 
     objects = inventory(spec, tmp_path / "raw", write=True)
     bridge = tmp_path / "native-placeholder"
-    bridge.write_bytes(spec.contract.encode())
+    bridge.write_bytes(spec.contract.encode() + b"\n" + norm.VECTOR_MODE_MARKER)
     calls = []
 
     def fake(_spec, command):
@@ -336,6 +415,17 @@ def staged(tmp_path, monkeypatch, spec):
         if command[1] == "plan":
             # plan (PATH SELECTOR) x3  TARGET PLAN CYCLE CELLS CENTRE
             Path(command[-4]).write_bytes(b"FAKE-PLAN-NOT-NUMERICAL-EVIDENCE")
+        elif command[1] == "apply-vector":
+            # apply-vector PLAN LAT LAT_SELECTOR LON LON_SELECTOR CYCLE JOBS:
+            # the coordinate records still exist while the pairs run.
+            assert len(command) == 9
+            assert Path(command[3]).name == "CLAT.grib2" and Path(command[3]).is_file()
+            assert Path(command[5]).name == "CLON.grib2" and Path(command[5]).is_file()
+            values = Path(command[-1]).read_text().strip().split("\t")
+            assert len(values) == 21
+            for path, code in ((values[1], values[2:9]), (values[10], values[11:18])):
+                Path(path).write_bytes(
+                    b"GRIBFAKE-NOT-DECODE-EVIDENCE:" + ",".join(code).encode())
         else:
             values = Path(command[-1]).read_text().strip().split("\t")
             assert len(values) == 12
@@ -374,7 +464,12 @@ def test_the_plan_call_carries_the_declared_mesh_identity(staged):
 def test_atomic_normalization_and_warm_cache_reuse(staged):
     directory, provenance = normalize_staged(staged)
     assert len(provenance["normalization"]["outputs"]) == 118
-    assert len(staged[2]) == 119  # one plan and 118 fields; coordinates are not output
+    # One plan, one call per wind pair (both components at one lead and
+    # level) and one per other field; coordinates are not output.
+    pairs = sum(1 for o in staged[0] if o.field in ("U", "U_10M"))
+    assert pairs == len(staged[4].levels_for("U")) + 1  # one lead: every level, and 10 m
+    assert len(staged[2]) == 1 + pairs + (118 - 2 * pairs)
+    assert sum(1 for c in staged[2] if c[1] == "apply-vector") == pairs
     assert len((directory / "inputs.txt").read_text().splitlines()) == 118
     before = len(staged[2])
     assert normalize_staged(staged) == (directory, provenance)
@@ -435,7 +530,7 @@ def test_raw_input_and_converter_changes_get_distinct_cache_keys(staged):
     staged[0][0].path.write_bytes(b"GRIBchanged-raw")
     second, _ = normalize_staged(staged)
     assert first != second and first.exists()
-    staged[1].write_bytes(staged[4].contract.encode() + b"new-binary")
+    staged[1].write_bytes(staged[4].contract.encode() + norm.VECTOR_MODE_MARKER + b"new-binary")
     third, _ = normalize_staged(staged)
     assert third != second and second.exists()
 

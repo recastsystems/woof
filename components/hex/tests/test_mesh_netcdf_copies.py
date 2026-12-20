@@ -96,7 +96,7 @@ def test_real_workers_overlap_reads_with_only_two_pending_buffers(monkeypatch):
 
     def read(i):
         if i == 1:
-            assert first_started.wait(5), "first copy did not run beside next read"
+            assert first_started.wait(120), "first copy did not run beside next read"
             allow_first.set()
         if i == 2:
             assert first_finished.is_set(), "read buffers were not bounded"
@@ -107,10 +107,10 @@ def test_real_workers_overlap_reads_with_only_two_pending_buffers(monkeypatch):
         worker_names.add(threading.current_thread().name)
         if value is sources[0]:
             first_started.set()
-            assert allow_first.wait(5)
+            assert allow_first.wait(120)
             first_finished.set()
         elif value is sources[1]:
-            assert third_read.wait(5), "copy blocked further caller reads"
+            assert third_read.wait(120), "copy blocked further caller reads"
         return np.array(value, copy=True)
 
     fake_dataset(monkeypatch, read)

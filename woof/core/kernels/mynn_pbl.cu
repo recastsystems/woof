@@ -1205,7 +1205,29 @@ void mynn_predict_default_columns(
     int zbase = 0;
     real step = delt[column];
 
-#if defined(MYNN_GSD41)
+#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+    // MYNN_COLUMN_MASS (correct-mode MY2, gpuwm/correct_mode.py): the fork's
+    // solve with the density of the layer and of its interfaces, so TKE
+    // mixing moves rho*qke between layers instead of making or losing it.
+    // Still no EDMF minimum diffusivity.
+    qkw[base] = sqrtf(fmaxf(qke_in[base], 0.0f));
+    rhoinv[base] = MYNN_DIV(1.0f, rho[base]);
+    kqdz[base] = MYNN_MUL(rho[base], 3.0f * dfq[base]);
+    kmdz[base] = MYNN_MUL(rho[base], dfq[base]);
+    real rhoz = rho[base];
+    for (int k = 1; k < nz; ++k) {
+        int idx = base + k;
+        qkw[idx] = sqrtf(fmaxf(qke_in[idx], 0.0f));
+        rhoinv[idx] = MYNN_DIV(1.0f, rho[idx]);
+        rhoz = MYNN_DIV(MYNN_ADD(MYNN_MUL(rho[idx], dz[idx - 1]),
+                                 MYNN_MUL(rho[idx - 1], dz[idx])),
+                        MYNN_ADD(dz[idx - 1], dz[idx]));
+        kqdz[idx] = MYNN_MUL(rhoz, 3.0f * dfq[idx]);
+        kmdz[idx] = MYNN_MUL(rhoz, dfq[idx]);
+    }
+    real kqdz_top = kqdz[base + nz - 1];
+    real kmdz_top = kmdz[base + nz - 1];
+#elif defined(MYNN_GSD41)
     // Fork mym_predict :2044-2114: diffusion is not density weighted and
     // has no EDMF minimum diffusivity.
     for (int k = 0; k < nz; ++k) {
@@ -1266,6 +1288,9 @@ void mynn_predict_default_columns(
         real pdk_here = k == 0 ? pdk_bottom : pdk[idx];
         real rp = MYNN_ADD(pdk[idx + 1], pdk_here);
         real dtz = MYNN_DIV(step, dz[idx]);
+#if defined(MYNN_COLUMN_MASS)
+        dtz = MYNN_MUL(dtz, rhoinv[idx]);
+#endif
         a[idx] = -MYNN_MUL(dtz, kqdz[idx]);
         b[idx] = MYNN_ADD(MYNN_ADD(1.0f,
             MYNN_MUL(dtz, MYNN_ADD(kqdz[idx], next_kqdz))), MYNN_MUL(bp, step));
@@ -1934,7 +1959,18 @@ void mynn_tendencies_columns(
     const real flqc = flqc_col[column];
 
     // ---- module_bl_mynn.F:4136-4163 diffusion "constants" ----------------
-#if defined(MYNN_GSD41)
+#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+    // MYNN_COLUMN_MASS (correct-mode MY2): the fork's system with the layer
+    // and interface densities, and the surface flux (flq = qfx/rho(kts))
+    // returned to a mass flux, so the column's water, theta_l and momentum
+    // change by what crosses the surface.
+    real rhosfc = rho[base];
+    dtz[base] = MYNN_DIV(delt, dz[base]);
+    real rhoz = rho[base];
+    rhoinv[base] = MYNN_DIV(1.0f, rho[base]);
+    khdz[zbase] = 0.0f;
+    kmdz[zbase] = 0.0f;
+#elif defined(MYNN_GSD41)
     // Fork mynn_tendencies :2835-3108 uses DFm/DFh directly, including
     // surface forcing. Density still enters the separate moisture repair.
     real rhosfc = 1.0f;
@@ -1962,7 +1998,7 @@ void mynn_tendencies_columns(
     for (int k = 1; k < nz; ++k) {
         int idx = base + k;
         dtz[idx] = MYNN_DIV(delt, dz[idx]);
-#if defined(MYNN_GSD41)
+#if defined(MYNN_GSD41) && !defined(MYNN_COLUMN_MASS)
         rhoinv[idx] = 1.0f;
         khdz[zbase + k] = dfh[idx];
         kmdz[zbase + k] = dfm[idx];
@@ -1989,7 +2025,14 @@ void mynn_tendencies_columns(
     }
     delp[top] = delp[top - 1];
     // rhoz(kte+1)=rhoz(kte): rhoz still holds the top mass-level value.
-#if defined(MYNN_GSD41)
+#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+    // The top layer's row is x(kte) = x(kte): it takes no part in the solve,
+    // so the layer below it exchanges nothing with it.
+    khdz[top] = 0.0f;
+    kmdz[top] = 0.0f;
+    khdz[zbase + nz] = 0.0f;
+    kmdz[zbase + nz] = 0.0f;
+#elif defined(MYNN_GSD41)
     khdz[zbase + nz] = dfh[top];
     kmdz[zbase + nz] = dfm[top];
 #else
@@ -2299,6 +2342,31 @@ void mynn_tendencies_columns(
         // asymmetry is WRF's, not a transcription slip.
         dth[idx] = 0.0f;
     }
+#if defined(MYNN_FILL_HEAT_ONCE)
+    // Correct-mode MY3 (RunConfig.mynn_fill_heat_once; NCAR/MYNN-EDMF
+    // e4476911, v6.1.0): theta from the mixed thl and the mixed condensate
+    // BEFORE the repair, which then adds the latent heat of its own fill to
+    // dth, once.  WRF 4.6.1 builds theta AFTER the repair, from thl (to which
+    // the repair, handed thl as its ``th``, has added that heat) and from the
+    // filled condensate (which carries it again): every fill heated its layer
+    // twice.  The fork's defect form never calls the repair and keeps its own
+    // theta below.
+#if defined(MYNN_GSD41)
+    if (!old_cloud_tendencies)
+#endif
+    for (int k = 0; k < nz; ++k) {
+        int idx = base + k;
+        dth[idx] = MYNN_DIV(
+            MYNN_SUB(
+                MYNN_ADD(
+                    MYNN_ADD(thl[idx],
+                             MYNN_MUL(MYNN_DIV(xlvcp, exner[idx]),
+                                      sqc2[idx])),
+                    MYNN_MUL(MYNN_DIV(xlscp, exner[idx]), sqi2[idx])),
+                th[idx]),
+            delt);
+    }
+#endif
 #if defined(MYNN_GSD41)
     if (!old_cloud_tendencies) {
 #endif
@@ -2312,6 +2380,19 @@ void mynn_tendencies_columns(
     // with updated vapour, then subtract the actual original mixing ratio.
     for (int k = 0; k < nz; ++k) {
         int idx = base + k;
+#if defined(MYNN_COLUMN_MASS)
+        // MYNN_COLUMN_MASS (correct-mode MY2): the solve moves rho*sqx at
+        // fixed rho, and rho/rho_dry is 1/(1 - sqv) of the state it started
+        // from, so that factor (WRF 4.6.1's own wrapper, :587-607) turns the
+        // moved mass into the dry-mass rate; the updated vapour's does not.
+        if (!old_cloud_tendencies) {
+            real dry = MYNN_DIV(1.0f, MYNN_SUB(1.0f, sqv[idx]));
+            dqv[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqv2[idx], sqv[idx]), delt), dry);
+            dqc[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqc2[idx], sqc[idx]), delt), dry);
+            dqi[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqi2[idx], sqi[idx]), delt), dry);
+            continue;
+        }
+#endif
         real denominator = MYNN_SUB(1.0f, sqv2[idx]);
         if (denominator == 0.0f) {
             // The source divides by zero at all-vapour specific humidity.
@@ -2343,6 +2424,10 @@ void mynn_tendencies_columns(
 
 #if defined(MYNN_GSD41)
     // Fork :3487-3497 under the explicit defect form; conserving heat otherwise.
+#if defined(MYNN_FILL_HEAT_ONCE)
+    // MY3: the conserving form was written before the repair, above.
+    if (old_cloud_tendencies)
+#endif
     for (int k = 0; k < nz; ++k) {
         int idx = base + k;
         dth[idx] = MYNN_DIV(
@@ -2356,8 +2441,9 @@ void mynn_tendencies_columns(
                 th[idx]),
             delt);
     }
-#else
+#elif !defined(MYNN_FILL_HEAT_ONCE)
     // ---- module_bl_mynn.F:5033-5046 theta --------------------------------
+    // (Under MY3 it was written before the repair, above.)
     for (int k = 0; k < nz; ++k) {
         int idx = base + k;
         dth[idx] = MYNN_DIV(
@@ -4455,6 +4541,23 @@ void mynn_dmp_mf_columns(
                 }
         }
 
+#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+        // MYNN_COLUMN_MASS (correct-mode MY2): the fork's fluxes are area
+        // times velocity; the solve above takes them as mass fluxes, with
+        // the interface density rhoz(k) between layers k and k+1.  The last
+        // interface is closed, as the diffusion's is.
+        for (int k = 0; k < nz - 1; ++k) {
+            real face = k == nz - 2 ? 0.0f : rhoz[k];
+            s_aw_o[ibase + k + 1] = MYNN_MUL(s_aw_o[ibase + k + 1], face);
+            s_awthl_o[ibase + k + 1] = MYNN_MUL(s_awthl_o[ibase + k + 1], face);
+            s_awqt_o[ibase + k + 1] = MYNN_MUL(s_awqt_o[ibase + k + 1], face);
+            s_awqv_o[ibase + k + 1] = MYNN_MUL(s_awqv_o[ibase + k + 1], face);
+            s_awqc_o[ibase + k + 1] = MYNN_MUL(s_awqc_o[ibase + k + 1], face);
+            s_awu_o[ibase + k + 1] = MYNN_MUL(s_awu_o[ibase + k + 1], face);
+            s_awv_o[ibase + k + 1] = MYNN_MUL(s_awv_o[ibase + k + 1], face);
+        }
+#endif
+
 #ifdef MYNN_EXPORT_PLUME_EDGE
         limiter_adjustment_o[column] = adjustment; // MF-EXPORT
         plume_active_o[column] = 1; // MF-EXPORT
@@ -5024,6 +5127,37 @@ void mynn_wrapper_from_specific(
     (void)qc_bl;
     (void)qi_bl;
 #endif
+}
+
+// Correct-mode MY2 on the generated WRF 4.7.1 and 4.8.0 routes
+// (mynn471_gpu.py, mynn480_gpu.py post_run).  WRF's post_run returns cloud
+// water and ice to mixing ratio as s*(1 + sqv) where the wrapper divided by
+// (1 + qv) = 1/(1 - sqv), so every call loses sqv**2 of them with no
+// tendency at all, and returns vapour with the updated sqv, which books sqv
+// of the column's vapour change twice.  The solve moves rho*sqx at fixed rho:
+// times rho/rho_dry = 1 + qv of the state it started from, that is the
+// dry-mass rate, zero where the solve moved nothing.  QC_BL and QI_BL as
+// WRF converts them.  scol/slev and ocol/olev are the input's and output's
+// column and level strides in words.
+extern "C" __global__
+void mynn_generated_post_mass(
+    int count, int nz, int scol, int slev, int ocol, int olev, int cloud,
+    const real* __restrict__ qv, const real* __restrict__ sqv,
+    real* __restrict__ dqv, real* __restrict__ dqc, real* __restrict__ dqi,
+    real* __restrict__ qcbl, real* __restrict__ qibl)
+{
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= count) return;
+    int c = k / nz, z = k % nz, s = c * scol + z * slev, o = c * ocol + z * olev;
+    real dry = MYNN_ADD(1.0f, qv[s]);
+    dqv[o] = MYNN_MUL(dqv[o], dry);
+    dqc[o] = MYNN_MUL(dqc[o], dry);
+    dqi[o] = MYNN_MUL(dqi[o], dry);
+    if (cloud) {
+        real denominator = MYNN_SUB(1.0f, sqv[o]);
+        qcbl[o] = MYNN_DIV(qcbl[o], denominator);
+        qibl[o] = MYNN_DIV(qibl[o], denominator);
+    }
 }
 #if defined(MYNN_GSD41)
 

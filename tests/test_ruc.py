@@ -2073,6 +2073,10 @@ def test_snow_temperature_step_calls_no_transcendental():
     kernel = (
         root / "woof" / "core" / "kernels" / "ruc.cu"
     ).read_text(encoding="utf-8")
+    # The WRF transcription is what compiles without GPUWM_RUC_SNOW_CLOSURE;
+    # the opt-in closure's own solver takes a binary64 square root.
+    from test_ruc_nzs_tier import _reconstruct_pre_guards
+    kernel = _reconstruct_pre_guards(kernel)
     start = kernel.index("real ruc_snow_thermal_diffusivity(")
     body = kernel[start:]
     assert "ruc_snow_temperature_step(" in body

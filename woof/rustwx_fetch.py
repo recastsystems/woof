@@ -29,7 +29,7 @@ compiled Rust: the binary is built once from the vendored workspace
 (``cargo build --release --locked --offline``) and then *pointed at*,
 with the same resolution ladder as :mod:`woof.bridges`:
 
-1. the ``WOOF_RW_FETCH`` environment variable naming the built file
+1. the ``GPUWM_RW_FETCH`` environment variable naming the built file
    (a missing file it names is a hard error, never silently skipped);
 2. a source checkout's ``tools/rustwx/target/{release,debug}``;
 3. ``<root>/libexec/bridges`` beside the package;
@@ -64,7 +64,7 @@ from woof.bridges import (RUSTWX_CRATE_RELATIVE, artifact_remedy,
                            packaged_bridge_dir, quiet_loader_errors)
 
 #: Environment variable naming a prebuilt fetch backbone.
-FETCH_ENV = "WOOF_RW_FETCH"
+FETCH_ENV = "GPUWM_RW_FETCH"
 
 #: Executable base name of the vendored fetch backbone.
 FETCH_NAME = "rw_fetch"

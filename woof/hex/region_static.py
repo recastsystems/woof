@@ -1,7 +1,7 @@
 """A limited-area region's parent static, built from the cut's halo and the parent's terrain.
 
-THE BREAKAGE THIS PREVENTS (WOOF customer-shape canary gate, 2026-10-24, rows
-hex-region cold run_5b05d795abf04906 and warm run_6a1b556a3f26b66e): a 600 km
+THE BREAKAGE THIS PREVENTS (WOOF regional canary gate, 2026-10-24, rows
+hex-region cold and warm runs): a 600 km
 region spent 15.5 min of its 19.8 and 21.8 min click to first map in
 "Preparing the region", on every new box.  ``country``'s region prepare built
 the static of the WHOLE variable-resolution parent globe (45,227 cells, mostly

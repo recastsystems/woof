@@ -201,7 +201,7 @@ fn import_side(
     let title_provenance = TitleProvenance::LocalImport {
         grid_label: domain_title_label(&identity),
     };
-    let imported = import_run(inputs, &store_root, products, heavy, crate::keep_profile::KeepProfile::All, &[], false)
+    let imported = import_run(inputs, &store_root, products, heavy, crate::keep_profile::KeepProfile::All, &[], false, None)
         .map_err(|err| format!("run {label}: {err}"))?;
     let slot = imported
         .stored_slots
@@ -515,12 +515,19 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
     Ok(())
 }
 
+/// A unit as one receipt token: the line is split on spaces, so a space in
+/// a unit is written as a no-break space.  THE BREAKAGE THIS PREVENTS:
+/// `units=10⁻⁵ s⁻¹` and `units=1e3 Pa` were read back as `10⁻⁵` and `1e3`.
+fn receipt_units(units: &str) -> String {
+    units.trim().replace(' ', "\u{a0}")
+}
+
 fn print_drawn(item: &DrawnDifference) {
     println!(
         "DIFFERENCE {} units={} half_range={} step={} rule={} defined_cells={} \
          differing_cells={} max_abs={}",
         item.key,
-        item.units,
+        receipt_units(&item.units),
         item.half_range,
         item.step,
         item.rule.describe(),

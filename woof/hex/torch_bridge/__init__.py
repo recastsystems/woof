@@ -15,8 +15,10 @@ engine; PyTorch (BSD) is needed only when this package is.
   toy.py       ToyColumns / ToyCases: a stand-in engine with an exact hand-written reverse, for tests
 """
 from .engine import SLOT_FIELDS, WindowSpec
+from .global_case import global_case
 
-__all__ = ["SLOT_FIELDS", "WindowSpec", "SegmentSpec", "split_window_into_segments"]
+__all__ = ["global_case", "SLOT_FIELDS", "WindowSpec", "SegmentSpec", "split_window_into_segments",
+           "HexConfig", "HexForWeatherForecasting", "HexOutput", "HillclimbLoss"]
 
 
 def __getattr__(name):
@@ -24,6 +26,9 @@ def __getattr__(name):
     (engine.py, hex.py: the slot's engine side) does not. THE BREAKAGE THIS PREVENTS: an eager import made every
     submodule of the package need PyTorch, so the CPU tier (no PyTorch) stopped collecting
     test_torch_bridge_shadow_spans.py."""
+    if name in ("HexConfig", "HexForWeatherForecasting", "HexOutput", "HillclimbLoss"):
+        from . import pretrained
+        return getattr(pretrained, name)
     if name in ("SegmentSpec", "split_window_into_segments"):
         from . import segmented
         return getattr(segmented, name)

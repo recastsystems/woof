@@ -4,8 +4,8 @@
 THE BREAKAGE THIS PREVENTS: a 3 % spoil left the theta ladder passing while momentum sensitivity was 37 % off,
 and default sensitivity withheld momentum, density and vapour into sensitivity.UNCHECKED.nc instead of checking
 and offering them. Every exported sensitivity field (dJ_dtheta_m, dJ_dqv, dJ_drho, dJ_drho_u, dJ_drho_w) is now
-checked independently (two resolved sizes by default, full ladder under --check-all or --proof) and offered only
-when every exported field passes the mode's offering rule.
+checked independently (two resolved sizes by default, full ladder under --check-all or --proof) and carries its own
+verdict: one that could not be judged withholds itself alone, one found wrong refuses them all.
 """
 from __future__ import annotations
 
@@ -127,16 +127,31 @@ class _SensRun:
         self.xN = self.model.forward(self.x0)
         return self.xN
 
+    f64_parity = None
+
     def check_base(self, jf, j0, xN, **kw):
+        if self.check_precision == "f64":
+            self.f64_parity = {"within": True}
+            xN = self.nudged({k: np.zeros_like(v) for k, v in self.x0.items()}, 0.0)
+            self.forwards -= 1
+            return jf(xN), xN
         return j0, xN
 
     def start_of(self, d, h):
+        if self.check_precision == "f64":
+            self.small_sizes = getattr(self, "small_sizes", 0) + 1
+            return g.axpy_f64(self.x0, h, d)
         x = g.axpy(self.x0, h, d)
         return {k: _f32(v) for k, v in x.items()} if self.model.f32 else x
 
     def nudged(self, d, h):
         self.forwards += 1
-        return self.model.forward(self.start_of(d, h))
+        x, kept = self.start_of(d, h), self.model.f32
+        self.model.f32 = kept and self.check_precision != "f64"
+        try:
+            return self.model.forward(x)
+        finally:
+            self.model.f32 = kept
 
     def adjoint(self, seed):
         return self.model.adjoint(self.x0, {k: np.asarray(v, np.float64) for k, v in seed.items()})
@@ -407,6 +422,14 @@ def test_sensitivity_fields_overall_never_returns_pass_with_incomplete_coverage(
     v_unk, _, wh_u = V.sensitivity_fields_overall({"dJ_dtheta_m": {"verdict": "BOGUS"}}, required=["dJ_dtheta_m"])
     assert v_unk == V.NOT_JUDGEABLE and wh_u == ["dJ_dtheta_m"]
 
+    # ``lead``, as the door calls it: the temperature's own check decides, an unjudged field withholds itself alone
+    lead = lambda c, **kw: V.sensitivity_fields_overall(c, required=ALL_FIELDS, lead="dJ_dtheta_m", **kw)
+    v, off, held = lead({**checks, "dJ_dtheta_m": {"verdict": V.AGREES}})
+    assert v == V.AGREES and held == ["dJ_dqv"] and len(off) == 4
+    assert lead({**checks, "dJ_dtheta_m": {"verdict": V.NOT_JUDGEABLE}})[0] == V.NOT_JUDGEABLE
+    assert lead({"dJ_dtheta_m": {"verdict": V.AGREES}})[:2] == (V.AGREES, ["dJ_dtheta_m"])
+    assert lead(checks_fail)[0] == V.FAIL and lead(checks, proof=True)[0] == V.NOT_JUDGEABLE
+
 
 def test_duplicate_represented_endpoints_correct_zero_cubic_zero_rms_nonfinite_and_exporter_spoil(
     monkeypatch, sens_env, tmp_path, capsys
@@ -598,3 +621,608 @@ def test_reaudit_c_digests_strict_grid_quadratic_zero_overflow_elementwise_and_o
         assert not (tmp_path / "sensitivity.nc").exists()
         assert "diagnostic_write_error" in r_crash.receipts[-1]["outputs"]
 
+
+
+def _reach(monkeypatch, run, *, bar: float = 0.01, reach=g.FIELD_REACH):
+    monkeypatch.setattr(V, "noise_floor", lambda seed, xN, cprec: run.floor)
+    return g.check_secondary_field(run, "dJ_drho_u", ("rho_u", None), np.array([[1.0]]), lambda st: st["J"],
+                                   float(run.j_fn(0.0)), {}, {}, bar, run.top, reach=reach)
+
+
+@pytest.mark.parametrize("smallest_resolved", [0.4738, 3.925])
+def test_a_field_with_under_two_sizes_up_to_the_first_is_read_at_larger_ones(monkeypatch, smallest_resolved):
+    """The 120 km surface-pressure aim: vapour resolves from h 0.47 and vertical momentum from 3.9, so the sizes up to
+    1 held one and none, and a right gradient was withheld. Read at the next larger sizes it is offered; without the
+    reach it is withheld as before."""
+    S = g.FIELD_STEP
+    floor = smallest_resolved * 0.01 * S
+    before = _reach(monkeypatch, _ScalarProbeRun(lambda h: S * h, slope=S, floor=floor), reach=None)
+    assert before["verdict"] == V.NOT_JUDGEABLE
+    run = _ScalarProbeRun(lambda h: S * h, slope=S, floor=floor)
+    doc = _reach(monkeypatch, run)
+    assert doc["verdict"] == V.AGREES and run.forwards == 4
+    assert max(doc["judged_sizes"]) > 1.0 and max(doc["judged_sizes"]) <= g.FIELD_REACH
+    assert all(row["q"] < 0.01 for row in doc["rows"])            # every size read is resolved to the same bar
+    assert doc["reach"]["first_size"] == 1.0 and "larger ones were read" in doc["reason"]
+
+
+def test_the_reach_never_offers_a_derivative_outside_the_bar(monkeypatch):
+    S = g.FIELD_STEP
+    floor = 3.925 * 0.01 * S
+    for off in (0.97, 1.03, 1.37, 0.0):
+        doc = _reach(monkeypatch, _ScalarProbeRun(lambda h, off=off: off * S * h, slope=S, floor=floor))
+        assert doc["verdict"] == V.NOT_JUDGEABLE, off             # not offered; and not called wrong at these sizes
+    bent = _reach(monkeypatch, _ScalarProbeRun(lambda h: S * h * (1.0 + 0.004 * h * h), slope=S, floor=floor))
+    assert bent["verdict"] == V.NOT_JUDGEABLE
+    far = _ScalarProbeRun(lambda h: S * h, slope=S, floor=g.FIELD_REACH * 0.01 * S)
+    doc = _reach(monkeypatch, far)                                # nothing up to the cap resolves it: no forward is run
+    assert doc["verdict"] == V.NOT_JUDGEABLE and far.forwards == 0 and "up to h=30" in doc["reason"]
+
+
+def test_two_sizes_up_to_the_first_are_read_there_whatever_the_reach(monkeypatch):
+    S = g.FIELD_STEP
+    for floor in (1e-14, 0.0015 * S, 0.003 * S):
+        one = _reach(monkeypatch, _ScalarProbeRun(lambda h: 1.04 * S * h, slope=S, floor=floor), reach=None)
+        two = _reach(monkeypatch, _ScalarProbeRun(lambda h: 1.04 * S * h, slope=S, floor=floor))
+        assert one == two and one["verdict"] == V.FAIL and "reach" not in two
+
+
+def test_a_full_ladder_begins_where_a_decade_is_resolved():
+    assert g.field_ladder_top(1.0, 1e-6, 0.01, 1.0) == 1.0
+    top = g.field_ladder_top(0.546, 2.587e-3, 0.01, 1.0)
+    assert top / 10.0 == pytest.approx(0.4738, rel=2e-3)
+    assert g.field_ladder_top(0.0659, 2.587e-3, 0.01, 1.0) == g.FIELD_REACH
+
+
+class _Cornered(_CoupledMap):
+    """The map with a corner at the start in one field: a change up and a change down of it differ however small they are."""
+
+    def __init__(self, key, gain):
+        super().__init__()
+        self.key, self.gain = key, float(gain)
+
+    def forward(self, x):
+        out = super().forward(x)
+        moved = np.abs(np.asarray(x[self.key], np.float64) - _x0()[self.key])
+        return {**out, "rho_theta": out["rho_theta"] + self.gain * (moved[0] if self.key == "scalars" else moved)}
+
+
+@pytest.fixture
+def drawn(sens_env, monkeypatch):
+    """What the door wrote, file by file: each field's words and the file's own; and a map from a renderer that draws nothing."""
+    from woof.hex import ad_doors as D
+    files, save = {}, D.write_mesh_fields
+
+    def keep(path, fields, attrs, coords=None):
+        save(path, fields, attrs, coords)
+        files[tuple(sorted(fields))] = {"words": {f: v[2] for f, v in fields.items()}, "attrs": dict(attrs)}
+
+    def draw(out, geometry, values, *, variable, title, units, valid):
+        folder = Path(out) / f"map-{variable}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{variable}.png").write_bytes(b"map")
+        return {"variable": variable, "images": [str(folder / f"{variable}.png")]}
+    monkeypatch.setattr(D, "write_mesh_fields", keep)
+    monkeypatch.setattr(D, "render_cell_map", draw)
+    return files
+
+
+def test_a_field_that_was_not_judged_withholds_itself_alone(sens_env, drawn, tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS (the guide's own example, 120 km, 2 steps, 20 Dec 2026): the temperature gradient agreed with the
+    model to 1 %, and its map was saved as NOT-JUDGEABLE because of the vapour, the density and the momentum."""
+    run = _SensRun(_Cornered("scalars", 14.0), tmp_path)                       # a change up gets 1.2 of the gradient, one down 0.8
+    assert g._sensitivity(run, _args(no_map=False)) == 0
+    out, doc = capsys.readouterr().out, run.receipts[-1]
+    check, outs = doc["check"], doc["outputs"]
+    assert check["verdict"] == V.AGREES and check["offered"] is True and check["pass"] is False
+    assert check["fields"]["dJ_dqv"]["verdict"] == V.NOT_JUDGEABLE and check["withheld_fields"] == ["dJ_dqv"]
+    rest = [f for f in ALL_FIELDS if f != "dJ_dqv"]
+    assert sens_env["sensitivity.nc"] == rest == sorted(outs["offered"]) and sens_env["sensitivity.UNCHECKED.nc"] == ["dJ_dqv"]
+    assert "dJ_dqv NOT JUDGEABLE" in drawn[tuple(rest)]["attrs"]["not_in_this_file"]
+    assert drawn[("dJ_dqv",)]["words"]["dJ_dqv"].startswith("not a checked derivative (NOT JUDGEABLE)")
+    assert outs["map_files"] == [str(tmp_path / "map-dJ_dtheta_m" / "dJ_dtheta_m.png")] and not list(tmp_path.rglob("*NOT-JUDGEABLE*"))
+    last = out.strip().splitlines()[-1]
+    assert "Passed: " in last and "dJ_dtheta_m (temperature) " in last
+    assert "Not judged: dJ_dqv (water vapour), kept apart in sensitivity.UNCHECKED.nc" in last
+
+
+def test_a_temperature_gradient_that_was_not_judged_names_its_own_map_and_holds_no_other_field_back(sens_env, drawn, tmp_path, capsys):
+    class Erratic(_CoupledMap):
+        """The map throwing a switch one way or the other, by as much as 1 K does, with any change of the start's temperature."""
+
+        def forward(self, x):
+            out, d = super().forward(x), np.asarray(x["rho_theta"], np.float64) - _x0()["rho_theta"]
+            size = float(np.abs(d).sum())
+            return {**out, "rho_theta": out["rho_theta"] + (2.0 * np.sin(7.0 * np.log(size) + np.sign(d.sum())) if size > 0.0 else 0.0)}
+    run = _SensRun(Erratic(), tmp_path)
+    assert g._sensitivity(run, _args(no_map=False)) == V.EXIT[V.NOT_JUDGEABLE]
+    out, doc = capsys.readouterr().out, run.receipts[-1]
+    check, outs = doc["check"], doc["outputs"]
+    assert check["verdict"] == V.NOT_JUDGEABLE and check["offered"] is False and not V.places_edits(check)[0]
+    assert sens_env["sensitivity.nc"] == sorted(outs["offered"]) and "dJ_dqv" in outs["offered"]
+    assert "dJ_dtheta_m" in sens_env["sensitivity.NOT-JUDGEABLE.nc"] and "dJ_dtheta_m" in check["withheld_fields"]
+    assert outs["sensitivity"].endswith("sensitivity.NOT-JUDGEABLE.nc") and outs["passed"].endswith("sensitivity.nc")
+    assert [Path(p).name for p in outs["map_files"]] == ["dJ_dtheta_m.NOT-JUDGEABLE.png"]
+    last = out.strip().splitlines()[-1]
+    assert "dJ_dqv (water vapour)" in last.split("Not judged")[0] and "dJ_dtheta_m (temperature)" in last.split("Not judged")[1]
+
+
+def test_the_last_line_says_what_an_edit_gets_where_the_model_bends(sens_env, tmp_path, capsys):
+    run = _SensRun(_Switching(0.933), tmp_path)
+    assert g._sensitivity(run, _args(check="one")) == 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "at the size of an edit, not judged as an exact derivative: dJ_dtheta_m (temperature), in sensitivity.nc" in last
+    assert "A 1 K edit gets about 93 % of what this predicts" in last and "Not judged: dJ_dqv (water vapour)" in last
+
+
+def test_one_field_found_wrong_refuses_them_all_and_the_last_line_says_which(sens_env, tmp_path, capsys):
+    run = _SensRun(_CoupledMap(spoil={"dJ_drho": 0.03}), tmp_path)
+    assert g._sensitivity(run, _args()) == 3
+    assert "Found wrong: dJ_drho (density). One reverse run gives every field" in capsys.readouterr().out.strip().splitlines()[-1]
+
+
+def test_the_line_names_the_fields_that_withhold_the_result():
+    assert g.withheld_by(V.NOT_JUDGEABLE, V.AGREES, ["dJ_dqv", "dJ_drho_w"])[0].startswith(
+        "withheld for dJ_dqv, dJ_drho_w, not for the temperature gradient")
+    assert g.withheld_by(V.AGREES, V.AGREES, []) == [] and g.withheld_by(V.FAIL, V.FAIL, ["dJ_dqv"]) == []
+
+
+# -------------------------------------------- the two verdicts: is the derivative right, and how far does it hold
+def _row(h, ratio, asym=0.001, q=0.001):
+    return {"h": h, "ratio": ratio, "asymmetry": asym, "q": q, "resolved": True}
+
+
+def test_the_derivative_is_wrong_when_two_small_sizes_miss_alike():
+    doc = V.one_direction_verdict([_row(1e-4, 0.9300), _row(1e-5, 0.9302)], 0.01)
+    assert doc["verdict"] == V.FAIL and doc["judged_sizes"] == [1e-4, 1e-5]
+    assert doc["ratio_at_zero_step"] == pytest.approx(0.9302, abs=1e-3)
+
+
+def test_a_forward_on_its_way_back_to_the_gradient_is_not_called_wrong():
+    """A right gradient of a forward that bends: the ratio 1 - 200 h reads 0.98, 0.998 and 0.9998 at the three sizes."""
+    rows = [_row(h, 1.0 - 200.0 * h) for h in (1e-4, 1e-5, 1e-6)]
+    assert V.one_direction_verdict(rows[:2], 0.01)["verdict"] == V.NOT_JUDGEABLE
+    assert V.one_direction_verdict(rows, 0.01)["verdict"] == V.AGREES
+    curved = [_row(1.0, 0.975), _row(0.316228, 0.987)]          # outside the bar twice, but on its way back to it
+    assert V.one_direction_verdict(curved, 0.01)["verdict"] == V.NOT_JUDGEABLE
+
+
+@pytest.mark.parametrize("rows, why", [
+    ([_row(1.0, 0.9, asym=0.05), _row(0.316228, 0.9)], "not smooth"),
+    ([_row(1.0, 0.95), _row(0.316228, 0.9)], "moves by more than"),
+    ([_row(1.0, 0.9)], "fewer than two sizes"),
+    ([], "none"),
+])
+def test_one_direction_decides_nothing_it_cannot_read(rows, why):
+    doc = V.one_direction_verdict(rows, 0.01)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and why in doc["reason"]
+
+
+@pytest.mark.parametrize("share, places, says", [
+    (0.8832, True, "a 1 K edit gets about 88 % of what this predicts"), (1.168, True, "about 117 %"),
+    (0.55, False, "outside 0.7 to 1.3, so it places no edit"), (1.6, False, "outside 0.7 to 1.3"),
+    (-0.2, False, "the other way"), (None, False, "could not be read")])
+def test_the_reach_is_a_number_and_decides_whether_an_edit_is_placed(share, places, says):
+    """0.8832 at 1 K and 1.168 at 0.003 K are readings of the 120 km window of 19 Dec 2026, whose gradient was right."""
+    far = V.reach([{"h": 1.0, "ratio": share, "asymmetry": 0.0}])
+    assert far["places_edits"] is places and says in far["words"]
+    allowed, why = V.places_edits({"verdict": V.RIGHT, "reach": far})
+    assert allowed is places and (places or why == far["words"])
+
+
+def test_which_gradients_place_an_edit():
+    """A wrong one never does; one that could not be judged does where the model was seen to follow it at the size of an
+    edit; with no reach read the first verdict stands."""
+    near, off = (V.reach([{"h": 1.0, "ratio": x, "asymmetry": 0.0}]) for x in (1.0, 0.4))
+    assert V.places_edits({"verdict": V.FAIL, "reach": near, "line": "ratio 0.9"}) == (
+        False, "the gradient failed its own check against the model: ratio 0.9")
+    assert V.places_edits({"verdict": V.NOT_JUDGEABLE, "reach": near})[0] is True
+    for check in ({"verdict": V.NOT_JUDGEABLE, "reach": off}, {"verdict": V.NOT_JUDGEABLE}, {}, None):
+        assert V.places_edits(check)[0] is False
+    assert V.places_edits({"verdict": V.AGREES})[0] is True
+
+
+def test_the_reach_names_the_few_columns_and_is_judged_without_them():
+    rows = lambda x: [{"h": 1.0, "ratio": x, "asymmetry": 0.0}]
+    where = {"columns": list(range(25)), "of_columns": 40962, "share_without": 0.99}
+    far = V.reach(rows(0.9), where=where)
+    assert far["share"] == 0.9 and far["places_edits"]
+    assert far["words"] == ("a 1 K edit gets about 90 % of what this predicts; the physics of the first step bends, mostly in "
+                            "25 of 40,962 columns, and with those left out it gets about 99 %")
+    assert V.reach(rows(0.5), where=where)["places_edits"]                       # the edit is placed without them
+    assert not V.reach(rows(0.9), where={**where, "share_without": 0.4})["places_edits"]
+    assert V.reach(rows(0.9), where={"columns": [], "of_columns": 40962})["words"] == "a 1 K edit gets about 90 % of what this predicts"
+
+
+def test_the_model_follows_the_gradient_at_the_size_of_an_edit_only_both_ways():
+    """0.933 and 0.936 at 1 and 0.316 K, up and down within 0.7 %, are the 120 km window's of 19 Dec 2026."""
+    rows = lambda a, b, uneven=0.007: {"rows": [{"h": 1.0, "ratio": a, "asymmetry": uneven},
+                                                {"h": 0.316, "ratio": b, "asymmetry": uneven}], "share": a}
+    assert V.holds(rows(0.933, 0.936))
+    assert not V.holds(rows(0.933, 0.5)) and not V.holds(rows(0.933, 0.936, 0.3)) and not V.holds(rows(-0.933, 0.936))
+    assert not V.holds({"rows": rows(0.933, 0.936)["rows"][:1], "share": 0.933}) and not V.holds(None) and not V.holds({})
+    far = V.reach([{"h": 1.0, "ratio": 0.95, "asymmetry": 0.4}])                # 1.35 of it up and 0.55 of it down
+    assert not far["places_edits"] and "the change up and the change down differ" in far["words"]
+
+
+class _Switching(_CoupledMap):
+    """The map answering a temperature change by ``share`` of what its adjoint says, with a switch that any change of the start
+    throws one way or the other: J moves by a few thousandths of what 1 K does, however small the change."""
+
+    def __init__(self, share, **kw):
+        super().__init__(**kw)
+        self.share = float(share)
+
+    def forward(self, x):
+        t, first = (np.asarray(v["rho_theta"], np.float64) for v in (x, _x0()))
+        out = super().forward({**x, "rho_theta": first + self.share * (t - first)})
+        rt, moved = out["rho_theta"].astype(np.float64), float(np.abs(t - first).sum())
+        rt = rt + (0.003 * np.sin(1.0 + 1e3 * np.log(moved)) if moved > 0.0 else 0.0)
+        return {**out, "rho_theta": _f32(rt) if self.f32 else rt}
+
+
+@pytest.mark.parametrize("check", ["one", "full"])
+def test_a_gradient_the_small_sizes_cannot_judge_is_offered_at_the_size_of_an_edit(sens_env, tmp_path, capsys, check):
+    """The number of the second verdict decides for a user; what could not be judged is a line of the report, the file and the
+    map keep their names, and a field not read at that size is written apart."""
+    run = _SensRun(_Switching(0.933), tmp_path)
+    assert g._sensitivity(run, _args(check=check)) == 0
+    doc, said = run.receipts[-1]["check"], capsys.readouterr().out
+    assert doc["verdict"] == V.HOLDS and doc["offered"] is True and doc["pass"] is False
+    assert doc["fields"]["dJ_dtheta_m"]["verdict"] == V.HOLDS and "dJ_dtheta_m" in doc["offered_fields"]
+    assert (tmp_path / "sensitivity.nc").exists() and not (tmp_path / f"sensitivity.{V.MARK[V.NOT_JUDGEABLE]}.nc").exists()
+    assert f"could not be judged at {g.RIGHT_SIZES[0]:g} K and below" in doc["line"] and "of what this predicts" in doc["line"]
+    assert V.places_edits(doc)[0]
+    if check == "one":
+        assert doc["offered_fields"] == ["dJ_dtheta_m"] and (tmp_path / "sensitivity.UNCHECKED.nc").exists()
+        assert doc["one_direction"]["verdict"] == V.NOT_JUDGEABLE
+        assert "dJ_dqv is NOT a checked derivative" in said
+
+
+def test_a_gradient_neither_size_supports_is_still_withheld(sens_env, tmp_path):
+    """The small sizes cannot judge it and the model gives 1 K 0.45 of the prediction: nothing speaks for it."""
+    run = _SensRun(_Switching(0.45), tmp_path)
+    assert g._sensitivity(run, _args(check="one")) == V.EXIT[V.NOT_JUDGEABLE]
+    doc = run.receipts[-1]["check"]
+    assert doc["verdict"] == V.NOT_JUDGEABLE and not doc["reach"]["places_edits"]
+    assert not (tmp_path / "sensitivity.nc").exists()
+
+
+@pytest.mark.parametrize("stops_at, verdict", [((1e-5,), V.AGREES), ((1e-5, 1e-6, 1e-7), V.HOLDS)])
+def test_a_small_size_that_stops_costs_its_reading_and_not_the_door(sens_env, tmp_path, stops_at, verdict):
+    """240 km, 19 Dec 2026: with the switches held, the forward moved by 1e-3 K refused a candidate that was not a number.
+    After a ten minute reverse the gradient would have gone with it."""
+    run = _SensRun(_CoupledMap(), tmp_path)
+    real = run.nudged
+
+    def nudged(d, h):
+        if run.check_precision == "f64" and any(abs(abs(h) - s) < 1e-3 * s for s in stops_at):
+            raise FloatingPointError("binary64 Phase-2 recovery refused non-finite candidate at step 0 (invalid=1)")
+        return real(d, h)
+    run.nudged = nudged
+    assert g._sensitivity(run, _args(check="one")) == 0
+    doc = run.receipts[-1]["check"]
+    assert doc["verdict"] == verdict and (tmp_path / "sensitivity.nc").exists()
+    assert [bool(r.get("stopped")) for r in doc["one_direction"]["rows"]] == [h in stops_at for h in g.RIGHT_SIZES][:len(
+        doc["one_direction"]["rows"])]
+    if verdict == V.HOLDS:
+        assert "with its switches held stopped at h=1e-05, 1e-06, 1e-07" in doc["line"]
+
+
+def test_the_forward_at_the_size_of_an_edit_still_stops_the_door(sens_env, tmp_path):
+    """Nothing is held there: a forward that stops is the model's own."""
+    run = _SensRun(_CoupledMap(), tmp_path)
+    run.nudged = lambda d, h: (_ for _ in ()).throw(FloatingPointError("the model stopped"))
+    with pytest.raises(FloatingPointError):
+        g._sensitivity(run, _args(check="one"))
+
+
+def test_the_small_sizes_hold_the_microphysics_switches(monkeypatch):
+    """TEMPO's sedimentation leaves a level with no rain on its floor exactly, and the next test against the floor is decided
+    by the last digit. The first run inside takes its own switches; every later one takes those, call by call, tile by tile."""
+    import types
+    from woof.hex.ad import f64_comparison as F64
+    from woof.ad.tempo_gfs import phase2 as P2, runtime as R
+    monkeypatch.setattr(F64, "_cp", lambda: np)
+    nz, nc = 3, 70
+
+    class Twin:
+        """A column has 1 + its number switches; each adds 1 to its vapour when the column is past 300 K."""
+        def record(self, fields, ctx, cols, *, keep=True, log_branches=False, replay=None, prune=True):
+            assert keep is False, "the whole tape was built"
+            n, many = len(cols), 1 + np.asarray(cols)
+            words = (int(many.max()) + 31) // 32 + 1
+            own = np.repeat((fields["t"][0, cols] > 300.0)[None], int(many.max()), 0)
+            br = np.zeros((words, n), np.uint32)
+            if replay is not None and getattr(replay["br"].data, "ptr", 1):       # a log to take, not only one to write
+                for b in range(own.shape[0]):
+                    own[b] = (replay["br"][b >> 5] >> (b & 31)) & 1
+            on = own & (np.arange(own.shape[0])[:, None] < many)
+            for b in range(own.shape[0]):
+                br[b >> 5] |= on[b].astype(np.uint32) << np.uint32(b & 31)
+            y = np.zeros((len(R.OUT_FIELDS) * nz + len(R.OUT_SURFACE), n))
+            for i, k in enumerate(R.OUT_FIELDS):
+                y[i * nz:(i + 1) * nz] = fields[k][:, cols]
+            y[R.OUT_FIELDS.index("qv") * nz] += on.sum(0)
+            counts = np.zeros((n, 6), np.int32)
+            counts[:, 1] = many
+            out = {"yout": y, "counts": counts, "bcap": int(many.max()), "icap": 0}
+            return {**out, "br": br, "il": np.zeros((1, n), np.int32)} if replay is not None else out
+    phase2 = F64.TempoPhase2F64(types.SimpleNamespace(nz=nz, dt=600.0, n_sub=2, sub_dt=300.0, mp_tend_lim=1.0, tile=40,
+                                                      rt=None, tw=Twin(), cfg=None, ctx=None))
+    zi = np.linspace(0.0, 4000.0, nz + 1)[:, None] * np.ones((1, nc))
+    species = {k: np.zeros((nz, nc)) for k in P2.SPECIES}
+
+    def rain(t, steps=2):
+        phase2.call = 0
+        return [phase2.forward(np.full((nz, nc), t + s), np.full((nz, nc), 1e5), zi, np.zeros((nz + 1, nc)), species)
+                ["species"]["qv"][0].copy() for s in range(steps)]
+    free = rain(300.0 - 1e-9)
+    assert not free[0].any() and rain(300.0 + 1e-9)[0].any()                     # each run its own: the last digit decides
+    held = F64.HeldSwitches()
+    with held.kept():
+        for t in (300.0 - 1e-9, 300.0 + 1e-9, 305.0):
+            assert all(np.array_equal(a, b) for a, b in zip(rain(t), free))
+    assert rain(300.0 + 1e-9)[0].any() and F64.TempoPhase2F64.switches is None   # and each run its own again
+    assert len(held.logs) == 2 * 2 * 2                                           # steps, calls, tiles
+    used = held.logs[((1, 0), 0, 40)]["br"]
+    assert used[0].size == sum((c + 32) // 32 for c in range(40)) and used[0].any()
+
+
+def test_a_column_that_cannot_follow_the_held_switches_takes_its_own_and_is_counted(monkeypatch):
+    """At 120 km over 15 steps two columns lost the cloud their held switches were for and gave what is not a number, and the
+    check read nothing at any size (19 Dec 2026)."""
+    from woof.hex.ad import f64_comparison as F64
+    monkeypatch.setattr(F64, "_cp", lambda: np)
+    asked = []
+
+    class Twin:
+        def record(self, fields, ctx, cols, *, keep=True, log_branches=False, replay=None):
+            asked.append((list(cols), replay is not None))
+            y = 10.0 * np.asarray(cols, float)[None] + fields["t"][:, cols]
+            if replay is not None and isinstance(replay["br"], np.ndarray):
+                y[0, [c in lost for c in cols]] = np.nan
+            return {"yout": y, "br": np.ones((1, len(cols)), np.uint32), "il": np.zeros((1, len(cols)), np.int32),
+                    "counts": np.ones((len(cols), 6), np.int32), "bcap": 1, "icap": 0}
+    twin, lost, held, fields = Twin(), (), F64.HeldSwitches(), {"t": np.zeros((2, 9))}
+    held.record(twin, fields, None, 3, 9, (0, 0))
+    asked.clear()
+    assert np.isfinite(held.record(twin, fields, None, 3, 9, (0, 0))["yout"]).all() and held.own == 0 and len(asked) == 1
+    lost = (4, 7)
+    asked.clear()
+    out = held.record(twin, {"t": np.ones((2, 9))}, None, 3, 9, (0, 0))["yout"]
+    assert np.array_equal(out, 10.0 * np.arange(3, 9)[None] + np.ones((2, 6)))
+    assert held.own == 2 and asked == [([3, 4, 5, 6, 7, 8], True), ([4, 7], False)]
+
+
+def test_few_columns_are_named_only_when_they_are_few():
+    from woof.hex.ad import gfs_v17_bends as B
+    miss = np.full(4000, -1e-6)
+    miss[[7, 90, 2500]] = [-0.05, -0.03, -0.02]
+    miss[11] = 0.001                                                             # one that answers more, not less
+    assert list(B.few_columns(miss)) == [7, 90, 2500]
+    assert B.few_columns(np.full(4000, -1e-4)).size == 0 and B.few_columns(np.zeros(5)).size == 0
+    assert B.few_columns(np.array([np.nan, 1.0])).size == 0
+
+
+class _ThetaSpoiled(_CoupledMap):
+    """The map with its temperature gradient multiplied by ``1 + theta``."""
+
+    def __init__(self, theta, **kw):
+        super().__init__(**kw)
+        self.theta = theta
+
+    def adjoint(self, x, w):
+        out = super().adjoint(x, w)
+        out["rho_theta"] = out["rho_theta"] * (1.0 + self.theta)
+        return out
+
+
+class _Bending(_CoupledMap):
+    """The map with one cell that answers a small change ``gain`` times as strongly as the rest and gives up past
+    ``soft`` K, as the boundary layer's worst columns do; its derivative is right."""
+
+    def __init__(self, gain, soft=0.003, **kw):
+        super().__init__(**kw)
+        self.gain, self.soft, self.start = float(gain), float(soft), _x0()["rho_theta"][0, 0]
+
+    def forward(self, x):
+        out = super().forward(x)
+        rt = out["rho_theta"].copy()
+        rt[0, 0] += self.gain * self.soft * np.tanh((x["rho_theta"][0, 0] - self.start) / self.soft)
+        return {**out, "rho_theta": _f32(rt) if self.f32 else rt}
+
+    def adjoint(self, x, w):
+        out = super().adjoint(x, w)
+        out["rho_theta"][0, 0] += self.gain * w["rho_theta"][0, 0]
+        return out
+
+
+def test_check_one_gives_two_verdicts_in_at_most_ten_runs(sens_env, tmp_path, capsys):
+    run = _SensRun(_CoupledMap(), tmp_path)
+    assert g._sensitivity(run, _args(check="one")) == 0
+    doc = run.receipts[-1]["check"]
+    one = doc["one_direction"]
+    assert doc["verdict"] == V.AGREES and one["forward_runs"] in (4, 6) and run.forwards == one["forward_runs"] + 4
+    assert run.check_precision == "f32" and one["precision"] == "f64"
+    assert sum(one["shares"].values()) == pytest.approx(1.0)
+    assert one["shares"]["dJ_dtheta_m"] >= g.ONE_CHECK_TEMPERATURE_SHARE - 1e-9
+    reached = [f for f in ALL_FIELDS if f not in one["not_reached"]]
+    assert sorted(doc["offered_fields"]) == reached and (tmp_path / "sensitivity.nc").exists()
+    assert all(doc["fields"][f]["verdict"] is None for f in one["not_reached"])
+    assert doc["reach"]["places_edits"] and doc["reach"]["share"] == pytest.approx(1.0, abs=0.01)
+    said = capsys.readouterr().out
+    assert "is the derivative right" in said and "a 1 K edit gets about 100 % of what this predicts" in said
+
+
+@pytest.mark.parametrize("check", ["one", "full"])
+@pytest.mark.parametrize("gain, places", [(0.6, True), (3.0, False)])
+def test_a_right_gradient_of_a_forward_that_bends_is_offered_with_its_reach(sens_env, tmp_path, capsys, check, gain, places):
+    """THE BREAKAGE THIS PREVENTS (120 km, 19 Dec 2026): the gradient was right, the forward answered 0.1 to 1 K by 0.90 of
+    it, and the door called the derivative wrong.  Now it is offered with that number, and places an edit where the number
+    is inside the range."""
+    run = _SensRun(_Bending(gain, soft=2e-4, f32=True), tmp_path)
+    assert g._sensitivity(run, _args(check=check)) == 0
+    doc = run.receipts[-1]["check"]
+    assert doc["verdict"] == V.RIGHT and doc["offered"] and (tmp_path / "sensitivity.nc").exists()
+    if check == "full":       # the ten sizes in binary32 say wrong or unjudged, and the small ones settle it
+        assert doc["taylor"]["verdict"] in (V.FAIL, V.NOT_JUDGEABLE) and "dJ_dtheta_m" in doc["small_sizes"]
+        assert doc["fields"]["dJ_dtheta_m"]["at_its_own_sizes"] == doc["taylor"]["verdict"]
+    assert (0.7 < doc["reach"]["share"] < 0.98) if places else doc["reach"]["share"] < 0.7
+    assert V.places_edits(doc)[0] is places
+    assert "% of what this predicts" in capsys.readouterr().out
+
+
+class _WindowRun(_SensRun):
+    """The run with a window whose physics is its own step: what gfs_v17_bends reads."""
+
+    def __init__(self, model, out, **kw):
+        super().__init__(model, out, **kw)
+        run, self.one_steps = self, 0
+
+        class Op:
+            def forward_step(self, k, x, dt):
+                y = run.model.forward(x)["rho_theta"]
+                return {"theta": y - x["rho_theta"]}
+
+            def ad_step(self, k, atend, pool, dt):
+                return run.model.adjoint(run.x0, {**{n: np.zeros_like(v) for n, v in run.x0.items()}, "rho_theta": atend["theta"]})
+
+        class Window:
+            x0, physics_op = self.x0, Op()
+
+            def forward_from(self, x, n):
+                assert n == 1
+                run.one_steps += 1
+                kept, run.model.f32 = run.model.f32, run.model.f32 and run.check_precision != "f64"
+                try:
+                    self.physics_op.forward_step(0, x, 720.0)
+                finally:
+                    run.model.f32 = kept
+        self.window = Window()
+
+    def f64_shadow(self):
+        return self.window
+
+    def adjoint(self, seed):
+        self.window.physics_op.ad_step(0, {"theta": np.asarray(seed["rho_theta"], np.float64)}, None, 720.0)
+        return super().adjoint(seed)
+
+
+@pytest.mark.parametrize("check", ["one", "full"])
+def test_the_door_finds_the_column_that_bends_and_reads_the_rest_without_it(sens_env, tmp_path, monkeypatch, capsys, check):
+    """One cell of the toy gives up past 2e-4 K.  The door names its column, reads the share without it, and an edit is
+    placed although the share with it is outside the range."""
+    from woof.hex.ad import gfs_v17_bends as B
+    monkeypatch.setattr(B, "FEW", 0.3)                                            # the toy has a handful of columns
+    run = _WindowRun(_Bending(3.0, soft=2e-4, f32=True), tmp_path)
+    assert g._sensitivity(run, _args(check=check)) == 0
+    doc = run.receipts[-1]["check"]
+    far = doc["reach"]
+    assert doc["verdict"] == V.RIGHT and far["share"] < 0.7 and run.one_steps == 4
+    assert far["where"]["columns"] == [0] and far["where"]["share_without"] == pytest.approx(1.0, abs=0.01)
+    assert far["where"]["their_miss"] == pytest.approx(far["share"] - 1.0, abs=0.02)
+    assert V.places_edits(doc)[0] and "with those left out it gets about 100 %" in capsys.readouterr().out
+    assert "ad_step" not in vars(run.window.physics_op) and "forward_step" not in vars(run.window.physics_op)
+
+
+def test_the_small_sizes_hold_the_radiations_cloud_draw(sens_env, tmp_path, monkeypatch):
+    """The window's radiation draws a cloudy sub-column where a fixed random number is under the cloud fraction, which
+    follows temperature: every size then carries a step of J that does not shrink with it.
+    The toy makes that step large; in a 240 km window (19 Dec 2026) it is 0.9 % of the prediction at 1e-3 K and nothing at
+    1e-4 K and below. The draw is held by mesh cell, so a run in chunks of another width gets the same one."""
+    from woof.ad.gfs_v17.radiation import step as RSM
+    draws, step = [], 3e-6
+    numbers = np.random.default_rng(3).random(40000)
+
+    def engine(f, *, ctx, radii, capture=False, sampling=None, **kw):
+        def fn(grid, block, args):
+            draws.append(1)
+            cloud = 0.5 + 40.0 * f["moved"][np.asarray(ctx["cells"])]
+            args[-1][...] = np.stack([numbers < c for c in cloud]).astype(np.uint32).reshape(-1)
+        out = np.zeros(len(ctx["cells"]) * numbers.size, np.uint32)
+        if sampling is None:
+            fn(None, None, (out,))
+        else:
+            sampling._begin()
+            sampling._launch(fn, None, None, (out,))
+            sampling._end()
+        f["cloudy"] = f.get("cloudy", 0) + int(out.sum())
+    monkeypatch.setattr(RSM, "run_forward", engine)
+
+    class Clouds(_Bending):
+        width = 2
+
+        def forward(self, x):
+            y = super().forward(x)
+            t = np.asarray(x["rho_theta"], np.float64)
+            moved = (t - self.unmoved).reshape(-1, t.shape[-1]).sum(0)
+            f, n = {"moved": moved, RSM.TRC: np.zeros((1, 1, 1))}, t.shape[-1]
+            self.width = 3 if self.width == 2 else 2
+            for a in range(0, n, self.width):
+                cells = np.arange(a, min(n, a + self.width))
+                f[RSM.TRC] = np.zeros((1, 1, cells.size))
+                RSM.run_forward(f, ctx={"cells": cells, "nmesh": n, "valid": "00Z"}, radii={})
+            y["rho_theta"] = y["rho_theta"] + step * (f["cloudy"] - getattr(self, "first", f["cloudy"]))
+            if not hasattr(self, "first"):
+                self.first = f["cloudy"]
+            return y
+    model = Clouds(0.0, f32=False)
+    run = _SensRun(model, tmp_path)
+    model.unmoved = np.asarray(run.x0["rho_theta"], np.float64).copy()
+    g._sensitivity(run, _args(check="one"))
+    right = run.receipts[-1]["check"]["one_direction"]
+    assert len(draws) > 3 and right["verdict"] == V.AGREES, right
+    assert all(x["ratio"] == pytest.approx(1.0, abs=1e-3) for x in right["rows"])
+    assert RSM.run_forward is engine and run.check_precision == "f32"
+
+
+@pytest.mark.parametrize("check", ["one", "full"])
+@pytest.mark.parametrize("theta", [0.1166, -0.10, 0.03])
+def test_a_wrong_temperature_gradient_is_still_refused(sens_env, tmp_path, theta, check):
+    """The same miss from a wrong derivative: it is there at small sizes too."""
+    run = _SensRun(_ThetaSpoiled(theta), tmp_path)
+    assert g._sensitivity(run, _args(check=check)) == V.EXIT[V.FAIL]
+    assert run.receipts[-1]["check"]["verdict"] == V.FAIL and "reach" not in run.receipts[-1]["check"]
+    assert not (tmp_path / "sensitivity.nc").exists()
+    assert (tmp_path / f"sensitivity.{V.MARK[V.FAIL]}.nc").exists()
+
+
+def test_a_wrong_gradient_of_a_forward_that_bends_is_refused(sens_env, tmp_path):
+    """Both at once: the bend does not excuse a derivative that is off at small sizes."""
+    class Both(_Bending, _ThetaSpoiled):
+        def __init__(self):
+            _Bending.__init__(self, 0.6, theta=0.05)
+    run = _SensRun(Both(), tmp_path)
+    assert g._sensitivity(run, _args(check="full")) == V.EXIT[V.FAIL]
+
+
+def test_proof_never_takes_the_small_sizes_for_a_pass(sens_env, tmp_path):
+    run = _SensRun(_Bending(0.6, soft=2e-4, f32=True), tmp_path)
+    assert g._sensitivity(run, _args(proof=True)) != 0
+    assert not (tmp_path / "sensitivity.nc").exists() and not hasattr(run, "small_sizes")
+
+
+def test_check_one_goes_with_no_fuller_check():
+    for more in ({"proof": True}, {"check_all": True}, {"taylor": "1,0.1"}):
+        with pytest.raises(g.GfsV17DoorError, match="--check one"):
+            g.refuse_words(argparse.Namespace(suite="gfs_v17", check="one", **more), "sensitivity")
+    with pytest.raises(g.GfsV17DoorError, match="--check one"):
+        g.refuse_words(argparse.Namespace(suite="gfs_v17", check="one"), "adjoint-test")
+
+
+@pytest.mark.parametrize("check", ["one", "full"])
+@pytest.mark.parametrize("too_large, verdict", [(0.2, "HOLDS"), (1.0, "NOT_JUDGEABLE")])
+def test_a_damped_gradient_is_judged_by_the_edits_alone(sens_env, tmp_path, monkeypatch, check, too_large, verdict):
+    """THE BREAKAGE THIS PREVENTS: under WOOF_AD_STABILIZE=1 the gradient is not the exact derivative, so the small sizes call it
+    wrong in every window short enough to read them (15 steps at 120 km, 19 Dec 2026: 0.003 of the prediction undamped, 0.59 damped)."""
+    plain = _SensRun(_ThetaSpoiled(too_large), tmp_path / "plain")
+    (tmp_path / "plain").mkdir()
+    assert g._sensitivity(plain, _args(check=check)) == V.EXIT[V.FAIL]
+    run = _SensRun(_ThetaSpoiled(too_large), tmp_path)
+    monkeypatch.setattr(g, "stabilised", lambda r: True)
+    code = g._sensitivity(run, _args(check=check))
+    doc = run.receipts[-1]["check"]
+    assert doc["verdict"] == getattr(V, verdict) and code == V.EXIT[doc["verdict"]]
+    assert V.places_edits(doc)[0] is (verdict == "HOLDS") and doc["reach"]["share"] == pytest.approx(1.0 / (1.0 + too_large), abs=0.02)
+    assert run.forwards == 4 and "damped" in doc["line"] and doc["fields"]["dJ_dqv"]["verdict"] is None

@@ -43,6 +43,22 @@ from woof.offline_child_run import _child_boundary_clock
 from test_offline_child import _history
 
 
+def test_strip_declarations_from_prepared_parent_and_wrf_directory(tmp_path):
+    from woof.cli import _join_negative_coordinates, build_parser
+    from woof.wrfinput_go import validate_controls
+
+    parser = build_parser(go_only=True)
+    args = parser.parse_args(_join_negative_coordinates([
+        "go", "case.toml", "--prepared-root", str(tmp_path),
+        "--strip-point", "-33,151,240,240,3", "--strip-steps", "1",
+    ]))
+    assert args.strip_point == ["-33,151,240,240,3"]
+    assert args.strip_steps == 1
+    args = parser.parse_args(["go", str(tmp_path), "--child-strip", "namelist"])
+    validate_controls(args)
+    assert args.child_strip == ["namelist"]
+
+
 @pytest.mark.parametrize("dataset,iswater,islake,isice", [
     ("MODIFIED_IGBP_MODIS_NOAH", 17, 21, 15),
     ("USGS", 16, -1, 24),

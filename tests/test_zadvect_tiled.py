@@ -66,12 +66,19 @@ time_step = 15.0
 
 @requires_gpu
 @pytest.mark.slow
+@pytest.mark.parametrize("flux_form", (False, True))
 @pytest.mark.parametrize("variant", ("wrf_471", "wrf_legacy"))
-def test_implicit_forced_tiled_dycore_matches_resident(variant):
+def test_implicit_forced_tiled_dycore_matches_resident(
+        variant, flux_form, monkeypatch):
     # A cold or low-Courant comparison never exercises the implicit solve.
     # The gate requires nonzero wwI in both dynamics and scalar transport,
     # all persisted bytes equal across 1/2/4 ranks, and live negative controls.
+    # Both forms of the rows: WRF's (strict numerics) and the corrected ones
+    # (fast numerics, the default), whose column-mass estimate leaves the
+    # window's frame row to rmu_t.
+    from woof.core import ieva
     from tilestream.ieva_gate import gate
+    monkeypatch.setattr(ieva, "_FLUX_FORM", flux_form)
     import cupy as cp
 
     assert cp.cuda.runtime.getDeviceCount() >= 1
@@ -89,12 +96,16 @@ def test_implicit_forced_tiled_dycore_matches_resident(variant):
 
 @requires_gpu
 @pytest.mark.slow
+@pytest.mark.parametrize("flux_form", (False, True))
 @pytest.mark.parametrize("variant", ("wrf_471", "wrf_legacy"))
-def test_implicit_streamed_tiles_match_across_workers(variant):
+def test_implicit_streamed_tiles_match_across_workers(
+        variant, flux_form, monkeypatch):
     # The out-of-core full-grid proof must keep the same answer when two
     # independent workers share a device.  This covers slab initialization
     # and the host-store path that a resident rank test cannot exercise.
+    from woof.core import ieva
     from tilestream.ieva_gate import stream_gate
+    monkeypatch.setattr(ieva, "_FLUX_FORM", flux_form)
     import cupy as cp
 
     assert cp.cuda.runtime.getDeviceCount() >= 1

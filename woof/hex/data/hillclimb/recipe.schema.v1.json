@@ -1,0 +1,769 @@
+{
+ "$id": "gpuwm-hex-hillclimb-recipe/1",
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "base": {
+   "const": "default"
+  },
+  "bench": {
+   "const": "hex-gfs_v17-60km"
+  },
+  "note": {
+   "type": "string"
+  },
+  "options": {
+   "additionalProperties": false,
+   "properties": {
+    "dyn.config_apvm_upwinding": {
+     "description": "MPAS-A dynamics option config_apvm_upwinding (float), set with the forecast door's --dynamics config_apvm_upwinding=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_coef_3rd_order": {
+     "description": "MPAS-A dynamics option config_coef_3rd_order (float), set with the forecast door's --dynamics config_coef_3rd_order=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_curvature_terms": {
+     "description": "MPAS-A dynamics option config_curvature_terms (bool), set with the forecast door's --dynamics config_curvature_terms=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_del4u_div_factor": {
+     "description": "MPAS-A dynamics option config_del4u_div_factor (float), set with the forecast door's --dynamics config_del4u_div_factor=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_divergence_damping": {
+     "description": "MPAS-A dynamics option config_divergence_damping (bool), set with the forecast door's --dynamics config_divergence_damping=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_dynamics_split_steps": {
+     "description": "MPAS-A dynamics option config_dynamics_split_steps (int), set with the forecast door's --dynamics config_dynamics_split_steps=VALUE",
+     "type": "integer"
+    },
+    "dyn.config_epssm_maximum": {
+     "description": "MPAS-A dynamics option config_epssm_maximum (float), set with the forecast door's --dynamics config_epssm_maximum=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_epssm_minimum": {
+     "description": "MPAS-A dynamics option config_epssm_minimum (float), set with the forecast door's --dynamics config_epssm_minimum=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_epssm_transition_bottom_z": {
+     "description": "MPAS-A dynamics option config_epssm_transition_bottom_z (float), set with the forecast door's --dynamics config_epssm_transition_bottom_z=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_epssm_transition_top_z": {
+     "description": "MPAS-A dynamics option config_epssm_transition_top_z (float), set with the forecast door's --dynamics config_epssm_transition_top_z=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_h_ScaleWithMesh": {
+     "description": "MPAS-A dynamics option config_h_ScaleWithMesh (bool), set with the forecast door's --dynamics config_h_ScaleWithMesh=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_h_mom_eddy_visc2": {
+     "description": "MPAS-A dynamics option config_h_mom_eddy_visc2 (float), set with the forecast door's --dynamics config_h_mom_eddy_visc2=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_h_mom_eddy_visc4": {
+     "description": "MPAS-A dynamics option config_h_mom_eddy_visc4 (float), set with the forecast door's --dynamics config_h_mom_eddy_visc4=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_h_theta_eddy_visc2": {
+     "description": "MPAS-A dynamics option config_h_theta_eddy_visc2 (float), set with the forecast door's --dynamics config_h_theta_eddy_visc2=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_h_theta_eddy_visc4": {
+     "description": "MPAS-A dynamics option config_h_theta_eddy_visc4 (float), set with the forecast door's --dynamics config_h_theta_eddy_visc4=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_len_disp": {
+     "description": "MPAS-A dynamics option config_len_disp (float), set with the forecast door's --dynamics config_len_disp=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_positive_definite": {
+     "description": "MPAS-A dynamics option config_positive_definite (bool), set with the forecast door's --dynamics config_positive_definite=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_scalar_adv_order": {
+     "description": "MPAS-A dynamics option config_scalar_adv_order (int), set with the forecast door's --dynamics config_scalar_adv_order=VALUE",
+     "type": "integer"
+    },
+    "dyn.config_scalar_advection": {
+     "description": "MPAS-A dynamics option config_scalar_advection (bool), set with the forecast door's --dynamics config_scalar_advection=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_scalar_vadv_order": {
+     "description": "MPAS-A dynamics option config_scalar_vadv_order (int), set with the forecast door's --dynamics config_scalar_vadv_order=VALUE",
+     "type": "integer"
+    },
+    "dyn.config_smagorinsky_coef": {
+     "description": "MPAS-A dynamics option config_smagorinsky_coef (float), set with the forecast door's --dynamics config_smagorinsky_coef=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_smdiv": {
+     "description": "MPAS-A dynamics option config_smdiv (float), set with the forecast door's --dynamics config_smdiv=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_split_dynamics_transport": {
+     "description": "MPAS-A dynamics option config_split_dynamics_transport (bool), set with the forecast door's --dynamics config_split_dynamics_transport=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_terrain_following": {
+     "description": "MPAS-A dynamics option config_terrain_following (bool | None), set with the forecast door's --dynamics config_terrain_following=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_v_mom_eddy_visc2": {
+     "description": "MPAS-A dynamics option config_v_mom_eddy_visc2 (float), set with the forecast door's --dynamics config_v_mom_eddy_visc2=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_v_theta_eddy_visc2": {
+     "description": "MPAS-A dynamics option config_v_theta_eddy_visc2 (float), set with the forecast door's --dynamics config_v_theta_eddy_visc2=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_vertical_mixing": {
+     "description": "MPAS-A dynamics option config_vertical_mixing (bool), set with the forecast door's --dynamics config_vertical_mixing=VALUE",
+     "type": "boolean"
+    },
+    "dyn.config_visc4_2dsmag": {
+     "description": "MPAS-A dynamics option config_visc4_2dsmag (float), set with the forecast door's --dynamics config_visc4_2dsmag=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "dyn.config_xnutr": {
+     "description": "MPAS-A dynamics option config_xnutr (float), set with the forecast door's --dynamics config_xnutr=VALUE",
+     "minimum": 0,
+     "type": "number"
+    },
+    "env.GPUWM_FWD_SPEED": {
+     "description": "Experimental fast mode (`GPUWM_FWD_SPEED=1`) uses binary32 GFS physics state, faster physics and dynamics kernels, and a faster history writer.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.GPUWM_RRTMGP_FAST_FLOAT": {
+     "description": "read by woof/core/gfs_radiation_fast.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_FAST_ARENA_CAP_MIB": {
+     "description": "read by woof/core/gfs_v17_pool_f32.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_FAST_ARENA_RELEASE_EVERY_STEP": {
+     "description": "read by woof/core/gfs_v17_pool_f32.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_RRTMGP_W30": {
+     "description": "read by woof/core/gfs_radiation_w30.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_BINDINGS_NUMERICS": {
+     "description": "read by woof/hex/ad/gfs_v17_coupled.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_CUDA_GRAPH": {
+     "description": "read by woof/core/gfs_v17_fast_graph.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_FAST_FORWARD": {
+     "description": "`WOOF_GFS_V17_FAST_FORWARD` | woof | fast GFS v17 forward physics kernels |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_FORCE_FREE": {
+     "description": "read by woof/hex/ad/gfs_v17_window.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_FP32_POOL": {
+     "description": "The runs in the tables use the binary32 pool (`WOOF_GFS_V17_FP32_POOL=1`) with the speed switch off.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_LAND_HEAT": {
+     "description": "`WOOF_GFS_V17_LAND_HEAT=0` or `--numerics strict` runs NOAA's code as written, and a run receipt records the switch when it is set.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_MEVP_SUBCYCLES": {
+     "description": "read by woof/core/gfs_v17_ocean_coupler.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_RAD_LID_LAYERS": {
+     "description": "read by woof/core/gfs_v17_lid.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_GFS_V17_START_INDEXED": {
+     "description": "read by woof/hex/gfs_v17_start.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_AC_FUSED_COL": {
+     "description": "`WOOF_HEX_FAST_AC_FUSED_COL=1` asks for the fused kernel, `=0` for the unfused pair, on any route.",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_AC_OVERLAP": {
+     "description": "read by woof/hex/cuda_acoustic_fast_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_DYCORE": {
+     "description": "`WOOF_HEX_FAST_DYCORE` | woof hex | fast dynamics, transport and acoustic kernels |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_GFS_FOLD": {
+     "description": "experimental parts that move values (`WOOF_HEX_FAST_NATIVE_MATH`, `WOOF_HEX_FAST_GFS_FOLD`,",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_IO": {
+     "description": "`WOOF_HEX_FAST_IO` | woof hex | fast lossless history writer |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_NATIVE_MATH": {
+     "description": "experimental parts that move values (`WOOF_HEX_FAST_NATIVE_MATH`, `WOOF_HEX_FAST_GFS_FOLD`,",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_TR_OVERLAP": {
+     "description": "read by woof/hex/cuda_transport_fast_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_WAVE5": {
+     "description": "`WOOF_HEX_FAST_WAVE5` | experimental: the Wave-5 dynamics and transport kernels, `gfs_v17` global runs only (docs/gfs-v17.md, \"Wave-5 kernels\") |",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_FAST_WAVE5_UPV_REUSE": {
+     "description": "read by woof/hex/cuda_dycore_fast_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_GFS_DRAG_MEANS": {
+     "description": "read by woof/hex/arwen_gfs_drag.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_GFS_DRAG_MEANS_SECONDS": {
+     "description": "read by woof/hex/arwen_gfs_drag.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_GFS_V17_FAST_DEFAULT": {
+     "description": "It records `WOOF_HEX_GFS_V17_FAST_DEFAULT=1` in the run's",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_NUMERICS": {
+     "description": "read by woof/hex/ad/gfs_v17_door.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_RADIATION_CHUNK": {
+     "description": "read by woof/hex/radiation_chunk_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_RADIATION_WIDE": {
+     "description": "read by woof/hex/mpasphys/rrtmg_lw_v842.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_HEX_RRTMGP_CHUNK": {
+     "description": "read by woof/hex/radiation_chunk_v841.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_RRTMGP_MAXRREG": {
+     "description": "read by woof/core/gfs_radiation_fast.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_RRTMGP_V2_CHUNK": {
+     "description": "read by woof/core/gfs_radiation_fast.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_RRTMGP_V2_GRAPH": {
+     "description": "read by woof/core/gfs_radiation_fast.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SAMF_MAXRREG": {
+     "description": "read by woof/core/gfs_v17_fast_kernels.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SAMF_TILE": {
+     "description": "read by woof/core/gfs_v17_fast_kernels.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SATMEDMF_FAST_FLOAT": {
+     "description": "columns (`WOOF_SATMEDMF_FAST_FLOAT`, `WOOF_SATMEDMF_SCALAR_PROMOTE`, `WOOF_SAS_FAST_FLOAT`) and keeps the",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SATMEDMF_MAXRREG": {
+     "description": "read by woof/core/gfs_v17_fast_kernels.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SATMEDMF_NTHR": {
+     "description": "read by woof/core/gfs_v17_fast_kernels.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_SATMEDMF_SCALAR_PROMOTE": {
+     "description": "columns (`WOOF_SATMEDMF_FAST_FLOAT`, `WOOF_SATMEDMF_SCALAR_PROMOTE`, `WOOF_SAS_FAST_FLOAT`) and keeps the",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "env.WOOF_UGWP_NTHR": {
+     "description": "read by woof/core/gfs_v17_fast_kernels.py",
+     "enum": [
+      "0",
+      "1"
+     ]
+    },
+    "forecast.acoustic_substeps": {
+     "description": "acoustic sub-steps per RK step (default 4, MPAS-A v8.4.2 Registry.xml:104; 2 was the default through v8.4.1 and costs less, at the price of small-scale noise in the jets)",
+     "maximum": 8,
+     "minimum": 2,
+     "type": "integer"
+    },
+    "forecast.cam_coefficient": {
+     "description": "",
+     "maximum": 0.25,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "forecast.cam_damping_levels": {
+     "description": "",
+     "maximum": 12,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "forecast.damping_start_m": {
+     "description": "",
+     "maximum": 30000.0,
+     "minimum": 12000.0,
+     "type": "number"
+    },
+    "forecast.dt": {
+     "description": "model timestep. 'auto' (the default) is MPAS-A's rule, 6 s per km of the mesh's nominalMinDc rounded down to divide the radiation interval (15 km -> 90 s, 30 km -> 180 s, 60 km -> 360 s); 'row' is the timestep the mesh row was registered with; a number is used as given. The bind measures it against ",
+     "enum": [
+      60,
+      72,
+      75,
+      80,
+      90,
+      100,
+      120,
+      144,
+      150,
+      180,
+      200,
+      225,
+      240,
+      300,
+      360
+     ]
+    },
+    "forecast.horiz_mixing": {
+     "description": "horizontal mixing lane; the default is the native Registry deformation-based 2-D Smagorinsky. 'off' is the pre-mixing control lane, reported as the configuration native itself cannot integrate on convective cases; '2d_fixed' with the Registry's zero eddy viscosities runs as 'off' (default: 2d_smagor",
+     "enum": [
+      "2d_smagorinsky",
+      "2d_fixed",
+      "off"
+     ]
+    },
+    "forecast.ice_owner": {
+     "description": "hex uses one ice owner, also for fixed-SST controls; PWP always uses hex",
+     "enum": [
+      "published",
+      "hex"
+     ]
+    },
+    "forecast.max_wind": {
+     "description": "the largest horizontal wind the timestep stability estimate assumes (default 125 m/s, or the mesh row's own bound). The estimate does not read the case's winds; state a lower bound to run a longer step, a higher one for a stricter check",
+     "maximum": 250.0,
+     "minimum": 60.0,
+     "type": "number"
+    },
+    "forecast.monotonic": {
+     "description": "the native flux-corrected scalar limiter (default on, MPAS-A Registry.xml:239); --no-monotonic turns it off",
+     "type": "boolean"
+    },
+    "forecast.numerics": {
+     "description": "kernel numerics: 'fast' (the default) compiles with FMA contraction and flush-to-zero (IEEE division and square root kept; land surface keeps its subnormals); 'strict' compiles every kernel the way the bitwise proofs measured it and is the opt-in for byte-identity to native MPAS-A. Same key as the n",
+     "enum": [
+      "fast",
+      "strict"
+     ]
+    },
+    "forecast.ocean_mode": {
+     "description": "surface ocean: unchanged default, bulk prognostic, vertically resolved PWP, or coupled (experimental: gpuwm-global's dynamic ocean on its own grid, every --coupled-ocean-seconds; gfs_v17, WOOF-ArWen-physics and MPAS-physics routes; pip install 'gpuwm-hex[ocean]' in an environment of its own (ArWen G",
+     "enum": [
+      "prescribed",
+      "prognostic"
+     ]
+    },
+    "forecast.physics_correct_skip": {
+     "description": "leave one correction out of a correct-mode run (an observation A/B arm), by finding id (woof.hex.correct_mode.known_findings: the MPAS driver's CORRECTIONS_V842 and the WOOF-ArWen route's engine findings); repeatable or comma-separated. Same key as the namelist's config_physics_correct_skip",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "forecast.physics_mode": {
+     "description": "physics.mode on every route. 'correct' (the default when the run names no mode: correct mode is the standard) applies the fixes this tree and the engine carry: on an MPAS suite route (--physics-suite or the namelist's config_physics_suite) the fixes for native MPAS v8.4.2 defects (woof.hex.mpasphys.",
+     "enum": [
+      "correct",
+      "exact"
+     ]
+    },
+    "forecast.pwp_options": {
+     "description": "PWP column parameters",
+     "type": [
+      "string",
+      "number",
+      "boolean"
+     ]
+    },
+    "forecast.radiation_seconds": {
+     "description": "radiation cadence in seconds (default 1800, MPAS-A's config_radtlw/sw_interval 00:30:00, or the --physics-namelist's radiation interval)",
+     "enum": [
+      600,
+      720,
+      900,
+      1200,
+      1800,
+      3600
+     ]
+    },
+    "forecast.rayleigh_u": {
+     "description": "",
+     "type": "boolean"
+    },
+    "forecast.skeb": {
+     "description": "stochastic kinetic-energy backscatter (Shutts 2005; Berner et al. 2009); overrides the skeb key of --stochastic",
+     "type": "boolean"
+    },
+    "forecast.sppt": {
+     "description": "stochastically perturbed parameterization tendencies (Buizza et al. 1999; Palmer et al. 2009); overrides the sppt key of --stochastic",
+     "type": "boolean"
+    },
+    "forecast.stochastic": {
+     "description": "per-member SPPT/SKEB configuration, default off; see stochastic.py",
+     "type": [
+      "string",
+      "number",
+      "boolean"
+     ]
+    },
+    "forecast.time_integration_order": {
+     "description": "RK order (default 2, MPAS-A Registry.xml:69)",
+     "enum": [
+      2,
+      3
+     ]
+    },
+    "forecast.uh_layers": {
+     "description": "running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or WOOF_HEX_UH_LAY",
+     "enum": [
+      "on",
+      "off"
+     ]
+    },
+    "ml.architecture": {
+     "description": "Network matching the registered weights.",
+     "enum": [
+      "ColumnPhysicsCorrector",
+      "ColumnNet",
+      "PhysConvNetV2"
+     ]
+    },
+    "ml.autograd": {
+     "description": "Torch bridge reverse form used for fitting.",
+     "enum": [
+      "v0",
+      "v0i",
+      "v0x",
+      "v1",
+      "trajectory"
+     ]
+    },
+    "ml.cap_qv": {
+     "description": "Absolute qv correction limit (kg/kg/s). Zero disables this channel.",
+     "maximum": 2e-06,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "ml.cap_theta": {
+     "description": "Absolute theta correction limit (K/s). Zero disables this channel.",
+     "maximum": 0.003,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "ml.cap_u": {
+     "description": "Absolute u correction limit (m/s\u00b2). Zero disables this channel.",
+     "maximum": 0.00017361111111111112,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "ml.cap_v": {
+     "description": "Absolute v correction limit (m/s\u00b2). Zero disables this channel.",
+     "maximum": 0.00017361111111111112,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "ml.duration_steps": {
+     "description": "Apply the correction for the first N steps, or every step if zero.",
+     "maximum": 1000000,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "ml.form": {
+     "description": "Column, stepwise learned correction, AI state or hybrid wiring.",
+     "enum": [
+      "column",
+      "learned",
+      "ai-start",
+      "ai-boundary",
+      "hybrid"
+     ]
+    },
+    "ml.scale": {
+     "description": "Multiply the predicted rates before the final physical cap.",
+     "type": "number"
+    },
+    "ml.state_fraction": {
+     "description": "Fraction of the mapped AI state blended with the background.",
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "type": "number"
+    },
+    "ml.weights": {
+     "description": "Registered weights SHA-256. The manifest must pass the training split checks.",
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "mult.ni": {
+     "description": "multiplier on the ni tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.nr": {
+     "description": "multiplier on the nr tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.o3mr": {
+     "description": "multiplier on the o3mr tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qc": {
+     "description": "multiplier on the qc tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qg": {
+     "description": "multiplier on the qg tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qi": {
+     "description": "multiplier on the qi tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qr": {
+     "description": "multiplier on the qr tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qs": {
+     "description": "multiplier on the qs tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.qv": {
+     "description": "multiplier on the qv tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.sgs_tke": {
+     "description": "multiplier on the sgs_tke tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.theta": {
+     "description": "multiplier on the theta tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.u": {
+     "description": "multiplier on the u tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    },
+    "mult.v": {
+     "description": "multiplier on the v tendency the gfs_v17 physics hands the dynamics each step (phase one: radiation, surface, boundary layer, drag, convection; 1 is the forecast). Carried as WOOF_HEX_TENDENCY_MULTIPLIERS",
+     "maximum": 1.5,
+     "minimum": 0.5,
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "schema": {
+   "const": "gpuwm-hex-hillclimb-recipe/1"
+  },
+  "start": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "edits": {
+       "items": {
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "edits"
+     ],
+     "type": "object"
+    }
+   ]
+  }
+ },
+ "required": [
+  "schema",
+  "bench",
+  "options"
+ ],
+ "title": "woof hex hill-climb recipe (hex-gfs_v17-60km)",
+ "type": "object"
+}

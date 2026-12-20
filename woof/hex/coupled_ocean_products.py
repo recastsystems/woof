@@ -18,6 +18,8 @@ import time
 
 import numpy as np
 
+from .start_credit import on_source
+
 TABLE = Path(__file__).with_name("data") / "coupled-ocean-products.v1.json"
 SCHEMA = "gpuwm-hex.coupled-ocean-products/v1"
 GEOMETRY = "geometry.npz"
@@ -116,7 +118,7 @@ def write_plane(path: Path, ylat, xlon, valid: datetime, planes: dict[str, tuple
     schema = ClassicSchema()
     t, y, x = schema.def_dim("time", 1), schema.def_dim("lat", ylat.size), schema.def_dim("lon", xlon.size)
     schema.put_global_attr("Conventions", "CF-1.10")
-    schema.put_global_attr("source", "woof hex coupled ocean and sea ice (coupled-ocean state files)")
+    schema.put_global_attr("source", on_source("woof hex coupled ocean and sea ice (coupled-ocean state files)"))
     payload = []
 
     def var(name, units, dims, data, dtype="f4", standard=None):

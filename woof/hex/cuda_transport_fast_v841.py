@@ -1079,6 +1079,148 @@ _FCT_SPLIT_KERNEL_NAMES = frozenset((
     "fct_finish_hvlimit_split_hybrid_v841",
 ))
 
+# --------------------------------------------------------------------------------------------------
+# Wave 5 (experimental opt-in WOOF_HEX_FAST_WAVE5=1 inside the fast path; turbo_controls.fast_wave5_enabled).
+# With the switch unset none of this is compiled or launched: the sources above, their module keys and the
+# launch sequence are the 0.7.1 ones.  With it set:
+#   * the scalar-transport arithmetic helpers are plain operators under fast numerics (HEX_NUMERICS_FAST, which
+#     compiles with --fmad=true), so a*b+c contracts to one FFMA; any other numerics keeps the __f*_rn forms;
+#   * cells are hoisted into 6 register slots instead of 10 (cells with 7+ edges take the unhoisted loop);
+#   * the third-order vertical flux multiplies by 1/12 instead of dividing by 12;
+#   * the multi-card FCT writes the low-order and residual edge fluxes as two planes instead of one float2
+#     plane, and releases the low-order plane before the Round E halo exchange (the finish reads only the
+#     residual plane).  The split itself moves no value: it reads back the same words.
+# --------------------------------------------------------------------------------------------------
+
+_W5_ARITH = r"""
+#if defined(HEX_NUMERICS_FAST) && HEX_NUMERICS_FAST
+/* Wave 5, fast numerics only: plain operators, so --fmad=true may contract a*b+c into one FFMA. */
+__device__ __forceinline__ float mpas_add(float a, float b) { return a + b; }
+__device__ __forceinline__ float mpas_sub(float a, float b) { return a - b; }
+__device__ __forceinline__ float mpas_mul(float a, float b) { return a * b; }
+__device__ __forceinline__ float mpas_div(float a, float b) { return a / b; }
+#else
+__device__ __forceinline__ float mpas_add(float a, float b) { return __fadd_rn(a, b); }
+__device__ __forceinline__ float mpas_sub(float a, float b) { return __fsub_rn(a, b); }
+__device__ __forceinline__ float mpas_mul(float a, float b) { return __fmul_rn(a, b); }
+__device__ __forceinline__ float mpas_div(float a, float b) { return __fdiv_rn(a, b); }
+#endif
+"""
+
+
+def _w5_replace(source: str, old: str, new: str, count: int = 1) -> str:
+    """Replace ``old`` exactly ``count`` times, or refuse by name (the Wave-5 sources are derived from 0.7.1's)."""
+    found = source.count(old)
+    if found != count:
+        raise RuntimeError(f"Wave-5 transport source derivation: expected {count} of {old[:60]!r}, found {found}")
+    return source.replace(old, new)
+
+
+_TARGET_DENSITY_SOURCE_W5 = _w5_replace(
+    _TARGET_DENSITY_SOURCE,
+    "#define HEX_HOIST_CELL 10\n\n"
+    "__device__ __forceinline__ float mpas_add(float a, float b) { return __fadd_rn(a, b); }\n"
+    "__device__ __forceinline__ float mpas_sub(float a, float b) { return __fsub_rn(a, b); }\n"
+    "__device__ __forceinline__ float mpas_mul(float a, float b) { return __fmul_rn(a, b); }\n",
+    "#define HEX_HOIST_CELL 6\n" + _W5_ARITH,
+)
+
+_TRANSPORT_COMMON_HEADER_W5 = _w5_replace(
+    _w5_replace(
+        _w5_replace(
+            _TRANSPORT_COMMON_HEADER,
+            "#define HEX_HOIST_CELL 10\n\n"
+            "__device__ __forceinline__ float mpas_add(float a, float b) { return __fadd_rn(a, b); }\n"
+            "__device__ __forceinline__ float mpas_sub(float a, float b) { return __fsub_rn(a, b); }\n"
+            "__device__ __forceinline__ float mpas_mul(float a, float b) { return __fmul_rn(a, b); }\n"
+            "__device__ __forceinline__ float mpas_div(float a, float b) { return __fdiv_rn(a, b); }\n",
+            "#define HEX_HOIST_CELL 6\n" + _W5_ARITH,
+        ),
+        "static __device__ constexpr float mpas_third_order_denominator = 12.0f;",
+        "static __device__ constexpr float mpas_inv_12 = 1.0f / 12.0f;",
+    ),
+    "        mpas_third_order_denominator);",
+    "        mpas_inv_12);",
+    count=2,
+)
+_TRANSPORT_COMMON_HEADER_W5 = _w5_replace(
+    _w5_replace(_TRANSPORT_COMMON_HEADER_W5, "const float centered = mpas_div(", "const float centered = mpas_mul("),
+    "const float upwind = mpas_div(", "const float upwind = mpas_mul(")
+
+
+def _w5_kernel_text(body: str, name: str) -> str:
+    """The text of one extern "C" kernel of ``body``, from its signature to its closing brace."""
+    head = f'extern "C" __global__ void {name}('
+    start = body.find(head)
+    end = body.find("\n}\n", start)
+    if start < 0 or end < 0 or body.count(head) != 1:
+        raise RuntimeError(f"Wave-5 transport source derivation: kernel {name} not found once")
+    return body[start:end + 3]
+
+
+def _w5_splituh_body() -> str:
+    """The three multi-card FCT kernels of 0.7.1 with the float2 (low, residual) edge plane split in two."""
+    mono = _w5_kernel_text(_FAST_TRANSPORT_FCT_COMMON_BODY, "fct_mono_edge_and_residual_hybrid_v841")
+    mono = _w5_replace(mono, "fct_mono_edge_and_residual_hybrid_v841(", "fct_mono_edge_and_residual_splituh_w5_v841(")
+    mono = _w5_replace(mono, "    float2 * __restrict__ uh_skc,\n",
+                       "    float * __restrict__ uh_low_skc,\n    float * __restrict__ uh_res_skc,\n")
+    mono = _w5_replace(
+        mono,
+        "            uh_skc[QE3(s, k, edge, nlev, nedges)] = make_float2(up, hr);\n",
+        "            const long long uei = QE3(s, k, edge, nlev, nedges);\n"
+        "            uh_low_skc[uei] = up;\n"
+        "            uh_res_skc[uei] = hr;\n",
+    )
+    scale = _w5_kernel_text(_FAST_TRANSPORT_FCT_SPLIT_BODY, "fct_vh_low_order_scale_split_hybrid_v841")
+    scale = _w5_replace(scale, "fct_vh_low_order_scale_split_hybrid_v841(", "fct_vh_low_order_scale_splituh_w5_v841(")
+    scale = _w5_replace(scale, "    const float2 * __restrict__ uh_skc,\n",
+                        "    const float * __restrict__ uh_low_skc,\n    const float * __restrict__ uh_res_skc,\n")
+    scale = _w5_replace(
+        scale,
+        "                    const float2 uh = uh_skc[QE3(s, k, ed[slot], nlev, nedges)];\n",
+        "                    const long long uei = QE3(s, k, ed[slot], nlev, nedges);\n"
+        "                    const float2 uh = make_float2(uh_low_skc[uei], uh_res_skc[uei]);\n",
+    )
+    scale = _w5_replace(
+        scale,
+        "                const float2 uh = uh_skc[QE3(s, k, edge, nlev, nedges)];\n",
+        "                const long long uei = QE3(s, k, edge, nlev, nedges);\n"
+        "                const float2 uh = make_float2(uh_low_skc[uei], uh_res_skc[uei]);\n",
+    )
+    finish = _w5_kernel_text(_FAST_TRANSPORT_FCT_SPLIT_BODY, "fct_finish_hvlimit_split_hybrid_v841")
+    finish = _w5_replace(finish, "fct_finish_hvlimit_split_hybrid_v841(", "fct_finish_hvlimit_splituh_w5_v841(")
+    finish = _w5_replace(finish, "    const float2 * __restrict__ uh_skc,\n", "    const float * __restrict__ uh_res_skc,\n")
+    finish = _w5_replace(finish, "uh_skc[QE3(s, k, ed[slot], nlev, nedges)].y", "uh_res_skc[QE3(s, k, ed[slot], nlev, nedges)]")
+    finish = _w5_replace(finish, "uh_skc[QE3(s, k, e, nlev, nedges)].y", "uh_res_skc[QE3(s, k, e, nlev, nedges)]")
+    if "uh_skc" in mono + scale + finish:
+        raise RuntimeError("Wave-5 transport source derivation: a float2 uh_skc access is left in the split kernels")
+    return ("\n/* Wave 5: multi-card FCT with separate low-order / residual edge planes */\n"
+            + mono + "\n" + scale + "\n" + finish)
+
+
+_FAST_TRANSPORT_FCT_SPLITUH_W5_BODY = _w5_splituh_body()
+_FAST_TRANSPORT_RK12_SOURCE_W5 = _TRANSPORT_COMMON_HEADER_W5 + _FAST_TRANSPORT_RK12_BODY
+_FAST_TRANSPORT_FCT_SOURCE_W5 = (
+    _TRANSPORT_COMMON_HEADER_W5 + _FAST_TRANSPORT_FCT_COMMON_BODY + _FAST_TRANSPORT_FCT_SINGLE_BODY
+)
+_FAST_TRANSPORT_FCT_SPLIT_SOURCE_W5 = (
+    _TRANSPORT_COMMON_HEADER_W5 + _FAST_TRANSPORT_FCT_COMMON_BODY + _FAST_TRANSPORT_FCT_SPLIT_BODY
+    + _FAST_TRANSPORT_FCT_SPLITUH_W5_BODY
+)
+_W5_SPLITUH_KERNEL_NAMES = frozenset((
+    "fct_mono_edge_and_residual_splituh_w5_v841",
+    "fct_vh_low_order_scale_splituh_w5_v841",
+    "fct_finish_hvlimit_splituh_w5_v841",
+))
+TRANSPORT_W5_MODULE_PREFIX = "hexcore.cuda_transport_fast_v841.hyb9_w5"
+TARGET_W5_MODULE_KEY = "hexcore.cuda_transport_fast_v841.target.w5"
+
+
+def _wave5() -> bool:
+    from .turbo_controls import fast_wave5_enabled
+    return fast_wave5_enabled()
+
+
 _FAST_KERNELS: dict[tuple[Any, str, str, int], Any] = {}
 _COMPILE_LOCK = threading.Lock()
 _DUMMY_F32_CACHE: dict[int, Any] = {}
@@ -1126,71 +1268,81 @@ def _get_dummy_i32(cp: Any) -> Any:
     return arr
 
 
-def _get_target_unit_kernel(name: str, kernel_cache: Any | None) -> Any:
+def _get_target_unit_kernel(name: str, kernel_cache: Any | None, *, w5: bool = False) -> Any:
     cache = _base._CACHE if kernel_cache is None else kernel_cache
     if cache is None:
         from .cuda_backend.runtime import KernelCache
         cache = _base._CACHE = KernelCache()
-    key = (id(cache), "target.v1", name, 0)
+    key = (id(cache), "target.w5" if w5 else "target.v1", name, 0)
     k = _FAST_KERNELS.get(key)
     if k is None:
         with _COMPILE_LOCK:
             k = _FAST_KERNELS.get(key)
             if k is None:
-                k = cache.raw_kernel(
-                    name,
-                    _TARGET_DENSITY_SOURCE,
-                    module_key="hexcore.cuda_transport_fast_v841.target.v1",
-                )
+                if w5:
+                    k = cache.raw_kernel(name, _TARGET_DENSITY_SOURCE_W5, module_key=TARGET_W5_MODULE_KEY)
+                else:
+                    k = cache.raw_kernel(
+                        name,
+                        _TARGET_DENSITY_SOURCE,
+                        module_key="hexcore.cuda_transport_fast_v841.target.v1",
+                    )
                 _FAST_KERNELS[key] = k
     return k
 
 
-def _get_target_kernel(kernel_cache: Any | None) -> Any:
-    return _get_target_unit_kernel("transport_target_density_fast_v841", kernel_cache)
+def _get_target_kernel(kernel_cache: Any | None, *, w5: bool = False) -> Any:
+    return _get_target_unit_kernel("transport_target_density_fast_v841", kernel_cache, w5=w5)
 
 
-def _get_kernel(name: str, nt: int, kernel_cache: Any | None, *, split_fct: bool = False) -> Any:
+def _get_kernel(
+    name: str, nt: int, kernel_cache: Any | None, *, split_fct: bool = False, w5: bool = False
+) -> Any:
     cache = _base._CACHE if kernel_cache is None else kernel_cache
     if cache is None:
         from .cuda_backend.runtime import KernelCache
         cache = _base._CACHE = KernelCache()
+    if name in _W5_SPLITUH_KERNEL_NAMES and not w5:
+        raise ValueError(f"{name} is a Wave-5 kernel (WOOF_HEX_FAST_WAVE5=1 only)")
     if name in _RK12_KERNEL_NAMES:
         tu_tag = "rk12"
-        body = _FAST_TRANSPORT_RK12_SOURCE
-    elif name in _FCT_SPLIT_KERNEL_NAMES or (split_fct and name in _FCT_COMMON_KERNEL_NAMES):
+        body = _FAST_TRANSPORT_RK12_SOURCE_W5 if w5 else _FAST_TRANSPORT_RK12_SOURCE
+    elif (name in _FCT_SPLIT_KERNEL_NAMES or name in _W5_SPLITUH_KERNEL_NAMES
+          or (split_fct and name in _FCT_COMMON_KERNEL_NAMES)):
         tu_tag = "fct_split"
-        body = _FAST_TRANSPORT_FCT_SPLIT_SOURCE
+        body = _FAST_TRANSPORT_FCT_SPLIT_SOURCE_W5 if w5 else _FAST_TRANSPORT_FCT_SPLIT_SOURCE
     else:
         tu_tag = "fct"
-        body = _FAST_TRANSPORT_FCT_SOURCE
-    key = (id(cache), tu_tag, name, int(nt))
+        body = _FAST_TRANSPORT_FCT_SOURCE_W5 if w5 else _FAST_TRANSPORT_FCT_SOURCE
+    key = (id(cache), ("w5." if w5 else "") + tu_tag, name, int(nt))
     k = _FAST_KERNELS.get(key)
     if k is None:
         with _COMPILE_LOCK:
             k = _FAST_KERNELS.get(key)
             if k is None:
                 src = f"#define HEX_PACK_NT {int(nt)}\n" + body
-                k = cache.raw_kernel(
-                    name, src, module_key=f"hexcore.cuda_transport_fast_v841.hyb8.{tu_tag}.nt{int(nt)}"
-                )
+                prefix = TRANSPORT_W5_MODULE_PREFIX if w5 else "hexcore.cuda_transport_fast_v841.hyb8"
+                k = cache.raw_kernel(name, src, module_key=f"{prefix}.{tu_tag}.nt{int(nt)}")
                 _FAST_KERNELS[key] = k
     return k
 
 
 def _launch(
-    name: str, nt: int, count: int, args: tuple[Any, ...], kernel_cache: Any | None, *, split_fct: bool = False
+    name: str, nt: int, count: int, args: tuple[Any, ...], kernel_cache: Any | None, *,
+    split_fct: bool = False, w5: bool = False,
 ) -> None:
     if count <= 0:
         return
     threads = 256
     blocks = (int(count) + threads - 1) // threads
-    _get_kernel(name, nt, kernel_cache, split_fct=split_fct)((blocks,), (threads,), args)
+    _get_kernel(name, nt, kernel_cache, split_fct=split_fct, w5=w5)((blocks,), (threads,), args)
 
 
-def _launch_pack(nt: int, nlev: int, ncells: int, s_off: int, src: Any, dst: Any, kernel_cache: Any | None) -> None:
+def _launch_pack(
+    nt: int, nlev: int, ncells: int, s_off: int, src: Any, dst: Any, kernel_cache: Any | None, *, w5: bool = False
+) -> None:
     tiles = ((ncells + 127) // 128) * nlev
-    _get_kernel("transport_pack_skc_to_kcs_v841", nt, kernel_cache)(
+    _get_kernel("transport_pack_skc_to_kcs_v841", nt, kernel_cache, w5=w5)(
         (tiles,), (128,), (np.int32(nlev), np.int32(ncells), np.int32(s_off), src, dst)
     )
 
@@ -1295,6 +1447,7 @@ def _compute_rk3_target_density(
     bdy_mask_cell: Any | None = None,
     bind_density_pool: Any | None = None,
     kernel_cache: Any | None,
+    w5: bool = False,
 ) -> Any:
     """Compute exact MPAS-A v8.4.1 split-transport RK3 continuity target density + fused validation."""
     target = cp.empty_like(rho0)
@@ -1319,7 +1472,7 @@ def _compute_rk3_target_density(
     if count > 0:
         threads = 256
         blocks = (int(count) + threads - 1) // threads
-        _get_target_kernel(kernel_cache)(
+        _get_target_kernel(kernel_cache, w5=w5)(
             (blocks,),
             (threads,),
             (
@@ -1369,6 +1522,7 @@ def advance_scalars_rk3_fast_v841(
     from .cuda_dycore_fast_v841 import fast_stencil_layout, get_adv_pair_sm
 
     _validate_transport_carriers(scalar_old, scalar_tendency)
+    w5 = _wave5()
     ntracers, nlev, ncells = (int(scalar_old.shape[0]), int(scalar_old.shape[1]), int(scalar_old.shape[2]))
     nedges = int(uh_avg.shape[1])
     rho0 = rho_zz_old
@@ -1408,6 +1562,7 @@ def advance_scalars_rk3_fast_v841(
         uh_avg=uh_avg, ww_avg=ww_avg, rdzw=rdzw, rho0=rho0,
         target_flag=(column_flag if column_flag is not None else validation_flag),
         kernel_cache=kernel_cache,
+        w5=w5,
     )
 
     lpt = 8 if nlev >= 8 else nlev
@@ -1436,12 +1591,12 @@ def advance_scalars_rk3_fast_v841(
             for s_off, nt in _chunk_plan(ntracers, max_chunk=s12_chunk):
                 stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
                 edge_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
-                _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache)
+                _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache, w5=w5)
                 _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
                         (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
                          np.int32(0), np.int32(5), dummy_i32, dv, cells_on_edge,
                          stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
-                        kernel_cache)
+                        kernel_cache, w5=w5)
                 del stage_pk
                 _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
                         (np.int32(nlev), np.int32(ncells), np.int32(nedges),
@@ -1452,7 +1607,7 @@ def advance_scalars_rk3_fast_v841(
                          counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
                          edge_skc, scalar_stage, scalar_old, rho0, rho1, src_full,
                          next_stage, tflag, vflag),
-                        kernel_cache)
+                        kernel_cache, w5=w5)
                 del edge_skc
             scalar_stage = next_stage
 
@@ -1465,7 +1620,7 @@ def advance_scalars_rk3_fast_v841(
                 _launch("fct_source_old_hybrid_v841", p_nt, cell_threads,
                         (np.int32(nlev), np.int32(ncells), np.int32(p_off), np.int32(-1), dt3,
                          scalar_old, src_full, rho0, p_source),
-                        kernel_cache, split_fct=True)
+                        kernel_cache, split_fct=True, w5=w5)
                 p_src, p_src_off = p_source, 0
             else:
                 p_source, p_src, p_src_off = None, scalar_old, p_off
@@ -1473,7 +1628,7 @@ def advance_scalars_rk3_fast_v841(
             _launch("fct_minmax_from_source_hybrid_v841", p_nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(p_src_off),
                      counts, coc_t, p_src, p_minmax),
-                    kernel_cache, split_fct=True)
+                    kernel_cache, split_fct=True, w5=w5)
             return p_source, p_src, p_src_off, p_minmax
 
         # WOOF_HEX_FAST_TR_OVERLAP=1 (experimental, off by default): pass 0's source and min/max run as the
@@ -1510,28 +1665,55 @@ def advance_scalars_rk3_fast_v841(
 
             # Release stage_pk BEFORE allocating mass/vres/scale -> peak scratch <= p*(6A+I+2H).
             stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
-            _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache)
-            uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
-            _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
-                    (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
-                     dt3, vcoef, np.int32(0),
-                     stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
-                     adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
-                    kernel_cache, split_fct=True)
+            _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache, w5=w5)
+            if w5:
+                # Wave 5: the edge flux as a low-order plane and a residual plane (same words as the float2 pair).
+                uh_low_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
+                uh_res_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
+                _launch("fct_mono_edge_and_residual_splituh_w5_v841", nt, edge_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
+                         dt3, vcoef, np.int32(0),
+                         stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
+                         adv_pair_sm, n_adv, adv_cells_t, uh_low_skc, uh_res_skc, np.int32(lpt)),
+                        kernel_cache, split_fct=True, w5=True)
+            else:
+                uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
+                _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
+                         dt3, vcoef, np.int32(0),
+                         stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
+                         adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
+                        kernel_cache, split_fct=True)
             del stage_pk
 
             mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
             vres_skc = cp.empty((nt, nlev + 1, ncells), dtype=cp.float32)
             scale_in_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
             scale_out_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
-            _launch("fct_vh_low_order_scale_split_hybrid_v841", nt, cell_threads,
-                    (np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                     np.int32(s_off), np.int32(src_off), np.int32(-1), dt3, vcoef,
-                     counts, edges_t, signs_t, inv_area,
-                     scalar_stage, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
-                     uh_skc, minmax_skc, target_rk3,
-                     mass_skc, vres_skc, scale_in_skc, scale_out_skc),
-                    kernel_cache, split_fct=True)
+            if w5:
+                _launch("fct_vh_low_order_scale_splituh_w5_v841", nt, cell_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                         np.int32(s_off), np.int32(src_off), np.int32(-1), dt3, vcoef,
+                         counts, edges_t, signs_t, inv_area,
+                         scalar_stage, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
+                         uh_low_skc, uh_res_skc, minmax_skc, target_rk3,
+                         mass_skc, vres_skc, scale_in_skc, scale_out_skc),
+                        kernel_cache, split_fct=True, w5=True)
+                # The low-order plane is read by nothing after the scale kernel: release it before Round E.
+                del uh_low_skc
+                uh_skc = uh_res_skc
+                del uh_res_skc
+                finish_name = "fct_finish_hvlimit_splituh_w5_v841"
+            else:
+                _launch("fct_vh_low_order_scale_split_hybrid_v841", nt, cell_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                         np.int32(s_off), np.int32(src_off), np.int32(-1), dt3, vcoef,
+                         counts, edges_t, signs_t, inv_area,
+                         scalar_stage, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
+                         uh_skc, minmax_skc, target_rk3,
+                         mass_skc, vres_skc, scale_in_skc, scale_out_skc),
+                        kernel_cache, split_fct=True)
+                finish_name = "fct_finish_hvlimit_split_hybrid_v841"
             del src_arr, source_old_skc, minmax_skc
 
             if parts == 1:
@@ -1539,13 +1721,13 @@ def advance_scalars_rk3_fast_v841(
             else:
                 halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc, part=part, parts=parts)
 
-            _launch("fct_finish_hvlimit_split_hybrid_v841", nt, cell_threads,
+            _launch(finish_name, nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                      np.int32(s_off), np.int32(own_c), np.int32(check_fin),
                      counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
                      uh_skc, vres_skc, scale_in_skc, scale_out_skc, target_rk3, mass_skc,
                      output, vflag),
-                    kernel_cache, split_fct=True)
+                    kernel_cache, split_fct=True, w5=w5)
             del uh_skc, vres_skc, scale_in_skc, scale_out_skc, mass_skc
 
         return output
@@ -1566,14 +1748,14 @@ def advance_scalars_rk3_fast_v841(
             dt_st = np.float32(st.large_timestep)
             w_st = _stage12_target_weight(st_idx + 1, config_time_integration_order)
             _launch_pack(nt, nlev, ncells, s_off if st_idx == 0 else 0,
-                         scalar_old if st_idx == 0 else stage_skc, stage_pk, kernel_cache)
+                         scalar_old if st_idx == 0 else stage_skc, stage_pk, kernel_cache, w5=w5)
             is_last_pre = (st_idx == n_pre - 1)
             next_skc = output[s_off:s_off + nt] if is_last_pre else cp.empty((nt, nlev, ncells), dtype=cp.float32)
             _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
                      np.int32(0), np.int32(5), dummy_i32, dv, cells_on_edge,
                      stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
-                    kernel_cache)
+                    kernel_cache, w5=w5)
             _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
                      np.int32(s_off), np.int32(0), np.int32(0),
@@ -1583,7 +1765,7 @@ def advance_scalars_rk3_fast_v841(
                      counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
                      edge_skc, stage_skc, scalar_old, rho0, rho1, src_full,
                      next_skc, tflag, vflag),
-                    kernel_cache)
+                    kernel_cache, w5=w5)
             stage_skc = next_skc
 
         del edge_skc
@@ -1593,7 +1775,7 @@ def advance_scalars_rk3_fast_v841(
             _launch("fct_source_old_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(-1), dt3,
                      scalar_old, src_full, rho0, source_old_skc),
-                    kernel_cache)
+                    kernel_cache, w5=w5)
             src_arr = source_old_skc
             src_off = 0
         else:
@@ -1605,16 +1787,16 @@ def advance_scalars_rk3_fast_v841(
         _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(src_off),
                  counts, coc_t, src_arr, minmax_skc),
-                kernel_cache)
+                kernel_cache, w5=w5)
 
-        _launch_pack(nt, nlev, ncells, 0, stage_skc, stage_pk, kernel_cache)
+        _launch_pack(nt, nlev, ncells, 0, stage_skc, stage_pk, kernel_cache, w5=w5)
         uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
         _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
                 (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
                  dt3, vcoef, np.int32(0),
                  stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
                  adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
-                kernel_cache)
+                kernel_cache, w5=w5)
         del stage_pk
 
         mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
@@ -1627,7 +1809,7 @@ def advance_scalars_rk3_fast_v841(
                  stage_skc, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
                  uh_skc, minmax_skc, target_rk3,
                  mass_skc, vres_skc, scale_skc),
-                kernel_cache)
+                kernel_cache, w5=w5)
         del src_arr, source_old_skc, minmax_skc
 
         _launch("fct_finish_hvlimit_hybrid_v841", nt, cell_threads,
@@ -1637,7 +1819,7 @@ def advance_scalars_rk3_fast_v841(
                  counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
                  uh_skc, vres_skc, scale_skc, target_rk3, mass_skc,
                  output, vflag),
-                kernel_cache)
+                kernel_cache, w5=w5)
         del stage_skc, uh_skc, vres_skc, scale_skc, mass_skc
 
     return output

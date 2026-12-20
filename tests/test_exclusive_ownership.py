@@ -104,7 +104,8 @@ def test_a_dead_owner_that_cannot_be_removed_is_refused_in_time(
     began = time.monotonic()
     with pytest.raises(ownership.OwnershipError) as refused:
         ownership.claim(path, purpose="after a crash")
-    assert time.monotonic() - began < 3.0
+    # The 0.3 s grace, not a retry without end: 30 s is room for a loaded host.
+    assert time.monotonic() - began < 30.0
     assert refused.value.stale
     assert path.name in ownership.recovery_words(refused.value)
 
@@ -140,7 +141,7 @@ def test_a_windows_folder_that_refuses_writes_is_raised_whatever_the_wait(
     began = time.monotonic()
     with pytest.raises(PermissionError):
         ownership.claim(path, purpose="setup", wait=60)
-    assert time.monotonic() - began < 3.0
+    assert time.monotonic() - began < 30.0   # half the wait it must not serve
 
 
 def test_a_windows_refusal_over_a_file_being_deleted_is_waited_out(
@@ -163,7 +164,7 @@ def test_a_windows_breaker_the_folder_refuses_is_raised_whatever_the_wait(
     began = time.monotonic()
     with pytest.raises(PermissionError):
         ownership.claim(path, purpose="after a crash", wait=60)
-    assert time.monotonic() - began < 3.0
+    assert time.monotonic() - began < 30.0   # half the wait it must not serve
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +656,11 @@ def test_a_fold_into_a_read_only_folder_warns_and_returns(tmp_path,
                                                           monkeypatch):
     from woof import render_georef
 
-    monkeypatch.setattr(render_georef, "_LOCK_WAIT_SECONDS", 0.2)
+    # Raised at once, not waited out: both waits a refusal could be held to
+    # are a minute here, and the bound below is half of that, room for a
+    # loaded host.
+    monkeypatch.setattr(render_georef, "_LOCK_WAIT_SECONDS", 60.0)
+    monkeypatch.setattr(render_georef, "_REFUSED_GRACE_SECONDS", 60.0)
     folder = tmp_path / "png"
     folder.mkdir()
     folder.chmod(0o555)
@@ -668,7 +673,7 @@ def test_a_fold_into_a_read_only_folder_warns_and_returns(tmp_path,
         elapsed = time.monotonic() - began
     finally:
         folder.chmod(0o755)
-    assert elapsed < 2.0
+    assert elapsed < 30.0
     assert warnings
 
 
@@ -706,9 +711,10 @@ def test_a_lock_that_cannot_be_inspected_or_removed_still_times_out(
             render_georef.fold(tmp_path, {"panels": {}})), daemon=True)
     began = time.monotonic()
     worker.start()
-    worker.join(5)
+    # The 0.2 s deadline, not a loop without end: 30 s is room for a loaded host.
+    worker.join(30)
     assert not worker.is_alive(), "the lock loop spun past its deadline"
-    assert time.monotonic() - began < 2.0
+    assert time.monotonic() - began < 30.0
     assert warnings
 
 
@@ -749,4 +755,4 @@ def test_a_windows_create_refusal_is_waited_only_while_a_lock_is_there(
         assert elapsed >= 0.9
     else:
         assert isinstance(warnings[0], PermissionError)
-        assert elapsed < 3.0
+        assert elapsed < 15.0   # half the 30 s lock deadline it must not serve

@@ -175,3 +175,33 @@ def test_ranked_checkpoint_carries_the_domain_ozone_and_resumes_a_one_card_check
         assert _differing(one_members, again_members) == []
     finally:
         arms.close()
+
+
+def test_a_restored_ozone_grid_is_uploaded_on_the_stream_that_copies_it(tmp_path):
+    """A split run that resumes and writes a checkpoint before its next radiation call.
+
+    The restored field waits in host memory, so the checkpoint uploads it first.  The
+    upload went out on the default stream and the copy into the checkpoint on the slab's
+    compute stream, so on a busy card the copy overtook the upload and the file held
+    whatever the memory held before.  Work queued on the default stream makes that certain.
+    """
+    import cupy as cp
+    from woof.io import restart
+    arms = _Arms(_config())
+    try:
+        arms.step(STEPS)
+        one = restart.write_restart(tmp_path / "one.npz", arms.state, arms.live)
+        _, stored = restart._load_restart(one, with_arrays=True)
+        expected = np.array(stored["radiation/o33d_grid"])
+        assert np.any(expected != 0)
+        arms.streamed.restore_restart(one, arms.live)
+        arms.run.sync_all()
+        busy = cp.ones((4096, 4096), dtype=cp.float32)
+        with cp.cuda.Stream(null=True) as default:
+            for _ in range(400):
+                busy = cp.sin(busy)
+            assert not default.done, "the default stream finished before the checkpoint was asked for"
+            members = arms.run.restart_only_members()
+        assert members["radiation/o33d_grid"].tobytes() == expected.tobytes()
+    finally:
+        arms.close()

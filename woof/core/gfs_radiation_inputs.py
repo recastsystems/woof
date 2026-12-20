@@ -36,6 +36,7 @@ import os
 from dataclasses import dataclass
 
 import numpy as np
+from woof.io.netcdf_serialization import netcdf4_session
 
 try:  # the card is optional for the host-side table builders and their tests
     import cupy as cp
@@ -331,6 +332,7 @@ def merra2_month_pair(year: int, month: int, day: int, hour: int):
     return n1, n2, tx1, tx2
 
 
+@netcdf4_session()
 def read_merra2_month(path: str):
     """read_netfaer with iflip 1: float32 pressure (Pa, cumulative DELP from the top, bottom first) and float32
     mixing ratios (bottom first, values outside [0, 1] set to 1e-15). Returns (aer_pres[72,lat,lon],

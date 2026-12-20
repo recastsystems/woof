@@ -224,3 +224,40 @@ def test_a_quasi_uniform_globe_has_no_fine_regions(monkeypatch, tmp_path):
     # a refined mesh (twice finer and more) keeps its regions: the same patches at 30 km are 12 regions again
     refined = np.where(spacing < 50.0, 30.0, 60.9)
     assert len(fine_regions.regions_from_arrays(lat, lon, refined, cells, edges)) == 12
+
+
+NOVA_SCOTIA = [[43.3, -66.0], [43.8, -63.5], [45.3, -62.0], [46.0, -64.0], [45.5, -67.5], [44.2, -68.3]]
+STATIC_ZONE = {"lat": 44.7, "lon": -65.1, "width_km": 520.0, "height_km": 330.0, "cells": 12507}
+MOVING_CORE = {"lat": 54.25, "lon": -60.75, "width_km": 330.0, "height_km": 330.0, "cells": 9100}
+CORE_CAP = {"kind": "cap", "center_deg": [54.25, -60.75], "radius_km": 150.0}
+
+
+def test_a_moving_members_spec_named_for_its_grid_orders_and_names_its_views(monkeypatch, tmp_path):
+    """THE BREAKAGE THIS PREVENTS (E4 6 h moving case with a static zone, 17 Dec 2026): the members' specs
+    (NAME.spec.json beside NAME.grid.nc) list the moving core first and name the static zone, but the door read only a
+    resolution-spec.json, so the views came largest first: every segment showed the Nova Scotia zone titled "Moving
+    core" and the Labrador core "Core zoom 2"."""
+    import json
+
+    grid = tmp_path / "mn05425e29925xstart.grid.nc"
+    grid.write_bytes(b"g")
+    monkeypatch.setattr(fine_regions, "_regions_cached", lambda *a: (dict(STATIC_ZONE), dict(MOVING_CORE)))
+    assert [r["cells"] for r in fine_regions.mesh_regions(grid)] == [12507, 9100]     # no spec: largest first
+    (tmp_path / "mn05425e29925xstart.spec.json").write_text(json.dumps({"background_km": 96.0, "regions": [
+        {"shape": CORE_CAP, "spacing_km": 3.0, "transition_km": 30.0, "moving": True},
+        {"name": "nova-scotia", "spacing_km": 3.0, "shape": {"kind": "polygon", "vertices_deg": NOVA_SCOTIA}}]}))
+    (tmp_path / "start.spec.json").write_text(json.dumps({"regions": []}))       # another member's: not this grid's
+    ordered = fine_regions.mesh_regions(grid)
+    assert [r["cells"] for r in ordered] == [9100, 12507]
+    assert "name" not in ordered[0] and ordered[1]["name"] == "nova-scotia"
+
+
+def test_the_moving_core_comes_first_whatever_place_the_spec_gives_it():
+    """A spec staged before 0.7.7 listed the static zone first (and named none): the region marked "moving" is still
+    the first view, so the moving run's "Moving core" headline goes to it."""
+    regions = [dict(STATIC_ZONE), dict(MOVING_CORE)]
+    staged = {"regions": [{"spacing_km": 3.0, "shape": {"kind": "polygon", "vertices_deg": NOVA_SCOTIA}},
+                          {"spacing_km": 3.0, "shape": CORE_CAP, "moving": True}]}
+    assert [r["cells"] for r in fine_regions.spec_order(regions, staged)] == [9100, 12507]
+    unmarked = {"regions": [dict(region, moving=False) for region in staged["regions"]]}
+    assert [r["cells"] for r in fine_regions.spec_order(regions, unmarked)] == [12507, 9100]   # spec order, as before

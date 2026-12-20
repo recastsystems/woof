@@ -411,20 +411,17 @@ def test_the_toml_door_refuses_a_moving_mosaic_nest(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The offline child (woof downscale) builds its child's land surface from a
-# child-grid surface file or the parent's history, with no door that builds
-# the tiles: a mosaic child used to be accepted, interpolate the parent, and
-# stop on its first land-surface step.  Refused at the review and at the run.
-# ---------------------------------------------------------------------------
+# A parent-derived child without either source of land fractions must
+# fail before the interpolation starts.
 
 
-def test_the_offline_child_names_why_it_cannot_run_mosaic():
+def test_parent_terrain_needs_fractions_for_mosaic():
     from woof.offline_child import child_mosaic_refusal
-    words = child_mosaic_refusal(SimpleNamespace(sf_surface_mosaic=1))
-    assert "sf_surface_mosaic = 1 (Noah mosaic)" in words
+    cfg = SimpleNamespace(sf_surface_mosaic=1)
+    assert child_mosaic_refusal(cfg, own_geography=True) is None
+    words = child_mosaic_refusal(cfg, own_geography=False)
+    assert "no LANDUSEF" in words and "--parent-restart" in words
     assert "--child-config with sf_surface_mosaic = 0" in words
-    assert child_mosaic_refusal(SimpleNamespace(sf_surface_mosaic=0)) is None
-    assert child_mosaic_refusal(SimpleNamespace()) is None
 
 
 # The runner door imports cupy before it resolves the child config
@@ -432,7 +429,7 @@ def test_the_offline_child_names_why_it_cannot_run_mosaic():
 # first and never reaches the mosaic check.  That door's order is checked
 # wherever cupy imports; the review door needs no cupy and always runs.
 @pytest.mark.parametrize("door", ["review", pytest.param("run", marks=requires_cupy)])
-def test_a_mosaic_child_is_refused_before_the_parent_is_interpolated(
+def test_missing_parent_fractions_refused_before_interpolation(
         tmp_path, capsys, monkeypatch, door):
     """The deck's fitting --point child, its derived config given mosaic:
     the review (and the runner door, which no review stands in front of)
@@ -465,4 +462,4 @@ def test_a_mosaic_child_is_refused_before_the_parent_is_interpolated(
     rc = cli_main(_fitting_point_args(tmp_path))
     err = capsys.readouterr().err
     assert rc == 2 and started == []
-    assert "sf_surface_mosaic = 1 (Noah mosaic)" in err, err[-2000:]
+    assert "no LANDUSEF" in err and "--parent-terrain" in err, err[-2000:]

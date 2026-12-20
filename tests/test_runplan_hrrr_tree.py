@@ -85,7 +85,7 @@ dj_parent_cells = 0
 """
 
 
-def _drive(tmp_path, monkeypatch, follow=False, **intent):
+def _drive(tmp_path, monkeypatch, follow=False, grow=None, **intent):
     """Run the chain with every stage captured and nothing executed."""
 
     plan = _plan(tmp_path, **intent)
@@ -100,6 +100,11 @@ def _drive(tmp_path, monkeypatch, follow=False, **intent):
         config.write_text(
             config.read_text(encoding="utf-8") + _follow_block(exp),
             encoding="utf-8")
+        exp = load_experiment(config)
+    if grow is not None:
+        from woof.experiment import load_experiment
+
+        config.write_text(grow(config.read_text(encoding="utf-8"), exp), encoding="utf-8")
         exp = load_experiment(config)
 
     staged: list[tuple[str, list[str]]] = []
@@ -290,12 +295,35 @@ def test_a_follow_config_puts_the_corridor_flag_on_the_hierarchy_stage(
     assert "--statics-corridor" not in _stage(staged, "fetch")
 
 
+def test_a_dormant_nest_puts_its_own_corridor_on_the_hierarchy_stage(
+        tmp_path, monkeypatch):
+    """A nest born during the run takes its ground from a sealed corridor
+    too.  This chain asked only for a follow source, so ``woof go`` on an
+    HRRR tree with a fixed ``spawn`` nest fetched and prepared a bundle its
+    own forecast stage then refused ("seals no statics corridor")."""
+    from woof.hrrr_hierarchy_direct import _parser
+
+    def spawned(text, exp):
+        head, last = text.split("grid_id = 2", 1)
+        at = float(exp.root.run.dt) * 2
+        return (f'{head}grid_id = 2\nspawn = {{ trigger = "time", at_s = {at:.1f} }}{last}')
+
+    staged, _captured, _tree, _config = _drive(tmp_path, monkeypatch, grow=spawned)
+    parsed = _parser().parse_args(_stage(staged, "hierarchy")[3:])
+    assert parsed.statics_corridor == "2"
+    assert parsed.lifecycle_config is not None
+
+
 def test_a_still_nested_hrrr_plan_composes_exactly_what_it_always_did(
         chain_cases):
-    """Token for token, the two arms differ by one flag and nothing else.
+    """Token for token, the two arms differ by the follow flags and nothing else.
 
     A corridor that leaked into an ordinary nested HRRR run would change
-    what every existing plan prepares.
+    what every existing plan prepares.  The follow arm carries two: the
+    corridor flag, and the config the stage reads the tree-level
+    ``[relocation]`` from -- without it the corridor covered only the
+    nest's own footprint and the forecast refused it against the
+    follower's reach before its first step.
     """
     still_root, (still, *_rest) = chain_cases["still"]
     follow_root, (follow, *_rest) = chain_cases["follow"]
@@ -310,9 +338,12 @@ def test_a_still_nested_hrrr_plan_composes_exactly_what_it_always_did(
     assert set(still_shape) == set(follow_shape)
     for stage in ("fetch", "prepare"):
         assert still_shape[stage] == follow_shape[stage], stage
-    assert (still_shape["hierarchy"]
-            == [token for token in follow_shape["hierarchy"]
-                if token != "--statics-corridor"])
+    hierarchy = list(follow_shape["hierarchy"])
+    hierarchy.remove("--statics-corridor")
+    at = hierarchy.index("--lifecycle-config")
+    del hierarchy[at:at + 2]
+    assert still_shape["hierarchy"] == hierarchy
+    assert "--lifecycle-config" not in still_shape["hierarchy"]
 
 
 def test_the_flag_the_chain_composes_is_the_one_the_stage_accepts(
@@ -331,6 +362,39 @@ def test_the_flag_the_chain_composes_is_the_one_the_stage_accepts(
     # Drop `python -m woof.hrrr_hierarchy_direct`; parse the rest.
     parsed = _parser().parse_args(hierarchy[3:])
     assert parsed.statics_corridor == "all"
+
+
+def test_a_tree_level_follower_reaches_the_hierarchy_corridor(chain_cases):
+    """The namelists the stage reads cannot spell ``[relocation]``.
+
+    Without the config, a tree-level follower's corridor was its own
+    footprint and the forecast refused it before the first step ("d02
+    statics corridor covers child cells 522..641 x 387..506 of frame d01,
+    but this run's nest can reach 0..1283 x 0..1139").  The chain now
+    hands the stage its config, and the corridor experiment carries the
+    follower, so the reach the corridor is sealed over is the forecast's.
+    """
+    from dataclasses import replace
+
+    from woof.core.nest_reach import mover_reach
+    from woof.experiment import RelocationConfig, load_experiment
+    from woof.hrrr_hierarchy_direct import (_parser, with_config_lifecycle,
+                                             with_config_relocation)
+
+    staged, _captured, _tree, _config = chain_cases["follow"][1]
+    parsed = _parser().parse_args(_stage(staged, "hierarchy")[3:])
+    assert parsed.lifecycle_config is not None
+    declared = load_experiment(parsed.lifecycle_config)
+    grid_id = int(declared.relocation.grid_id)
+    # The namelists' experiment: the same tree with no [relocation].
+    native = replace(declared, relocation=RelocationConfig())
+    assert mover_reach(native, grid_id) is None
+    lifecycle = with_config_lifecycle(native, parsed.lifecycle_config)
+    assert lifecycle.relocation == native.relocation      # exported as before
+    corridor = with_config_relocation(lifecycle, parsed.lifecycle_config)
+    reach = mover_reach(corridor, grid_id)
+    assert reach is not None and reach.bounded
+    assert reach.hi_i > 0 or reach.lo_i < 0
 
 
 def test_the_document_resolver_finds_receipt_json_by_schema(tmp_path):

@@ -35,7 +35,12 @@ same order WRF-Chem's boundary preprocessors apply them:
    the surface slot at the source's surface pressure, extrapolation below it
    is constant, and the window is linear at every level (as the WIF
    climatology call; a quadratic window can undershoot a tracer below
-   zero).
+   zero).  A source on model levels keeps every level above the surface, as
+   the start's own columns do (:func:`woof.ingest.real.
+   source_column_assembly`): real.exe's rule for isobaric input drops the
+   levels within 500 Pa of the surface, which are HRRR's two lowest and most
+   of a composition model's surface layer.  An isobaric source, and every
+   source in ``physics.mode = "exact"``, keeps real.exe's 1 / 500 Pa.
 
 NOTHING HERE NAMES A SOURCE OR A SPECIES.  Variables, selectors, the
 vertical coordinate, the cadence and every conversion are row data; the only
@@ -63,12 +68,6 @@ __all__ = [
 #: (share/module_model_constants.F:34), the value WRF-Chem's own PM sums and
 #: the mass ledger convert ppmv with.
 MWDRY_G_MOL = 28.966
-
-#: real.exe's zap_close_levels default in Pa (Registry.EM_COMMON), the value
-#: the WIF climatology ingest also uses.
-ZAP_CLOSE_LEVELS_PA = 500.0
-#: real.exe's force_sfc_in_vinterp default.
-FORCE_SFC_IN_VINTERP = 1
 
 #: conversion -> (scale, divide by dry air).  ``ppmv`` scales need the row's
 #: molar mass and are built in :func:`_conversion`.
@@ -506,7 +505,7 @@ def _epoch_scale(source_row, key, cycle) -> float:
 def boundary_fields_for_grid(table, source_row, frames: SourceFrames,
                              target: TargetGrid, valid_time: datetime, *,
                              backend=None, available=None, frame=None,
-                             cycle=None
+                             cycle=None, cfg=None
                              ) -> tuple[dict[str, np.ndarray], dict]:
     """``{species: (nz, ny, nx) float32}`` of every row this source fills.
 
@@ -518,6 +517,10 @@ def boundary_fields_for_grid(table, source_row, frames: SourceFrames,
     (:func:`woof.chem_source_init.files_cycle`).  A source variable with
     ``units_epochs`` rows is brought to its declared units by its epoch's
     scale, folded into the row weights; read without a cycle it is refused.
+
+    ``cfg`` is the run's :class:`woof.config.RunConfig`; its physics mode
+    decides how a model-level column is assembled (None: this process's
+    default mode).
     """
     backend = _backend(backend)
     combine = _require(backend, "weighted_combination")
@@ -662,6 +665,19 @@ def boundary_fields_for_grid(table, source_row, frames: SourceFrames,
     p_h = plan.apply(p_src, method="bilinear")
     ps_h = plan.apply(ps_src, method="bilinear")
     nz = int(np.asarray(target.pressure).shape[0])
+    # The start's own rule: a model-level source keeps its lowest levels, an
+    # isobaric one (and exact mode) takes real.exe's assembly.  Read on the
+    # source's own grid, so a small or level target cannot hide the terrain
+    # in the levels.
+    from woof.ingest.real import (
+        assembled_surface_pressure, column_assembly_options,
+        source_column_assembly)
+    assembly = source_column_assembly(
+        p_src, cfg, source_levels=("model" if kind == "hybrid_sigma_pressure" else None),
+        surface_pressure=ps_src)
+    # The surface slot stays off the lowest level, as the start's does.
+    ps_h = np.ascontiguousarray(
+        assembled_surface_pressure(ps_h, p_h[-1], assembly), dtype=np.float32)
     out: dict[str, np.ndarray] = {}
     for name, stack in species_src.items():
         field_h = plan.apply(stack, method="bilinear")
@@ -672,9 +688,8 @@ def boundary_fields_for_grid(table, source_row, frames: SourceFrames,
         out[name] = backend.wrf_vertical_interpolate(
             field_h, field_h[bottom], p_h, ps_h,
             np.asarray(target.pressure, dtype=np.float32),
-            interp_in_logp=True, extrap="constant",
-            force_sfc_in_vinterp=FORCE_SFC_IN_VINTERP,
-            zap_close_levels=ZAP_CLOSE_LEVELS_PA, vboundb=nz)
+            interp_in_logp=True, extrap="constant", vboundb=nz,
+            **column_assembly_options(assembly))
     receipt = {
         "schema": "gpuwm.chem.boundary-remap.v1",
         "source": source_row.name,
@@ -700,6 +715,7 @@ def boundary_fields_for_grid(table, source_row, frames: SourceFrames,
                          "hydrostatic half-level pressure, lowest level at the "
                          "source surface pressure, constant below"),
         },
+        "vertical_column_assembly": assembly,
         "mwdry_g_mol": MWDRY_G_MOL,
     }
     return out, receipt

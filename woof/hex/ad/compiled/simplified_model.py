@@ -510,7 +510,8 @@ class SimplifiedPhysicsRegionalModel(RegionalMoistCompiledModel):
 
     def forward_trajectory(self, x0: Mapping[str, cp.ndarray], n_steps: int, *,
                            on_step: Callable[[int, dict[str, cp.ndarray]], None] | None = None,
-                           store_for_adjoint: bool = True) -> dict[str, Any]:
+                           store_for_adjoint: bool = True, start_step: int = 0,
+                           initial_heating=None, carry_heating: bool = False) -> dict[str, Any]:
         """The regional moist forward with the physics after TEMPO each step; ``x0`` carries tskin and tsoil too."""
         t0 = time.perf_counter()
         self._invalid.fill(0)
@@ -519,17 +520,18 @@ class SimplifiedPhysicsRegionalModel(RegionalMoistCompiledModel):
         ringed = store_for_adjoint and self.pinned_snapshots
         pre_ring = self._ring_pre if ringed else None
         mid_ring = self._ring_mid if (ringed and self.use_tempo) else None
-        self._restore(x0, 0.0, rebuild_saved=False)
+        self._restore(x0, start_step * self.dt, rebuild_saved=False)
         self.tskin = cp.asarray(x0.get("tskin", self.tskin0), dtype=cp.float32).copy()
         self.tsoil = cp.asarray(x0.get("tsoil", self.tsoil0), dtype=cp.float32).copy()
-        self._clamp_boundary(0.0)
+        self._clamp_boundary(start_step * self.dt)
         self._hold_land()
         self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
         pre, mid, phys, rates = [], [], [], []
         if on_step is not None:
             on_step(0, self._view())
-        diabatic = None
+        diabatic = initial_heating
         for k in range(n_steps):
+            step = start_step + k
             if store_for_adjoint:
                 pre.append(self._snapshot(pre_ring, k))
                 if diabatic is not None:
@@ -540,7 +542,7 @@ class SimplifiedPhysicsRegionalModel(RegionalMoistCompiledModel):
                         rates.append(cp.asnumpy(diabatic))
                 else:
                     rates.append(None)
-            self.dycore.atmosphere.state.time_seconds = k * self.dt
+            self.dycore.atmosphere.state.time_seconds = step * self.dt
             self._step_dynamics(diabatic)
             diabatic = None
             if self.use_tempo:
@@ -551,8 +553,8 @@ class SimplifiedPhysicsRegionalModel(RegionalMoistCompiledModel):
                     diabatic = rate * self.cell_keep_d[None, :]
             if store_for_adjoint:
                 phys.append(self._snapshot_physics(k if ringed else None))
-            self._physics_forward(k)
-            self._clamp_boundary((k + 1) * self.dt)
+            self._physics_forward(step)
+            self._clamp_boundary((step + 1) * self.dt)
             self._hold_land()
             self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
             if on_step is not None:
@@ -565,35 +567,47 @@ class SimplifiedPhysicsRegionalModel(RegionalMoistCompiledModel):
         wall = time.perf_counter() - t0
         self.metrics["forward_steps"] += n_steps
         self.metrics["forward_s"] += wall
-        return {"endpoint": end, "n_steps": n_steps, "pre": pre, "mid": mid, "phys": phys, "rates": rates,
+        result = {"endpoint": end, "n_steps": n_steps, "pre": pre, "mid": mid, "phys": phys, "rates": rates,
                 "wall_s": wall}
+        if carry_heating:
+            result.update(start_step=start_step, final_heating=diabatic)
+        return result
 
     def adjoint_trajectory(self, traj: Mapping[str, Any],
-                           cotangents_by_step: Mapping[int, Mapping[str, cp.ndarray]]) -> dict[str, cp.ndarray]:
+                           cotangents_by_step: Mapping[int, Mapping[str, cp.ndarray]], *,
+                           boundary_vjp=None, final_heating_grad=None, initial_heating_vjp=None) -> dict[str, cp.ndarray]:
         """The reverse sweep (as the base model's), with the physics reversed before TEMPO each step; the
         cotangents and the gradient carry tskin and tsoil."""
         t0 = time.perf_counter()
         n = int(traj["n_steps"])
         xbar = self.zero_cotangent()
-        a_rate = None
+        a_rate = final_heating_grad
+        offset = traj.get("start_step", 0)
         for k in range(n - 1, -1, -1):
+            step = offset + k
             c_t = cotangents_by_step.get(k + 1)
             if c_t:
                 for key in STATE_KEYS:
                     if c_t.get(key) is not None:
                         xbar[key] = xbar[key] + c_t[key]
+            if boundary_vjp is not None:
+                boundary_vjp(step + 1, xbar)
             xbar = self.mask_boundary_cotangent(xbar)
-            xbar = self._physics_reverse(traj["phys"][k], k, xbar)
+            xbar = self._physics_reverse(traj["phys"][k], step, xbar)
             land = {key: xbar[key] for key in LAND_KEYS}
             atm = {key: xbar[key] for key in PROG_KEYS}
-            xmid = self._tempo_reverse(traj["mid"][k], (k + 1) * self.dt, atm, a_rate) if self.use_tempo else atm
-            atm, a_rate = self._dynamics_reverse(traj["pre"][k], k * self.dt, traj["rates"][k], xmid)
+            xmid = self._tempo_reverse(traj["mid"][k], (step + 1) * self.dt, atm, a_rate) if self.use_tempo else atm
+            atm, a_rate = self._dynamics_reverse(traj["pre"][k], step * self.dt, traj["rates"][k], xmid)
             xbar = {**atm, **land}
         c0 = cotangents_by_step.get(0)
         if c0:
             for key in STATE_KEYS:
                 if c0.get(key) is not None:
                     xbar[key] = xbar[key] + c0[key]
+        if boundary_vjp is not None:
+            boundary_vjp(offset, xbar)
+        if initial_heating_vjp is not None:
+            initial_heating_vjp(a_rate)
         xbar = self.mask_boundary_cotangent(xbar)
         cp.cuda.Stream.null.synchronize()
         self.metrics["adjoint_steps"] += n

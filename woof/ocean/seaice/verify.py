@@ -144,7 +144,7 @@ def compare(history: Path, analysis: Path, out: Path, *, radius: int = 3,
             raise RuntimeError("rw_wrfbatch is required for ice verification maps")
         for key in planes:
             rc = run_cf_renderer(renderer, nc, variable=key, out_dir=out/key.lower(),
-                valid=valid, bounds=bounds, table=table, size=(1100,850), receipt=out/(key.lower()+'-render.json'))
+                valid=valid, bounds=bounds, table=table, receipt=out/(key.lower()+'-render.json'))
             if rc:
                 raise RuntimeError(f'Rust CF renderer failed for {key}: {rc}')
     receipt['wall_seconds'] = time.monotonic()-started

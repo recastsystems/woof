@@ -436,3 +436,19 @@ def test_parallel_preparations_keep_logs_open_and_separate(tmp_path, monkeypatch
         assert f'member-{index}-before' in log
         assert f'member-{index}-after' in log
         assert f'member-{1-index}' not in log
+
+
+def test_the_preparation_shows_the_lines_under_a_note_that_ends_in_a_colon(tmp_path, capsys):
+    """The launcher shows the advisory lines of the log it keeps; a note's own list goes with it."""
+    def prepare():
+        print("note: 2 fields are not in these files:\n  snow depth: not published\n  sea ice: not published\ndone")
+        print("  an indented line that belongs to no note")
+        return 0
+
+    args = SimpleNamespace(output_root=tmp_path / "prepared", explain=False)
+    with prep_output.hosted_by_chain():
+        assert prep_output.run_preparation(args, prepare) == 0
+    said = capsys.readouterr().err
+    assert ("note: 2 fields are not in these files:\n  snow depth: not published\n"
+            "  sea ice: not published\n") in said
+    assert "done" not in said and "belongs to no note" not in said

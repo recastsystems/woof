@@ -138,14 +138,19 @@ fn refused(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
-fn panel(sheet: &image::RgbaImage, row: u32, column: u32) -> image::RgbaImage {
-    let (x, y) = rw_wrfbatch::compare::sheet_panel_origin(row, column, WIDTH, HEIGHT);
-    image::imageops::crop_imm(sheet, x, y, WIDTH, HEIGHT).to_image()
+/// Panel `column` of a one-row sheet, its whole cell. A panel whose header takes more rows is drawn taller, and
+/// every cell of the row is as tall as the tallest panel, the panel standing at its cell's bottom.
+fn panel(sheet: &image::RgbaImage, column: u32) -> image::RgbaImage {
+    let height = sheet.height() - rw_wrfbatch::compare::sheet_metrics(WIDTH).header_height;
+    assert!(height >= HEIGHT, "a cell {height} rows tall is shorter than the panel asked for");
+    let (x, y) = rw_wrfbatch::compare::sheet_panel_origin(0, column, WIDTH, height);
+    image::imageops::crop_imm(sheet, x, y, WIDTH, height).to_image()
 }
 
-/// The map below the title and subtitle strip.
-fn body(image: &image::RgbaImage) -> image::RgbaImage {
-    image::imageops::crop_imm(image, 0, HEIGHT / 4, WIDTH, HEIGHT - HEIGHT / 4).to_image()
+/// The map below the title and subtitle strip: the bottom rows of the cell, the panel's own whatever its height.
+fn body(cell: &image::RgbaImage) -> image::RgbaImage {
+    let rows = HEIGHT - HEIGHT / 4;
+    image::imageops::crop_imm(cell, 0, cell.height() - rows, WIDTH, rows).to_image()
 }
 
 fn panel_arg(text: String) -> [String; 2] {
@@ -171,11 +176,11 @@ fn a_frame_or_window_holding_the_history_composite_draws_the_history_panel() {
     args.extend(panel_arg(format!("shifted=frames:{}@20260819T0100Z", shifted.display())));
     let path = rendered(&rw_compare(&args));
     let sheet = image::open(&path).unwrap().to_rgba8();
-    let history_body = body(&panel(&sheet, 0, 0));
+    let history_body = body(&panel(&sheet, 0));
     assert!(history_body.pixels().any(|p| p.0 != history_body.get_pixel(0, 0).0), "the history panel drew nothing");
-    assert!(body(&panel(&sheet, 0, 1)) == history_body, "the frame panel is not the history panel's map");
-    assert!(body(&panel(&sheet, 0, 2)) == history_body, "the window panel is not the history panel's map");
-    assert!(body(&panel(&sheet, 0, 3)) != history_body, "a frame 20 dBZ stronger drew alike");
+    assert!(body(&panel(&sheet, 1)) == history_body, "the frame panel is not the history panel's map");
+    assert!(body(&panel(&sheet, 2)) == history_body, "the window panel is not the history panel's map");
+    assert!(body(&panel(&sheet, 3)) != history_body, "a frame 20 dBZ stronger drew alike");
 
     let receipt: Value = serde_json::from_slice(&std::fs::read(path.with_extension("json")).unwrap()).unwrap();
     let columns = receipt["rows"][0]["columns"].as_array().unwrap();

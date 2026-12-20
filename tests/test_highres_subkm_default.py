@@ -227,7 +227,7 @@ def test_a_declared_block_s_refusal_still_names_its_own_key(
 
 # ---------------------------------------------------------------------------
 # Land cover and soil on grids at 600 m or finer.  Breakage (WOOF
-# run_16ac1140cf20cde6, 2026-11-11, a 1 km -> 333 m -> 111 m HRRR tree): the
+# the recorded run, 2026-11-11, a 1 km -> 333 m -> 111 m HRRR tree): the
 # 111 m grid's LU_INDEX was 30-arc-second blocks of 7 x 8-9 cells, and its
 # 2 m temperature showed them as sharp-edged warm rectangles 1-2 km across.
 # ---------------------------------------------------------------------------

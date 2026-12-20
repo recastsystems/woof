@@ -1,0 +1,87 @@
+{
+  "source": "gpuwm/core/kernels/cloud_shadow3d.cu",
+  "source_sha256": "0179a21f91132d2b921f21e5f26c0dfa26bab219f174aaed912c722e7bdad3c7",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "cloud_shadow3d_layers",
+      "tl_name": "cloud_shadow3d_layers_tl",
+      "ad_name": "cloud_shadow3d_layers_ad",
+      "args": [
+        {"name": "qc", "type": "real", "role": "in", "array_id": 0},
+        {"name": "qi", "type": "real", "role": "in", "array_id": 1},
+        {"name": "qs", "type": "real", "role": "in", "array_id": 2},
+        {"name": "qcb", "type": "real", "role": "in", "array_id": 3},
+        {"name": "qib", "type": "real", "role": "in", "array_id": 4},
+        {"name": "rec", "type": "real", "role": "in", "array_id": 5},
+        {"name": "rei", "type": "real", "role": "in", "array_id": 6},
+        {"name": "res", "type": "real", "role": "in", "array_id": 7},
+        {"name": "rho", "type": "real", "role": "in", "array_id": 8},
+        {"name": "dz", "type": "real", "role": "in", "array_id": 9},
+        {"name": "cosz", "type": "real", "role": "in", "array_id": 10},
+        {"name": "direct", "type": "real", "role": "in", "array_id": 11},
+        {"name": "diffuse", "type": "real", "role": "in", "array_id": 12},
+        {"name": "clear", "type": "real", "role": "in", "array_id": 13},
+        {"name": "tau", "type": "real", "role": "out"},
+        {"name": "source", "type": "real", "role": "out"},
+        {"name": "column", "type": "real", "role": "out"},
+        {"name": "scattered", "type": "real", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "cloud_shadow3d_slant",
+      "tl_name": "cloud_shadow3d_slant_tl",
+      "ad_name": "cloud_shadow3d_slant_ad",
+      "args": [
+        {"name": "tau", "type": "real", "role": "in", "array_id": 0},
+        {"name": "zw", "type": "real", "role": "in", "array_id": 1},
+        {"name": "cosz", "type": "real", "role": "in", "array_id": 2},
+        {"name": "east", "type": "real", "role": "in", "array_id": 3},
+        {"name": "north", "type": "real", "role": "in", "array_id": 4},
+        {"name": "through", "type": "real", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_x", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_y", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "cloud_shadow3d_ring",
+      "tl_name": "cloud_shadow3d_ring_tl",
+      "ad_name": "cloud_shadow3d_ring_ad",
+      "args": [
+        {"name": "source", "type": "real", "role": "in", "array_id": 0},
+        {"name": "zw", "type": "real", "role": "in", "array_id": 1},
+        {"name": "cells", "type": "real", "role": "in", "array_id": 2},
+        {"name": "arriving", "type": "real", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_x", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_y", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "cloud_shadow3d_flux",
+      "tl_name": "cloud_shadow3d_flux_tl",
+      "ad_name": "cloud_shadow3d_flux_ad",
+      "args": [
+        {"name": "cosz", "type": "real", "role": "in", "array_id": 0},
+        {"name": "direct", "type": "real", "role": "in", "array_id": 1},
+        {"name": "diffuse", "type": "real", "role": "in", "array_id": 2},
+        {"name": "clear", "type": "real", "role": "in", "array_id": 3},
+        {"name": "column", "type": "real", "role": "in", "array_id": 4},
+        {"name": "through", "type": "real", "role": "in", "array_id": 5},
+        {"name": "scattered", "type": "real", "role": "in", "array_id": 6},
+        {"name": "arriving", "type": "real", "role": "in", "array_id": 7},
+        {"name": "direct_out", "type": "real", "role": "out"},
+        {"name": "diffuse_out", "type": "real", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

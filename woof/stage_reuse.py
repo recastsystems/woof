@@ -73,6 +73,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -744,6 +745,117 @@ def _next_segment(root: Path) -> Path:
         if not io_path(candidate).exists() and not io_path(candidate).is_symlink():
             return candidate
         ordinal += 1
+
+
+_SEGMENT_NAME = re.compile(rf"^{re.escape(SEGMENT_PREFIX)}(\d+)$")
+
+#: ``wrfout_d02_1974-04-03_18_00_00``: the domain and valid time a history
+#: frame's NAME carries.  Colon and ``T`` spellings are accepted, as every
+#: other reader of these names in the package accepts them.
+_FRAME_STAMP = re.compile(
+    r"^wrfout_(?P<grid>d\d{2})_(?P<date>\d{4}-\d{2}-\d{2})[_T]"
+    r"(?P<h>\d{2})[:_](?P<m>\d{2})[:_](?P<s>\d{2})")
+
+
+def _segment_ordinal(part: str) -> int | None:
+    match = _SEGMENT_NAME.match(part)
+    return int(match.group(1)) if match is not None else None
+
+
+def _frame_stamp(path) -> tuple[str, datetime] | None:
+    match = _FRAME_STAMP.match(Path(path).name)
+    if match is None:
+        return None
+    try:
+        valid = datetime.strptime(
+            f"{match.group('date')} {match.group('h')}:{match.group('m')}:"
+            f"{match.group('s')}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return match.group("grid"), valid
+
+
+def drop_superseded_frames(root, frames, *, path=None) -> list:
+    """``frames`` found under the run root ``root``, minus those a resume replaced.
+
+    :func:`claim_run_output` gives a resumed attempt its own
+    ``segment-NNN`` folder and leaves the earlier frames where they are.
+    An attempt killed between checkpoints has already written frames
+    past the checkpoint it resumes from, and the segment writes those
+    valid times again.  So a later segment SUPERSEDES the earlier
+    folders' frames of the same domain from its own first frame's valid
+    time on (the resume point); earlier frames before that stay.  The
+    result has each valid time of a domain once per run, and nothing on
+    disk moves: an earlier receipt's frame paths keep naming real files.
+
+    ``frames`` may be paths or records; ``path`` reads the path from a
+    record.  Order is kept, so a caller's own sort survives.  A frame
+    whose name carries no valid time, or that is not under ``root``, is
+    kept as given.  A segment applies to the run folder it sits in, so a
+    root holding several runs (ensemble members) is read per member.
+    """
+
+    root = Path(root)
+    path = path or (lambda frame: frame)
+    rows = []
+    starts: dict[tuple, datetime] = {}
+    for frame in frames:
+        where = Path(path(frame))
+        stamp = _frame_stamp(where)
+        try:
+            parts = where.relative_to(root).parts[:-1]
+        except ValueError:
+            parts = None
+        rows.append((frame, stamp, parts))
+        if stamp is None or parts is None:
+            continue
+        for index, part in enumerate(parts):
+            ordinal = _segment_ordinal(part)
+            if ordinal is not None:
+                key = (parts[:index], ordinal, stamp[0])
+                if key not in starts or stamp[1] < starts[key]:
+                    starts[key] = stamp[1]
+                break
+    if not starts:
+        return [frame for frame, _, _ in rows]
+
+    def superseded(parts, stamp) -> bool:
+        grid, valid = stamp
+        for (anchor, ordinal, segment_grid), begins in starts.items():
+            if (segment_grid != grid or valid < begins
+                    or parts[:len(anchor)] != anchor):
+                continue
+            rest = parts[len(anchor):]
+            own = _segment_ordinal(rest[0]) if rest else None
+            if own is None and any(_segment_ordinal(part) is not None
+                                   for part in rest):
+                continue
+            if (own or 0) < ordinal:
+                return True
+        return False
+
+    return [frame for frame, stamp, parts in rows
+            if stamp is None or parts is None or not superseded(parts, stamp)]
+
+
+def effective_history_frames(root) -> dict[str, list[Path]]:
+    """A run root's history frames per domain (``"d01"`` ...), in time order.
+
+    The frames :func:`woof.render_layout.history_frames` finds, which
+    applies :func:`drop_superseded_frames`: a resumed run reads as one
+    series, each valid time once, the later segment's copy from its
+    resume point on.  (A lifecycle nest that retires and re-arms can
+    still publish one valid time in two of its episodes; that is the
+    history reader's rule, not a resume's.)
+    """
+
+    from woof.render_layout import history_frames
+
+    series: dict[str, list[Path]] = {}
+    for frame in history_frames(root):
+        if frame.grid is not None:
+            series.setdefault(frame.grid, []).append(frame.path)
+    return series
 
 
 def claim_run_output(outdir, *, flag: str = "--outdir", protected_roots=(),

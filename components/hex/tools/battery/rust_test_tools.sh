@@ -40,6 +40,11 @@ build "rw-mpas (rw_mpas_geometry, rw_mpas_mesh, rw_mpas_words)" "$eng/tools/rust
     -p rw-mpas --bin rw_mpas_geometry --bin rw_mpas_mesh --bin rw_mpas_words
 build "rw-mpas stream (rw_mpas_stream, system-netcdf)" "$eng/tools/rustwx" \
     -p rw-mpas --features system-netcdf --bin rw_mpas_stream
+# The paired reader uses its own engine names, even when the hex binaries
+# are available. Keep those lookups independent of any user bridge cache.
+build "rw-mpas host preparation" "$eng/tools/rustwx" -p rw-mpas --bin rw_mpas_hostprep
+build "rw-fetch (rw_fetch)" "$eng/tools/rustwx" -p rw-fetch --bin rw_fetch
+build "netcdf-writer (libnetcdf_writer.so)" "$eng/tools/rustwx" -p netcdf-writer --lib
 build "rw-netcdf (rw_netcdf)" "$eng/tools/rustwx" -p rw-netcdf --bin rw_netcdf
 build "grib1_bridge (libgpuwm_preprocess_cpu.so)" "$eng/tools/grib1_bridge"
 build "netcdf-copy (gpuwm-hex-netcdf-copy)" "$tree" --manifest-path rust/netcdf-copy/Cargo.toml
@@ -63,6 +68,11 @@ build "rw-s2s (rw_s2s)" "$tree" --manifest-path tools/rustwx/Cargo.toml -p rw-s2
     [ -x "$rel/hex_contract_hostprep" ] && echo "export WOOF_HEX_CONTRACT_HOSTPREP=$rel/hex_contract_hostprep"
     [ -f "$rel/libhex_history_deflate.so" ] && echo "export WOOF_HEX_HISTORY_DEFLATE_LIB=$rel/libhex_history_deflate.so"
     [ -x "$rel/rw_s2s" ] && echo "export RW_S2S_TEST_BINARY=$rel/rw_s2s WOOF_HEX_RW_S2S=$rel/rw_s2s"
+    [ -x "$rel/met_intermediate" ] && echo "export WOOF_HEX_MET_INTERMEDIATE=$rel/met_intermediate WOOF_MET_INTERMEDIATE=$rel/met_intermediate"
+    [ -x "$rel/rw_fetch" ] && echo "export GPUWM_RW_FETCH=$rel/rw_fetch"
+    [ -x "$rel/rw_mpas_hostprep" ] && echo "export WOOF_HEX_RW_MPAS_HOSTPREP=$rel/rw_mpas_hostprep WOOF_RW_MPAS_HOSTPREP=$rel/rw_mpas_hostprep"
+    [ -f "$rel/libnetcdf_writer.so" ] && echo "export WOOF_NCWRITE_BRIDGE=$rel/libnetcdf_writer.so"
+    [ -x "$rel/rw_netcdf" ] && echo "export WOOF_RW_NETCDF=$rel/rw_netcdf"
     [ -x "$rel/rw_netcdf" ] && echo "export HEX_STOCHASTIC_NETCDF_TESTS=1 HEX_STOCHASTIC_NETCDF_READER=$rel/rw_netcdf"
     [ -f "$rel/libgpuwm_preprocess_cpu.so" ] && echo "export HEX_STOCHASTIC_RUST_TESTS=1 WOOF_CPU_PREPROCESS_BRIDGE=$rel/libgpuwm_preprocess_cpu.so"
     true

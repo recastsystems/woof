@@ -4609,7 +4609,7 @@ def cuda_source(device_math_source: str, *, max_levels: int = 100, numerics: str
     if type(max_levels) is not int or max_levels < 1:
         raise ValueError("TEMPO column capacity must be a positive integer")
     return (f"#define TEMPO_NZ_MAX {max_levels}\n" + _base._shared_pow_define(device_math_source)
-            + device_math_source + _column_source(numerics, corrections) + _DRIVER + _base._mpas_source(numerics))
+            + device_math_source + _column_source(numerics, corrections) + _DRIVER + _base._mpas_source(numerics, corrections))
 
 
 @lru_cache(maxsize=None)
@@ -4637,7 +4637,7 @@ def warp_source(device_math_source: str, *, max_levels: int = 100, numerics: str
         raise ValueError("TEMPO column capacity must be a positive integer")
     return (f"#define TEMPO_NZ_MAX {max_levels}\n#define TEMPO_WARP 1\n" + _base._shared_pow_define(device_math_source)
             + device_math_source + _column_source(numerics, corrections) + corrected_warp(corrections)
-            + _base._mpas_source(numerics))
+            + _base._mpas_source(numerics, corrections))
 
 
 @lru_cache(maxsize=None)
@@ -4799,7 +4799,7 @@ def _launch_warp(module,resident,sizes,device,nz,cells,f,pbl,s,profiles,p,flags,
 # later than the tag.  Exact mode and every caller that passes no id get _COLUMN itself.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this column applies as a text pair.
-CORRECTIONS = ("TP4", "TP5", "TP6", "TP7")
+CORRECTIONS = ("TP4", "TP5", "TP6", "TP7", "TP8", "TP9")
 #: TP4 (NCAR/TEMPO 71588d1, #62, check_over_depletion): the riming graupel volume terms follow their mass
 #: terms through the cloud-water limiter, in upstream's order (after prg_gcw, before prh_hcw).
 _TP4_OLD = """        T.prg_gcw[k] = T.prg_gcw[k] * ratio;

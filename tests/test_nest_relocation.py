@@ -719,14 +719,61 @@ def test_relocate_refuses_while_the_parent_leads_the_child():
                        initializer=_explode, state_digest=lambda _s: "x")
 
 
-def test_relocate_refuses_a_jump_with_no_shared_ground():
+class _Rebuilt(Exception):
+    """Raised by an initializer to show the move reached the rebuild."""
+
+
+def test_relocate_rebuilds_a_jump_with_no_shared_ground_instead_of_refusing():
+    """A move past the whole child is a NEW PLACEMENT, not a refusal.
+
+    It used to stop the forecast here ("shares no cell with the old one;
+    that is a new domain") before anything was built.  Now it reaches the
+    rebuild, through the initializer's new-placement form when it has one
+    (the full CPU contract is in tests/test_nest_relocation_staging.py).
+    """
+    from woof.core.nest_relocation import plan_relocation, relocate_child
+
+    node = _fake_child(i_start=85, j_start=45)
+    width = int(node.cfg.run.nx) // int(node.cfg.parent_grid_ratio)
+    far = int(node.cfg.i_parent_start) - width - 1    # on the parent, no overlap
+    plan = plan_relocation(
+        placement_from=Placement(grid_id=2, i_parent_start=int(node.cfg.i_parent_start),
+                                 j_parent_start=int(node.cfg.j_parent_start)),
+        placement_to=Placement(grid_id=2, i_parent_start=far,
+                               j_parent_start=int(node.cfg.j_parent_start),
+                               generation=1),
+        parent_grid_ratio=int(node.cfg.parent_grid_ratio),
+        child_nx=int(node.cfg.run.nx), child_ny=int(node.cfg.run.ny))
+    assert plan.disjoint
+    built = []
+
+    def plain(*_a, **_k):
+        raise AssertionError("a no-overlap move used the plain move build")
+
+    def birth(new_dc, _parent, **_k):
+        built.append((int(new_dc.i_parent_start), int(new_dc.j_parent_start)))
+        raise _Rebuilt
+
+    plain.new_placement = birth
+    with pytest.raises(_Rebuilt):
+        relocate_child(node, i_parent_start=far,
+                       j_parent_start=int(node.cfg.j_parent_start),
+                       initializer=plain, static_provenance="test",
+                       state_digest=lambda _s: "x")
+    assert built == [(far, int(node.cfg.j_parent_start))]
+
+
+def test_relocate_still_refuses_a_placement_off_the_parent():
+    """The refusal that names a real breakage stays: a footprint whose
+    donors fall outside the parent has nothing to be filled from."""
     from woof.core.nest_relocation import relocate_child
 
     node = _fake_child()
-    far = node.cfg.i_parent_start + node.cfg.run.nx  # > the child's span
-    with pytest.raises(RelocationRefusal, match="shares no cell"):
+    far = node.cfg.i_parent_start + node.cfg.run.nx  # past the parent's edge
+    with pytest.raises(ValueError):
         relocate_child(node, i_parent_start=far, j_parent_start=10,
-                       initializer=_explode, state_digest=lambda _s: "x")
+                       initializer=_explode, static_provenance="test",
+                       state_digest=lambda _s: "x")
 
 
 def test_relocate_refuses_the_root_domain():

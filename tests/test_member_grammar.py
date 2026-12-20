@@ -190,7 +190,10 @@ def test_the_packaged_sets_declare_the_measured_control_conventions():
             # Some publishers distribute the control separately from the
             # encoded perturbed-member collection.
             expected = {"ecmwf-ens-open-grib2-members-v1": 50,
-                        "rrfs-ops-subset-grib2-members-v1": 5}
+                        "rrfs-ops-subset-grib2-members-v1": 5,
+                        "rrfs-ops-subset-ak-grib2-members-v1": 5,
+                        "rrfs-ops-subset-hi-grib2-members-v1": 5,
+                        "rrfs-ops-subset-pr-grib2-members-v1": 5}
             assert len(grammar.members()) == expected[grammar_id]
             continue
         conventions.add((

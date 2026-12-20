@@ -762,15 +762,18 @@ pub unsafe extern "C" fn gpuwm_masked_stencil_apply_f32(
         } else {
             let pieces = std::sync::Mutex::new(out.chunks_mut(CHUNK).enumerate());
             std::thread::scope(|scope| {
-                for _ in 0..count {
-                    scope.spawn(|| loop {
-                        let next = pieces.lock().unwrap_or_else(|p| p.into_inner()).next();
-                        let Some((chunk, piece)) = next else {
-                            break;
-                        };
-                        body(chunk * CHUNK, piece);
-                    });
-                }
+                let handles: Vec<_> = (0..count)
+                    .map(|_| {
+                        scope.spawn(|| loop {
+                            let next = pieces.lock().unwrap_or_else(|p| p.into_inner()).next();
+                            let Some((chunk, piece)) = next else {
+                                break;
+                            };
+                            body(chunk * CHUNK, piece);
+                        })
+                    })
+                    .collect();
+                crate::parallel::join_all(handles);
             });
         }
         OK

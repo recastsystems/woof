@@ -57,3 +57,15 @@ def test_every_other_forecast_keeps_mpas_default_interval():
     assert door.default_radiation_seconds(None) == 1800.0                       # MPAS route / bare door
     for suite in ("arwen_mpas_column", "tempo_edmf", "rrfs_v2_dev", "arwen_thompson_column"):
         assert door.default_radiation_seconds(SimpleNamespace(suite=suite)) == 1800.0, suite
+
+
+def test_a_named_interval_gfs_v17_does_not_take_is_said():
+    """woof's GFS v17 group calls its radiation hourly whatever the door names: the run says so (silent in 0.7.7)."""
+    from woof.hex import forecast_door as door
+
+    line = door.fixed_radiation_notice(SimpleNamespace(suite="gfs_v17"), 1800.0)
+    assert "calls its radiation every 3600 s" in line and "interval of 1800 s does not change that" in line
+    assert door.fixed_radiation_notice(SimpleNamespace(suite="gfs_v17"), 3600.0) is None
+    for suite in ("tempo_edmf", "hrrrv5", None):
+        assert door.fixed_radiation_notice(SimpleNamespace(suite=suite), 900.0) is None, suite
+    assert door.fixed_radiation_notice(None, 900.0) is None

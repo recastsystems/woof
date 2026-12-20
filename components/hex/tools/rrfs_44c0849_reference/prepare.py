@@ -55,11 +55,15 @@ pins = json.loads((reference / 'SOURCE-PINS.json').read_text())
 prepare_build.PINS = dict(prepare_build.PINS, fork=pins['model_commit'], workflow=pins['workflow_commit'],
                          submodules={r['path']: r['commit'] for r in pins['submodules']})
 # The WRF-physics data files: MPAS-Dev/MPAS-Data at the pin, as make_ref.sh fetches it. A REF made before
-# make_ref.sh has no MPAS-Data; the reference of record took the same files from its first fork build.
+# make_ref.sh has no MPAS-Data; it takes the same pinned tables (MPAS-Data c57dbc7b, tag v8.2) from the MPAS-A
+# v8.4.2 source the tests name (MPAS_REF, else ref/MPAS-Model-v8.4.2 under HEX_REFERENCE_ROOT; tests/site_support.py
+# MPAS_SOURCE_RECIPE places them there). Those 16 files are byte-identical to the 17 the reference of record took
+# from its first fork build; the 17th, ugwp_limb_tau.nc, is tracked by the fork itself and is identical too.
+# (That first build compiled Noah-MP v5.0 and is retired; its tables were never Noah-MP files.)
 tables = reference / 'MPAS-Data/atmosphere/physics_wrf/files'
 if not tables.is_dir():
-    tables = (Path(os.environ['HEX_REFERENCE_ROOT']) / 'ref/rrfs/native/51879f7aa26b3292f1e8464691e308ca1dfbae36de8c88fdf467b775cdd947d0'
-              / 'src/core_atmosphere/physics/physics_wrf/files')
+    mpas = os.environ.get('MPAS_REF') or str(Path(os.environ['HEX_REFERENCE_ROOT']) / 'ref/MPAS-Model-v8.4.2')
+    tables = Path(mpas) / 'src/core_atmosphere/physics/physics_wrf/files'
 prepare_build.prepare(reference / 'src/MPAS-Model', destination, 'gnu-strict', tables)
 
 

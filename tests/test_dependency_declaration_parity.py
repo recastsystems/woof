@@ -93,6 +93,9 @@ _FIRST_PARTY = frozenset({"woof", "tools", "tilestream",
 _PROVIDERS: dict[str, tuple[str, ...]] = {
     # The folded hex model's own third-party imports (woof/hex); each is gated below.
     "boto3": ("boto3",),
+    # (1.2.10) gpuwm-hex 0.7.12: both optional, see _OPTIONAL_BY_DESIGN
+    "transformers": ("transformers",),
+    "zarr": ("zarr",),
     # (WOOF 1.1.6) nvidia.nccl, the optional NCCL wheel woof/hex/nccl_runtime.py looks in -- see _OPTIONAL_BY_DESIGN.
     "nvidia": ("nvidia-nccl-cu12", "nvidia-nccl-cu13"),
     "cfgrib": ("cfgrib",),
@@ -178,6 +181,12 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     # tools/hf_inventory.py, a maintainer inventory instrument -- see
     # _OPTIONAL_BY_DESIGN.
     "requests": ("requests",),
+    # A soil-grids s3:// copy (woof/static/highres_fetch.py) and NCCL for [devices] hosts
+    # (woof/core/multihost.py) are the boto3 and nvidia rows above -- see _OPTIONAL_BY_DESIGN.
+    # NO distribution provides this: `compression` is the standard library
+    # from Python 3.14 (compression.zstd), absent before it -- see
+    # _OPTIONAL_BY_DESIGN.
+    "compression": (),
 }
 
 #: Modules this project deliberately never declares, because a *declared*
@@ -335,14 +344,36 @@ _EARTH2_INTERPRETER = (
 )
 
 _OPTIONAL_BY_DESIGN: dict[str, str] = {
+    "transformers": (
+        "(1.2.10) gpuwm-hex 0.7.12's woof/hex/torch_bridge/huggingface.py registers the hex model with Transformers "
+        "when a user calls it, and the runnable example woof/hex/examples/differentiable/hybrid.py imports it inside "
+        "its WeatherNext 2 branch; no door imports either, and components/hex/docs/differentiable/WEATHER.md names "
+        "the install."
+    ),
+    "zarr": (
+        "(1.2.10) gpuwm-hex 0.7.12's woof/hex/hillclimb/fast_data.py imports it inside the reader of the fast "
+        "training trajectories, an opt-in hillclimb tool; no forecast, render or data door reads them."
+    ),
+    "compression": (
+        "woof/parent_strip.py imports compression.zstd, the standard library from Python 3.14, inside a "
+        "try/ImportError: on 3.14 a parent strip is written zstd, before it the built-in deflate codec is "
+        "used, and reading a zstd strip without it refuses by naming Python 3.14. No distribution supplies "
+        "it, so there is nothing to declare; on 3.14 the scan counts it as the standard library."
+    ),
+    "boto3": (
+        "woof/static/highres_fetch.py imports it only when the soil-grids copy variable names an s3:// "
+        "copy, to read it with this machine's own AWS credentials, and says so by name when it is absent; "
+        "the public sources are read over HTTPS and a bare run never imports it. "
+        "woof/hex/analysis_bundle.py tries boto3 inside a try/except for an s3:// analysis bundle and "
+        "falls back to the HTTPS route without it; no default door needs it."
+    ),
     "nvidia": (
+        "woof/core/multihost.py looks for libnccl.so.2 in the nvidia.nccl wheel only for [devices] hosts "
+        "(experimental, 3.0.15), after WOOF_NCCL_LIBRARY; NCCL is loaded at run time and not shipped "
+        "(docs/public/MULTIGPU.md names both wheels), and a one-machine run never imports it. "
         "(WOOF 1.1.6) woof/hex/nccl_runtime.py tries nvidia.nccl inside a try/except to find libnccl.so.2 "
         "from an installed nvidia-nccl wheel, then the system library; a single-card run never loads "
         "NCCL, and a multi-card run without either is refused by name."
-    ),
-    "boto3": (
-        "woof/hex/analysis_bundle.py tries boto3 inside a try/except for an s3:// analysis bundle and "
-        "falls back to the HTTPS route without it; no default door needs it."
     ),
     "cfgrib": (
         "woof/hex/initialization.py imports cfgrib only for an explicitly selected engine='cfgrib' GRIB "

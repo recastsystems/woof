@@ -299,11 +299,18 @@ CUDA_DEFINES_PIN = {
 #: moved: the storm32 case (mp_physics=8, 32 x 32 x 35, 1 and 6 steps) ends in
 #: the same bytes as the released 3.0.6 wheel in all 18 prognostic fields
 #: (woof adjoint-test G1, RTX 5090).  Previously 9d07c169.
-#: RE-PINNED for WOOF 1.0.0: the rename rewrote the package name on 11
+#: RE-FROZEN 2026-12-17 (3.0.18, refusal audit row 26): the fallout
+#: launchers admit columns deeper than 256 levels, taking the same ``*_256``
+#: symbols compiled at a deeper capacity (woof.core.thompson_deep); at 256
+#: levels or fewer every launch is the same kernel with the same arguments
+#: (the launch inventory below is unchanged) and no answer moved:
+#: tests/test_deep_columns_gpu.py reads the same words through either
+#: capacity.  __all__ is unchanged.  Previously 9474f118.
+#: RE-PINNED for WOOF 1.0.0: the rename rewrote the package name on 14
 #: import lines of woof/core/thompson.py and nothing else, so no launcher and no
-#: keyword moved.  As the engine froze it: 9474f118.
+#: keyword moved.  As the engine froze it: 803cf07f.
 THOMPSON_PY_SHA256 = (
-    '2efc080df7927f48c8b7aab2efc942c4436491f33c0b17e556186a55a56d589b')
+    'c2dabb121b27f80ae25a31a43532dc2d18278628072ebcc9b61544dcd335dcc8')
 
 #: ``woof/core/thompson.py::__all__`` verbatim, in declaration order.
 #: mp=28 launchers live in the new ``thompson_aerosol_*.py`` modules; not
@@ -1127,8 +1134,25 @@ FROZEN_MODULE_DIGESTS = {
         # compute_120 under both loader option sets
         # (tools/kernel_ptx_identity/receipts/mynn-boulac-down-sign-ml1-default.json).
         # Previously 0a3cc76d/cf667898.
-        'c13ee57a4fcd738ad5366ce46bc21d362963495ac08da5753817f9aa3beff82e',
-        '1c66fd271e6cafa52fb949daf70a03afd62a26dc66add9a8fcb062003686d132'),
+        # MY2 (3.0.16): the gsd_41 transport with the air density under
+        # MYNN_COLUMN_MASS only (correct mode), and one new entry,
+        # mynn_generated_post_mass.  Without the define every entry the unit
+        # had compiles to the PTX it had at rel/3.0.16 1294b517d3, at
+        # compute_89 and compute_120 under both loader option sets
+        # (tools/kernel_ptx_identity/receipts/mynn-column-mass-my2-default.json).
+        # Previously c13ee57a/1c66fd27.
+        # MY3 (3.0.18): the tendency kernel builds
+        # theta before the moisture repair, which adds its fill's heat once
+        # (NCAR/MYNN-EDMF e4476911), under MYNN_FILL_HEAT_ONCE only (correct
+        # mode).  Without the define every entry compiles to the PTX it had
+        # at cut3018/e-prep 8b5085588a, at compute_89 and compute_120, for
+        # the wrf_461, gsd_41 (with and without MYNN_COLUMN_MASS), v6.1, fast
+        # and ArWen+ forms; with it only mynn_tendencies_columns (and ArWen+'s
+        # repair fallback) moves
+        # (tools/kernel_ptx_identity/receipts/mynn-fill-heat-once-my3-default.json).
+        # Reading: tests/test_mynn_fill_heat_once.py.  Previously 29715094/fcd2342f.
+        'eb64bd554f761c95e05b7a9f0a8643e3134c075cd4974dafad45f96109807431',
+        'be6497c7a130b11789f9e13edcf089cc13d40eff485dd52241598011ab3f8337'),
     'mynn_surface': (
         # Re-pinned by the cat6 fix, 2026-11-02: 51bb93111ee (export hygiene)
         # rewrote comments only in glibc_flt32.cuh, flt32_expf_fma.cuh, kf.cu,
@@ -1150,8 +1174,21 @@ FROZEN_MODULE_DIGESTS = {
         # in only under OCEAN_WAVE_ROUGHNESS (woof/core/mynn_sfclay.py
         # defines it only with a coupled wave model); without it the
         # preprocessed unit is the previous one.  Previously b8b5b9b5/2c93b3ba.
-        'a02979c2ef27ce361f092675cef0d55705be6ff3f298a04b7e969b1c9694bdd9',
-        'a9abd5020db8a204e3f538e9af69ebb903c2b329c56c258d5286bfdf18cc5ddf'),
+        # Re-pinned for 3.0.16 (gsl_wrf39's z/L search in a fast run): the
+        # fork's give-up value 8*Ri (5*Ri) became MYNN_ZOLRI_GIVEUP, which is
+        # that value unless MYNN_ZOLRI_SOLVE is defined, and the define enters
+        # only through zolri_solve_enabled() (a fast ArWen door).  Reading:
+        # without it the fork and wrf_461 column oracles hold at 0 ULP as
+        # before (tests/test_mynn_sfclay_gsl_wrf39.py); with it an 81 W/m2 step
+        # of the heat flux over 0.005 K of skin temperature is gone.
+        # Previously a02979c2/a9abd502.
+        # RE-PINNED by pbl3d_opt = 1 (woof.core.pbl3d): anisotropic stability
+        # functions over stable land, compiled in only under
+        # MYNN_SFCLAY_ANISO; without it the preprocessed unit is the previous
+        # one.  Previously a02979c2, and 013ee74c
+        # with the z/L search alone.
+        '0a40048b7d77ed88a7181f7be159e547c32690f2512aeeeb2380e7a692beee77',
+        '4675ce1b40e497753318f966af9780b944ef2047f281e4a7471f30c5b73bf38e'),
     'nest': (
         # Re-pinned for a combined four-side boundary launch. The original
         # single-side entry point and SINT expression tree remain unchanged.
@@ -1529,8 +1566,17 @@ FROZEN_MODULE_DIGESTS = {
         # sm_89 unchanged (the compute_89 PTX with __fdiv_rn spelled '/' is
         # identical to the base's); Blackwell cards now round these quotients
         # IEEE-correctly.  Previously 224e22e7/311068aa.
+        # Re-pinned for 3.0.15 (r1micro, 6f696e4b55): the fast default path
+        # (nssl2_nucond_default.cu, composed into this unit's compile string;
+        # nssl2_nucond.cu itself unchanged) applies the minimum graupel
+        # intercept stock WRF applies before radar.  Reading: against stock
+        # CPU WRF 4.6.1 on identical columns, false echoes 198 -> 0 (960 m
+        # root) and 62 -> 0 (July 3 km), largest 1 km error 5.85 / 6.26 dBZ
+        # -> below 1e-4; only graupel number and reflectivity move in the
+        # step.  Rounding audit: PTX rows unchanged, native sites unchanged
+        # (sm_100 66 / 19).  Previously 10856006/c02e9add.
         '10856006ed3932b7fe67ac0732db72231bf98991cc973917d63f152fd737214d',
-        'c02e9addd1b72172d2a00512c2330177a2beee26cd0a8609a067ca143da54938'),
+        'd06ecc741a053a7cb118d6722e3339eeb38b1754a01c72254b328e9e9852b520'),
     'nssl2_qvexcess': (
         '6906dcd9f8822d73d87ff3cb6e545a1b1ddef567c16c658435d4f669f1f369dc',
         '89d27036499b7f57d780c594308766b83ef711fbc9d9c5d0ece2e79c270f6626'),
@@ -1761,8 +1807,12 @@ FROZEN_MODULE_DIGESTS = {
         # default rrtmgp_rte loader closure. Reading: Planck sources bitwise to
         # the standalone kernel on 61,440,000 lay_source words; the A3 01Z
         # history frame differs in 0 of 139 variables. Previously 5d3c8dde.
+        # 3.0.16 (compiled string only; the strict .cu is unchanged): the default
+        # unit rrtmgp_rte_default.cu writes the SW two-stream in 1 - ssa, so a cloud
+        # that absorbs nothing keeps its light (tests/test_rrtmgp_sw_energy_closure_gpu.py).
+        # Previously 6102cf8f.
         'df88dbe27a0e618e747df3948ee8c131d9471c14eb9ce35ff2f8246b0e8b36ea',
-        '6102cf8f3d37265c6aa260d7ddedc4045efc7b0b051f210924611e011fc28eda'),
+        '3196dd725e99e7ea97a6051bf76dbc599c4962941943d52a7cb3674937630b7c'),
     'rrtmgp_validation': (
         'c3a2554827e7c39db269d0fa1d5ad594d1623d6974be859a1ae3a044d438951f',
         '36f7a4dccc8c66be225e16fdd6088f0fafa7a357ac1aba9b4a99f98af297c370'),
@@ -1872,7 +1922,16 @@ FROZEN_MODULE_DIGESTS = {
         # lsmruc.csv and sfctmp.csv residue maps (26 and 11 cells) are empty.
         # tests/test_ruc_nzs_tier.py inverts the hunks by name before its
         # historical digests.  Previously f2de42c4/48bb40b7.
-        'f435298be63975bee606873f5aba969e4faae0ed1a506a8da9a973cca9dc10e2',
+        # Re-pinned for 3.0.16, FILE digest only: two guarded arms,
+        # GPUWM_RUC_SNOW_CLOSURE (ruc_snow_closure, opt-in) and
+        # GPUWM_RUC_CANOPY_DRIP (a fast ArWen door).  ruc_tier.resolve_ruc_guards
+        # picks the arms before the text is compiled, so with neither on the
+        # compile string below is the one pinned before, unmoved.  The drip arm
+        # returns a full canopy's surplus once: of 7.2 mm/h, WRF's words lose
+        # 19.5 percent where rain falls on a pack and add 185 percent where rain
+        # and snow fall on partial cover (tests/test_ruc_gpu.py).
+        # File digest previously f435298b.
+        '5cb296c02752d204ebc809929833955702149b139532f48d2e65cb712ffae1f2',
         '9318bf85bc57a5c2c5cf324b5bd7cc8b5b0520951f3585eb4853b4e213781690'),
     'saxpy': (
         # 2.8.2: four values per thread with aligned vector loads/stores.

@@ -49,6 +49,21 @@ def matched_gauges(manifest_path, node_ids):
     return matched, None if matched else "no fabric gauge lies on the routed roster"
 
 
+def water_cells(physics, manifest_path, out):
+    """Write the forecast's water cells for the map step; None when there are none to give.
+
+    The streamflow map leaves out channel cells on a lake; the Rust map step
+    decides which water is a lake (``render_map.rs``). The static land mask is
+    used, not XLAND, which calls an ice-covered lake land.
+    """
+    mask = (getattr(physics, "fields", None) or {}).get("landmask")
+    grid = json.loads(Path(manifest_path).read_text()).get("grid") or {}
+    if mask is None or tuple(mask.shape) != (grid.get("ny"), grid.get("nx")):
+        return None
+    out.write_bytes((mask < 0.5).astype("u1").tobytes())
+    return out
+
+
 def publish(physics, settings, *, outdir, dx_m, renderer_runner=None):
     """Write the hydro history and its rendered products; return the receipt."""
     started = time.perf_counter()
@@ -93,8 +108,11 @@ def publish(physics, settings, *, outdir, dx_m, renderer_runner=None):
                 tool = _tool({"env": "WOOF_RW_HYDROFABRIC", "filename": "rw_hydrofabric",
                               "crate": "tools/nextgen_hydrofabric"})
                 map_dir = request_path.parent / "routing-map"
-                result = subprocess.run([str(tool), "prepare-render-map", str(manifest), str(map_dir)],
-                                        capture_output=True, text=True, timeout=600)
+                argv = [str(tool), "prepare-render-map", str(manifest), str(map_dir)]
+                water = water_cells(physics, manifest, request_path.parent / "water-cells.u8")
+                if water is not None:
+                    argv.append(str(water))
+                result = subprocess.run(argv, capture_output=True, text=True, timeout=600)
                 if result.returncode:
                     raise RuntimeError(f"routing map binding failed: {result.stderr[-2000:]}")
                 binding = json.loads(result.stdout)

@@ -1,0 +1,486 @@
+Renderer patch 0045 (hex 0.7.8): the two header pieces gpuwm 3.0.16 carries beside the whole-header layout of 0044.
+- A planned (auto-layout) header whose rows would cut any of its text is laid out again on more rows at the plan's own
+  sizes (plan_header_cuts, wrapped_plan_header); the canvas grows by those rows. A planned header its rows hold is
+  drawn as before. Hex draws no planned header today.
+- Hub-height maps write their window and ramp in the catalog's words ("12/12 06Z to 09Z | 1 h ramp | 3 m/s
+  threshold"), and an unthemed hub-height map writes its valid time as the other headers do; receipts keep RFC 3339.
+Applies after 0044 (patch -p1 --fuzz=0).
+
+diff --git a/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs b/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
+index fe358731..08459111 100644
+--- a/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
++++ b/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
+@@ -325,6 +325,180 @@ pub fn draw_plan_header(
+     cut
+ }
+ 
++/// A header laid out on as many rows as its words need (`wrapped_plan_header`): the title's lines, then the metadata
++/// rows, each its bold part (the valid time), its regular part (init, domain, model, grid spacing...) and its
++/// right-aligned part (the source line, or a run of its " · " segments).
++#[derive(Debug, Clone, PartialEq)]
++pub struct WrappedPlanHeader {
++    pub title_px: f32,
++    pub title_lines: Vec<String>,
++    pub meta_lines: Vec<(String, String, String)>,
++    /// True when a single word was wider than the whole header and had to be shortened.
++    pub cut: bool,
++}
++
++/// Whether the planned header as drawn on its own rows (draw_plan_header) cuts any of its text.
++pub fn plan_header_cuts(plan: &CanvasPlan, header: &PlanHeaderText) -> bool {
++    let ink = Rgba::with_alpha(0, 0, 0, 255);
++    draw_plan_header(&mut RgbaImage::new(1, 1), plan, header, ink, ink)
++}
++
++/// `tokens` packed in order onto lines at most `width` pixels wide, joined by `sep`; a token wider than a line is
++/// split at its spaces, and a word wider than a line is shortened (said in the flag).
++fn pack_tokens(tokens: &[&str], sep: &str, width: u32, size: f32, bold: bool, cut: &mut bool) -> Vec<String> {
++    let fits = |text: &str| text::text_width_px(text, size, bold) <= width;
++    let mut lines: Vec<String> = Vec::new();
++    let mut line = String::new();
++    for token in tokens {
++        let trial = if line.is_empty() { token.to_string() } else { format!("{line}{sep}{token}") };
++        if fits(&trial) {
++            line = trial;
++            continue;
++        }
++        if !line.is_empty() {
++            lines.push(std::mem::take(&mut line));
++        }
++        if fits(token) {
++            line = token.to_string();
++            continue;
++        }
++        let words: Vec<&str> = token.split(' ').filter(|word| !word.is_empty()).collect();
++        for word in words {
++            let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
++            if fits(&trial) {
++                line = trial;
++            } else {
++                if !line.is_empty() {
++                    lines.push(std::mem::take(&mut line));
++                }
++                if fits(word) {
++                    line = word.to_string();
++                } else {
++                    *cut = true;
++                    lines.push(ellipsized_px(word, width, size, bold));
++                }
++            }
++        }
++    }
++    if !line.is_empty() {
++        lines.push(line);
++    }
++    lines
++}
++
++/// The planned header on as many rows as it needs, every word drawn at the plan's own sizes: the title on one line, else
++/// wrapped at its spaces; then the valid time and the metadata, packed at their " | "
++/// separators; then the source line right-aligned on the last metadata row when it fits beside it, else on rows of its
++/// own, wrapped at its " · " separators. Used where the header on its planned rows would cut a word
++/// (plan_header_cuts); a header that fits is drawn as it always was.
++/// THE BREAKAGE THIS PREVENTS (12 Dec 2026): on a tall auto-layout map the planned header cut the valid time to "Valid
++/// 12/12..." beside a long licence credit, or ran the start of the source line off the canvas ("nit HRDPS ..."); the
++/// header must never cut the model's name, the grid spacing, the valid time or the licence credit.
++pub fn wrapped_plan_header(plan: &CanvasPlan, header: &PlanHeaderText) -> WrappedPlanHeader {
++    let width = plan.header.w.max(1);
++    let gap = (24.0 * plan.scale).round() as u32;
++    let mut cut = false;
++    let title = header.title.trim();
++    let (title_px, title_lines) = if title.is_empty() {
++        (plan.title_px, Vec::new())
++    } else if text::text_width_px(title, plan.title_px, true) <= width {
++        (plan.title_px, vec![title.to_string()])
++    } else {
++        let words: Vec<&str> = title.split(' ').filter(|word| !word.is_empty()).collect();
++        (plan.title_px, pack_tokens(&words, " ", width, plan.title_px, true, &mut cut))
++    };
++    let size = plan.meta_px;
++    let bold_w = |text: &str| text::text_width_px(text, size, true);
++    let regular_w = |text: &str| text::text_width_px(text, size, false);
++    let line_w = |bold: &str, regular: &str| match (bold.is_empty(), regular.is_empty()) {
++        (true, _) => regular_w(regular),
++        (false, true) => bold_w(bold),
++        (false, false) => bold_w(bold) + gap / 2 + regular_w(regular),
++    };
++    let mut meta_lines: Vec<(String, String, String)> = Vec::new();
++    let mut bold = header.when.as_deref().map(str::trim).unwrap_or("").to_string();
++    if !bold.is_empty() && bold_w(&bold) > width {
++        let parts: Vec<&str> = bold.split(" | ").collect();
++        let mut lines = pack_tokens(&parts, " | ", width, size, true, &mut cut);
++        bold = lines.pop().unwrap_or_default();
++        meta_lines.extend(lines.into_iter().map(|line| (line, String::new(), String::new())));
++    }
++    let mut regular = String::new();
++    for token in header.meta.split(" | ").map(str::trim).filter(|token| !token.is_empty()) {
++        let trial = if regular.is_empty() { token.to_string() } else { format!("{regular} | {token}") };
++        if line_w(&bold, &trial) <= width {
++            regular = trial;
++            continue;
++        }
++        if !bold.is_empty() || !regular.is_empty() {
++            meta_lines.push((std::mem::take(&mut bold), std::mem::take(&mut regular), String::new()));
++        }
++        let mut lines = pack_tokens(&[token], " | ", width, size, false, &mut cut);
++        regular = lines.pop().unwrap_or_default();
++        meta_lines.extend(lines.into_iter().map(|line| (String::new(), line, String::new())));
++    }
++    if !bold.is_empty() || !regular.is_empty() {
++        meta_lines.push((bold, regular, String::new()));
++    }
++    if let Some(right) = header.right.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
++        let beside = meta_lines
++            .last()
++            .is_some_and(|(bold, regular, _)| line_w(bold, regular) + gap + regular_w(right) <= width);
++        if beside {
++            if let Some(last) = meta_lines.last_mut() {
++                last.2 = right.to_string();
++            }
++        } else {
++            let parts: Vec<&str> = right.split(" · ").collect();
++            for line in pack_tokens(&parts, " · ", width, size, false, &mut cut) {
++                meta_lines.push((String::new(), String::new(), line));
++            }
++        }
++    }
++    WrappedPlanHeader { title_px, title_lines, meta_lines, cut }
++}
++
++/// The height of `wrapped` on `plan`'s rows: the plan's top and bottom pads, a title row per title line and a
++/// metadata row per metadata line.
++pub fn wrapped_header_height(plan: &CanvasPlan, wrapped: &WrappedPlanHeader) -> u32 {
++    let planned_rows = plan.title_row_h + u32::from(plan.header_rows.saturating_sub(1)) * plan.meta_row_h;
++    let pad_bottom = plan.header.h.saturating_sub(plan.pad_top + planned_rows);
++    let title_lines = wrapped.title_lines.len().max(1) as u32;
++    plan.pad_top + title_lines * plan.title_row_h + wrapped.meta_lines.len() as u32 * plan.meta_row_h + pad_bottom
++}
++
++/// Draw `wrapped` (wrapped_plan_header) in `plan`'s header band.
++pub fn draw_wrapped_plan_header(
++    img: &mut RgbaImage,
++    plan: &CanvasPlan,
++    wrapped: &WrappedPlanHeader,
++    title_color: Rgba,
++    meta_color: Rgba,
++) {
++    let left = plan.header.x as i32;
++    let right = plan.header.right() as i32;
++    let gap = (24.0 * plan.scale).round() as u32;
++    for (index, line) in wrapped.title_lines.iter().enumerate() {
++        let baseline = plan.pad_top as f32 + plan.title_row_h as f32 * (index as f32 + 0.72);
++        draw_on_baseline(img, line, left, baseline, title_color, wrapped.title_px, true);
++    }
++    let meta_top = plan.pad_top as f32 + plan.title_row_h as f32 * wrapped.title_lines.len().max(1) as f32;
++    for (index, (bold, regular, right_part)) in wrapped.meta_lines.iter().enumerate() {
++        let baseline = meta_top + plan.meta_row_h as f32 * (index as f32 + 0.70);
++        let mut x = left;
++        if !bold.is_empty() {
++            draw_on_baseline(img, bold, x, baseline, title_color, plan.meta_px, true);
++            x += (text::text_width_px(bold, plan.meta_px, true) + gap / 2) as i32;
++        }
++        if !regular.is_empty() {
++            draw_on_baseline(img, regular, x, baseline, meta_color, plan.meta_px, false);
++        }
++        if !right_part.is_empty() {
++            draw_right_on_baseline(img, right_part, right, baseline, meta_color, plan.meta_px, false);
++        }
++    }
++}
++
+ /// A tick label shortened to fit `span` pixels: thousands as `k`.
+ fn compact_label(label: &str, value: f64, span: u32, size: f32) -> String {
+     if text::text_width_px(label, size, false) <= span || value.abs() < 1000.0 {
+@@ -510,3 +684,61 @@ mod tests {
+         assert_eq!(compact_label("120", 120.0, 20, 14.0), "120");
+     }
+ }
++
++#[cfg(test)]
++mod wrapped_header_tests {
++    use super::*;
++    use crate::layout_plan::{LayoutTable, SizeClass};
++
++    #[test]
++    fn a_wrapped_header_keeps_every_word_inside_its_width() {
++        let header = PlanHeaderText::compose(
++            Some("Composite Reflectivity / UH (Core zoom 3-4.7 km) incl. parameterised convection"),
++            Some("dBZ"),
++            Some("Init 12/12 06Z | F006 | Valid 12/12 12Z | hex | render grid 3.07 km"),
++            None,
++            Some("Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified"),
++        );
++        for aspect in [0.4, 0.2, 3.0] {
++            let plan = LayoutTable::builtin().plan_map(aspect, SizeClass::Standard, 1.0);
++            let wrapped = wrapped_plan_header(&plan, &header);
++            assert!(!wrapped.cut, "{aspect}: {wrapped:?}");
++            for line in &wrapped.title_lines {
++                assert!(text::text_width_px(line, wrapped.title_px, true) <= plan.header.w, "{line}");
++            }
++            let mut words: Vec<String> = wrapped.title_lines.clone();
++            for (bold, regular, right) in &wrapped.meta_lines {
++                let mut width = 0;
++                if !bold.is_empty() {
++                    width += text::text_width_px(bold, plan.meta_px, true);
++                }
++                if !regular.is_empty() {
++                    width += text::text_width_px(regular, plan.meta_px, false);
++                }
++                assert!(width <= plan.header.w, "{aspect}: {bold} {regular}");
++                if !right.is_empty() {
++                    assert!(text::text_width_px(right, plan.meta_px, false) <= plan.header.w, "{right}");
++                }
++                words.extend([bold.clone(), regular.clone(), right.clone()]);
++            }
++            let all = words.join(" ");
++            for word in ["parameterised", "convection", "Valid 12/12 12Z", "hex", "3.07 km", "Deutscher", "modified"] {
++                assert!(all.contains(word), "{aspect}: {word} missing from {all}");
++            }
++            assert!(wrapped_header_height(&plan, &wrapped) >= plan.header.h || !plan_header_cuts(&plan, &header));
++        }
++    }
++
++    #[test]
++    fn a_header_its_rows_hold_is_not_wrapped() {
++        let header = PlanHeaderText::compose(
++            Some("2m AGL Temperature (d01 3 km)"),
++            Some("degF"),
++            Some("Init 05/26 15Z | F002 | Valid 05/26 17Z | WRF"),
++            None,
++            Some("source: ArWen"),
++        );
++        let plan = LayoutTable::builtin().plan_map(1.0, SizeClass::Standard, 1.0);
++        assert!(!plan_header_cuts(&plan, &header));
++    }
++}
+diff --git a/tools/rustwx/crates/rustwx-render/src/layout_plan.rs b/tools/rustwx/crates/rustwx-render/src/layout_plan.rs
+index 3b22fc16..53d1538b 100644
+--- a/tools/rustwx/crates/rustwx-render/src/layout_plan.rs
++++ b/tools/rustwx/crates/rustwx-render/src/layout_plan.rs
+@@ -309,6 +309,24 @@ impl CanvasPlan {
+     pub fn without_bar(&self) -> Self {
+         Self { bar: None, ..*self }
+     }
++
++    /// The same frame with a header `height` pixels tall when that is taller than its own, on `rows` rows: the map,
++    /// the bar and the canvas's foot move down by the difference, and nothing else changes. A header that wraps onto
++    /// more rows than the plan gave it (chrome_plan::wrapped_plan_header) takes its room this way.
++    pub fn with_header_height(&self, height: u32, rows: u8) -> Self {
++        let grow = height.saturating_sub(self.header.h);
++        if grow == 0 {
++            return *self;
++        }
++        Self {
++            canvas_h: self.canvas_h + grow,
++            map: PlanRect { y: self.map.y + grow, ..self.map },
++            header: PlanRect { h: self.header.h + grow, ..self.header },
++            header_rows: rows.max(self.header_rows),
++            bar: self.bar.map(|bar| PlanRect { y: bar.y + grow, ..bar }),
++            ..*self
++        }
++    }
+ }
+ 
+ /// A multi-panel sheet: one header, a grid of maps with a label strip
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 44bd04f7..9f8290e9 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -6218,6 +6218,43 @@ fn draw_frame_outlines(
+     }
+ }
+ 
++/// The planned header's text for `opts`, as draw_planned_chrome composes it.
++fn planned_header_text(opts: &RenderOpts) -> PlanHeaderText {
++    PlanHeaderText::compose(
++        opts.title.as_deref(),
++        opts.colorbar_units.as_deref().filter(|_| opts.colorbar),
++        opts.subtitle_left.as_deref(),
++        opts.subtitle_center.as_deref(),
++        opts.subtitle_right.as_deref(),
++    )
++}
++
++/// `opts` on a taller canvas when its planned header must wrap onto more rows than the plan for its canvas gave it
++/// (chrome_plan::wrapped_plan_header): the plan with the taller header is registered at the new canvas size, so the
++/// map and the bar sit below every row and nothing overlaps. None -- `opts` is drawn as it is -- with no plan, or a
++/// header its planned rows hold.
++fn planned_header_growth(opts: &RenderOpts) -> Option<RenderOpts> {
++    let plan = crate::layout_plan::canvas_plan_for(opts.width, opts.height)?;
++    if plan.header.h == 0 || plan.header_rows == 0 {
++        return None;
++    }
++    let header = planned_header_text(opts);
++    if !crate::chrome_plan::plan_header_cuts(&plan, &header) {
++        return None;
++    }
++    let wrapped = crate::chrome_plan::wrapped_plan_header(&plan, &header);
++    let height = crate::chrome_plan::wrapped_header_height(&plan, &wrapped);
++    if height <= plan.header.h {
++        return None;
++    }
++    let rows = (wrapped.title_lines.len().max(1) + wrapped.meta_lines.len()).min(u8::MAX as usize) as u8;
++    let grown = plan.with_header_height(height, rows);
++    crate::layout_plan::register_canvas_plan(grown);
++    let mut grown_opts = opts.clone();
++    grown_opts.height = grown.canvas_h;
++    Some(grown_opts)
++}
++
+ /// The chrome of a planned canvas: the header across the content width,
+ /// the frame outlines, and the colour bar at exactly the map's length.
+ #[allow(clippy::too_many_arguments)]
+@@ -6232,20 +6269,29 @@ fn draw_planned_chrome(
+     projection_clip_mask_present: bool,
+ ) -> (u128, u128) {
+     let chrome_start = Instant::now();
+-    let header = PlanHeaderText::compose(
+-        opts.title.as_deref(),
+-        opts.colorbar_units.as_deref().filter(|_| opts.colorbar),
+-        opts.subtitle_left.as_deref(),
+-        opts.subtitle_center.as_deref(),
+-        opts.subtitle_right.as_deref(),
+-    );
+-    if draw_plan_header(
+-        img,
+-        plan,
+-        &header,
+-        opts.presentation.chrome.title_color,
+-        opts.presentation.chrome.subtitle_color,
+-    ) {
++    let header = planned_header_text(opts);
++    // A header its planned rows hold is drawn on them as always; one they would cut wraps onto more rows, which
++    // planned_header_growth gave the canvas before it was drawn.
++    let cut = if crate::chrome_plan::plan_header_cuts(plan, &header) {
++        let wrapped = crate::chrome_plan::wrapped_plan_header(plan, &header);
++        crate::chrome_plan::draw_wrapped_plan_header(
++            img,
++            plan,
++            &wrapped,
++            opts.presentation.chrome.title_color,
++            opts.presentation.chrome.subtitle_color,
++        );
++        wrapped.cut
++    } else {
++        draw_plan_header(
++            img,
++            plan,
++            &header,
++            opts.presentation.chrome.title_color,
++            opts.presentation.chrome.subtitle_color,
++        )
++    };
++    if cut {
+         let full = [header.title.as_str(), header.when.as_deref().unwrap_or(""), header.meta.as_str()]
+             .join(" / ");
+         warn_subtitle_truncated("header", &full, "(cut to fit)");
+@@ -6613,6 +6659,9 @@ pub fn render_to_image_profile(
+     nx: usize,
+     opts: &RenderOpts,
+ ) -> (RgbaImage, RenderImageTiming) {
++    // A planned header its rows would cut is given a taller canvas before anything is drawn (planned_header_growth).
++    let planned = planned_header_growth(opts);
++    let opts = planned.as_ref().unwrap_or(opts);
+     // A source line laid out on header rows of its own (draw_fitted_header) asks for their height in its first
+     // drawing; the picture is then drawn again on a canvas that much taller, the map at its own size under the rows.
+     HEADER_NEED.with(|need| need.set(0));
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs b/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs
+index d40eeb31..1687d194 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs
+@@ -176,6 +176,11 @@ fn clock(t: i64) -> String {
+     d.format(if t % 3600 == 0 { "%m/%d %HZ" } else { "%m/%d %H:%MZ" })
+         .to_string()
+ }
++/// The valid time an unthemed hub-height map shows at its right: the catalog's clock ("12/12 06Z"), as every
++/// other header writes it. It was the receipts' RFC 3339 stamp ("2026-12-12T06:00:00+00:00").
++fn hub_map_valid(t: i64) -> String {
++    clock(t)
++}
+ /// "F024", or "+003:30" when the lead is not whole hours.
+ fn lead_label(init: i64, valid: i64) -> String {
+     let s = (valid - init).max(0);
+@@ -193,6 +198,27 @@ fn lead_label(init: i64, valid: i64) -> String {
+ /// valid time sat in the right-hand slot a run's theme fills with its source
+ /// label -- and showed the turbine row's id as "iec_class_2 | ideal 2.000 MW
+ /// | AGL" (WOOF-NAM the recorded run, 2026-11-14).
++/// A statistics window in the catalog's own clock: "12/12 06Z to 09Z", the end's date written only when it is another
++/// day's ("12/12 18Z to 12/13 06Z").
++/// THE BREAKAGE THIS PREVENTS (12 Dec 2026): a hub-height map's header read "2026-12-12T06:00:00+00:00 to
++/// 2026-12-12T09:00:00+00:00 | 3600 s ramp", machine timestamps and seconds on a customer's map.
++fn window_words(start: i64, end: i64) -> String {
++    let (from, to) = (clock(start), clock(end));
++    match (from.split_once(' '), to.split_once(' ')) {
++        (Some((day_from, _)), Some((day_to, hour_to))) if day_from == day_to => format!("{from} to {hour_to}"),
++        _ => format!("{from} to {to}"),
++    }
++}
++/// A ramp window in plain units: "1 h", "30 min", "45 s".
++fn duration_words(seconds: f64) -> String {
++    if seconds > 0.0 && seconds % 3600.0 == 0.0 {
++        format!("{} h", seconds / 3600.0)
++    } else if seconds > 0.0 && seconds % 60.0 == 0.0 {
++        format!("{} min", seconds / 60.0)
++    } else {
++        format!("{seconds} s")
++    }
++}
+ fn hub_rows(
+     title: &str,
+     suffix: &str,
+@@ -694,7 +720,7 @@ fn draw(
+         subtitle_left: detail.into(),
+         subtitle_center: None,
+         // (a run's theme draws its source label, and a licence's credit, in this slot)
+-        subtitle_right: utc(time),
++        subtitle_right: hub_map_valid(time),
+         width: r.width,
+         height: r.height,
+         contours: vec![],
+@@ -1195,10 +1221,9 @@ fn run(r: Request) -> Result<(), String> {
+                 records.first().and_then(|r| r.3),
+                 upper,
+                 &format!(
+-                    "{} to {} | {} s ramp | {} m/s threshold",
+-                    utc(frames[0].time),
+-                    utc(frames.last().unwrap().time),
+-                    r.options.ramp_window_seconds,
++                    "{} | {} ramp | {} m/s threshold",
++                    window_words(frames[0].time, frames.last().unwrap().time),
++                    duration_words(r.options.ramp_window_seconds),
+                     r.options.ramp_ms
+                 ),
+             )
+@@ -1454,6 +1479,13 @@ pub fn cli(args: &[String]) -> Option<Result<(), String>> {
+ mod tests {
+     use super::*;
+     #[test]
++    fn an_unthemed_hub_maps_valid_time_is_written_as_the_other_headers_write_it() {
++        let six = DateTime::parse_from_rfc3339("2026-12-12T06:00:00Z").unwrap().timestamp();
++        assert_eq!(hub_map_valid(six), "12/12 06Z");
++        assert_eq!(hub_map_valid(six + 1800), "12/12 06:30Z");
++        assert_ne!(hub_map_valid(six), utc(six), "the receipts keep RFC 3339; the map does not");
++    }
++    #[test]
+     fn shipped_rows_validate() {
+         let curves: Vec<Turbine> = serde_json::from_str(CURVES).unwrap();
+         for c in curves {
+@@ -1550,3 +1582,18 @@ pub fn product_catalog() -> Vec<String> {
+         .chain(std::iter::once("hub_all".into()))
+         .collect()
+ }
++
++#[cfg(test)]
++mod header_words_tests {
++    use super::*;
++
++    #[test]
++    fn the_window_and_the_ramp_are_written_in_the_catalogs_words() {
++        let six = DateTime::parse_from_rfc3339("2026-12-12T06:00:00Z").unwrap().timestamp();
++        assert_eq!(window_words(six, six + 3 * 3600), "12/12 06Z to 09Z");
++        assert_eq!(window_words(six + 12 * 3600, six + 24 * 3600), "12/12 18Z to 12/13 06Z");
++        assert_eq!(duration_words(3600.0), "1 h");
++        assert_eq!(duration_words(1800.0), "30 min");
++        assert_eq!(duration_words(45.0), "45 s");
++    }
++}

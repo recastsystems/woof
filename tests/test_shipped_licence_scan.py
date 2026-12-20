@@ -191,11 +191,11 @@ _EXPLAINED: dict[str, tuple[frozenset[str], str]] = {
         "forecast door refuses a Noah-MP v5.0 selection unless the run names "
         "--licence-opt-in ucar-noahmp; no default selects one"),
     "woof/hex/earth2_init_rows.json": (
-        frozenset({"cc-nc-nd-id"}),
-        "the Earth-2 start rows record each model's weight licence; the four "
-        "NC/ND rows (Pangu and GraphCast x2 CC BY-NC-SA, FuXi-S2S CC BY-NC-ND) "
-        "are default_enabled false and refused unless the exact licence is "
-        "named, and no weights are carried"),
+        frozenset({"cc-nc-nd-id", "cc-nc-nd-deed", "non-commercial"}),
+        "the Earth-2 start rows record each model's weight licence and the "
+        "attribution its maps print; the NC/ND rows (Pangu CC BY-NC-SA, "
+        "FuXi-S2S CC BY-NC-ND) are default_enabled false and refused unless "
+        "the exact licence is named, and no weights are carried"),
     "gpuwm-kernels/licenses/LICENSE-CCCL.txt": (
         frozenset({"gpl-id"}), _WHY_CCCL),
     "gpuwm-kernels-startup/licenses/LICENSE-CCCL.txt": (
@@ -298,7 +298,12 @@ def _markers_in(path: Path) -> set[str]:
 def _scan() -> dict[str, set[str]]:
     hits: dict[str, set[str]] = {}
     for relative in sorted(_carried_files()):
-        found = _markers_in(REPO_ROOT / relative)
+        try:
+            found = _markers_in(REPO_ROOT / relative)
+        except FileNotFoundError:
+            # tests/test_sdist_excludes_staged_bridges.py stages a bridge file in the tree for a moment; in a parallel
+            # run it was listed here and gone before it was read.
+            continue
         if found:
             hits[relative] = found
     return hits

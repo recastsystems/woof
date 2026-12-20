@@ -333,14 +333,23 @@ def test_the_pbl_surface_pairings_the_driver_accepts_are_wrfs_own():
             num_soil_layers=4 if land_surface else 4,
             bl_pbl_physics=pbl)
 
-    seen = {"fatal": 0, "legal": 0}
+    # ArWen-structural refusals under WRF-legal cells, each naming its
+    # breakage: SF_GFS writes no RMOL for MYNN or EEPS (3347f2f452).
+    structural = {(5, 3): "publishes no RMOL", (16, 3): "publishes no RMOL"}
+    seen = {"fatal": 0, "legal": 0, "structural": 0}
     for (pbl, surface), (verdict, citation) in \
             PBL_SURFACE_LAYER_AUTHORITY.items():
         # Noah needs a surface layer to write its exchange seam; with the
         # surface layer off that ArWen-structural refusal would mask the
-        # verdict this test is about, so the LSM comes off with it.
-        land_surface = 2 if surface else 0
-        if verdict is WRFVerdict.FATAL:
+        # verdict this test is about, so the LSM comes off with it.  The
+        # prescribed-flux SCM surface (89) writes no exchange seam either
+        # (af5ca0c3d5), so it runs with the LSM off as well.
+        land_surface = 2 if surface not in (0, 89) else 0
+        if verdict is WRFVerdict.LEGAL and (pbl, surface) in structural:
+            with pytest.raises(ValueError, match=structural[(pbl, surface)]):
+                validate_run_config(config(surface, pbl, land_surface))
+            seen["structural"] += 1
+        elif verdict is WRFVerdict.FATAL:
             with pytest.raises(UnsupportedPhysicsSuiteError) as caught:
                 validate_run_config(config(surface, pbl, land_surface))
             assert citation.path in str(caught.value)
@@ -350,7 +359,8 @@ def test_the_pbl_surface_pairings_the_driver_accepts_are_wrfs_own():
             assert validate_run_config(cfg) is cfg
             seen["legal"] += 1
 
-    # WRF's complete 16-cell table: 11 legal, 5 fatal.  Grew by exactly
-    # Shin-Hong's four cells (2 legal, 2 fatal) when bl_pbl_physics=11 was
-    # admitted; before that, 12 cells at 9 legal / 3 fatal.
-    assert seen == {"legal": 11, "fatal": 5}
+    # WRF's transcribed table: 49 cells, 27 legal (2 of them under an
+    # ArWen-structural refusal) and 22 fatal: PBL 0, 1, 5, 7, 8, 11, 16
+    # and 99 against surface layers 0, 1, 3, 5, 7 and 91, plus the ideal
+    # SCM surface (0, 89).  Earlier: 16 cells at 11 legal / 5 fatal.
+    assert seen == {"legal": 25, "structural": 2, "fatal": 22}

@@ -78,8 +78,7 @@ fn parse_args() -> Result<Option<Args>, String> {
     let mut end_lead = None;
     let mut panels = Vec::new();
     let mut columns = 2usize;
-    let mut width = 900u32;
-    let mut height = 700u32;
+    let (mut width, mut height) = (None, None);
     let labelled = |text: String| -> Result<(String, PathBuf), String> {
         let (label, path) = text
             .split_once('=')
@@ -104,8 +103,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--start-lead" => start_lead = Some(value()?.parse().map_err(|e| format!("--start-lead: {e}"))?),
             "--end-lead" => end_lead = Some(value()?.parse().map_err(|e| format!("--end-lead: {e}"))?),
             "--columns" => columns = value()?.parse().map_err(|e| format!("--columns: {e}"))?,
-            "--width" => width = value()?.parse().map_err(|e| format!("--width: {e}"))?,
-            "--height" => height = value()?.parse().map_err(|e| format!("--height: {e}"))?,
+            "--width" => width = Some(value()?.parse().map_err(|e| format!("--width: {e}"))?),
+            "--height" => height = Some(value()?.parse().map_err(|e| format!("--height: {e}"))?),
             "--woof" => {
                 let (label, path) = labelled(value()?)?;
                 panels.push((label, Source::Woof(path)));
@@ -129,6 +128,8 @@ fn parse_args() -> Result<Option<Args>, String> {
     if !panels.iter().any(|(_, s)| matches!(s, Source::Woof(_))) {
         return Err("at least one --woof frame is required: it is the grid every panel is drawn on".into());
     }
+    // No size: every panel's canvas is planned from the first run's grid.
+    let (width, height) = rw_wrfbatch::panel::canvas_size(width, height, (900, 700));
     Ok(Some(Args {
         store_root: store_root.ok_or("--store-root is required")?,
         out: out.ok_or("--out is required")?,

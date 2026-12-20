@@ -2161,12 +2161,11 @@ def _build_noahmp_compact_f32_source() -> str:
 
 
 @cuda_cache(maxsize=None, ready=True)
-def _noahmp_compact_f32_module():
+def _noahmp_compact_f32_module(options: tuple):
     import cupy as cp
-    from woof.core.noahmp_gfs import GFS_V17_OPTIONS
     src = _build_noahmp_compact_f32_source()
     flags = ["-std=c++17", "--fmad=true", "-DNMP_FP32", "-diag-suppress=177,550,549"]
-    flags += [f"-DNMP_OPT_{k}={v}" for k, v in sorted(GFS_V17_OPTIONS.items())]
+    flags += [f"-DNMP_OPT_{k}={v}" for k, v in options]
     from woof.certify.kernel_manifest import record_module
     opts = tuple(flags)
     mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
@@ -2195,7 +2194,10 @@ class NoahmpGfsCompactF32:
         fp_rec["c2xpvs"] = np.float32(fp_f64["c2"][0])
         fp_rec["tbpvs"] = fp_f64["tb"][0].astype(np.float32)
         self.d_fpvs = cp.asarray(fp_rec.view(np.uint8))
-        self._mod = _noahmp_compact_f32_module()
+        from woof.core.noahmp_gfs import announce, suite_options
+        opts = suite_options()
+        announce(opts)
+        self._mod = _noahmp_compact_f32_module(tuple(sorted(opts.items())))
         self._kcompact = self._mod.get_function("noahmp_gfs_kernel_compact")
         self._kbool = self._mod.get_function("nmp_pack_bool_from_i32")
         self._kpatch = self._mod.get_function("nmp_patch_scalars")

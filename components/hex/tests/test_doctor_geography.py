@@ -41,7 +41,7 @@ def test_a_fresh_install_doctor_exits_zero_and_names_the_geography_fetch(tmp_pat
 def test_the_fork_static_geography_is_reported_beside_the_mesh_static(tmp_path, monkeypatch):
     """render-anywhere item 2 (hex 0.6.2): doctor said the geography was complete, and every hrrrv5 init on it stopped
     for want of modis_landuse_20class_15s, which only the fork static reads. Doctor now names it, says the init
-    fetches it by itself (62 MB from NCAR, pinned), and does not block on it."""
+    fetches it by itself (62 MB, pinned, from the first source woof's table names), and does not block on it."""
     from woof import geog_assets
     from woof.hex.mpasphys.rrfs import cold_start_rrfs as cs
 
@@ -57,6 +57,8 @@ def test_the_fork_static_geography_is_reported_beside_the_mesh_static(tmp_path, 
     assert len(found) == 1, found
     assert found[0].status == doctor.INFO and not doctor.blocking_gaps(found)
     assert "lacks modis_landuse_20class_15s" in found[0].detail
-    assert "fetches modis_landuse_20class_15s by itself" in found[0].detail and "ncar" in found[0].detail
+    pin = geog_assets.archive_for("modis_landuse_20class_15s")
+    assert "fetches modis_landuse_20class_15s by itself" in found[0].detail
+    assert f"from {pin.download_source or pin.available_sources[0]}, size and sha256 pinned" in found[0].detail
     (root / "modis_landuse_20class_15s").mkdir()
     assert doctor.check_suite_geography()[0].status == doctor.VERIFIED

@@ -88,11 +88,12 @@ class PreparedRealEnsemble:
         clock.prepare_step()
         self.batch.elapsed_seconds = float(clock.elapsed_seconds_fp32)
         self.advance(refl_10cm_due=clock.history_rings_within_step())
+        from woof.vertical_step import stop_advice
         for member,report in enumerate(self.stability()):
             if report['nan']:
-                raise RuntimeError(f'member {member} integration produced a non-finite state at step {clock.step_count+1}')
+                raise RuntimeError(f'member {member} integration produced a non-finite state at step {clock.step_count+1}' + stop_advice(self.cfg, self.batch))
             if report['cfl'] is not None and not math.isfinite(float(report['cfl'])):
-                raise RuntimeError(f'member {member} integration produced a non-finite vertical Courant number at step {clock.step_count+1}')
+                raise RuntimeError(f'member {member} integration produced a non-finite vertical Courant number at step {clock.step_count+1}' + stop_advice(self.cfg, self.batch))
         clock.advance()
         self.batch.elapsed_seconds = clock.elapsed_seconds
         self.batch.clock['dtbc_fp32'] = clock.dtbc_fp32

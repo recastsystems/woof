@@ -997,8 +997,15 @@ def aside_path(path: Path, tag: str = "rejected") -> Path:
 
 
 def quarantine(path: Path, *, tag: str = "rejected") -> Path:
-    """Move ``path`` aside to a proven-free name; returns the new path."""
+    """Move ``path`` aside to a proven-free name; returns the new path.
 
+    Refused while another run reads the folder, and for a file a run found
+    there before its fetch began (:func:`woof.fetch_folder.refuse_move`).
+    """
+
+    from woof.fetch_folder import refuse_move
+
+    refuse_move(path)
     aside = aside_path(path, tag)
     os.replace(path, aside)
     return aside

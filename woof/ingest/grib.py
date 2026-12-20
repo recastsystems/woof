@@ -257,10 +257,17 @@ class Era5Snapshot:
     #: coordinates must transform the target into the same plane
     #: (:func:`woof.ingest.horiz.source_coordinate_transform`).
     projection: Mapping[str, object] | None = None
+    #: The source's id when its mapping has its snow placed by height
+    #: between points with and without snow (woof/ingest/snow_placement.py);
+    #: ``None`` maps the snow as WPS does.
+    snow_placement: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.valid_time, datetime):
             raise TypeError("valid_time must be a datetime")
+        if self.snow_placement is not None and (
+                not isinstance(self.snow_placement, str) or not self.snow_placement):
+            raise TypeError("snow_placement must be a source id or None")
         if self.valid_time.tzinfo is not None:
             raise ValueError("valid_time must be naive UTC")
         if self.projection is not None:
@@ -412,6 +419,8 @@ class Era5Snapshot:
             "field_names": np.asarray(names, dtype=np.str_),
         }
         payload.update({f"field__{name}": self.fields[name] for name in names})
+        if self.snow_placement is not None:
+            payload["snow_placement"] = np.asarray(self.snow_placement)
         np.savez(Path(path), **payload)
 
     @classmethod
@@ -427,6 +436,8 @@ class Era5Snapshot:
                 latitude=np.asarray(archive["latitude"]).copy(),
                 longitude=np.asarray(archive["longitude"]).copy(),
                 fields=fields,
+                snow_placement=(str(archive["snow_placement"].item())
+                                if "snow_placement" in archive.files else None),
             )
 
 

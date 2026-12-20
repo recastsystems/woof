@@ -192,8 +192,10 @@ def compiler_identity():
     from cupy.cuda import compiler
     from woof.certify.compile_platform import nvrtc_library
 
+    from . import cupy_compat
+
     # getVersion loads NVRTC without compiling a probe or using a device.
-    version = list(compiler._get_nvrtc_version())
+    version = list(cupy_compat.nvrtc_version(compiler))
     library = nvrtc_library()
     if library.get("status") != "resolved":
         raise ValueError("loaded NVRTC library digest is unavailable")
@@ -202,7 +204,8 @@ def compiler_identity():
             "nvrtc_package": _distribution(("nvidia-cuda-nvrtc", "nvidia-cuda-nvrtc-cu13",
                                             "nvidia-cuda-nvrtc-cu12")),
             "nvrtc_library_sha256": library["sha256"],
-            "cache_key": str(compiler._get_cupy_cache_key()),
+            # CuPy's own key through 14.2 (packs built there still match); a derived key on 14.3, which has none.
+            "cache_key": cupy_compat.cache_key(compiler),
             "use_ptx": bool(compiler._use_ptx), "use_pch": bool(compiler._use_pch),
             "debug": os.environ.get("CUPY_CUDA_COMPILE_WITH_DEBUG", "0")}
 
@@ -247,6 +250,8 @@ def request_metadata(bound):
     # NVRTC never reads extra_source (CuPy hashes it into its cache key: the
     # concatenated CuPy headers, about 190 KB on every request).  Its digest
     # binds the row to the same headers at a fraction of the pack size.
+    from .cupy_compat import set_flags
+
     extra = bound.get("extra_source")
     return {"extra_source": extra if extra is None or str(extra).startswith("sha256:")
             else "sha256:" + source_hash(extra),
@@ -254,7 +259,15 @@ def request_metadata(bound):
             "enable_cooperative_groups": bool(bound.get("enable_cooperative_groups", False)),
             "name_expressions": list(bound["name_expressions"]) if bound.get("name_expressions") else None,
             "jitify": bool(bound.get("jitify", False)),
-            "to_ltoir": bool(bound.get("to_ltoir", False))}
+            "to_ltoir": bool(bound.get("to_ltoir", False)),
+            # CuPy 14.3's header flags key the image; absent on 14.2, so its rows are unchanged.
+            **set_flags(bound)}
+
+
+def _bind_cached(function, args, kwargs):
+    """A ``_compile_with_cache_cuda`` call named by the loaded CuPy's parameters (14.3 dropped extra_source)."""
+    from .cupy_compat import bind_cached_compile
+    return bind_cached_compile(function, args, kwargs)
 
 
 def direct_metadata(filename, cache_in_memory=False):
@@ -301,8 +314,7 @@ def capture_requests():
     rows = {}
     def recording(*args, **kwargs):
         from woof.numerics import effective_options
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
+        bound = _bind_cached(original, args, kwargs)
         if isinstance(bound.get("source"), str):
             entry = {"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
                      "arch": bound.get("arch"), **request_metadata(bound)}
@@ -621,8 +633,7 @@ def _bridge(cp, pack):
         previous = getattr(previous, "__wrapped__", None)
     original = compiler._compile_with_cache_cuda
     def loading(*args, **kwargs):
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
+        bound = _bind_cached(original, args, kwargs)
         source = bound.get("source")
         if not isinstance(source, str):
             return original(*args, **kwargs)
@@ -718,8 +729,7 @@ def _install_recorder():
 
     def recording_cached(*args, **kwargs):
         from woof.numerics import effective_options
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
+        bound = _bind_cached(cached, args, kwargs)
         if isinstance(bound.get("source"), str):
             keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
                   **request_metadata(bound)})

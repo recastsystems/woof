@@ -66,6 +66,8 @@ def test_netcdf_receives_packed_array_on_caller_thread(copy_workers, monkeypatch
         variables = {"zb": Variable()}
 
     monkeypatch.setattr(host_parallel, "ThreadPoolExecutor", pool)
+    # No kept pool yet (WOOF_HEX_HOST_POOL): the call's pool is started through the executor observed above.
+    monkeypatch.setattr(host_parallel, "_POOLS", {})
     v._write_variable(Dataset(), "zb", data, Variable.dimensions,
                       units="unitless", description="edge metric")
     assert workers == [4]

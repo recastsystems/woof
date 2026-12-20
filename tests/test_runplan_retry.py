@@ -100,6 +100,16 @@ def test_a_second_fetch_into_a_filled_directory_downloads_nothing(
 
     monkeypatch.setattr(
         hrrr_transport, "_download_product", _fake_hrrr_product)
+    # Since 49f8a677f each soil file also takes the cycle's runtime surface
+    # records through the Rust backbone, a live download from NOAA; as in
+    # tests/test_fetch_stall.py, that step records its fields without moving
+    # bytes (tests/test_fetch.py owns the step itself).
+    from woof import runtime_surface_fetch
+    monkeypatch.setattr(
+        runtime_surface_fetch, "append_runtime_surface_records",
+        lambda path, *, adapter, **kwargs: [
+            {"field": row[0], "units": row[3], "selector": row[2]}
+            for row in adapter.runtime_surface_fields])
     out = tmp_path / "data"
     kwargs = dict(cycle=datetime(2026, 7, 28, 5), hours=(0, 1), area=None,
                   out=out)

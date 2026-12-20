@@ -5,10 +5,7 @@ Brought from fork jacobbieker/woof PR 488 (Apache-2.0).
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-
-import pytest
 
 from woof.hex.cuda_backend import cupy_cache
 
@@ -38,17 +35,24 @@ def test_switch_off_keeps_the_per_run_scratch(tmp_path, monkeypatch):
 
 
 def test_an_unwritable_box_root_falls_back_to_the_scratch(tmp_path, monkeypatch):
-    if os.geteuid() == 0:
-        pytest.skip("root ignores directory permissions")
+    # A privileged process can write through chmod(0555) even with a
+    # nonzero uid. Deny only the actual shared-directory creation.
     root = tmp_path / "box"
     root.mkdir()
-    root.chmod(0o555)
-    try:
-        monkeypatch.delenv(cupy_cache.SHARED_ENV, raising=False)
-        monkeypatch.setenv("WOOF_HEX_KERNEL_CACHE_ROOT", str(root))
-        assert cupy_cache.forecast_directory(tmp_path / "scratch") == tmp_path / "scratch"
-    finally:
-        root.chmod(0o755)
+    mkdir = Path.mkdir
+    denied = []
+
+    def refuse_shared(path, *args, **kwargs):
+        if path == root / "cupy":
+            denied.append(path)
+            raise PermissionError(path)
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", refuse_shared)
+    monkeypatch.delenv(cupy_cache.SHARED_ENV, raising=False)
+    monkeypatch.setenv("WOOF_HEX_KERNEL_CACHE_ROOT", str(root))
+    assert cupy_cache.forecast_directory(tmp_path / "scratch") == tmp_path / "scratch"
+    assert denied == [root / "cupy"]
 
 
 def test_the_forecast_driver_binds_the_box_cache():

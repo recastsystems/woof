@@ -1,6 +1,6 @@
 """A column-suite run's configuration crosses the rank link to a rank process.
 
-THE BREAKAGE (rrfs_v2_dev on four cards, hex 0.4.11, run_fb4825f5121040b2): the suite's configuration class is built
+THE BREAKAGE (rrfs_v2_dev on four cards, hex 0.4.11, the recorded run): the suite's configuration class is built
 at run time, pickle finds a class by its module attribute, and every column-suite run on rank processes stopped with
 PicklingError before its first step.  A one-card run sends no request, so nothing showed it there.
 """

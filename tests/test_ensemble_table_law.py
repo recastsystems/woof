@@ -44,6 +44,9 @@ REPO = Path(__file__).resolve().parents[1]
 #: An allowed word may be said. It may not be what a comparison or a match
 #: case tests against: that is a branch on the id, whatever the word also means.
 ALLOWED_WORDS = {
+    "nbm": (
+        "the NBM snow-to-liquid ratio the winter types read (snow_nbm_total, the rw_nbm_slr step, 3.0.14 "
+        "site rows): a ratio grid beside the members, not a forecast source; no comparison tests it."),
     "mapped": (
         "the generic table-driven route (a mapping and a composition document). "
         "It is the route a new model's rows use, so the word names no model. "
@@ -70,6 +73,13 @@ ALLOWED_NAMES = {
 
 #: Whole files, each a single implementation's own code or a kept import path.
 ALLOWED_FILES = {
+    "woof/ensemble/roster.py": (
+        "the member rosters (experimental, 3.0.15): each shipped roster is a data row naming its members' "
+        "engines and starts, and the GEFS donor is the roster's own perturbation store, fetched and "
+        "decoded here because no preparation runner serves it."),
+    "woof/ensemble/roster_door.py": (
+        "the door of the member rosters (experimental, 3.0.15): it hands roster.py's GEFS donor to the runs "
+        "and names the engines the roster rows name."),
     "woof/ensemble/gfs_physical_contract.py": (
         "import path kept for the native GFS preparation and its tests. It "
         "holds no table and no rule: it binds one packaged contract document "

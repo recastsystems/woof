@@ -15,10 +15,17 @@ NONE_CLAIMED = re.compile(r"no speed is claimed for several hosts", re.IGNORECAS
 
 
 def _this_release_section():
+    """The newest release entry that states the multi-host speed (0.7.6 stated it; a later entry restates it only when
+    it measures it again)."""
     text = CHANGELOG.read_text(encoding="utf-8")
     start = text.index("\n## ") + 1
-    end = text.find("\n## ", start)
-    return text[start:end]
+    while start > 0:
+        end = text.find("\n## ", start)
+        section = text[start:end if end >= 0 else len(text)]
+        if "median of steps 2-120" in " ".join(section.split()):
+            return section
+        start = end + 1 if end >= 0 else 0
+    raise AssertionError("no CHANGELOG entry states the multi-host speed the manual gives")
 
 
 def _manual_table_row(label):

@@ -45,7 +45,9 @@ def test_the_rehearsal_lts_globe_is_priced_from_its_own_runs_not_the_fixed_step_
     lts = price(14088)
     # The fixed step is priced from its own measured runs too (tests/test_fixed_step_price.py); its curve price was
     # 23,720 MiB, which the old code asked the shadow as well.
-    assert price(14088, lts="active")["required_free_mib"] == pytest.approx(23719.73, abs=0.01)
+    # 23,984.22 since ask E8's measured plain runs on a 96 GB card (301,378 cells) moved the aerosol profile's measured
+    # excess over its plain suite by about 1 %.
+    assert price(14088, lts="active")["required_free_mib"] == pytest.approx(23984.22, abs=0.01)
     assert lts["required_free_mib"] < 9000
     # ... and never under what the forecast door asks at its start (rank_requirements, 7,919 MiB measured at start)
     assert lts["required_free_mib"] >= card_fit.admission_required_mib(
@@ -85,8 +87,10 @@ def test_more_cells_never_cost_less():
 
 
 @pytest.mark.parametrize("cells,profile,required", [
-    (14088, "hrrr-like-aerosol", 23719.73), (124859, "hrrr-like-aerosol", 36591.6), (119691, None, 15418.8),
-    (163842, None, 18822.0), (286530, "hrrr-like-aerosol", 81696.6)])
+    # The profile's three: cc0e8e064's 23,719.73 / 36,591.6 / 81,696.6, about 1.1 % higher since ask E8's measured plain
+    # runs on a 96 GB card (301,378 cells) joined the plain suite's curve its measured excess is taken over.
+    (14088, "hrrr-like-aerosol", 23984.22), (124859, "hrrr-like-aerosol", 37011.07), (119691, None, 15418.8),
+    (163842, None, 18822.0), (286530, "hrrr-like-aerosol", 82659.28)])
 def test_the_fixed_step_price_is_unchanged(cells, profile, required):
     # With --fullstep-lts-mode active (other executors) the plan is the whole-run curve's, as before: the values of
     # cc0e8e064.  Without the shadow the plain suite keeps that price; the GFS recipe on this card is priced from the

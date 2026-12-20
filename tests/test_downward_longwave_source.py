@@ -548,11 +548,20 @@ def test_the_committed_noop_digest_receipt_reproduces():
     the committed receipt, so any future change that moves a healthy
     full-radiation run goes red here rather than at certification.
     After an intentional physics or output-inventory change, regenerate
-    the receipt with that same probe on the named card.
+    the receipt with that same probe: its stdout is the receipt (the two
+    tree-path lines may carry any path; they are not compared).
 
-    The receipt's digests were produced on the RTX 5090 this project
-    certifies on; on any other device the byte comparison is void, so it
-    is skipped there with the weaker non-vacuity assertions still made.
+    The byte comparison runs on every card.  It used to run only on a
+    card named "RTX 5090" and skip everywhere else, on the belief that
+    the digests were card-specific; measured at 3.0.16 (9e86d07438) they
+    are not.  The probe's output after the two path lines was byte-
+    identical on an RTX 5090 and an RTX 5070 Ti (sm_120) and an RTX 4090
+    (sm_89), each run twice, under CUDA 13 (NVRTC 13.4.92) and, on the
+    5070 Ti, under CUDA 12 (cupy-cuda12x, NVRTC 12.9.86) as well.  The
+    name gate also hid the receipt going stale: 04e65faa5f added three
+    all-zero carriers (swddif, swddir, swddni) and every non-5090 run
+    stayed green over the missing lines.  A card or toolkit that really
+    does give other bytes is a finding to read, not a reason to skip.
     """
     import subprocess
     import sys
@@ -596,14 +605,15 @@ def test_the_committed_noop_digest_receipt_reproduces():
     receipt = (root / "evidence" / "glw-source"
                / "full-radiation.lane-glw.digests.txt").read_text(
         encoding="utf-8").splitlines()
-    device = cp.cuda.runtime.getDeviceProperties(0)["name"].decode()
-    if "RTX 5090" not in device:
-        pytest.skip(f"receipt digests are RTX 5090-produced; byte "
-                    f"comparison void on {device}")
+    props = cp.cuda.runtime.getDeviceProperties(0)
+    device = (f"{props['name'].decode()} "
+              f"(sm_{props['major']}{props['minor']})")
     # Drop the two tree-path header lines from both sides; every
     # remaining line -- fill value, step count, every digest -- must
-    # match byte for byte.
-    assert lines[2:] == receipt[2:]
+    # match byte for byte, on any card.
+    assert lines[2:] == receipt[2:], (
+        f"the GLW no-op probe on {device} does not reproduce "
+        f"evidence/glw-source/full-radiation.lane-glw.digests.txt")
 
 
 @pytest.mark.gpu

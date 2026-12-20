@@ -1,0 +1,487 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/derived.rs b/tools/rustwx/crates/rustwx-products/src/derived.rs
+index 5ab1d9bc39f52f3866fb8535eaf4e26b4000dd0d..4b2e94da1b9b8436a6de448b4a51192f2fffb217 100644
+--- a/tools/rustwx/crates/rustwx-products/src/derived.rs
++++ b/tools/rustwx/crates/rustwx-products/src/derived.rs
+@@ -1010,7 +1010,7 @@ fn run_derived_batch_from_loaded_bundles_with_precomputed(
+                     let lane_projection = grid_projection.clone();
+                     let worker_fetch_keys = input_fetch_keys.clone();
+                     let recipes = &derived_output_recipes;
+-                    handles.push(scope.spawn(move || {
++                    handles.push(rustwx_render::threads::spawn_scoped(scope, move || {
+                         let mut rendered = Vec::new();
+                         loop {
+                             let index = next_index.fetch_add(1, Ordering::Relaxed);
+diff --git a/tools/rustwx/crates/rustwx-products/src/derived/store_render.rs b/tools/rustwx/crates/rustwx-products/src/derived/store_render.rs
+index 0a1f935cab550ef1437b115c13870ffb1ee315b0..49c84ebca69e37e67f0e3d014cc7982ccec79249 100644
+--- a/tools/rustwx/crates/rustwx-products/src/derived/store_render.rs
++++ b/tools/rustwx/crates/rustwx-products/src/derived/store_render.rs
+@@ -231,7 +231,7 @@ pub fn render_derived_recipes_from_store_grids(
+             .map(render_one)
+             .collect::<Result<Vec<_>, _>>()
+     } else {
+-        rayon::ThreadPoolBuilder::new()
++        rustwx_render::threads::pool_builder()
+             .num_threads(worker_count)
+             .thread_name(|index| format!("rustwx-derived-render-{index}"))
+             .build()
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index b5224f7e815e7117af6333b4c3716907143bc1e0..1a91edd3d1a5bb92c2aeaa4c67c47f979d95294a 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -662,7 +662,7 @@ fn render_cropped_direct_recipes(
+             let projected_map_cache = Arc::clone(projected_map_cache);
+             let prepared_projected_maps = Arc::clone(prepared_projected_maps);
+             let next_index = &next_index;
+-            handles.push(scope.spawn(
++            handles.push(rustwx_render::threads::spawn_scoped(scope, 
+                 move || -> Result<Vec<(usize, DirectRenderedRecipe)>, std::io::Error> {
+                     let mut worker_rendered = Vec::new();
+                     loop {
+diff --git a/tools/rustwx/crates/rustwx-products/src/hrrr.rs b/tools/rustwx/crates/rustwx-products/src/hrrr.rs
+index 7eda6c07fd8af6d4bd32ebc7cc74801af7a9719a..06b24eed1cb79baebf53bd14e757f5bd3256f60a 100644
+--- a/tools/rustwx/crates/rustwx-products/src/hrrr.rs
++++ b/tools/rustwx/crates/rustwx-products/src/hrrr.rs
+@@ -296,7 +296,7 @@ pub(crate) fn run_hrrr_batch_from_loaded(
+                 .ok_or_else(|| io::Error::other("missing projected map for HRRR batch render"))?;
+ 
+             pending.push_back(
+-                scope.spawn(move || -> Result<HrrrRenderedProduct, io::Error> {
++                rustwx_render::threads::spawn_scoped(scope, move || -> Result<HrrrRenderedProduct, io::Error> {
+                     let render_start = Instant::now();
+                     render_two_by_four_weather_panel(
+                         &output_path,
+diff --git a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
+index 2edc8eca639cf597acf532dcf71d7e274da0e8d5..b9b276d03505120768958933ea09aef02c767d2c 100644
+--- a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
++++ b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
+@@ -213,7 +213,7 @@ fn run_prepared_model_non_ecape_hour_multi_domain(
+                 let request_ref = request_ref;
+                 let prepared_ref = prepared_ref;
+                 let domains_ref = domains_ref;
+-                scope.spawn(move || {
++                rustwx_render::threads::spawn_scoped(scope, move || {
+                     loop {
+                         let next = {
+                             let mut queue = queue.lock().expect("domain queue poisoned");
+@@ -1295,21 +1295,21 @@ where
+                 let name = lane.name;
+                 (
+                     name,
+-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
++                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
+                 )
+             });
+             let second_handle = second.map(|lane| {
+                 let name = lane.name;
+                 (
+                     name,
+-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
++                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
+                 )
+             });
+             let third_handle = third.map(|lane| {
+                 let name = lane.name;
+                 (
+                     name,
+-                    scope.spawn(move || lane.run().map_err(|err| lane_error(name, err))),
++                    rustwx_render::threads::spawn_scoped(scope, move || lane.run().map_err(|err| lane_error(name, err))),
+                 )
+             });
+ 
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index 505670dda2ca387f65f957e4417886577d3bab4e..d516ed417ab113328ea68a5473b71950969efc4d 100644
+--- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
++++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+@@ -4142,7 +4142,7 @@ mod held_scale_tests {
+         let scales: Vec<DiscreteColorScale> = std::thread::scope(|scope| {
+             let handles: Vec<_> = (0..8).map(|i| {
+                 let (race, fixed) = (race.clone(), fixed.clone());
+-                scope.spawn(move || ScaleHold::new(Some(race)).hold("k", || {
++                rustwx_render::threads::spawn_scoped(scope, move || ScaleHold::new(Some(race)).hold("k", || {
+                     run_narrow_scale(fixed, &frame(30.0 + 3.0 * i as f32, 36.0 + 3.0 * i as f32), row_2m())
+                 }))
+             }).collect();
+diff --git a/tools/rustwx/crates/rustwx-products/src/runtime.rs b/tools/rustwx/crates/rustwx-products/src/runtime.rs
+index dd0238067da588280c7826ade8f446acfc79830a..1f20ea6432444219560a01ce2d5227d5acf79df5 100644
+--- a/tools/rustwx/crates/rustwx-products/src/runtime.rs
++++ b/tools/rustwx/crates/rustwx-products/src/runtime.rs
+@@ -298,8 +298,7 @@ fn fetch_execution_plan_into(
+                         let use_cache = use_cache;
+                         let key_for_worker = key.clone();
+                         let plan = &loaded.plan;
+-                        let handle = scope
+-                            .spawn(move || fetch_one(plan, key_for_worker, &cache_root, use_cache));
++                        let handle = rustwx_render::threads::spawn_scoped(scope, move || fetch_one(plan, key_for_worker, &cache_root, use_cache));
+                         (key, handle)
+                     })
+                     .collect();
+diff --git a/tools/rustwx/crates/rustwx-products/src/windowed.rs b/tools/rustwx/crates/rustwx-products/src/windowed.rs
+index 6a8ed7202786dde94e7d2c8385ec73cc11ada6ab..0658cf58c34bc2af6fc23fcb7789978369ecef10 100644
+--- a/tools/rustwx/crates/rustwx-products/src/windowed.rs
++++ b/tools/rustwx/crates/rustwx-products/src/windowed.rs
+@@ -1477,7 +1477,7 @@ fn compute_prepared_windowed_products(
+ 
+         for (index, &product) in planned_products.iter().enumerate() {
+             pending.push_back(
+-                scope.spawn(move || -> Result<WindowedComputeOutcome, io::Error> {
++                rustwx_render::threads::spawn_scoped(scope, move || -> Result<WindowedComputeOutcome, io::Error> {
+                     let computed = if product.is_qpf() {
+                         compute_qpf_product(product, forecast_hour, grid, apcp_by_hour)
+                     } else if product.is_wind10m() {
+@@ -1753,7 +1753,7 @@ fn run_hrrr_windowed_batch_from_prepared_with_total_start(
+ 
+         for (index, prepared_product) in prepared_products.iter().enumerate() {
+             pending.push_back(
+-                scope.spawn(move || -> Result<WindowedProductOutcome, io::Error> {
++                rustwx_render::threads::spawn_scoped(scope, move || -> Result<WindowedProductOutcome, io::Error> {
+                     let product = prepared_product.product;
+                     let computed = cropped_windowed_field_for_domain(
+                         &prepared_product.computed,
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index bcd0e2634f1a108c12c34454287c72d0379b5d2d..cc5cc67ecd0c95996d7223a87e1fd7ad04094cb5 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -29,6 +29,7 @@ mod request;
+ mod text;
+ pub mod sink;
+ pub mod theme;
++pub mod threads;
+ pub mod thumb;
+ pub mod weather;
+ 
+diff --git a/tools/rustwx/crates/rustwx-render/src/threads.rs b/tools/rustwx/crates/rustwx-render/src/threads.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd3e4afa6932b5a9f05461c16e21ea51f363b931
+--- /dev/null
++++ b/tools/rustwx/crates/rustwx-render/src/threads.rs
+@@ -0,0 +1,204 @@
++//! Stacks for the threads the renderer starts itself.
++//!
++//! Every thread that runs import or render work gets an explicit stack of [`WORKER_STACK_BYTES`] (or a larger
++//! `RUST_MIN_STACK`), the size `rw_wrfbatch` already gives its global rayon pool. THE BREAKAGE THIS PREVENTS (a
++//! shared rented box, 10 Dec 2026): `gpuwm render` of a 3 km ArWen frame with extreme rain, on gpuwm 3.0.14, ended
++//! "fatal runtime error: stack overflow, aborting" with the default 8 MB stack and gave every map with
++//! `RUST_MIN_STACK=268435456`. The global pool had 32 MiB stacks since 24 Oct 2026 (a waiting worker steals and runs
++//! other jobs on top of its own stack, a scheduling outcome rather than a property of the data); the threads started
++//! outside it (the import thread, the frame lanes, the render lanes, the private pools) kept std's 2 MiB default and
++//! ran the same kernels. Pages are touched only as deep as a thread reaches, so an idle large stack costs nothing.
++
++use std::sync::OnceLock;
++
++/// The stack every renderer thread gets (std's default is 2 MiB).
++pub const WORKER_STACK_BYTES: usize = 32 << 20;
++
++/// [`WORKER_STACK_BYTES`], or `RUST_MIN_STACK` when that asks for more.
++pub fn stack_bytes() -> usize {
++    static BYTES: OnceLock<usize> = OnceLock::new();
++    *BYTES.get_or_init(|| {
++        let requested = std::env::var("RUST_MIN_STACK").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
++        WORKER_STACK_BYTES.max(requested)
++    })
++}
++
++/// A thread builder with the renderer's stack.
++pub fn builder() -> std::thread::Builder {
++    std::thread::Builder::new().stack_size(stack_bytes())
++}
++
++/// `scope.spawn(f)` with the renderer's stack (panics where `Scope::spawn` would: the OS refused a thread).
++pub fn spawn_scoped<'scope, 'env, F, T>(
++    scope: &'scope std::thread::Scope<'scope, 'env>,
++    f: F,
++) -> std::thread::ScopedJoinHandle<'scope, T>
++where
++    F: FnOnce() -> T + Send + 'scope,
++    T: Send + 'scope,
++{
++    builder().spawn_scoped(scope, f).expect("failed to spawn thread")
++}
++
++/// A rayon pool builder whose workers get the renderer's stack.
++pub fn pool_builder() -> rayon::ThreadPoolBuilder {
++    rayon::ThreadPoolBuilder::new().stack_size(stack_bytes())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::process::Command;
++
++    /// A synthetic field: a `side` x `side` grid, wet everywhere, filled from one corner by the recursive four-way
++    /// flood fill a contour or region pass would use. Its depth is the whole field, about 65,536 frames at 256 x 256:
++    /// several MiB of stack, past std's 2 MiB default and well inside the renderer's 32 MiB.
++    fn fill(field: &[f32], seen: &mut [bool], side: usize, i: usize, j: usize) -> usize {
++        let k = j * side + i;
++        if seen[k] || field[k] <= 0.0 {
++            return 0;
++        }
++        seen[k] = true;
++        let mut n = 1;
++        if i + 1 < side { n += fill(field, seen, side, i + 1, j); }
++        if j + 1 < side { n += fill(field, seen, side, i, j + 1); }
++        if i > 0 { n += fill(field, seen, side, i - 1, j); }
++        if j > 0 { n += fill(field, seen, side, i, j - 1); }
++        std::hint::black_box(n)
++    }
++
++    fn deep_work() -> usize {
++        let side = 256;
++        let field: Vec<f32> = (0..side * side).map(|k| 1.0 + (k % 7) as f32).collect();
++        let mut seen = vec![false; side * side];
++        fill(std::hint::black_box(&field), &mut seen, side, 0, 0)
++    }
++
++    fn nested_join(depth: usize) -> usize {
++        let buffer = std::hint::black_box([depth as u8; 16 << 10]);
++        if depth == 0 {
++            return 256 * 256;
++        }
++        let (a, _) = rayon::join(|| nested_join(depth - 1), || std::hint::black_box(0usize));
++        a + std::hint::black_box(buffer[0] as usize) * 0
++    }
++
++    const CHILD: &str = "RUSTWX_THREADS_TEST_CHILD";
++
++    fn child(mode: &str) {
++        let cells = match mode {
++            // The old code's threads: std's default stack (here RUST_MIN_STACK, set small by the parent).
++            "default" => std::thread::spawn(deep_work).join().unwrap(),
++            "default-scoped" => std::thread::scope(|s| s.spawn(deep_work).join().unwrap()),
++            "default-pool" => rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(deep_work),
++            // The renderer's threads.
++            "builder" => builder().spawn(deep_work).unwrap().join().unwrap(),
++            "scoped" => std::thread::scope(|s| spawn_scoped(s, deep_work).join().unwrap()),
++            "pool" => pool_builder().num_threads(2).build().unwrap().install(deep_work),
++            // Nested joins: a pool worker waiting in join runs the next job on its own stack (rayon's work stealing),
++            // here 320 levels of 16 KiB each, about 5 MiB, past std's 2 MiB default.
++            "default-pool-join" => rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(|| nested_join(320)),
++            "pool-join" => pool_builder().num_threads(2).build().unwrap().install(|| nested_join(320)),
++            other => panic!("unknown mode {other}"),
++        };
++        assert_eq!(cells, 256 * 256);
++    }
++
++    #[test]
++    fn each_kind_of_renderer_thread_carries_deep_work_whatever_rust_min_stack_says() {
++        if let Ok(mode) = std::env::var(CHILD) {
++            child(&mode);
++            return;
++        }
++        let exe = std::env::current_exe().unwrap();
++        for (mode, survives) in [("default", false), ("default-scoped", false), ("default-pool", false),
++                                 ("builder", true), ("scoped", true), ("pool", true)] {
++            let out = Command::new(&exe)
++                .args(["--exact", "threads::tests::each_kind_of_renderer_thread_carries_deep_work_whatever_rust_min_stack_says",
++                       "--test-threads=1", "--nocapture"])
++                .env(CHILD, mode)
++                .env("RUST_MIN_STACK", "262144")
++                .output()
++                .unwrap();
++            let stderr = String::from_utf8_lossy(&out.stderr);
++            assert_eq!(out.status.success(), survives, "{mode}: {stderr}");
++            if !survives {
++                assert!(stderr.contains("has overflowed its stack"), "{mode} failed for another reason: {stderr}");
++            }
++        }
++    }
++
++    /// The nested-join case under std's own 2 MiB default (no RUST_MIN_STACK): the old private-pool setup overflows,
++    /// the renderer's pool does not.
++    #[test]
++    fn nested_joins_overflow_a_default_pool_and_not_the_renderers() {
++        if let Ok(mode) = std::env::var(CHILD) {
++            child(&mode);
++            return;
++        }
++        let exe = std::env::current_exe().unwrap();
++        for (mode, survives) in [("default-pool-join", false), ("pool-join", true)] {
++            let out = Command::new(&exe)
++                .args(["--exact", "threads::tests::nested_joins_overflow_a_default_pool_and_not_the_renderers",
++                       "--test-threads=1", "--nocapture"])
++                .env(CHILD, mode)
++                .env_remove("RUST_MIN_STACK")
++                .output()
++                .unwrap();
++            let stderr = String::from_utf8_lossy(&out.stderr);
++            assert_eq!(out.status.success(), survives, "{mode}: {stderr}");
++            if !survives {
++                assert!(stderr.contains("has overflowed its stack"), "{mode} failed for another reason: {stderr}");
++            }
++        }
++    }
++
++    /// Structural: every thread and pool the renderer's import and render code starts takes its stack from here.
++    /// Any `rayon::ThreadPoolBuilder::new()`, `std::thread::Builder::new()`, `thread::spawn(` or `scope.spawn(` with a
++    /// plain closure in these crates' sources fails this test, except the named few below, each with its reason.
++    #[test]
++    fn every_renderer_thread_and_pool_takes_the_explicit_stack() {
++        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
++        // (file, pattern, why): allowed.
++        let allowed: &[(&str, &str, &str)] = &[
++            ("rw-wrfbatch/src/main.rs", "rayon::ThreadPoolBuilder::new()", "the global pool: its next line sets stack_size from WORKER_STACK_BYTES"),
++            ("rw-wrfbatch/src/worker.rs", "thread::spawn(", "the worker's memory watch: a sleep loop, no import or render work"),
++            ("rustwx-render/src/rasterize.rs", "rayon::ThreadPoolBuilder::new()", "inside the module's tests"),
++        ];
++        // Matched on the source with its whitespace collapsed, so a call split over lines is found too.
++        let patterns = ["rayon::ThreadPoolBuilder::new()", "std::thread::Builder::new()", "thread::spawn(",
++                        "scope.spawn(move ||", "scope.spawn( move ||", "scope .spawn("];
++        let mut found = Vec::new();
++        for krate in ["rustwx-render/src", "rustwx-products/src", "rustwx-calc/src", "rw-wrfbatch/src"] {
++            let mut stack = vec![root.join(krate)];
++            while let Some(dir) = stack.pop() {
++                for entry in std::fs::read_dir(&dir).unwrap() {
++                    let path = entry.unwrap().path();
++                    if path.is_dir() {
++                        stack.push(path);
++                        continue;
++                    }
++                    let name = path.to_string_lossy().replace('\\', "/");
++                    if !name.ends_with(".rs") || name.ends_with("tests.rs") || name.contains("/tests/")
++                        || name.ends_with("rustwx-render/src/threads.rs") {
++                        continue;
++                    }
++                    let flat = std::fs::read_to_string(&path).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
++                    for pattern in patterns {
++                        if flat.contains(pattern)
++                            && !allowed.iter().any(|(file, text, _)| name.ends_with(file) && pattern == *text) {
++                            found.push(format!("{name}: {pattern}"));
++                        }
++                    }
++                }
++            }
++        }
++        assert!(found.is_empty(), "threads or pools without the renderer's stack (rustwx_render::threads): {found:#?}");
++    }
++
++    #[test]
++    fn the_stack_is_at_least_the_global_pools() {
++        assert!(stack_bytes() >= WORKER_STACK_BYTES);
++        assert_eq!(WORKER_STACK_BYTES, 32 << 20);
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
+index e711e8274accf95bcbaced5a5f0865262a8e15ee..672a5f7fe7ac7156fd97a5a69cb2a6f345c1537e 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
+@@ -3882,7 +3882,7 @@ fn run(mut args: Args) -> Result<(), String> {
+ 
+     // Each frame owns its fields and matching cache. Workers share only the
+     // immutable import and product plan; PNG bytes do not depend on scheduling.
+-    let pool = rayon::ThreadPoolBuilder::new()
++    let pool = rustwx_render::threads::pool_builder()
+         .num_threads(rayon::current_num_threads().min(8))
+         .build().map_err(|error| format!("comparison workers: {error}"))?;
+     let counts: Result<Vec<(usize, usize, usize)>, String> = pool.install(||
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_wave_track.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_wave_track.rs
+index ba0981b01f1e633a1c142e308f542f0fd17c661d..16773824fbd1ff558421a321c117158aaa9d78b3 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_wave_track.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_wave_track.rs
+@@ -29,7 +29,7 @@ fn main() -> R<()> {
+         return Err("invalid trajectory request".into());
+     }
+     for pair in r.frames.windows(2) { if pair[0].valid>=pair[1].valid { return Err("frames must have unique ordered UTC times".into()); } }
+-    rayon::ThreadPoolBuilder::new().num_threads(r.threads).build_global()?;
++    rustwx_render::threads::pool_builder().num_threads(r.threads).build_global()?;
+     let mesh=read_mesh_coordinates(&r.mesh,None)?;
+     let cells:Vec<u32>=(0..mesh.n_cells() as u32).collect();
+     let mut center=r.initial_center;let mut rows=Vec::new();
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/wave_coupling_evidence.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/wave_coupling_evidence.rs
+index 486358ec62ee7996d84948bd9d9192a1f75f7fe5..226abee7a50ea173ecef0bf4900f2a8136614d91 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/wave_coupling_evidence.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/wave_coupling_evidence.rs
+@@ -47,7 +47,7 @@ fn main()->R<()> {
+  let r:Request=serde_json::from_slice(&fs::read(path)?)?;
+  if r.threads==0||r.threads>24||r.frames.is_empty()||r.search_radius_km<=0.||r.wind_radius_km<=0. {return Err("invalid request".into());}
+  for pair in r.frames.windows(2){if pair[0].valid>=pair[1].valid{return Err("frames must be ordered unique UTC times".into());}}
+- fs::create_dir_all(&r.output)?;rayon::ThreadPoolBuilder::new().num_threads(r.threads).build_global()?;
++ fs::create_dir_all(&r.output)?;rustwx_render::threads::pool_builder().num_threads(r.threads).build_global()?;
+  let frames:Vec<R<Reduced>>=r.frames.par_iter().enumerate().map(|(i,f)|read_frame(f,&r,i)).collect();
+  let mut center=r.initial_center;let mut rows=Vec::new();
+  for frame in frames {
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/compare_panels.rs b/tools/rustwx/crates/rw-wrfbatch/src/compare_panels.rs
+index c78ca693a25c16502f9625998e975e6868ca0862..7a968a52b16889fd54a02ba59ffcd1897bb0c8ef 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/compare_panels.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/compare_panels.rs
+@@ -836,7 +836,7 @@ pub(super) fn run(
+                 .enumerate()
+                 .map(|(offset, file)| {
+                     let index = chunk_index * concurrent + offset;
+-                    scope.spawn(move || import_member(args, specs, index, file, wants_accumulation))
++                    rustwx_render::threads::spawn_scoped(scope, move || import_member(args, specs, index, file, wants_accumulation))
+                 })
+                 .collect();
+             handles
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/latlon_pair.rs b/tools/rustwx/crates/rw-wrfbatch/src/latlon_pair.rs
+index a013c2e5e989272adc33b4b1351bdf131f50413b..a8a703242bee0f152707d28e847814be1945206f 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/latlon_pair.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/latlon_pair.rs
+@@ -1001,7 +1001,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
+     }
+     let start = Instant::now();
+     let opt = options(args)?;
+-    let pool = rayon::ThreadPoolBuilder::new()
++    let pool = rustwx_render::threads::pool_builder()
+         .num_threads(opt.threads)
+         .build()
+         .map_err(|e| e.to_string())?;
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/local_import.rs b/tools/rustwx/crates/rw-wrfbatch/src/local_import.rs
+index 35e2ec3be43645df38ca68b85634f9aaa3609b1c..c196c7599b09759f7dbee1ca71d119fd5215382c 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/local_import.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/local_import.rs
+@@ -1633,7 +1633,7 @@ pub fn spawn_import_paths(paths: Vec<PathBuf>, store_root: PathBuf) -> LocalImpo
+     };
+     let (tx, rx) = channel();
+     let worker_tx = tx.clone();
+-    let spawn_result = std::thread::Builder::new()
++    let spawn_result = rustwx_render::threads::builder()
+         .name("rw-ui-local-import".to_string())
+         .spawn(move || {
+             let result = crate::wrf_process::isolate_panics("local model import worker", || {
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 659070d738f56a35051f8847d31cf2becabb9897..ce66baa164c552335579e23f99b88b67664503e1 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -4686,7 +4686,7 @@ mod cli_contracts;
+ /// The steal depth is a scheduling outcome, not a property of the data, so
+ /// the pool gets room for it; the computed values do not depend on it.
+ /// Pages are touched only as deep as a chain reaches.
+-const RAYON_WORKER_STACK_BYTES: usize = 32 << 20;
++const RAYON_WORKER_STACK_BYTES: usize = rustwx_render::threads::WORKER_STACK_BYTES;
+ 
+ /// Build the global rayon pool with [`RAYON_WORKER_STACK_BYTES`] (or a larger
+ /// `RUST_MIN_STACK`) before anything uses it.  The thread count stays
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+index 3a93b90ed8130b051151cb7c482c526981f8a88d..221124726cdbe4b5c3cd656c6d3ffb185d11228b 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+@@ -155,7 +155,7 @@ pub(crate) fn compute(
+     // the import-priority rule exists for, so run every kernel inside a pool
+     // whose workers drop themselves to below-normal priority first. If the
+     // pool can't be built, fall back to the global pool rather than skip.
+-    let pool = rayon::ThreadPoolBuilder::new()
++    let pool = rustwx_render::threads::pool_builder()
+         .thread_name(|index| format!("postproc-severe-{index}"))
+         .start_handler(|_| crate::wrf_process::lower_import_thread_priority())
+         .build()
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index 7741f452a5a6e107eb04a69f07b4e336fba56859..efcbe32e542dc10008bdcc233f5fc63055dd4ffe 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -1691,7 +1691,7 @@ fn spawn_process_paths_inner(
+     };
+     let (tx, rx) = channel();
+     let worker_tx = tx.clone();
+-    let spawn_result = std::thread::Builder::new()
++    let spawn_result = rustwx_render::threads::builder()
+         .name("rw-ui-wrf-process".to_string())
+         .spawn({
+             let label = label.clone();
+@@ -2786,7 +2786,7 @@ fn process_paths_with_target(
+             let handles = (0..lanes)
+                 .map(|lane| {
+                     let (start, end) = (jobs * lane / lanes, jobs * (lane + 1) / lanes);
+-                    scope.spawn(move || {
++                    rustwx_render::threads::spawn_scoped(scope, move || {
+                         isolate_panics("WRF processing worker", || run_lane(start, end))
+                     })
+                 })

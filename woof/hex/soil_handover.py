@@ -257,8 +257,8 @@ def carries_ruc_nodes(source) -> bool:
     """True when the MET holds RUC's own nine soil nodes (an HRRR or RAP first guess).
 
     Only then does the producer hand the nodes over level for level. A first guess with
-    layers only (GFS's four Noah layers and the other global sources) keeps the fork's own
-    init_soil_properties_ruc interpolation, as NOAA's RRFS init does, unchanged.
+    layers only (GFS's four Noah layers and the other global sources) takes the four-layer step of
+    ``ruc_soil``.
     """
     try:
         with WpsIntermediateReader(Path(source)) as reader:
@@ -278,7 +278,7 @@ def handover_or_fork(met, destination, *, target_depths, requested):
     if requested is None:
         raise ValueError("the first guess carries no RUC nodes, so --nfgsoillevels must name its soil levels")
     return Path(met), int(requested), {
-        "applied": False, "path": "fork-interpolation", "requested_nfgsoillevels": requested,
-        "reason": ("the first guess carries no complete RUC nine-node column; the fork's own "
-                   "init_soil_properties_ruc builds the nodes, as NOAA's RRFS init does")
+        "applied": False, "path": "four-layer-step", "requested_nfgsoillevels": requested,
+        "reason": ("the first guess carries no complete RUC nine-node column; the nodes are built from its "
+                   "four layers (source_soil says by which step)")
                   if target_depths is not None else "the producer's land surface has no RUC nodes"}

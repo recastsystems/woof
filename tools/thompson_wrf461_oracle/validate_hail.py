@@ -135,8 +135,11 @@ def run(args):
                 getattr(state, field)[...] *= xp.float32(1.e6)
         state.ng=xp.asarray(_column(before,"ng_per_kg").reshape(-1,1,1))
         state.qvolg=xp.asarray(_column(before,"qb_m3_per_kg").reshape(-1,1,1))
+        # madwrf_opt/madwrf_cldinit: microphysics_init has read them since 13a5a66c5b
+        # (MAD-WRF cloud initialization); RunConfig's defaults, MAD-WRF off.
         cfg=SimpleNamespace(mp_physics=38,no_mp_heating=0,mp_tend_lim=10.,
-                            thompson_version="wrf_461",thompson_fork_snow_fall="blend")
+                            thompson_version="wrf_461",thompson_fork_snow_fall="blend",
+                            madwrf_opt=0,madwrf_cldinit=0)
         effective_radii_due = True  # Synthetic fixture caller sets all three.
         module_entry = None
         if capture is not None:

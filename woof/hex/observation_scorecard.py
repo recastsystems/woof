@@ -15,6 +15,7 @@ import sys
 import hashlib
 import math
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 SCHEMA = "gpuwm-hex.observation-scorecard/v1"
 LEVELS = [1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100, 70, 50, 30, 20, 10]
@@ -79,11 +80,151 @@ def atomic_json(path, value):
     os.replace(temp, path)
 
 
+class RunFolderGone(FileNotFoundError):
+    """The folder a scoring pass writes into was moved, deleted or replaced while the pass ran."""
+
+
+class FolderGuard:
+    """Where a scoring pass may write: its scorecard folder as it was when the pass began, and (for the queued
+    watcher) only while the watcher's plan there still carries the watcher's token.
+
+    THE BREAKAGE THIS PREVENTS (16 Dec 2026, a 0.7.8 region run): a run folder moved aside about a
+    second after its forecast ended was made again by the queued scorer, whose pass was already running (an
+    acquisition's mkdir(parents=True) under the pass's scratch made the whole path again), and the next forecast
+    into that folder name was refused ("--out ... exists"). The watcher had checked its plan only between passes.
+    Now every command and every folder of a pass checks first: the scorecard folder must be the same directory
+    (device and inode) and the plan must still be the watcher's. Folders are made one level at a time below the
+    scorecard folder, never above it, so a pass can no longer make a run folder that is gone."""
+
+    def __init__(self, out, *, plan=None, token=None):
+        self.out = Path(out)
+        info = os.stat(self.out)
+        self.identity = (info.st_dev, info.st_ino)
+        self.plan, self.token = plan, token
+        self.lost = False
+        # A descriptor on the folder finds it again after a move (Linux /proc), so the pass's scratch can be taken
+        # out of a folder that was moved aside while the pass ran. Where a directory cannot be opened, none is kept.
+        try:
+            self.fd = os.open(self.out, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            self.fd = None
+
+    def gone(self):
+        if not self.lost:
+            self.lost = not self._same(self.out)
+            if not self.lost and self.plan is not None:
+                self.lost = not _plan_still_ours(self.plan, self.token)
+        return self.lost
+
+    def error(self):
+        return RunFolderGone(f"{self.out.parent} is gone (moved, deleted or replaced while it was being scored); "
+                             "this scoring pass stops and writes nothing more there")
+
+    def check(self):
+        if self.gone():
+            raise self.error()
+
+    def make_dir(self, path):
+        """``path`` and any missing folders between it and the scorecard folder, one level at a time; the
+        scorecard folder itself is never made."""
+        path = Path(path)
+        self.check()
+        try:
+            parts = path.relative_to(self.out).parts
+        except ValueError:
+            path.mkdir(parents=True, exist_ok=True)   # not under this pass's folder: someone else's location
+            return path
+        current = self.out
+        for part in parts:
+            current = current / part
+            try:
+                current.mkdir()
+            except FileExistsError:
+                if not current.is_dir():
+                    raise
+            except FileNotFoundError:
+                self.lost = True
+                raise self.error() from None
+        return path
+
+    def _same(self, path):
+        try:
+            info = os.stat(path)
+        except OSError:
+            return False
+        return (info.st_dev, info.st_ino) == self.identity
+
+    def current(self):
+        """Where the scorecard folder is now: its own path, or where it was moved aside (found through the open
+        descriptor, Linux only); None once it is deleted or cannot be found."""
+        if self._same(self.out):
+            return self.out
+        if self.fd is None:
+            return None
+        try:
+            where = os.readlink(f"/proc/self/fd/{self.fd}")
+        except OSError:
+            return None
+        return Path(where) if not where.endswith(" (deleted)") and self._same(where) else None
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+@contextmanager
+def _folder_lock(root, name):
+    """The one-byte advisory lock of woof's verification lock (flock; msvcrt on Windows), taken in a folder that
+    must already exist. Unlike that lock it never makes the folder, so a scorer whose run folder is gone cannot
+    make it again by taking its lock."""
+    try:
+        stream = (Path(root) / name).open("a+b")
+    except FileNotFoundError:
+        raise RunFolderGone(f"{Path(root).parent} is gone (moved, deleted or replaced); nothing is written there") from None
+    with stream:
+        stream.seek(0)
+        if not stream.read(1):
+            stream.write(b"\0")
+            stream.flush()
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _check(commands):
+    guard = getattr(commands, "guard", None)
+    if guard is not None:
+        guard.check()
+
+
+def _make_dir(commands, path):
+    """A pass's folder, made only below its scorecard folder (``FolderGuard.make_dir``); a stand-in runner
+    without a guard makes it as before."""
+    guard = getattr(commands, "guard", None)
+    if guard is None:
+        Path(path).mkdir(parents=True, exist_ok=True)
+        return Path(path)
+    return guard.make_dir(path)
+
+
 class Commands:
     """Runs the scorer's subprocesses. Frames are scored on a thread pool (``score``), so the command
     index, the shared-input memo and the IEM pacing lock are guarded here."""
 
-    def __init__(self, out, timeout, budget):
+    def __init__(self, out, timeout, budget, guard=None):
         self.out, self.timeout = out, timeout
         self.deadline = time.monotonic() + budget
         self.rows = []
@@ -92,6 +233,9 @@ class Commands:
         # (HTTP 429 measured 2026-08-04, rw-obs asos.rs DEFAULT_REQUEST_PAUSE_MS).
         self.iem = threading.Lock()
         self.memo = {}
+        # Every command checks, before it starts and before its log is written, that the pass's folder is still
+        # its own (FolderGuard): an acquisition tool makes its --out folder with every parent.
+        self.guard = guard
 
     def once(self, key, action):
         """One acquisition per key per scoring call, shared by every frame that needs it (the station
@@ -121,6 +265,7 @@ class Commands:
         remaining = self.deadline - time.monotonic()
         if acquisition and remaining <= 0:
             raise TimeoutError("scorecard acquisition budget ended; rerun woof hex score for this run")
+        _check(self)
         with self.lock:
             log = self.out / f"command-{len(self.rows):04d}.log"
             record = {"argv": list(map(str, argv)), "log": str(log)}
@@ -129,6 +274,7 @@ class Commands:
         try:
             p = subprocess.run(record["argv"], capture_output=True, text=True,
                                timeout=min(timeout or self.timeout, remaining) if acquisition else max(self.timeout, 900), env=env)
+            _check(self)
             log.write_text(p.stdout + "\n" + p.stderr, encoding="utf-8")
             record["returncode"] = p.returncode
             if p.returncode:
@@ -136,6 +282,7 @@ class Commands:
                 raise RuntimeError(f"{argv[0]} exited {p.returncode}: {said[-800:]}")
             return json.loads(p.stdout) if json_output else p.stdout
         except subprocess.TimeoutExpired as error:
+            _check(self)
             log.write_text("command timed out\n", encoding="utf-8")
             record["error"] = "timeout"
             raise TimeoutError(f"command timed out: {argv[0]}") from error
@@ -277,7 +424,7 @@ def fetch_reference(row, valid, start, folder, commands):
 
 
 def _fetch_reference_object(row, cycle, hour, folder, commands):
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     if row.get("url_template"):
         path = folder / "reference.grib2"
         errors = []
@@ -324,7 +471,7 @@ def acquire_sondes(valid, folder, commands, config):
     """Radiosondes valid at ``valid`` from the first archive in ``sonde_sources`` that serves them.
 
     Each archive that cannot is named in the reason, so a NOT_MEASURED row says which archives were tried."""
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     reasons = []
     for source in config.get("sonde_sources", SONDE_SOURCES):
         action = SONDE_ACQUISITIONS.get(source)
@@ -333,7 +480,11 @@ def acquire_sondes(valid, folder, commands, config):
             continue
         try:
             return action(valid, folder / source, commands, config)
+        except RunFolderGone:
+            raise
         except Exception as error:
+            # An archive that failed because the run folder went away is not followed by the next archive.
+            _check(commands)
             reasons.append(f"{source}: {error}")
     raise LookupError("no radiosonde archive served " + stamp(valid) + ": " + "; ".join(reasons))
 
@@ -344,7 +495,7 @@ def acquire_sondes_igra2(valid, folder, commands, config):
     NCEI's year-to-date files hold this year's soundings and are refreshed daily (a sounding usually lands a
     day or two after launch); an earlier year is in the period-of-record files. One archive walk serves every
     frame of a scoring call: the files sit in the call's scratch and are deleted with it."""
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     collection = "y2d" if valid.year == datetime.now(timezone.utc).year else "por"
     shared = Path(getattr(commands, "scratch", None) or folder)
     argv = [binary("rw_igra2"), "fetch", "--collection", collection]
@@ -399,13 +550,13 @@ def acquire_sondes_igra2_snapshot(valid, folder, commands, config):
     every station, about 1.4 GB for 2025-01 to 2026-07). The native scorer streams it once per scoring call in
     parallel byte ranges, decodes each station in memory on every core and writes only the soundings inside
     the call's sonde window, so no archive lands on the disk. One stream serves every frame of the call."""
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     first, last = getattr(commands, "sonde_window", None) or (valid, valid)
     if not first <= valid <= last:
         first = last = valid
     start, end = stamp(first - timedelta(hours=1)), stamp(last + timedelta(hours=1))
     shared = Path(getattr(commands, "scratch", None) or folder)
-    shared.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, shared)
     table = shared / f"igra2-snapshot-{first:%Y%m%d%H}-{last:%Y%m%d%H}.csv"
     url = config.get("igra2_archive_url", IGRA2_ROOT + "/archive/")
     record_path = table.with_suffix(".json")
@@ -429,7 +580,7 @@ def acquire_sondes_igra2_snapshot(valid, folder, commands, config):
 
 def acquire_sondes_prepbufr(valid, folder, commands, config):
     """GDAS prepBUFR (NOMADS keeps about two days), decoded by the native scorer."""
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     if config.get("prepbufr_url_template"):
         # Global GDAS exceeds the prepBUFR door's 64 MiB response bound.
         # Reuse the engine's native HTTP agent with a streaming bounded copy.
@@ -493,7 +644,7 @@ def acquire_surface(valid, folder, commands, region=None):
     keeps the first, so 2 of 4,855 frame-0 reports changed (measured, PASH and PRX 23:55Z). IEM requests
     run one at a time at the archive's own pace (``Commands.iem``); every other acquisition runs beside them."""
     from woof.obs.surface_networks import networks_for_bbox
-    folder.mkdir(parents=True, exist_ok=True)
+    _make_dir(commands, folder)
     raw, decoded = folder / "raw.csv", folder / "table.csv"
     shared = Path(getattr(commands, "scratch", None) or folder)
     asos = binary("rw_asos")
@@ -566,8 +717,11 @@ def acquire_rain(valid, previous, folder, commands, product):
 
     def fetch(when):
         target = shared / f"{product}-{when:%Y%m%dT%H%M}"
+        # Made here below the pass's folder; fetch_radar makes its folder with every parent.
+        _make_dir(commands, target)
         row = fetch_radar({"valid_time": stamp(when)}, {"product": product, "key": "precipitation_1h"},
                           (-125, 22, -66, 50), target, timeout=min(commands.timeout, max(1, commands.deadline - time.monotonic())))
+        _check(commands)
         _drop_tree(target / "objects")
         _share_identical(commands, Path(row["grid_path"]))
         return row
@@ -697,7 +851,7 @@ def _score_frame_rows(index, frame, context):
                 rows["metrics"].extend(missing_rows(frame, source, "observations pending for a future valid time", config))
         return rows
     folder = context["scratch"] / str(index)
-    folder.mkdir()
+    _make_dir(commands, folder)
     request = {**frame, "start": stamp(start), "init": config["init"], "references": [], "thresholds_mm": config["thresholds_mm"], "widths_km": config["widths_km"], "grib_parameters": config["grib_parameters"]}
     if config.get("region"):
         request["region"] = config["region"]
@@ -795,6 +949,8 @@ def _score_frame_rows(index, frame, context):
                 request["references"].append(value)
     out, native = context["out"], context["native"]
     req, result = out / f"request-{index:03d}.json", out / f"native-{index:03d}.json"
+    # An acquisition that failed because the run folder went away is a reason above; nothing more is written then.
+    _check(commands)
     atomic_json(req, request)
     try:
         commands.run([native, str(req), str(result)], json_output=False, acquisition=False)
@@ -803,6 +959,8 @@ def _score_frame_rows(index, frame, context):
         rows["paired"].extend({**row, "valid_time": frame["valid_time"]} for row in receipt["paired"])
         rows["metrics"].extend({**row, "valid_time": frame["valid_time"]} for row in receipt["metrics"])
         missing.extend(receipt["failures"])
+    except RunFolderGone:
+        raise
     except Exception as error:
         missing += [{"source": s, "reason": str(error)} for s in sources]
     for source in sources:
@@ -821,24 +979,39 @@ def _score_frame_rows(index, frame, context):
             if not any(r["source"] == source and r["label"] == row["label"] for r in rows["metrics"]):
                 reason = next((m["reason"] for m in missing if m.get("source", m.get("label")) == row["label"]), "reference quantity not supplied")
                 rows["metrics"].extend(r for r in missing_rows(frame, source, reason, config) if r["label"] == row["label"])
+    _check(commands)
     atomic_json(out / f"missing-{index:03d}.json", missing)
     return rows
 
 
-def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None):
+def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None, plan=None, token=None):
+    """Score ``run``'s frames (``leads``: those whole forecast hours only). ``plan`` and ``token`` are the queued
+    watcher's (``watch``): the pass stops, writing nothing more, once that plan is no longer the watcher's."""
     config, frames = discover(run, config)
+    gone_text = f"{run} is gone (removed or moved aside); its scorecard is not written"
     if out is None and not Path(run).is_dir():
         # THE BREAKAGE THIS PREVENTS (60 km case, 1 Dec 2026): a scorer still at work after its run folder was removed
         # made <run>/observation-scorecard again, and the next forecast into that folder stopped on "output root must
         # be absent". A run folder that is gone gets no scorecard; the scorer never makes the run folder itself.
-        raise FileNotFoundError(f"{run} is gone (removed or moved aside); its scorecard is not written")
-    out = Path(out or Path(run) / "observation-scorecard").resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    from woof.verification_visuals import _run_lock
-    lock = _run_lock(out, name=".hex-scorecard.lock")
-    lock.__enter__()
+        raise RunFolderGone(gone_text)
+    if out is None:
+        out = (Path(run) / "observation-scorecard").resolve()
+        try:
+            out.mkdir(exist_ok=True)          # inside the run folder only: the run folder itself is never made
+        except FileNotFoundError:
+            raise RunFolderGone(gone_text) from None
+    else:
+        out = Path(out).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+    guard = FolderGuard(out, plan=plan, token=token)
+    lock = _folder_lock(out, ".hex-scorecard.lock")
+    try:
+        lock.__enter__()
+    except BaseException:
+        guard.close()
+        raise
     scratch = None
-    commands = Commands(out, timeout, budget)
+    commands = Commands(out, timeout, budget, guard=guard)
     card = {"schema": SCHEMA, "run": config["run"], "configuration": config, "metrics": [], "paired": [], "sources": [], "commands": commands.rows, "deleted_files": []}
     try:
         atomic_json(out / "configuration.json", config)
@@ -907,7 +1080,12 @@ def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None):
     except Exception as error:
         card["error"] = f"{type(error).__name__}: {error}"
     finally:
-        if scratch is not None:
+        # A pass whose folder went away (moved, deleted or replaced) writes no card; its scratch is still taken away,
+        # wherever the folder now is (moved aside: found again through the guard's descriptor).
+        lost = guard.gone()
+        where = guard.current()
+        if scratch is not None and where is not None and (where / scratch.name).is_dir():
+            scratch = where / scratch.name
             for path in sorted(scratch.rglob("*"), key=lambda p: len(p.parts), reverse=True):
                 if path.is_file() or path.is_symlink():
                     card["deleted_files"].append({"path": str(path), "bytes": path.lstat().st_size})
@@ -923,9 +1101,13 @@ def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None):
         card["measured_metrics"] = measured
         card["applicable_metrics"] = len(applicable)
         card["not_applicable_metrics"] = len(card["metrics"]) - len(applicable)
-        atomic_json(out / "scorecard.json", card)
-        (out / "scorecard.md").write_text(markdown(card), encoding="utf-8")
+        if not lost:
+            atomic_json(out / "scorecard.json", card)
+            (out / "scorecard.md").write_text(markdown(card), encoding="utf-8")
         lock.__exit__(None, None, None)
+        guard.close()
+    if lost:
+        raise guard.error()
     return card
 
 
@@ -1122,9 +1304,15 @@ def watch(run, plan):
     THE BREAKAGE THIS PREVENTS (a 60 km case run on 1 Dec 2026): a watcher still fetching observations
     after its run folder was removed (a second arm into the same work folder) wrote into it again, and the next
     forecast there stopped on "output root must be absent". The watcher now checks, before each scoring pass and
-    before its receipt, that its plan is still in the run folder, and stops without writing when it is not."""
-    from woof.verification_visuals import _run_lock
-    config = json.loads(Path(plan).read_text(encoding="utf-8"))
+    before its receipt, that its plan is still in the run folder, and stops without writing when it is not.
+    A pass already running checks too, before each command and each folder it makes (FolderGuard): a run folder
+    moved aside about a second after its forecast ended had been made again by such a pass (16 Dec 2026)."""
+    try:
+        config = json.loads(Path(plan).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        print(f"the run folder {run} was removed or moved aside before this scorer started; it writes nothing",
+              flush=True)
+        return 0
     token = config.get(WATCHER_TOKEN)
     root = Path(run) / "observation-scorecard"
 
@@ -1137,9 +1325,18 @@ def watch(run, plan):
 
     if gone():
         return 0
+    try:
+        return _watch_passes(run, plan, config, token, root, gone)
+    except RunFolderGone as error:
+        print(str(error), flush=True)
+        return 0
+
+
+def _watch_passes(run, plan, config, token, root, gone):
+    """``watch`` under its lock: one scoring pass per lead as its observations arrive, then the receipt."""
     # OS ownership releases on process death. A repeated forecast hook cannot
-    # leave two waiters scoring the same output.
-    with _run_lock(root, name=".automatic-retry.lock"):
+    # leave two waiters scoring the same output. The lock never makes the folder (_folder_lock).
+    with _folder_lock(root, ".automatic-retry.lock"):
         _, frames = discover(run, config)
         delay = timedelta(hours=float(config.get("observation_delay_hours", 7)))
         start = instant(config["start"])
@@ -1162,7 +1359,7 @@ def watch(run, plan):
                 return 0
             try:
                 card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)),
-                             leads=ready)
+                             leads=ready, plan=plan, token=token)
             except FileNotFoundError:
                 if gone():
                     return 0

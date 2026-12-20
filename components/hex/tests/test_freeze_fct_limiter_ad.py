@@ -25,6 +25,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.usefixtures("cpu_adjoint_imports")
+
 
 class _CpuDataPtr:
     __slots__ = ("ptr",)

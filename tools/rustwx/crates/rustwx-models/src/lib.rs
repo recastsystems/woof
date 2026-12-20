@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 mod members;
 mod archives;
+pub mod guidance;
 pub use members::{DeclaredMember, DeclaredRewrite, declared_member, declared_members, selected_member_product, product_member, member_url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,9 @@ pub enum RenderStyle {
     WeatherIvt,
     WeatherQpf,
     WeatherSnowfall,
+    /// Sleet and freezing-rain liquid in inches on the ice-accretion ladder
+    /// (0.01-2 in), the ensemble's colours for the same amounts.
+    WeatherIceLiquid,
     WeatherSnowDepthChange,
     WeatherHail,
     WeatherCategorical,
@@ -3866,7 +3870,18 @@ const FIELD_SNOW_KUCHERA: GribFieldSpec = field_spec(
     "snow_kuchera_window", "Kuchera snowfall depth, window total", ProductFamily::Surface,
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallKuchera)), &[],
 );
+const FIELD_SNOW_NBM_RATIO: GribFieldSpec = field_spec("snow_nbm_window", "NBM-ratio snowfall depth, window total", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallNbmRatio)), &[]);
 const FIELD_SNOWFALL_LIQUID_EQUIVALENT: GribFieldSpec = field_spec("snowfall_liquid_equivalent", "Snowfall liquid equivalent, window total", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallLiquidEquivalent)), &[]);
+// The last 24 h of each since-start snowfall, and the liquid since the start by precipitation type: the single run's
+// copies of the ensemble's winter fields (rw-wrfbatch ptype_series), drawn with the ensemble's titles and colours.
+const FIELD_SNOW_10TO1_24H: GribFieldSpec = field_spec("snowfall_10to1_24h", "24 h snowfall, 10:1", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::Snowfall10to1Day)), &[]);
+const FIELD_SNOW_KUCHERA_24H: GribFieldSpec = field_spec("snowfall_kuchera_24h", "24 h snowfall, Kuchera ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallKucheraDay)), &[]);
+const FIELD_SNOW_MODEL_24H: GribFieldSpec = field_spec("snowfall_explicit_24h", "24 h snowfall, model snow", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelSnowfallDay)), &[]);
+const FIELD_SNOW_NBM_24H: GribFieldSpec = field_spec("snowfall_nbm_24h", "24 h snowfall, NBM snow ratio", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowfallNbmRatioDay)), &[]);
+const FIELD_SNOW_LIQUID_ACCUMULATION: GribFieldSpec = field_spec("snow_liquid_accumulation", "Snow since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowLiquidAccumulation)), &[]);
+const FIELD_ICE_PELLETS_ACCUMULATION: GribFieldSpec = field_spec("ice_pellets_accumulation", "Sleet since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::IcePelletsAccumulation)), &[]);
+const FIELD_FREEZING_RAIN_ACCUMULATION: GribFieldSpec = field_spec("freezing_rain_accumulation", "Freezing rain since the start (liquid)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::FreezingRainAccumulation)), &[]);
+const FIELD_RAIN_ACCUMULATION: GribFieldSpec = field_spec("rain_accumulation", "Rain since the start (not freezing)", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::RainAccumulation)), &[]);
 
 const FIELD_SNOW_DEPTH_TOTAL: GribFieldSpec = field_spec("snow_depth_total", "LSM snow depth", ProductFamily::Surface, GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::SnowDepth)), &[]);
 
@@ -6422,7 +6437,7 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         style: RenderStyle::WeatherSnowfall,
     },
     PlotRecipe {
-        slug: "snow_10to1_window", title: "10:1 snowfall, window total",
+        slug: "snow_10to1_window", title: "10:1 snowfall (snow and sleet), window total",
         filled: FIELD_SNOW_10TO1, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
@@ -6431,7 +6446,22 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         filled: FIELD_SNOW_KUCHERA, contours: None, barbs_u: None, barbs_v: None,
         style: RenderStyle::WeatherSnowfall,
     },
+    PlotRecipe {
+        slug: "snow_nbm_window", title: "NBM-ratio snowfall, window total",
+        filled: FIELD_SNOW_NBM_RATIO, contours: None, barbs_u: None, barbs_v: None,
+        style: RenderStyle::WeatherSnowfall,
+    },
     PlotRecipe { slug: "snowfall_liquid_equivalent", title: "Snowfall liquid equivalent, window total", filled: FIELD_SNOWFALL_LIQUID_EQUIVALENT, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
+    // The ensemble's titles (rw-wrfbatch ensemble_products field_title) and colours: snowfall on the snowfall ladder,
+    // snow and rain liquid on the precipitation ladder, sleet and freezing rain liquid on the ice ladder (0.01-2 in).
+    PlotRecipe { slug: "snowfall_10to1_24h", title: "24 h snowfall, 10:1 (snow and sleet)", filled: FIELD_SNOW_10TO1_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_kuchera_24h", title: "24 h snowfall, Kuchera ratio", filled: FIELD_SNOW_KUCHERA_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_explicit_24h", title: "24 h snowfall, model snow (land model density)", filled: FIELD_SNOW_MODEL_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snowfall_nbm_24h", title: "24 h snowfall, NBM snow ratio", filled: FIELD_SNOW_NBM_24H, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
+    PlotRecipe { slug: "snow_liquid_accumulation", title: "Snow since the start (liquid)", filled: FIELD_SNOW_LIQUID_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
+    PlotRecipe { slug: "ice_pellets_accumulation", title: "Sleet since the start (liquid)", filled: FIELD_ICE_PELLETS_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
+    PlotRecipe { slug: "freezing_rain_accumulation", title: "Freezing rain since the start (liquid)", filled: FIELD_FREEZING_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherIceLiquid },
+    PlotRecipe { slug: "rain_accumulation", title: "Rain since the start (not freezing)", filled: FIELD_RAIN_ACCUMULATION, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherQpf },
     PlotRecipe { slug: "snow_depth_total", title: "LSM snow depth", filled: FIELD_SNOW_DEPTH_TOTAL, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowfall },
     PlotRecipe { slug: "snow_depth_change", title: "LSM snow depth change", filled: FIELD_SNOW_DEPTH_CHANGE, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherSnowDepthChange },
     PlotRecipe {

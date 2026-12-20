@@ -56,7 +56,7 @@ def test_observed_surface_and_era_profile_ice_volume_and_restart(monkeypatch,tmp
         mixed_layer_depth=np.array([2.,1.]),temperature_shape_factor=np.array([.5,.5]),
         ice_thickness=np.array([0.,.6]),ice_fraction=np.array([0.,.5]),ice_temperature=np.array([273.15,269.]))
     monkeypatch.setattr(obs,'load_state',lambda *a,**kw:(supplied,dict(schema='gpuwm.lake-init.v1',status='bound')))
-    initial,receipt=obs.initialize_surface(fields,SimpleNamespace(lake_state_source='auto'),
+    initial,receipt,_=obs.initialize_surface(fields,SimpleNamespace(lake_state_source='auto',sf_lake_physics=1),
         valid_time=datetime(2022,11,17,tzinfo=timezone.utc),latitude=plane(42),longitude=plane(-80))
     assert float(fields['tsk'][0,0]) == 280.
     assert float(fields['tsk'][0,1]) == 269.

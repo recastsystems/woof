@@ -26,24 +26,17 @@ this one repeats the measurement in the portable suite so a wording edit is
 caught without a Rust toolchain.
 
 The mechanism behind the requirement does not fit that pane in six rows, so
-it is recorded in ``CHANGELOG.md`` instead of in the help, and
-:func:`test_the_changelog_keeps_the_mechanism_the_pane_cannot_hold` holds it
-there: shortening the help is only safe while the tree still says somewhere
-why the native engine is the one that can draw a timeline.
+it is recorded in ``docs/public/CLI-USER-MANUAL.md`` beside the ``--series``
+commands instead of in the help, and
+:func:`test_the_manual_keeps_the_mechanism_the_pane_cannot_hold` holds it
+there (the engine keeps it in its own CHANGELOG, whose entries Recast WOOF's
+CHANGELOG does not carry): shortening the help is only safe while the tree
+still says somewhere why the native engine is the one that can draw a
+timeline.
 
-Asserted here on the guide and this repository's changelog alone, because
-they are the only sites in reach.  The refusal text at woof/render.py:2338
-still names the mechanism and neither the breakage nor the way out, and the
-`--series` argparse help at woof/render.py:2530-2531 still names no engine;
-that file belongs to the lane editing it and is out of bounds here, so both
-are handed back untouched.  docs/public/CLI-OPTIONS.md:1114 is generated from
-that argparse help by `python -m tools.build_cli_options_doc` and is never
-hand-edited, so it follows render.py:2531 and nothing is to be done there by
-hand.  docs/public/CLI-USER-MANUAL.md:463, :476, :483 and its render option
-table at :488-498, and docs/public/TUI-USER-MANUAL.md:258, still describe
-`--series` with no engine named and are outside this lane's paths; they are
-handed back with those line numbers.  No case here asserts on any of them: a
-test this lane cannot turn green does not belong in this lane.
+Asserted here on the guide and that section of the manual.  The refusal in
+``woof/render.py`` and the ``--series`` help (from which
+docs/public/CLI-OPTIONS.md is generated) name the engine too.
 """
 
 from __future__ import annotations
@@ -54,7 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "tools" / "arwen-tui" / "src" / "guide.rs"
-CHANGELOG = REPO / "CHANGELOG.md"
+MANUAL = REPO / "docs" / "public" / "CLI-USER-MANUAL.md"
 
 #: Head of the Plot history question list.  Located by this marker rather than
 #: by line number so the assertions survive edits above them (the arm opens at
@@ -128,25 +121,20 @@ def _series_request() -> str:
     return text[start:start + 400]
 
 
-def _mechanism_changelog() -> str:
-    """The CHANGELOG section that carries the Plot history guide entry.
+def _mechanism_paragraph() -> str:
+    """The manual's paragraph on what ``--series`` needs, and why.
 
-    Located by the entry rather than by position.  The mechanism was
-    written into the section of the release that ships the guide, which
-    was the topmost section while that release was open and is a dated
-    one once it cuts.  Reading the topmost section instead pinned this
-    record to whichever release is unreleased NOW, so the first lane to
-    open the next version's heading turned this case red without
-    touching the guide, the help or the entry.  What the case is about
-    is that the tree still says somewhere why a timeline needs the
-    native engine, and a released section says it just as well.
+    Located by its opening words inside the section on rendering, not by
+    line number, so edits above it leave the case alone.
     """
 
-    sections = CHANGELOG.read_text(encoding="utf-8").split("\n## ")[1:]
-    holding = [section for section in sections
-               if "Plot history guide" in section]
-    assert holding, (
-        "no CHANGELOG section carries the Plot history guide entry that "
+    text = MANUAL.read_text(encoding="utf-8")
+    start = text.index("\n## 11. Render existing forecast output")
+    section = text[start:text.index("\n## ", start + 4)]
+    holding = [paragraph for paragraph in section.split("\n\n")
+               if paragraph.startswith("`--series` needs")]
+    assert len(holding) == 1, (
+        "docs/public/CLI-USER-MANUAL.md no longer has the one paragraph that "
         "holds the mechanism the help pane cannot: the tree no longer says "
         "anywhere why a timeline needs the native engine")
     return holding[0]
@@ -225,16 +213,16 @@ def test_the_plot_history_guide_builds_the_command_its_help_describes() -> None:
         + request)
 
 
-def test_the_changelog_keeps_the_mechanism_the_pane_cannot_hold() -> None:
+def test_the_manual_keeps_the_mechanism_the_pane_cannot_hold() -> None:
     """What left the help has to survive somewhere in the tree.
 
     The help was cut to six rows by moving the mechanism out of it.  If the
-    entry that received the mechanism is trimmed too, the tree stops saying
+    paragraph that received the mechanism is trimmed too, the tree stops saying
     anywhere why a timeline needs the native engine, and the help's bare
     requirement becomes a rule with no reason behind it.
     """
 
-    entry = _mechanism_changelog()
+    entry = _mechanism_paragraph()
     for phrase in (
         # Why one timeline has to reach one renderer.
         "one renderer store",
@@ -247,5 +235,5 @@ def test_the_changelog_keeps_the_mechanism_the_pane_cannot_hold() -> None:
         "index inside each file",
     ):
         assert phrase in entry, (
-            "{!r} left the help for CHANGELOG.md and is now in neither:\n{}"
+            "{!r} left the help for the manual and is now in neither:\n{}"
             .format(phrase, entry))

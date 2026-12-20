@@ -25,6 +25,7 @@ PAGES = (
     "docs/adjoint-exact-against-held.md",
     "docs/adjoint-five-tests.md",
     "docs/adjoint-linear-window.md",
+    "docs/arwen-plus.md",
     "docs/gfs-v17.md",
     "docs/samf-ccpp.md",
 )

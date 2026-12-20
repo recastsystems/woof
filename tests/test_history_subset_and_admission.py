@@ -89,10 +89,22 @@ def test_disk_admission_prices_the_subset_frames_as_the_subset(tmp_path):
     assert between < full / 5
     assert abs(row["history_bytes"] - (3 * full + 6 * between)) <= full
 
+class _Watched(threading.Condition):
+    """The writer's condition, saying when a producer has begun to wait on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.waiting = threading.Event()
+
+    def wait(self, timeout=None):
+        self.waiting.set()
+        return super().wait(timeout)
+
+
 def _shell(monkeypatch, budget):
     monkeypatch.setenv("WOOF_HISTORY_QUEUE_BYTES", str(budget))
     writer = object.__new__(wrfout.AsyncDomainWrfoutWriter)
-    writer._condition = threading.Condition()
+    writer._condition = _Watched()
     writer._pending = 0
     writer._pending_bytes = 0
     writer._queue = writer._new_ticket_queue()
@@ -113,7 +125,7 @@ def test_frames_under_the_byte_budget_never_block_the_producer(monkeypatch):
     started = time.perf_counter()
     for _ in range(3):  # a one-ticket queue blocked on the second of these
         writer._admit(_ticket(3_000))
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < 10.0
     assert writer._queue.qsize() == 3
 
 
@@ -124,11 +136,14 @@ def test_a_backlog_past_the_budget_waits_until_the_writer_frees_bytes(monkeypatc
     late = _ticket(4_000)
     thread = threading.Thread(target=lambda: (writer._admit(late), admitted.set()))
     thread.start()
+    deadline = time.monotonic() + 60  # until the producer waits (or is let in), however late its thread ran
+    while not (writer._condition.waiting.is_set() or admitted.is_set()) and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert not admitted.wait(0.3)  # 8 000 bytes would exceed the budget
     with writer._condition:  # the worker lands the first frame
         writer._pending -= 1
         writer._pending_bytes -= 4_000
         writer._condition.notify_all()
-    assert admitted.wait(2.0)
-    thread.join(2.0)
+    assert admitted.wait(30.0)
+    thread.join(30.0)
     assert late.admission_wait_s > 0.2

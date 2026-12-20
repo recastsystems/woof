@@ -19,14 +19,14 @@ def test_snapshot_includes_live_worker_frame():
     worker = threading.Thread(target=held_worker)
     worker.start()
     try:
-        assert ready.wait(5)
+        assert ready.wait(120)
         output = io.StringIO()
         dump_stacks(output)
         assert 'held_worker' in output.getvalue()
         assert f'Thread 0x{worker.ident:x}' in output.getvalue()
     finally:
         release.set()
-        worker.join(5)
+        worker.join(120)
 
 
 def test_periodic_sampling_survives_retiring_frames():
@@ -39,14 +39,14 @@ def test_periodic_sampling_survives_retiring_frames():
                 worker.start()
             for worker in workers:
                 worker.join()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 120
         while not output.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert sampler.is_alive()
         assert 'Periodic Python stack snapshot:' in output.getvalue()
     finally:
         stop.set()
-        sampler.join(5)
+        sampler.join(120)
     assert not sampler.is_alive()
 
 

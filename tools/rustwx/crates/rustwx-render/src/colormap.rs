@@ -50,6 +50,8 @@ pub enum LegendMode {
     #[default]
     Stepped,
     SmoothRamp,
+    /// A window onto the fill scale, sampled by value without band dividers.
+    Cropped,
     /// One band per category code. The field's values are identities (a
     /// land-use class, a soil class, a mask value), so a value between two
     /// codes means nothing: the map samples the nearest grid value, every
@@ -199,9 +201,58 @@ pub struct LeveledColormap {
     /// in the bottom ~40 px with no tick below 1 in, and the 0.1-60 in
     /// snowfall bars did the same below 5 in (R10 look, 2.9.4).
     pub equal_bands: bool,
+    /// A name for each band, bottom up ([`name_bands`]): drawn between the edge labels of a planned bar when every one
+    /// fits, else not at all. Empty for a product that names none.
+    pub band_names: Vec<String>,
+    /// The colour bar's low and high end are drawn pointed, in the colour a
+    /// value past that end takes: something on the map lies past it.
+    pub pointed: [bool; 2],
+}
+
+static BAND_NAMES: std::sync::RwLock<std::collections::BTreeMap<String, Vec<String>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// Name the bands of `product`'s colour bar, bottom up, for every later map of it in this process. An empty list
+/// clears them.
+pub fn name_bands(product: &str, names: &[String]) {
+    let mut table = BAND_NAMES.write().unwrap_or_else(|poison| poison.into_inner());
+    if names.is_empty() { table.remove(product); } else { table.insert(product.to_owned(), names.to_vec()); }
+}
+
+/// The names [`name_bands`] gave `product`, when there is one for each of `bands` bands.
+pub(crate) fn band_names(product: &str, bands: usize) -> Vec<String> {
+    let table = BAND_NAMES.read().unwrap_or_else(|poison| poison.into_inner());
+    table.get(product).filter(|names| names.len() == bands).cloned().unwrap_or_default()
 }
 
 impl LeveledColormap {
+    /// One colour a band, the fill and the legend the same list: what a map
+    /// whose cells are read against the bar one by one is painted with.
+    ///
+    /// WHAT BREAKAGE THIS PREVENTS (gate law): a colour on the map that the
+    /// bar does not have. The dense plot styles cut each band of a stepped
+    /// scale in sixteen for the fill and leave the bar its own bands, each in
+    /// the colour of its lower edge. A cell was then painted between two of
+    /// the bar's colours, and the colour of a value past the top was nowhere
+    /// on the bar.
+    pub(crate) fn listed(
+        palette: &[Rgba],
+        levels: &[f64],
+        extend: Extend,
+        mask_below: Option<f64>,
+    ) -> Self {
+        let mut cmap = Self::categories(palette, levels, extend, mask_below);
+        cmap.categories = false;
+        cmap
+    }
+
+    /// The colours values past the low and the high end of the bar take.
+    pub fn end_colors(&self) -> [Rgba; 2] {
+        let first = self.colors.first().copied().unwrap_or(Rgba::TRANSPARENT);
+        let last = self.colors.last().copied().unwrap_or(Rgba::TRANSPARENT);
+        [self.under_color.unwrap_or(first), self.over_color.unwrap_or(last)]
+    }
+
     /// A category colormap: one interval per code, one colour per interval,
     /// and nothing densified. `levels` are the band edges, so for integer
     /// codes they sit halfway between codes. The palette is spread across
@@ -240,7 +291,7 @@ impl LeveledColormap {
             over_color,
             mask_below,
             categories: true,
-            equal_bands: false,
+            equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
         }
     }
 
@@ -326,7 +377,7 @@ impl LeveledColormap {
                 over_color: None,
                 mask_below,
                 categories: false,
-                equal_bands: false,
+                equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
             };
         }
 
@@ -357,7 +408,7 @@ impl LeveledColormap {
             over_color,
             mask_below,
             categories: false,
-            equal_bands: false,
+            equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
         }
     }
 

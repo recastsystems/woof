@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.6", (
-        "0.7.6 follows 0.7.5 (paired with woof 3.0, from 3.0.14); "
+    assert declared == "0.7.13", (
+        "0.7.13 follows 0.7.12 (paired with woof 3.0, from 3.0.14); "
         "moving it is a release decision, not an edit"
     )
 
@@ -300,6 +300,8 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 _EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
     # The torch extra installs woof hex[ad], so its modules have cupy too (the training tools use it at line one).
     "torch_bridge": ({"torch", "cupy"}, frozenset()),
+    # The Transformers adapter: no other module imports it, and docs/differentiable/WEATHER.md names the version.
+    "torch_bridge.huggingface": ({"transformers"}, frozenset()),
     "ad.compiled": ({"cupy", "cupyx"}, frozenset({"", "door", "forward_forms"})),
 }
 
@@ -821,3 +823,30 @@ def test_the_sibling_seam_reaches_neither_half_of_the_sdist() -> None:
         f"a held-out `mod` directory is in the sdist: {leaked}.  It is not "
         "part of this distribution, and an sdist on PyPI cannot be recalled"
     )
+
+
+def test_every_extra_the_code_and_docs_name_exists():
+    """THE BREAKAGE THIS PREVENTS (19 Dec 2026): a refusal told the user to install recast-woof[fast-adjoint], and no woof
+    release has that extra. Ours are read from pyproject.toml, the engine's from the woof installed here."""
+    import importlib.metadata
+    root = Path(__file__).resolve().parents[1]
+    ours = set(tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"])
+    try:
+        engine = set(importlib.metadata.metadata("woof").get_all("Provides-Extra") or ())
+    except importlib.metadata.PackageNotFoundError:
+        engine = None
+    named = re.compile(r"\bgpuwm(-hex)?\[([a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*)\]")
+    files = [root / "README.md", root / "pyproject.toml"]
+    for folder in ("src", "docs", "examples"):
+        files += [p for p in (root / folder).rglob("*") if p.suffix in (".py", ".md", ".json", ".sh", ".toml")]
+    wrong, seen = [], 0
+    for path in files:
+        if not path.is_file():
+            continue
+        for match in named.finditer(path.read_text(encoding="utf-8", errors="replace")):
+            have = ours if match.group(1) else engine
+            for extra in match.group(2).split(","):
+                seen += 1
+                if have is not None and extra not in have:
+                    wrong.append(f"{path.relative_to(root)}: {match.group(0)}")
+    assert seen > 20 and not wrong, wrong

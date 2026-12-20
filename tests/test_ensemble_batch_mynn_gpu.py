@@ -184,8 +184,8 @@ def test_full_pbl_wrapper_matches_each_ordinary_member_cold_and_carried_state(
     from woof.core import mynn_pbl_gpu
     native_get = mynn_pbl_gpu.mynn_pbl_kernel
     observed_predictors = []
-    def observe_kernel(entry, identity="wrf_461", shape=()):
-        kernel = native_get(entry, identity, shape)
+    def observe_kernel(entry, identity="wrf_461", shape=(), **options):
+        kernel = native_get(entry, identity, shape, **options)
         if entry != "mynn_predict_default_columns":
             return kernel
         def launch(*args):

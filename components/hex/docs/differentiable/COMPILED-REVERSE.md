@@ -64,7 +64,7 @@ and otherwise only through the transpose of the step or window they run in.
 
 ## What it covers
 
-> **In WOOF 1.2.9** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.10** recording a plan from a user-supplied start (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Covered:** one or more steps of `woof.hex.cuda_driver.CudaDryDycoreDriver` (`step_device`): the split-explicit
   dynamics, the acoustic substeps, divergence damping, the upper damping layer and the monotonic third-order
@@ -438,7 +438,9 @@ SAS depends on it, so its gradient is 0 and is not reported). With gpuwm 3.0.9 t
 installed SAS's slot count (it was two short, and its reverse failed its checks): `--knobs mynn,sas --check` on all
 40,962 columns of a 120 km start (sm_120, 4 Dec 2026) read primal 0 of 36,374,256 B differ, joint dot rel 5.7e-14,
 tangent against reverse 1.8e-13, repeat 0, zero 0. It is not the gradient of a forecast: no model step runs. The scalars, and the inputs a start does
-not hold (boundary-layer height 800 m and the rest), are written in `receipt.json`. `--check` adds each scheme's
+not hold (boundary-layer height 800 m and the rest), are written in `receipt.json`. Cloud water or cloud ice that the
+init does not hold (MPAS init_atmosphere writes qv, qc and qr from a GFS analysis) is taken as zero, as the forecast
+starts it, and the receipt names it (`inputs_absent_from_init_taken_as_zero`). `--check` adds each scheme's
 primal against the released kernel, the joint state and parameter dot test, each constant's tangent against the
 reverse, and the repeat and zero tests. The orographic constants run on any architecture; off sm_120 one line names
 it (on sm_89 in the default numerics the evaluator's primal differs from the released scheme by 52,614 of
@@ -453,7 +455,14 @@ numerics. Without `--reverse compiled`, `param-grad` runs as before.
   equal to the one-card forward to the bit. Limits: the scalar-transport gradient differs from the one-card gradient
   by a relative L2 of 6.4e-3 at 120 km (the dynamics fields by 1e-6 or less); there is no memory plan, and 60 km at
   2 or 4 ranks does not fit one 32 GB card (60 km at 2 and 4 ranks was measured on a 96 GB
-  card: 1.47e-15 and 2.51e-14); the process and NCCL links have the reverse only.
+  card with errors of 1.47e-15 and 2.51e-14). These measurements used the same-host link.
+  The experimental process and NCCL link classes also expose `exchange_tl` and `exchange_ad`.
+  Pass the same ordered fields on all ranks, using a missing buffer for a zero derivative.
+  Give process links a fresh shared directory. NCCL links use double precision on the wire
+  to match byte counts even for an absent seed. A separate transfer stream synchronizes
+  before reading a packet or scattering a received one. The link checks in
+  `tests/test_ad_packet_links.py` exercise the protocol with a CPU stand-in for the devices
+  and communicator. They do not bound a distributed forecast.
 - **`woof.hex.ad.compiled.param_ad`:** tangent and reverse with respect to scheme literals, over one scheme call's
   argument arrays given by the caller: `MynnSurfaceParamAD` (three surface-layer constants), `UgwpOroParamAD` (four
   orographic drag constants), `GfsSasParamAD` (`sas_c0_autoconv`, `sas_c1_downdraft`), `UgwpNgwParamAD`
@@ -604,6 +613,35 @@ Host offload, record plus backward a step, read from each run's own timing line 
   with 16 GiB free; this card has 31.4 GiB, 30.4 GiB free; set a size in GiB to force one`.
 - Not measured here: the 15 km mesh (its single-card compiled reverse does not fit a 96 GB card; the multi-rank
   route on 8 cards was not run for this option).
+
+## EXPERIMENTAL: the compressed card tape (`HEX_AD_TAPE_COMPRESSION`, off by default)
+
+    HEX_AD_TAPE_COMPRESSION=int8_block python ...   # or fp16_scaled; or tape_compression="int8_block"
+
+The card tape keeps a copy of every buffer a recorded launch overwrites, so the reverse can put it back. With this
+setting those copies of binary32 and binary64 buffers are stored compressed on the card, in blocks of 256 words:
+`fp16_scaled` keeps each word as a binary16 scaled by its block's largest magnitude (about half the bytes of
+binary32), `int8_block` as an 8-bit step between its block's least and greatest value (about a quarter). The
+reverse rules then read the restored, rounded inputs: the derivative is that of a forward whose saved inputs were
+rounded so, not the exact one, and the gradient is checked against the exact tape below. The forward run itself is
+not changed, and the gradient arithmetic is not either.
+
+- Left exact whatever the setting: the snapshots of the FCT limiter kernels (`fct_*`, whose reverse divides by the
+  limiter's near-zero denominators: compressed, they gave a gradient wrong by eight orders of magnitude on dry
+  columns), any buffer that is not binary32 or binary64, the halo exchanges' snapshots, and every snapshot of an
+  engine with host offload (`offload_intermediates`, and with it the card tape arena above): that engine keeps its
+  snapshots on the host and prints one line that the setting does not reach them.
+- Unset, `none` or empty: the tape copies bytes exactly as before and keeps no record of buffer types; the run's
+  receipt and `info` carry no compression keys. With the setting `info` names the codec, the raw and stored bytes
+  and the ratio (`tape_compression`, `tape_raw_bytes`, `tape_stored_bytes`, `tape_compression_ratio`).
+- Measured by its builder on woof hex 0.7.5 (6 Dec 2026; 60 km x1.163842 L55, one 96 GB RTX PRO 6000, one step):
+  the tape of a step held 25,514,645,736 bytes exact, 13,699,382,528 with `fp16_scaled` and 7,838,268,408 with
+  `int8_block` (3.26 times smaller); the gradients' aggregate relative L2 difference from the exact tape 1.3e-5 and
+  3.5e-4. Two steps without checkpoints ran out of memory on that card with the exact tape and ran with `int8_block`
+  (14.6 GiB of tape). Not yet measured beside dead-tape pruning and the tape arena of this release.
+- `tests/test_ad_compressed_steptape.py` (card tier): the default tape bit for bit, each codec's round trip at awkward
+  lengths and scales, the lossless cases, host spill and streams, `reverse_many`, and a multi-step adjoint against the
+  exact tape.
 
 ## EXPERIMENTAL: TEMPO options of the regional moist model
 

@@ -9,7 +9,7 @@ import sys
 
 def attempt(args):
     deck, case = args.deck.resolve(), args.case.resolve()
-    argv = [sys.executable, '-m', 'hexcore', 'forecast', '--mesh', args.mesh,
+    argv = [sys.executable, '-m', 'woof.hex', 'forecast', '--mesh', args.mesh,
             '--grid', str(case / (args.mesh+'.grid.nc')),
             '--init', str(case / (args.mesh+'.init.nc')),
             '--physics-namelist', str(deck/'namelist.atmosphere'),

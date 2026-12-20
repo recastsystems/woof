@@ -29,8 +29,30 @@ import re
 
 import pytest
 
+from _release_export import SNAPSHOT_BUILDER
+
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHECKER_PATH = REPOSITORY_ROOT / "tools" / "check_doc_anchors.py"
+
+#: How the checker words a citation pinned to a revision the clone does not hold.
+NOT_IN_CLONE = "that revision is not in this clone"
+
+
+def _exported() -> bool:
+    """Whether this is the public export (tests/_release_export.py: the snapshot builder is absent).
+
+    Stage 1 runs here too (public CI, the cut's export rehearsal), and the export's history holds only public commits,
+    while the observation battery's receipts pin their citations to the development revisions they were written at.
+    Measured on 3.0.16's public commit: 27 such citations unreadable, 6 resolved, the pinned route never taken.
+    """
+    return not (REPOSITORY_ROOT / SNAPSHOT_BUILDER).is_file()
+
+
+def _offences(result: dict, exported: bool) -> list[str]:
+    """Every drifted or unresolvable citation; in the export, less the ones pinned to a revision its history cannot
+    hold. Those are judged where they can be: Stage 1 of the development tree resolves them at their own revision."""
+    return [row for row in result["drifted"] + result["unresolvable"]
+            if not (exported and row.endswith(NOT_IN_CLONE))]
 
 
 def _checker():
@@ -59,11 +81,24 @@ def test_no_documentation_anchor_has_drifted() -> None:
     """The property: every resolvable in-scope citation lands on its anchor."""
 
     result = CHECKER.survey()
-    assert not result["drifted"] and not result["unresolvable"], (
+    offences = _offences(result, _exported())
+    assert not offences, (
         "these documentation citations no longer point at the key or symbol "
         "their own sentence names.  Re-point the citation at the line the "
         "checker reports, or fix the sentence if the claim moved:\n  "
-        + "\n  ".join(result["drifted"] + result["unresolvable"]))
+        + "\n  ".join(offences))
+
+
+def test_only_the_export_sets_aside_a_citation_pinned_to_a_revision_it_cannot_hold() -> None:
+    """3.0.17 put this file on Stage 1, which also runs on the public export (LAST-MILE 11:45Z 16 Dec)."""
+
+    drifted = "docs/manual/a.md:3 cites docs/public/CONFIGURATION.md:90, and `rk_ord` is at :619"
+    pinned = ("docs/public/receipts/b.md:33 cites woof/x.py at the revision fc15d9ae this document pins itself "
+              "to, and " + NOT_IN_CLONE)
+    absent = "docs/manual/c.md:5 cites woof/gone.py, which is not in this tree"
+    result = {"drifted": [drifted], "unresolvable": [pinned, absent]}
+    assert _offences(result, exported=False) == [drifted, pinned, absent]
+    assert _offences(result, exported=True) == [drifted, absent]
 
 
 def test_the_survey_actually_resolved_something() -> None:
@@ -76,9 +111,14 @@ def test_the_survey_actually_resolved_something() -> None:
     """
 
     result = CHECKER.survey()
-    assert result["checked"] >= 8, (
-        f"the anchor survey resolved only {result['checked']} citations; it "
-        "resolved 11 when this floor was recorded, so either the citation "
+    # In the export a citation pinned to a development revision is matched and cannot be read; it still shows the
+    # pattern and the scope match.
+    matched = result["checked"] + (len(result["unresolvable"]) - len(_offences(
+        {"drifted": [], "unresolvable": result["unresolvable"]}, True)) if _exported() else 0)
+    # Recast WOOF carries fewer of the citing pages: 6 citations on 19 Dec 2026.
+    assert matched >= 5, (
+        f"the anchor survey resolved only {matched} citations; it "
+        "resolved 6 when this floor was recorded, so either the citation "
         "pattern or the in-scope test has stopped matching and the gate "
         "above is passing on an empty set")
 
@@ -120,6 +160,9 @@ def test_a_document_that_names_its_revision_is_resolved_there() -> None:
                / "B4-ROUTE-QUALIFICATION.md")
     if not receipt.is_file():
         pytest.skip("the observation battery's B4 receipt is not in this tree")
+    if _exported():
+        pytest.skip("the public export's history does not hold the development revision the receipt pins; Stage 1 "
+                    "of the development tree resolves it there")
     revision = CHECKER.revision_of(receipt.read_text(encoding="utf-8"))
     assert revision is not None and re.fullmatch(r"[0-9a-f]{7,40}", revision), (
         "the B4 receipt states the revision it was written against in its "

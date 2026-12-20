@@ -38,11 +38,19 @@ pub struct MeshCell {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MeshCellsLayer {
     pub cells: Vec<MeshCell>,
+    /// Paint the cells and the colour bar from one list, a colour a band,
+    /// whatever the plot style ([`crate::LeveledColormap`]'s `listed`).
+    #[serde(default)]
+    pub listed: bool,
+    /// A cell on the map has a value past the scale's low end, its high end:
+    /// the colour bar's end is drawn pointed there.
+    #[serde(default)]
+    pub past_ends: [bool; 2],
 }
 
 impl MeshCellsLayer {
     pub fn new(cells: Vec<MeshCell>) -> Self {
-        Self { cells }
+        Self { cells, ..Self::default() }
     }
 
     pub fn len(&self) -> usize {

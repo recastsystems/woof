@@ -74,11 +74,12 @@ explicitly unknown. Those runs cannot establish a complete FF result.
 Output intervals use existing frame submission-to-commit latency, including
 async queue time. They are not blocking I/O time and can overlap integration.
 
-Wave-1 parser slots are accepted but inert: `--stage-only`, `--warm-kernels`,
-`--static-cache-root`, `--static-cache-key`, `--readiness-fold`, and
-`--live-products-width`. The corresponding separate `SpeedHooks` bodies in
-go_cli are their owners' implementation seams. Stage-only runs at go entry
-before GPU admission, with plan=None; None means continue and an integer is
-the completed stage-only exit code. Readiness receives the loaded config
-payload. The other seams receive the claimed native go plan before stages
-launch. They do not yet implement other registered route behavior.
+On `woof go` and `woof ensemble`, six flags are accepted for compatibility
+and have no effect. They are `--stage-only`, `--warm-kernels`,
+`--static-cache-root`, `--static-cache-key`, `--readiness-fold` and
+`--live-products-width`. A stage name does not stop a run at that stage.
+
+The forecast can warm kernels automatically without `--warm-kernels`.
+`WOOF_KERNEL_PLAN=off` disables the static kernel plan. The separate
+`woof warm-kernels` command and the cache setting on
+`woof import-namelist` have their own implementations.

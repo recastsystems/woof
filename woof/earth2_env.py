@@ -88,10 +88,38 @@ def _extras(extras) -> list[str]:
     return [e for e in dict.fromkeys(x for x in (extras or ()) if x)]
 
 
+def model_extras(row) -> list[str]:
+    """The earth2studio extra a model row needs: its class's entry in the table, else the row's own name."""
+    name = table()["class_extras"].get(row.get("earth2studio_class"), row.get("earth2studio_extra"))
+    return _extras([name])
+
+
+def _requirements(extras, recipe_key: str) -> tuple[list[str], list[str]]:
+    """``(extras asked of earth2studio, packages installed in place of the others)`` for one recipe.
+
+    Breakage it prevents (2026-12-19): ``earth2studio[fcn3]`` and ``[sfno]`` name makani, and PyPI's
+    makani is another project. The build and every printed line take their requirements from here.
+    """
+    substitutes = table().get("extra_substitutes", {}).get(recipe_key, {})
+    own = [e for e in extras if not isinstance(substitutes.get(e), list)]
+    return own, list(dict.fromkeys(p for e in extras if e not in own for p in substitutes[e]))
+
+
 def install_line(extras=()) -> str:
-    wanted = _extras(extras)
-    spec = "earth2studio" + (f"[{','.join(wanted)}]" if wanted else "") + f"=={pinned_version()}"
-    return f"pip install '{spec}'"
+    """The pip commands that put earth2studio and the extras' packages into an interpreter.
+
+    A package built from its source needs torch and the build tools there first, so those commands
+    of the recipe come with it.
+    """
+    recipe_key = recipe_name()
+    own, packages = _requirements(_extras(extras), recipe_key)
+    spec = "earth2studio" + (f"[{','.join(own)}]" if own else "") + f"=={pinned_version()}"
+    line = "pip install " + " ".join(f"'{r}'" for r in (spec, *packages))
+    if not any(" @ git+" in p for p in packages):
+        return line
+    first = [shlex.split(c)[5:] for c in runtime()["install_recipes"][recipe_key]["commands"]
+             if c.startswith("uv pip install --python ") and "earth2studio" not in c]
+    return " && ".join([*("pip install " + " ".join(argv) for argv in first), line + " --no-build-isolation"])
 
 
 def required_modules(extras=()) -> list[str]:
@@ -102,12 +130,28 @@ def required_modules(extras=()) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-_PROBE = (
-    "import importlib.metadata as m, importlib.util as u, json, sys\n"
-    "wanted = json.loads(sys.argv[1])\n"
-    "try:\n    version = m.version('earth2studio')\nexcept Exception:\n    version = None\n"
-    "print(json.dumps({'version': version, 'missing': [n for n in wanted if u.find_spec(n) is None]}))\n"
-)
+_PROBE = """
+import importlib.metadata as m, importlib.util as u, json, sys
+wanted, own = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+def version(name):
+    try:
+        return m.version(name)
+    except Exception:
+        return None
+def held(name):
+    # u.find_spec("a.b") would import a, and raise when there is no a.
+    parts = name.split(".")
+    spec = u.find_spec(parts[0])
+    for depth in range(2, len(parts) + 1):
+        if spec is None or spec.submodule_search_locations is None:
+            return False
+        full, path = ".".join(parts[:depth]), list(spec.submodule_search_locations)
+        spec = next(filter(None, (f.find_spec(full, path) for f in sys.meta_path if hasattr(f, "find_spec"))), None)
+    return spec is not None
+missing = [n for n in wanted if not held(n)]
+print(json.dumps({"version": version("earth2studio"), "missing": missing,
+                  "other": {d: version(d) for d, module in own.items() if module in missing and version(d)}}))
+"""
 
 
 def probe(python: str, extras=(), *, exact: bool = False) -> tuple[bool, str]:
@@ -117,7 +161,9 @@ def probe(python: str, extras=(), *, exact: bool = False) -> tuple[bool, str]:
     subprocess start, not a torch load.
     """
     try:
-        done = subprocess.run([str(python), "-c", _PROBE, json.dumps(required_modules(extras))],
+        own = {name: row for name, row in table()["own_source"].items() if name != "note"}
+        done = subprocess.run([str(python), "-c", _PROBE, json.dumps(required_modules(extras)),
+                               json.dumps({name: row["module"] for name, row in own.items()})],
                               capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as error:
         return False, f"cannot run it ({error})"
@@ -128,6 +174,11 @@ def probe(python: str, extras=(), *, exact: bool = False) -> tuple[bool, str]:
         return False, "earth2studio is not installed"
     if exact and found["version"] != pinned_version():
         return False, f"has earth2studio {found['version']}, needs {pinned_version()}"
+    for name, version in found["other"].items():
+        return False, (f"its {name} {version} is not {own[name]['project']} (it has no {own[name]['module']}); PyPI "
+                       f"gives the name {name} to another project. Remove it with `{python} -m pip uninstall "
+                       f"{name}` or `uv pip uninstall --python {python} {name}`, then install "
+                       f"`{own[name]['requirement']}`")
     if found["missing"]:
         return False, (f"lacks {', '.join(found['missing'])} (earth2studio extra "
                        f"[{','.join(_extras(extras))}])")
@@ -284,10 +335,8 @@ def _build_python(extras, progress, log: Path) -> dict:
     env = base / "venv"
     recipe_key = recipe_name()
     recipe = runtime()["install_recipes"][recipe_key]
-    substitutes = table().get("extra_substitutes", {}).get(recipe_key, {})
     wanted = _extras(extras)
-    pip_extras = [e for e in wanted if not isinstance(substitutes.get(e), list)]
-    packages = [p for e in wanted if isinstance(substitutes.get(e), list) for p in substitutes[e]]
+    pip_extras, packages = _requirements(wanted, recipe_key)
     uv = _uv(base, log)
     start = time.monotonic()
     _say(progress, f"earth2: building {env} (recipe {recipe_key}, earth2studio=={pinned_version()}"

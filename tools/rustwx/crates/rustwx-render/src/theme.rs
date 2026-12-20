@@ -42,7 +42,8 @@
 //!              "logo": "assets/wordmark-dark.png", "logo_height": 22,
 //!              "title": "{product_title}",
 //!              "caption": "valid {valid_time} | {mesh_or_grid} | {leg} | {note}",
-//!              "title_ink": "#e2edf0", "ink": "#94afb8"}
+//!              "title_ink": "#e2edf0", "ink": "#94afb8"},
+//!   "wind": {"arrows": "curved-quivers", "reference_kt": 40}
 //! }
 //! ```
 //!
@@ -62,6 +63,17 @@
 //! serves a leg that has a note and a leg that does not.  Both built-in
 //! themes leave `footer` unset and draw no strip, which is what keeps every
 //! existing render byte-identical.
+//!
+//! `wind` chooses how a wind layer is drawn when the command did not: `arrows`
+//! is `barbs` (the renderer's own), `quivers` (straight arrows whose length is
+//! the speed, with a key inside the map frame) or `curved-quivers` (the same
+//! arrows bent along the flow through their point); `reference_kt` fixes the
+//! key arrow's speed, else each level has its own. Calm points (under
+//! 1 kt) draw no arrow. `rw_wrfbatch --barbs`, `--streamlines`, `--quivers`
+//! and `--curved-quivers` outrank it. It changes no ink, so a theme that only
+//! names `wind` is still `is_default`; unset, every wind layer is drawn as
+//! before. A renderer that reads it carries the bytes
+//! `rustwx.theme-wind-arrows.v1`; an older one refuses the key.
 //!
 //! Colours are `#rrggbb` or `#rrggbbaa`.  A malformed colour or an unknown
 //! key is a refusal that names the key: a theme is read once per process
@@ -222,6 +234,8 @@ pub struct RenderThemeFile {
     pub mesh: Option<MeshSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<FooterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<WindSpec>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -411,6 +425,62 @@ pub struct MeshSpec {
     /// relaxation ring, or a masked column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty: Option<String>,
+}
+
+/// `wind`: how a wind layer is drawn when its caller did not choose (rw_wrfbatch's `--barbs`, `--streamlines`,
+/// `--quivers` and `--curved-quivers` outrank it). Unset, every wind layer is drawn as before.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindSpec {
+    /// `barbs` (the renderer's own), `quivers` (straight arrows whose length is the speed) or `curved-quivers` (the
+    /// same arrows bent along the flow through their point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrows: Option<String>,
+    /// The key arrow's speed in knots; unset takes the wind level's own, the same on every hour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_kt: Option<f64>,
+}
+
+/// A theme's `wind.arrows` when it asks for arrows: speed-scaled arrows in place of barbs on every wind layer whose
+/// caller did not choose the layer itself. `None` on a RenderTheme draws barbs, as before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThemeWindArrows {
+    /// Bend each arrow along the flow through its point.
+    pub curved: bool,
+    /// The key arrow's speed in knots; `None` takes the wind level's own, the same on every hour.
+    pub reference_kt: Option<f64>,
+}
+
+/// The theme wind-arrow marker in a built renderer. A site worker writes `wind.arrows` into a run's theme only where
+/// the renderer carries it: an older renderer refuses the whole theme file (`deny_unknown_fields`), and with it every
+/// map of the run.
+static THEME_WIND_ARROWS_MARKER: [u8; 27] = *b"rustwx.theme-wind-arrows.v1";
+
+/// A theme file's `wind` as the renderer draws it: `None` for barbs (unset, or `arrows: barbs`). A name the renderer
+/// does not draw, or a key speed that is not a speed, is refused rather than drawn as barbs unseen.
+fn theme_wind_arrows(spec: Option<&WindSpec>) -> Result<Option<ThemeWindArrows>, String> {
+    std::hint::black_box(THEME_WIND_ARROWS_MARKER.as_ptr());
+    let Some(spec) = spec else {
+        return Ok(None);
+    };
+    let curved = match spec.arrows.as_deref().map(str::trim) {
+        None | Some("barbs") => None,
+        Some("quivers") => Some(false),
+        Some("curved-quivers") => Some(true),
+        Some(other) => {
+            return Err(format!("wind.arrows {other:?} is not one of barbs, quivers, curved-quivers"));
+        }
+    };
+    match (curved, spec.reference_kt) {
+        (_, Some(kt)) if !(kt.is_finite() && kt > 0.0) => {
+            Err(format!("wind.reference_kt {kt} is not a speed above 0 kt"))
+        }
+        (None, Some(_)) => {
+            Err("wind.reference_kt sets the key of wind.arrows quivers or curved-quivers; name one of them".into())
+        }
+        (None, None) => Ok(None),
+        (Some(curved), reference_kt) => Ok(Some(ThemeWindArrows { curved, reference_kt })),
+    }
 }
 
 /// The strip drawn under the finished frame.
@@ -726,6 +796,9 @@ pub struct RenderTheme {
     pub mesh: MeshTheme,
     /// The strip under the frame.  `None` -- both built-ins -- draws none.
     pub footer: Option<FooterTheme>,
+    /// `wind.arrows`: arrows in place of barbs on every wind layer whose caller did not choose it. Not part of the
+    /// look (`is_default` ignores it): it changes what a wind layer is, not how the map is inked.
+    pub wind_arrows: Option<ThemeWindArrows>,
 }
 
 impl RenderTheme {
@@ -781,7 +854,7 @@ impl RenderTheme {
     ///
     /// THE BREAKAGE THIS PREVENTS: WOOF draws every map with woof-light, whose
     /// 10 m wind scale stops at 60 kt and whose isobars stop at 960 hPa, so a
-    /// typhoon core (WOOF owner canary run_303354e41cb59dc8, Typhoon In-fa,
+    /// typhoon core (WOOF owner a trial run, Typhoon In-fa,
     /// 942 hPa, 1 km core grid, 2026-10-27) was one colour inside a blank
     /// 960 hPa ring.  WOOF's worker names this theme for a tropical cyclone run.
     fn woof_light_tc_theme_file() -> RenderThemeFile {
@@ -899,6 +972,7 @@ impl RenderTheme {
                 empty: Some("#12191c".into()),
             }),
             footer: None,
+            wind: None,
         }
     }
 
@@ -1183,6 +1257,8 @@ impl RenderTheme {
             }
         };
 
+        let wind_arrows = theme_wind_arrows(file.wind.as_ref())?;
+
         Ok(Self {
             name: file.name.clone().unwrap_or_else(|| "default".to_string()),
             canvas,
@@ -1214,6 +1290,7 @@ impl RenderTheme {
             source: None,
             mesh,
             footer,
+            wind_arrows,
         })
     }
 
@@ -1683,7 +1760,7 @@ mod tests {
 
     #[test]
     fn woof_light_tc_is_the_woof_look_with_the_tc_ladders_and_isobars() {
-        // WOOF owner canary run_303354e41cb59dc8 (Typhoon In-fa, 942 hPa): woof-light's
+        // WOOF owner a trial run (Typhoon In-fa, 942 hPa): woof-light's
         // 60 kt wind scale and 960 hPa isobar floor drew the core as one colour.
         let woof = RenderTheme::builtin("woof-light").expect("built in");
         let tc = RenderTheme::builtin("tc").expect("built in");
@@ -2006,5 +2083,73 @@ mod explicit_level_tests {
             let spec = RenderThemeFile::from_json(&format!("{{\"colormaps\":{{\"levels\":{{\"wind\":{levels}}}}}}}")).unwrap();
             assert!(RenderTheme::from_file_spec(&spec, None).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod wind_arrow_tests {
+    use super::*;
+
+    fn arrows(json: &str) -> Result<Option<ThemeWindArrows>, String> {
+        let file = RenderThemeFile::from_json(json).map_err(|err| err.to_string())?;
+        RenderTheme::from_file_spec(&file, None).map(|theme| theme.wind_arrows)
+    }
+
+    /// A theme asks for arrows by name, with or without a key speed; no `wind`, or `barbs`, is barbs as before.
+    #[test]
+    fn a_theme_names_its_wind_arrows() {
+        assert_eq!(arrows("{}"), Ok(None));
+        assert_eq!(arrows(r#"{"wind":{}}"#), Ok(None));
+        assert_eq!(arrows(r#"{"wind":{"arrows":"barbs"}}"#), Ok(None));
+        assert_eq!(arrows(r#"{"wind":{"arrows":"quivers"}}"#), Ok(Some(ThemeWindArrows { curved: false, reference_kt: None })));
+        assert_eq!(
+            arrows(r#"{"wind":{"arrows":"curved-quivers","reference_kt":40}}"#),
+            Ok(Some(ThemeWindArrows { curved: true, reference_kt: Some(40.0) }))
+        );
+    }
+
+    /// A name the renderer does not draw, a key with no arrows, a key that is not a speed and an unknown key are
+    /// refused: the map would otherwise carry barbs where the theme asked for something else.
+    #[test]
+    fn a_theme_wind_the_renderer_cannot_draw_is_refused() {
+        for json in [
+            r#"{"wind":{"arrows":"streamlines"}}"#,
+            r#"{"wind":{"reference_kt":40}}"#,
+            r#"{"wind":{"arrows":"barbs","reference_kt":40}}"#,
+            r#"{"wind":{"arrows":"quivers","reference_kt":0}}"#,
+            r#"{"wind":{"arrows":"quivers","reference_kt":-10}}"#,
+            r#"{"wind":{"arrows":"quivers","speed":40}}"#,
+        ] {
+            assert!(arrows(json).is_err(), "{json} was not refused");
+        }
+    }
+
+    /// A run's theme extends woof-light with its own wind: the look is woof-light's, unchanged, and only the arrows
+    /// are added (the worker's theme file: {"extends": "woof-light", "text": ..., "wind": ...}).
+    #[test]
+    fn wind_arrows_extend_a_look_without_changing_it() {
+        let plain = RenderTheme::from_file_spec(&RenderThemeFile::from_json(r#"{"extends":"woof-light"}"#).unwrap(), None)
+            .unwrap();
+        let with = RenderTheme::from_file_spec(
+            &RenderThemeFile::from_json(r#"{"extends":"woof-light","wind":{"arrows":"curved-quivers"}}"#).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(with.wind_arrows, Some(ThemeWindArrows { curved: true, reference_kt: None }));
+        assert_eq!(RenderTheme { wind_arrows: None, ..with.clone() }, plain);
+        assert!(RenderTheme::builtin("woof-light").unwrap().wind_arrows.is_none());
+        let only = RenderTheme::from_file_spec(&RenderThemeFile::from_json(r#"{"wind":{"arrows":"quivers"}}"#).unwrap(), None)
+            .unwrap();
+        let empty = RenderTheme::from_file_spec(&RenderThemeFile::from_json("{}").unwrap(), None).unwrap();
+        assert_eq!(RenderTheme { wind_arrows: None, ..only.clone() }, empty, "wind arrows alone change no ink");
+        assert_eq!(only.is_default(), empty.is_default());
+        assert!(RenderTheme { wind_arrows: Some(ThemeWindArrows { curved: true, reference_kt: None }), ..RenderTheme::default_theme() }
+            .is_default());
+    }
+
+    #[test]
+    fn the_built_renderer_carries_the_theme_wind_arrows_marker() {
+        assert_eq!(&THEME_WIND_ARROWS_MARKER, b"rustwx.theme-wind-arrows.v1");
+        assert_eq!(theme_wind_arrows(None), Ok(None));
     }
 }

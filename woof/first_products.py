@@ -944,9 +944,10 @@ class FirstProducts:
                 context = []
             # The run's colour scales are held in the render folder, not
             # this scratch (woof.colour_scales): the first frame sets them
-            # for every later one.
-            from woof.colour_scales import hold_folder
-            hold = hold_folder(render_dir)
+            # for every later one; a resumed run's start with the scales the
+            # run held before its checkpoint.
+            from woof.colour_scales import run_hold
+            hold = run_hold(self._plan)
             command = render_command(
                 {**self._plan, "render": scratch, "scale_hold": hold}, [frame],
                 context_frames=context)

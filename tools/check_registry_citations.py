@@ -349,10 +349,12 @@ RESOLVED: dict[str, tuple[str, str]] = {
     # the registry now cites :1602 and :1700.  Anchors unchanged.)
     # (3.0.14 fold N1: the eager deformation launcher above them moved both launchers down;
     # the registry now cites :1627 and :1724.  Anchors unchanged.)
-    "woof/core/dycore.py:1627": (
+    # (3.0.16 ArWen+ fold: its two hooks in the slow tendencies moved both launchers 19 lines down;
+    # the registry now cites :1646 and :1743.  Anchors unchanged.)
+    "woof/core/dycore.py:1646": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=2:"),
-    "woof/core/dycore.py:1724": (
+    "woof/core/dycore.py:1743": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=3:"),
 }

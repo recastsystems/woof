@@ -70,10 +70,10 @@ class Cam3Radiation:
             cloud=cal_cldfra2(self._columns(species['qc']),self._columns(species['qi']),f_qc=int(cfg.mp_physics)!=0,f_qi=f_qi)
         else:
             cloud=cal_cldfra1(self._columns(atmosphere['qv']),self._columns(species['qc']),self._columns(species['qi']),self._columns(species['qs']),self._columns(t),self._columns(atmosphere['pressure']),f_qc=True,f_qi=f_qi,f_qs=f_qs,mp_physics=int(cfg.mp_physics),f_ice_phy=self._columns(state.f_ice_phy) if int(cfg.mp_physics)==95 else None)
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep, phase_elapsed
         if self.icloud == 1 and mynn_bl_cloud_active(cfg.bl_pbl_physics,cfg.icloud_bl):
             liquid=self._columns(species['qc']).copy();ice=self._columns(species['qi']).copy()
-            liquid,ice,cloud=merge_mynn_bl_clouds(liquid,ice,cloud,qc_bl=self._columns(fields['qc_bl']),qi_bl=self._columns(fields['qi_bl']),cldfra_bl=self._columns(fields['cldfra_bl']),bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(state.elapsed_seconds,cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=self._columns(t))
+            liquid,ice,cloud=merge_mynn_bl_clouds(liquid,ice,cloud,qc_bl=self._columns(fields['qc_bl']),qi_bl=self._columns(fields['qi_bl']),cldfra_bl=self._columns(fields['cldfra_bl']),bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=self._columns(t))
             species['qc']=liquid.reshape(ny,nx,nz).transpose(2,0,1);species['qi']=ice.reshape(ny,nx,nz).transpose(2,0,1)
         if self.icloud==0:cloud.fill(0);species={name:zero for name in species}
         # Native module_radiation_driver merges Deng after resolved clouds,

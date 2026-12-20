@@ -661,3 +661,151 @@ def test_the_child_clock_is_checked_once_for_both_doors():
                        match="health_interval_seconds/dt") as refused:
         child_cadence(cfg, health_interval_seconds=50.0)
     assert "whole multiple of dt" in str(refused.value)
+
+
+@pytest.fixture
+def fast_cuda(monkeypatch):
+    # The battery selects strict numerics. Exercise the measured default
+    # without selecting a process-wide compiler mode for later tests.
+    from woof.core import preflight, regional_speed
+
+    monkeypatch.setattr(regional_speed, "_mode_now", lambda: "fast")
+    monkeypatch.setattr(preflight, "envelope_platform", lambda *args, **kw: "linux")
+
+
+def _fine_child(**changes):
+    cfg = RunConfig(
+        nx=240, ny=240, nz=49, dx=320., dy=320., dt=4/3, ztop=20000.,
+        grid_id=2, specified=True, nested=False, run_seconds=7200.,
+        output_interval_s=300., restart_interval_s=600., moist=True,
+        mp_physics=18, bl_pbl_physics=11, sf_surface_physics=2,
+        sf_sfclay_physics=1, sf_surface_mosaic=1, mosaic_cat=3, icloud=1,
+        shinhong_version="wrf_480", cu_physics=0, use_mp_re=1,
+        ra_physics=4, ra_rrtmg_variant="rte-rrtmgp", radt_minutes=12.,
+        spec_bdy_width=7, spec_zone=1, relax_zone=6, relax_w=True,
+        diff_opt=1, km_opt=4, diff_6th_opt=2, w_damping=1, nwp_diagnostics=0,
+        terrain_opt=1, map_proj=1, time_step_sound=4)
+    return replace(cfg, **changes)
+
+
+def _fine_price(cfg, *, sms=142, budget=4600 * 2**20, mode="auto",
+                platform=("89", "13.2.51")):
+    from woof.core.device_inventory import DeviceLocalMemoryProfile
+
+    profile = DeviceLocalMemoryProfile("fixture", sms, 1536, compile_platform=platform)
+    machine = replace(_fake_machine(44), device_profile=profile)
+    return downscale_pricing.price_child(
+        cfg, streaming.StreamingOptions(mode=mode, vram_budget_bytes=budget),
+        machine=machine, basis=downscale_pricing.MEASURED_BASIS)
+
+
+@pytest.mark.parametrize("sms,peak_mib", [(142, 4495), (128, 4386)])
+def test_shallow_child_resident_peak_covers_card_and_fits_lease(fast_cuda, sms, peak_mib):
+    price = _fine_price(_fine_child(), sms=sms)
+    assert peak_mib * 2**20 <= price.peak_envelope_bytes <= 4600 * 2**20
+    assert price.mode == "resident"
+    assert price.decision.resident_bytes == price.peak_envelope_bytes
+    assert _fine_price(_fine_child(), sms=sms,
+                       budget=price.peak_envelope_bytes - 1).mode == "streamed"
+
+
+@pytest.mark.parametrize("nz,frame", [(48, 2640), (49, 2640), (50, 3408), (64, 3408)])
+def test_shallow_child_prices_depth_specific_launches(fast_cuda, nz, frame):
+    estimate = _fine_price(_fine_child(nz=nz), budget=12 * GIB).estimate
+    profile = estimate.local_memory_profile
+    assert estimate.non_pool_device_bytes == (
+        profile.cuda_context_bytes + profile.reservation_bytes(frame))
+
+
+def test_shallow_child_prices_one_complete_interval_and_the_retained_pool(fast_cuda):
+    price = _fine_price(_fine_child())
+    estimate = price.estimate
+    tables = next(i for i in estimate.domains[0].items if i.name == "lbc_forcing_tables")
+    # All 22 fields, four sides, value and tendency.
+    assert tables.nbytes == 55_491_296
+    assert estimate.alloc_estimate_bytes >= 3_663_185_920
+    assert estimate.peak_envelope_bytes == (
+        estimate.alloc_estimate_bytes + estimate.non_pool_device_bytes)
+
+
+def test_child_price_grows_with_work_and_preserves_streamed_plan(fast_cuda):
+    from woof.core import preflight
+    from woof.experiment import experiment_from_run_config
+
+    small = _fine_price(_fine_child())
+    larger = _fine_price(_fine_child(nx=246, ny=252))
+    assert larger.peak_envelope_bytes > small.peak_envelope_bytes
+    cfg = _fine_child(nx=735, ny=696, sf_surface_mosaic=0)
+    price = _fine_price(cfg, mode="on", budget=16 * GIB)
+    assert price.mode == "streamed"
+    assert 13147 * 2**20 <= price.decision.resident_bytes <= 1.15 * 12847 * 2**20
+    exp = experiment_from_run_config(cfg, downscale_pricing.PRICING_EPOCH)
+    reference = preflight.estimate_experiment(exp, profile=price.estimate.local_memory_profile)
+    assert price.options.resident_snapshot_bytes == downscale_pricing.resident_snapshot_bytes(
+        exp, reference)
+
+
+@pytest.mark.parametrize("changes,platform", [
+    (dict(nz=65), ("89", "13.2.51")),
+    (dict(nssl_alphah=0.5), ("89", "13.2.51")),
+    (dict(mp_physics=10), ("89", "13.2.51")),
+    (dict(bl_pbl_physics=1), ("89", "13.2.51")),
+    ({}, ("89", "unknown")),
+    ({}, ("120", "13.2.51")),
+    ({}, None),
+])
+def test_other_child_paths_keep_general_envelope(fast_cuda, changes, platform):
+    from woof.core import preflight
+    from woof.experiment import experiment_from_run_config
+
+    cfg = _fine_child(**changes)
+    price = _fine_price(cfg, platform=platform, budget=32 * GIB)
+    reference = preflight.estimate_experiment(
+        experiment_from_run_config(cfg, downscale_pricing.PRICING_EPOCH),
+        profile=price.estimate.local_memory_profile)
+    assert price.peak_envelope_bytes == reference.peak_envelope_bytes
+
+
+@pytest.mark.parametrize("platform", [("89", "13.2.51"), None])
+def test_live_child_uses_same_compiler_profile_as_review(fast_cuda, monkeypatch, platform):
+    from woof.core import preflight
+    from woof.core.device_inventory import DeviceLocalMemoryProfile
+    from tilestream.autoplan import Machine
+
+    profile = DeviceLocalMemoryProfile("fixture", 142, 1536)
+    machine = replace(_fake_machine(44), device_profile=profile)
+    monkeypatch.setattr(Machine, "detect", classmethod(lambda cls, **kw: machine))
+    monkeypatch.setattr(preflight, "read_compile_platform", lambda: platform)
+    cfg = _fine_child()
+    options = streaming.StreamingOptions(mode="auto", vram_budget_bytes=4600 * 2**20)
+    card = downscale_pricing.cold_card(options, cfg=cfg)
+    assert card.machine.device_profile == card.profile
+    live = downscale_pricing.price_child(
+        cfg, options, machine=card.machine, profile=card.profile,
+        basis=downscale_pricing.MEASURED_BASIS)
+    review = _fine_price(cfg, platform=platform)
+    assert live.peak_envelope_bytes == review.peak_envelope_bytes
+    assert live.mode == review.mode == ("resident" if platform else "streamed")
+
+
+def test_fit_and_explicit_size_agree_for_shallow_child(fast_cuda):
+    from dataclasses import asdict
+    from woof.downscale import _fit_child_size
+
+    profile = _fine_price(_fine_child()).estimate.local_memory_profile
+    parent = dict(nx=112, ny=112, dx=960., dy=960.)
+    config = asdict(_fine_child(**parent, dt=4., grid_id=1))
+    # Leave the fit loop its 512 MiB external and 256 MiB sizing margins.
+    size, estimate = _fit_child_size(
+        parent, config, j0=56, i0=56, ratio=3, run_seconds=7200.,
+        output_interval_s=300., vram_gib=45., profile=profile,
+        measured_free_bytes=(4600 + 512 + 256) * 2**20)
+    assert size == 240
+    assert 4495 * 2**20 <= estimate.peak_envelope_bytes <= 4600 * 2**20
+
+
+def test_unmeasured_numerics_keep_general_price(fast_cuda, monkeypatch):
+    from woof.core import regional_speed
+
+    monkeypatch.setattr(regional_speed, "_mode_now", lambda: "strict")
+    assert _fine_price(_fine_child()).mode == "streamed"

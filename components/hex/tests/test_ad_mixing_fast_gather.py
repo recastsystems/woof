@@ -293,7 +293,15 @@ def test_the_gather_reverse_is_the_transpose_and_the_taped_reverse(mesh_name, kn
     assert max(float(cp.max(cp.abs(gz[i]))) for i in active_in) == 0.0, "a zero seed gave a nonzero gradient"
 
     if mesh_name == "synthetic" or precision == "f32":
-        tape = entry.bwd(inputs, dys, meta, precision=precision)
+        try:
+            tape = entry.bwd(inputs, dys, meta, precision=precision)
+        except cp.cuda.memory.OutOfMemoryError as error:
+            mda.clear_tape_pool()
+            cp.get_default_memory_pool().free_all_blocks()
+            if mesh_name == "synthetic":
+                raise
+            # the taped reverse of the whole 120 km mesh keeps 24 to 40 GB; it is the comparison, not what ships
+            pytest.skip(f"the transpose holds on {mesh_name}; its taped reverse does not fit this card: {error}")
         try:
             for i in active_in:
                 a, t = g1[i].astype(cp.float64), tape[i].astype(cp.float64)
@@ -305,8 +313,7 @@ def test_the_gather_reverse_is_the_transpose_and_the_taped_reverse(mesh_name, kn
                 err = float(cp.linalg.norm(a - t)) / max(float(cp.linalg.norm(t)), 1e-30)
                 assert err <= bar, f"{kname} {precision} on {mesh_name}: argument {i} off the taped reverse by {err:.2e}"
         finally:
-            for key in list(mda._TAPE_POOL):
-                mda._TAPE_POOL[key] = None
+            mda.clear_tape_pool()
             cp.get_default_memory_pool().free_all_blocks()
 
     if len(active_out) == 2 and precision == "f64" and mesh_name == "synthetic":

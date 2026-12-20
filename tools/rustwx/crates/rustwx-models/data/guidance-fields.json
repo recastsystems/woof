@@ -1,0 +1,25 @@
+{
+  "schema": "rustwx.guidance-fields.v1",
+  "about": "Post-processed guidance fields a product reads beside a run's own output. Each row is data over the shared fetch path: the model id and products resolve through rustwx-models' URL builders (the same ones `rw_fetch --model` uses), the record is chosen from the object's .idx with `var_pattern` minus every line containing an `exclude_forecast_contains` string, and the decoded message must carry the `grib2` identity. A new guidance field is a new row.",
+  "rows": [
+    {
+      "name": "nbm_snow_liquid_ratio",
+      "title": "NBM snow-to-liquid ratio",
+      "model": "nbm",
+      "source": "aws",
+      "domains": [
+        {"token": "co", "product": "core/co", "label": "CONUS", "bbox": [-140.0, 17.0, -55.0, 58.0]},
+        {"token": "ak", "product": "core/ak", "label": "Alaska", "bbox": [160.0, 38.0, 250.0, 80.0]}
+      ],
+      "var_pattern": "SNOWLR:surface",
+      "exclude_forecast_contains": ["% level"],
+      "grib2": {"discipline": 0, "category": 1, "parameter": 233, "product_template": 0},
+      "units": "1",
+      "valid_range": [0.0, 100.0],
+      "steps": {"hourly_through_lead": 48, "synoptic_hours": 6, "aligned": [{"every_hours": 3, "through_hours": 192}, {"every_hours": 6, "through_hours": 264}]},
+      "cycle_lookback_hours": 6,
+      "licence": "NOAA/NWS National Blend of Models output: a work of the US government, not subject to copyright in the US (public domain); served from the NOAA Open Data Dissemination bucket noaa-nbm-grib2-pds.",
+      "notes": "Deterministic SNOWLR in the NBM core GRIB2 set (blend.YYYYMMDD/HH/core/blend.tHHz.core.fFFF.<co|ak>.grib2), one message of about 1.3 MB per lead fetched by byte range from its .idx (the line ends 'N hour fcst:' with no percentile field; the 1%..99% percentile lines are excluded). Published for CONUS (2345 x 1597, 2.5 km Lambert) and Alaska only: the hi, pr, gu and oc sets carry none. Steps read from the .idx of every lead of all 24 cycles of 23 Nov 2026: every cycle carries SNOWLR hourly to f048; after f048 it carries it at valid times that are multiples of 3 h UTC until 192 h past the last 00/06/12/18Z hour at or before the cycle, then at multiples of 6 h until 264 h past it (00Z: f051..f192 3-hourly, f198..f264 6-hourly; 02Z: f049, f052 .. f190, f196 .. f262; 03Z ends at f261). The 01/07/13/19Z cycles publish a file every hour to f263, but SNOWLR only on these steps. 108 steps at 00, 01 and 02Z (and +6, +12, +18 h), 107 at 03, 04 and 05Z. Values 0 to about 25; 0 is a real NBM value (warm or no-snow air), not a missing marker. Missing values are the GRIB2 bitmap or missing-value groups, decoded as NaN; a value outside valid_range is treated as missing. The field is absent from cycles before January 2023 (NBM v4.0, e.g. 2022-02-03); a run that early is refused by name."
+    }
+  ]
+}

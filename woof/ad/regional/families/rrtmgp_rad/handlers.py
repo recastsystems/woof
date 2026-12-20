@@ -22,23 +22,18 @@ from typing import Any, Callable
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _HERE = pathlib.Path(__file__).resolve().parent
 _MOD_CACHE: dict[str, cp.RawModule] = {}
 
 
 def _get_mod(filename: str, defines: tuple[tuple[str, int], ...] = ()) -> cp.RawModule:
     key = f"{filename}:{defines}"
-    if key not in _MOD_CACHE:
-        src = (_HERE / filename).read_text(encoding="utf-8")
-        opts = ["-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"]
-        for k, v in defines:
-            opts.append(f"-D{k}={int(v)}")
-        mod = cp.RawModule(code=src, options=tuple(opts))
-        mod.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module(f"woof.ad.regional:{key}", source=src, options=tuple(opts), module=mod)
-        _MOD_CACHE[key] = mod
-    return _MOD_CACHE[key]
+    opts = ["-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"]
+    opts += [f"-D{k}={int(v)}" for k, v in defines]
+    return load_unit(_MOD_CACHE, key, (_HERE / filename).read_text(encoding="utf-8"), opts,
+                     f"woof.ad.regional:{key}")
 
 
 def _rte_max_layers(nlay) -> int:
@@ -49,10 +44,11 @@ def _rte_max_layers(nlay) -> int:
     domain.  ``WOOF_AD_REGIONAL_RTE_LAYERS_EXACT=1`` sizes them by the launch's own layer
     count, which needs less of that reservation, but the module compiled that way does not
     give the same bytes (a 200 x 200 storm gradient differed in its last digits), so it is
-    an option, not the default.
+    an option, not the default.  In single precision, which has no earlier bytes to keep, it is
+    the default.
     """
     import os
-    if os.environ.get("WOOF_AD_REGIONAL_RTE_LAYERS_EXACT", "0") == "1":
+    if W.name == "f32" or os.environ.get("WOOF_AD_REGIONAL_RTE_LAYERS_EXACT", "0") == "1":
         return int(nlay)
     return max(128, int(nlay))
 
@@ -71,15 +67,15 @@ def _ptr_or_null(d: dict[int, cp.ndarray], idx: int, *, cast_f64: bool = False):
     arr = d.get(idx)
     if arr is None:
         return np.uint64(0)
-    cast = cast_f64 and arr.dtype != cp.float64
+    cast = cast_f64 and arr.dtype != W.dtype
     if not cast and arr.flags.c_contiguous:
         return arr
     ctx = _GRADS.get()
     if ctx is not None and d is ctx[0]:
-        acc = cp.zeros(arr.shape, dtype=cp.float64 if cast_f64 else arr.dtype)
+        acc = cp.zeros(arr.shape, dtype=W.dtype if cast_f64 else arr.dtype)
         ctx[1].append((arr, acc))
         return acc
-    return cp.ascontiguousarray(arr, dtype=cp.float64) if cast else cp.ascontiguousarray(arr)
+    return cp.ascontiguousarray(arr, dtype=W.dtype) if cast else cp.ascontiguousarray(arr)
 
 
 def _with_gradient_writeback(fn: Callable) -> Callable:
@@ -109,7 +105,7 @@ def _seeds(cotangents_out: dict, grads_in: dict, outs) -> dict:
     for oi in outs:
         c, g = cotangents_out.get(oi), grads_in.get(oi)
         if c is not None and g is not None and _same_memory(c, g):
-            seeds[oi] = cp.array(c, dtype=cp.float64, copy=True)
+            seeds[oi] = cp.array(c, dtype=W.dtype, copy=True)
     return seeds
 
 
@@ -132,7 +128,7 @@ def _flux_pass_through(cotangents_out: dict, grads_in: dict, outs, interior, gpt
             else:
                 g[...] = 0.0
             continue
-        c64 = c.astype(cp.float64, copy=False)
+        c64 = c.astype(W.dtype, copy=False)
         if gpt0 > 0:
             g += c64
         elif keep_inner:
@@ -143,14 +139,14 @@ def _cot_f64(cotangents_out: dict[int, cp.ndarray], idx: int):
     arr = cotangents_out.get(idx)
     if arr is None:
         return None
-    if arr.dtype != cp.float64 or not arr.flags.c_contiguous:
-        return cp.ascontiguousarray(arr, dtype=cp.float64)
+    if arr.dtype != W.dtype or not arr.flags.c_contiguous:
+        return cp.ascontiguousarray(arr, dtype=W.dtype)
     return arr
 
 
 def _add_grad(grads_in: dict[int, cp.ndarray], idx: int, contrib: cp.ndarray) -> None:
     if idx in grads_in and grads_in[idx] is not None:
-        grads_in[idx] += contrib.astype(cp.float64, copy=False)
+        grads_in[idx] += contrib.astype(W.dtype, copy=False)
 
 
 # ============================================================================
@@ -183,7 +179,7 @@ def bwd_rls_radconst(meta_launch, pre_args, cotangents_out, grads_in):
 
 
 def jvp_rls_radconst(meta_launch, pre_args, tangents_in):
-    return {3: cp.zeros_like(pre_args[3], dtype=cp.float64)}
+    return {3: cp.zeros_like(pre_args[3], dtype=W.dtype)}
 
 
 # ============================================================================
@@ -206,7 +202,7 @@ def bwd_rls_calc_coszen_hrang(meta_launch, pre_args, cotangents_out, grads_in):
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rls_calc_coszen_hrang_bwd")
     need_declin = (8 in grads_in and grads_in[8] is not None)
-    tmp_dec = cp.empty((n,), dtype=cp.float64) if need_declin else np.uint64(0)
+    tmp_dec = cp.empty((n,), dtype=W.dtype) if need_declin else np.uint64(0)
     threads = 256
     blocks = (n + threads - 1) // threads
     fn(
@@ -230,8 +226,8 @@ def jvp_rls_calc_coszen_hrang(meta_launch, pre_args, tangents_in):
     n = int(pre_args[0])
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rls_calc_coszen_hrang_jvp")
-    j_cos = cp.empty(pre_args[9].shape, dtype=cp.float64)
-    j_hr = cp.empty(pre_args[10].shape, dtype=cp.float64)
+    j_cos = cp.empty(pre_args[9].shape, dtype=W.dtype)
+    j_hr = cp.empty(pre_args[10].shape, dtype=W.dtype)
     threads = 256
     blocks = (n + threads - 1) // threads
     fn(
@@ -265,9 +261,9 @@ def jvp_rrtmgp_clear_upper_layers(meta_launch, pre_args, tangents_in):
     ncol, model_nlay, nlay = int(pre_args[10]), int(pre_args[11]), int(pre_args[12])
     out = {}
     for k in range(5):
-        arr = cp.zeros((ncol, nlay), dtype=cp.float64)
+        arr = cp.zeros((ncol, nlay), dtype=W.dtype)
         if k in tangents_in and tangents_in[k] is not None:
-            arr[:, :model_nlay] = tangents_in[k].astype(cp.float64, copy=False)
+            arr[:, :model_nlay] = tangents_in[k].astype(W.dtype, copy=False)
         out[5 + k] = arr
     return out
 
@@ -299,10 +295,10 @@ def jvp_rrtmgp_store_model_flux_pair(meta_launch, pre_args, tangents_in):
     out = {}
     for in_i, out_i in ((0, 3), (1, 4)):
         if in_i in tangents_in and tangents_in[in_i] is not None:
-            v = tangents_in[in_i][:, :model_nlev].astype(cp.float64, copy=False)
+            v = tangents_in[in_i][:, :model_nlev].astype(W.dtype, copy=False)
             out[out_i] = cp.where(mask, v, 0.0) if mask is not None else v.copy()
         else:
-            out[out_i] = cp.zeros((ncol, model_nlev), dtype=cp.float64)
+            out[out_i] = cp.zeros((ncol, model_nlev), dtype=W.dtype)
     return out
 
 
@@ -322,9 +318,9 @@ def jvp_rrtmgp_solver_temperatures(meta_launch, pre_args, tangents_in):
     out = {}
     for in_i, out_i in ((0, 2), (1, 3)):
         if in_i in tangents_in and tangents_in[in_i] is not None:
-            out[out_i] = tangents_in[in_i].astype(cp.float64, copy=True)
+            out[out_i] = tangents_in[in_i].astype(W.dtype, copy=True)
         else:
-            out[out_i] = cp.zeros_like(pre_args[out_i], dtype=cp.float64)
+            out[out_i] = cp.zeros_like(pre_args[out_i], dtype=W.dtype)
     return out
 
 
@@ -364,9 +360,9 @@ def jvp_rrtmgp_prepare_sw_inputs(meta_launch, pre_args, tangents_in):
     d0 = tangents_in.get(0)
     d1 = tangents_in.get(1)
     d2 = tangents_in.get(2)
-    j3 = cp.broadcast_to(d0.astype(cp.float64)[:, None], (ncol, ngpt)).copy() if d0 is not None else cp.zeros((ncol, ngpt), dtype=cp.float64)
-    j4 = cp.broadcast_to(d1.astype(cp.float64)[None, :], (ncol, ngpt)).copy() if d1 is not None else cp.zeros((ncol, ngpt), dtype=cp.float64)
-    j5 = cp.broadcast_to(d2.astype(cp.float64)[:, None], (ncol, nlay)).copy() if d2 is not None else cp.zeros((ncol, nlay), dtype=cp.float64)
+    j3 = cp.broadcast_to(d0.astype(W.dtype)[:, None], (ncol, ngpt)).copy() if d0 is not None else cp.zeros((ncol, ngpt), dtype=W.dtype)
+    j4 = cp.broadcast_to(d1.astype(W.dtype)[None, :], (ncol, ngpt)).copy() if d1 is not None else cp.zeros((ncol, ngpt), dtype=W.dtype)
+    j5 = cp.broadcast_to(d2.astype(W.dtype)[:, None], (ncol, nlay)).copy() if d2 is not None else cp.zeros((ncol, nlay), dtype=W.dtype)
     return {3: j3, 4: j4, 5: j5}
 
 
@@ -403,11 +399,11 @@ def jvp_rrtmgp_append_profile_fp32(meta_launch, pre_args, tangents_in):
     ]
     out = {}
     for m_i, u_i, o_i, split, tot in pairs:
-        arr = cp.zeros((ncol, tot), dtype=cp.float64)
+        arr = cp.zeros((ncol, tot), dtype=W.dtype)
         if m_i in tangents_in and tangents_in[m_i] is not None:
-            arr[:, :split] = tangents_in[m_i].astype(cp.float64, copy=False)
+            arr[:, :split] = tangents_in[m_i].astype(W.dtype, copy=False)
         if u_i in tangents_in and tangents_in[u_i] is not None:
-            arr[:, split:] = tangents_in[u_i].astype(cp.float64, copy=False)
+            arr[:, split:] = tangents_in[u_i].astype(W.dtype, copy=False)
         out[o_i] = arr
     return out
 
@@ -444,7 +440,7 @@ def bwd_rrtmgp_append_lw_profile(meta_launch, pre_args, cotangents_out, grads_in
     c13u = c13[:, model_nlay + 1:] if c13 is not None else None
 
     if 3 in grads_in and grads_in[3] is not None:
-        acc_top = cp.zeros((pre_args[3].shape[0],), dtype=cp.float64)
+        acc_top = cp.zeros((pre_args[3].shape[0],), dtype=W.dtype)
         for j in range(upper_nlay):
             if c13u is not None:
                 acc_top += c13u[:, j]
@@ -453,7 +449,7 @@ def bwd_rrtmgp_append_lw_profile(meta_launch, pre_args, cotangents_out, grads_in
         grads_in[3][:, model_nlay] += acc_top
 
     if 7 in grads_in and grads_in[7] is not None:
-        acc_utlay = cp.zeros((pre_args[7].shape[0],), dtype=cp.float64)
+        acc_utlay = cp.zeros((pre_args[7].shape[0],), dtype=W.dtype)
         for j in range(upper_nlay):
             if c13u is not None:
                 acc_utlay -= c13u[:, j]
@@ -479,25 +475,25 @@ def jvp_rrtmgp_append_lw_profile(meta_launch, pre_args, tangents_in):
         (1, 6, 11, model_nlay + 1, nlay + 1),
         (4, 9, 14, model_nlay, nlay),
     ):
-        arr = cp.zeros((ncol, tot), dtype=cp.float64)
+        arr = cp.zeros((ncol, tot), dtype=W.dtype)
         if m_i in tangents_in and tangents_in[m_i] is not None:
-            arr[:, :split] = tangents_in[m_i].astype(cp.float64, copy=False)
+            arr[:, :split] = tangents_in[m_i].astype(W.dtype, copy=False)
         if u_i in tangents_in and tangents_in[u_i] is not None:
-            arr[:, split:] = tangents_in[u_i].astype(cp.float64, copy=False)
+            arr[:, split:] = tangents_in[u_i].astype(W.dtype, copy=False)
         out[o_i] = arr
 
-    j12 = cp.zeros((ncol, nlay), dtype=cp.float64)
-    j13 = cp.zeros((ncol, nlay + 1), dtype=cp.float64)
+    j12 = cp.zeros((ncol, nlay), dtype=W.dtype)
+    j13 = cp.zeros((ncol, nlay + 1), dtype=W.dtype)
     if 2 in tangents_in and tangents_in[2] is not None:
-        j12[:, :model_nlay] = tangents_in[2].astype(cp.float64, copy=False)
+        j12[:, :model_nlay] = tangents_in[2].astype(W.dtype, copy=False)
     if 3 in tangents_in and tangents_in[3] is not None:
-        d3 = tangents_in[3].astype(cp.float64, copy=False)
+        d3 = tangents_in[3].astype(W.dtype, copy=False)
         j13[:, :model_nlay + 1] = d3
         d_top = d3[:, model_nlay]
     else:
-        d_top = cp.zeros((ncol,), dtype=cp.float64)
-    d_utlay = tangents_in[7][:, 0].astype(cp.float64, copy=False) if (7 in tangents_in and tangents_in[7] is not None) else cp.zeros((ncol,), dtype=cp.float64)
-    d_utlev = tangents_in[8].astype(cp.float64, copy=False) if (8 in tangents_in and tangents_in[8] is not None) else cp.zeros((ncol, upper_nlay), dtype=cp.float64)
+        d_top = cp.zeros((ncol,), dtype=W.dtype)
+    d_utlay = tangents_in[7][:, 0].astype(W.dtype, copy=False) if (7 in tangents_in and tangents_in[7] is not None) else cp.zeros((ncol,), dtype=W.dtype)
+    d_utlev = tangents_in[8].astype(W.dtype, copy=False) if (8 in tangents_in and tangents_in[8] is not None) else cp.zeros((ncol, upper_nlay), dtype=W.dtype)
     d_offset = d_top - d_utlay
     for j in range(upper_nlay):
         d_next = d_utlev[:, j] + d_offset
@@ -549,9 +545,9 @@ def jvp_rrtmgp_cloud_optics(meta_launch, pre_args, tangents_in):
     ncell, nband = int(pre_args[13]), int(pre_args[14])
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rrtmgp_cloud_optics_jvp")
-    j10 = cp.empty(pre_args[10].shape, dtype=cp.float64)
-    j11 = cp.empty(pre_args[11].shape, dtype=cp.float64)
-    j12 = cp.empty(pre_args[12].shape, dtype=cp.float64)
+    j10 = cp.empty(pre_args[10].shape, dtype=W.dtype)
+    j11 = cp.empty(pre_args[11].shape, dtype=W.dtype)
+    j12 = cp.empty(pre_args[12].shape, dtype=W.dtype)
     threads = 256
     blocks = (ncell * nband + threads - 1) // threads
     fn(
@@ -605,8 +601,8 @@ def jvp_rrtmgp_interpolation_prepass(meta_launch, pre_args, tangents_in):
     ncell = int(pre_args[10])
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rrtmgp_interpolation_prepass_jvp")
-    j8 = cp.empty(pre_args[8].shape, dtype=cp.float64)
-    j9 = cp.empty(pre_args[9].shape, dtype=cp.float64)
+    j8 = cp.empty(pre_args[8].shape, dtype=W.dtype)
+    j9 = cp.empty(pre_args[9].shape, dtype=W.dtype)
     threads = 256
     blocks = (ncell + threads - 1) // threads
     fn(
@@ -651,7 +647,7 @@ def jvp_rrtmgp_gas_vmr_fill(meta_launch, pre_args, tangents_in):
     ncells, nslot = int(pre_args[9]), int(pre_args[10])
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rrtmgp_gas_vmr_fill_jvp")
-    j4 = cp.empty(pre_args[4].shape, dtype=cp.float64)
+    j4 = cp.empty(pre_args[4].shape, dtype=W.dtype)
     threads = 256
     blocks = (ncells * nslot + threads - 1) // threads
     fn(
@@ -683,7 +679,7 @@ def bwd_rrtmgp_gas_optics(meta_launch, pre_args, cotangents_out, grads_in):
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn_cells = mod.get_function("rrtmgp_gas_optics_bwd_cells")
     need_plev = (1 in grads_in and grads_in[1] is not None)
-    tmp_gdp = cp.empty((ncol, nlay), dtype=cp.float64) if need_plev else np.uint64(0)
+    tmp_gdp = cp.empty((ncol, nlay), dtype=W.dtype) if need_plev else np.uint64(0)
     ncell = ncol * nlay
     threads = 128
     blocks = (ncell + threads - 1) // threads
@@ -713,8 +709,8 @@ def jvp_rrtmgp_gas_optics(meta_launch, pre_args, tangents_in):
     is_sw = int(pre_args[45])
     mod = _get_mod("rrtmgp_ad_kernels.cu")
     fn = mod.get_function("rrtmgp_gas_optics_jvp")
-    j_tau = cp.empty(pre_args[32].shape, dtype=cp.float64)
-    j_ssa = cp.empty(pre_args[33].shape, dtype=cp.float64) if is_sw else np.uint64(0)
+    j_tau = cp.empty(pre_args[32].shape, dtype=W.dtype)
+    j_ssa = cp.empty(pre_args[33].shape, dtype=W.dtype) if is_sw else np.uint64(0)
     ncell = ncol * nlay
     threads = 128
     blocks = (ncell + threads - 1) // threads
@@ -778,12 +774,12 @@ def bwd_rrtmgp_lw_noscat_pair(meta_launch, pre_args, cotangents_out, grads_in):
         (k in grads_in and grads_in[k] is not None) for k in (28, 32, 33)
     )
 
-    tmp_fz_tau = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_fz_tau else np.uint64(0)
-    tmp_fz_ssa = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_fz_ssa else np.uint64(0)
-    tmp_tlay = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_tlay else np.uint64(0)
-    tmp_tlev = cp.zeros((ncol, nlay + 1, gpt_tile), dtype=cp.float64) if need_tlev else np.uint64(0)
-    tmp_tsfc = cp.zeros((ncol, gpt_tile), dtype=cp.float64) if need_tsfc else np.uint64(0)
-    tmp_pfrac = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_pfrac else np.uint64(0)
+    tmp_fz_tau = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_fz_tau else np.uint64(0)
+    tmp_fz_ssa = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_fz_ssa else np.uint64(0)
+    tmp_tlay = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_tlay else np.uint64(0)
+    tmp_tlev = cp.zeros((ncol, nlay + 1, gpt_tile), dtype=W.dtype) if need_tlev else np.uint64(0)
+    tmp_tsfc = cp.zeros((ncol, gpt_tile), dtype=W.dtype) if need_tsfc else np.uint64(0)
+    tmp_pfrac = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_pfrac else np.uint64(0)
 
     n_threads_gpt = ncol * gpt_tile
     fn_gpt(
@@ -859,7 +855,7 @@ def _carry_accumulated(out, tangents_in, gpt0, nlay, interface_outputs):
         t_prev = tangents_in.get(oi)
         if t_prev is None:
             continue
-        t64 = t_prev.astype(cp.float64, copy=False)
+        t64 = t_prev.astype(W.dtype, copy=False)
         if gpt0 > 0:
             j_arr += t64
         elif oi in interface_outputs and nlay > 1:
@@ -871,10 +867,10 @@ def jvp_rrtmgp_lw_noscat_pair(meta_launch, pre_args, tangents_in):
     max_lay = _rte_max_layers(nlay)
     mod = _get_mod("rrtmgp_rte_ad.cu", (("RRTMGP_MAX_LAYERS", max_lay),))
     fn = mod.get_function("rrtmgp_lw_noscat_pair_jvp")
-    j6 = cp.empty(pre_args[6].shape, dtype=cp.float64)
-    j7 = cp.empty(pre_args[7].shape, dtype=cp.float64)
-    j8 = cp.empty(pre_args[8].shape, dtype=cp.float64)
-    j9 = cp.empty(pre_args[9].shape, dtype=cp.float64)
+    j6 = cp.empty(pre_args[6].shape, dtype=W.dtype)
+    j7 = cp.empty(pre_args[7].shape, dtype=W.dtype)
+    j8 = cp.empty(pre_args[8].shape, dtype=W.dtype)
+    j9 = cp.empty(pre_args[9].shape, dtype=W.dtype)
     fn(
         ((ncol + 63) // 64,), (64,),
         (
@@ -942,10 +938,10 @@ def bwd_rrtmgp_sw_2stream_pair(meta_launch, pre_args, cotangents_out, grads_in):
     need_fz_ssa = (17 in grads_in and grads_in[17] is not None)
     need_fz_asy = (18 in grads_in and grads_in[18] is not None)
 
-    tmp_mu0 = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_mu0 else np.uint64(0)
-    tmp_fz_tau = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_fz_tau else np.uint64(0)
-    tmp_fz_ssa = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_fz_ssa else np.uint64(0)
-    tmp_fz_asy = cp.zeros((ncol, nlay, gpt_tile), dtype=cp.float64) if need_fz_asy else np.uint64(0)
+    tmp_mu0 = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_mu0 else np.uint64(0)
+    tmp_fz_tau = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_fz_tau else np.uint64(0)
+    tmp_fz_ssa = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_fz_ssa else np.uint64(0)
+    tmp_fz_asy = cp.zeros((ncol, nlay, gpt_tile), dtype=W.dtype) if need_fz_asy else np.uint64(0)
 
     n_threads_gpt = ncol * gpt_tile
     fn_gpt(
@@ -993,11 +989,11 @@ def jvp_rrtmgp_sw_2stream_pair(meta_launch, pre_args, tangents_in):
     max_lay = _rte_max_layers(nlay)
     mod = _get_mod("rrtmgp_rte_ad.cu", (("RRTMGP_MAX_LAYERS", max_lay),))
     fn = mod.get_function("rrtmgp_sw_2stream_pair_jvp")
-    j6 = cp.empty(pre_args[6].shape, dtype=cp.float64)
-    j7 = cp.empty(pre_args[7].shape, dtype=cp.float64)
-    j8 = cp.empty(pre_args[8].shape, dtype=cp.float64)
-    j9 = cp.empty(pre_args[9].shape, dtype=cp.float64)
-    j10 = cp.empty(pre_args[10].shape, dtype=cp.float64)
+    j6 = cp.empty(pre_args[6].shape, dtype=W.dtype)
+    j7 = cp.empty(pre_args[7].shape, dtype=W.dtype)
+    j8 = cp.empty(pre_args[8].shape, dtype=W.dtype)
+    j9 = cp.empty(pre_args[9].shape, dtype=W.dtype)
+    j10 = cp.empty(pre_args[10].shape, dtype=W.dtype)
     fn(
         ((ncol + 63) // 64,), (64,),
         (

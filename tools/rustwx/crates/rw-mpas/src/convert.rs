@@ -164,7 +164,7 @@ pub const GRID_LABEL_ATTRIBUTE: &str = "GPUWM_GRID_LABEL";
 /// THE BREAKAGE THIS PREVENTS: on a coarse hex row the echoes a viewer sees
 /// are mostly the Z-R reflectivity of parameterised rain, not hydrometeors
 /// the model carried, and nothing on the map said so (WOOF review,
-/// 2026-10-29: run_9a0796b2e9c8e251's 20Z map drew 20-30 dBZ over
+/// 2026-10-29: the recorded run's 20Z map drew 20-30 dBZ over
 /// Minnesota from the cumulus scheme's rain alone).
 pub const REFC_NOTE_ATTRIBUTE: &str = "GPUWM_REFC_NOTE";
 
@@ -317,9 +317,9 @@ pub const WINDOW_COARSE_BAND: f64 = 1.1;
 ///
 /// THE BREAKAGE THIS PREVENTS (the project owner, 2026-10-30): every view of a zoom globe
 /// was headlined by the WHOLE mesh's range, so the core picture of
-/// run_713c9e1913164e02 read `(hex 133-6.9 km)` under a site menu entry
+/// the recorded run read `(hex 133-6.9 km)` under a site menu entry
 /// `Core zoom · 8 → 38 km`, and the view around the core of
-/// run_c108e049fecb4bd0 showed `Δx 6.08 km` under `Around the core · 6 → 96 km`.
+/// the recorded run showed `Δx 6.08 km` under `Around the core · 6 → 96 km`.
 pub fn window_spacing_label(cell_spacing_m: &[f64], sampled: &[usize]) -> Option<String> {
     let usable = |s: f64| s.is_finite() && s > 0.0;
     let values: Vec<f64> = sampled
@@ -1413,6 +1413,7 @@ fn convert_frame_inner(
     let bytes = std::fs::metadata(destination)?.len();
     written.sort();
     written.dedup();
+    absent = crate::fieldmap::missed(absent);
     absent.sort();
     absent.dedup();
     Ok(EmittedFrame {

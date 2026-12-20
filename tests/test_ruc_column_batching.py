@@ -32,10 +32,11 @@ Each carries a falsification that is shown to fail.
 
 from __future__ import annotations
 
-import time
-
 import numpy as np
 import pytest
+
+from _ruc_cost import (COST_COUNTS, FLAT, NOT_FLAT, ms_per_column, report,
+                       width_trend)
 
 from woof.core.ruc import (RUC_DRIVER_COLUMN_STATE, RUC_DRIVER_PROFILE_STATE,
                             RucLandSurfaceStep, ruc_land_surface_step)
@@ -390,66 +391,6 @@ def test_a_trailing_water_column_leaves_the_returned_ilnb_at_the_seed():
 # 3.  what the conversion bought, and what it did not
 # ---------------------------------------------------------------------------
 
-_COST_COUNTS = (48, 96, 192, 384, 768)
-
-
-def _elapsed(work, n: int, *, invocations: int = 1) -> float:
-    start = time.perf_counter()
-    for _ in range(invocations):
-        work(n)
-    return time.perf_counter() - start
-
-
-def _ms_per_column(work, counts=_COST_COUNTS, repeats: int = 5) -> list[float]:
-    """Best-of-``repeats`` cost after equal requested column work.
-
-    Every timed sample processes ``max(counts)`` requested columns, and the
-    five default rounds rotate the counts so each occupies every timing
-    position once.  A single 48-column call is short enough for scheduler
-    noise to dominate depending on which RUC timing test ran first; equal work
-    and balanced order give every point comparable exposure while preserving
-    both scientific bounds below.
-    """
-    counts = tuple(counts)
-    sample_columns = max(counts)
-    if any(sample_columns % n for n in counts):
-        raise ValueError(
-            "RUC cost counts must divide the equal-work sample exactly")
-
-    for n in counts:
-        work(n)
-
-    samples = {n: [] for n in counts}
-    for repeat in range(repeats):
-        offset = repeat % len(counts)
-        order = counts[offset:] + counts[:offset]
-        for n in order:
-            invocations = sample_columns // n
-            processed_columns = n * invocations
-            elapsed = _elapsed(work, n, invocations=invocations)
-            samples[n].append(elapsed / processed_columns * 1e3)
-    return [min(samples[n]) for n in counts]
-
-
-def _width_trend(costs, counts=_COST_COUNTS) -> float:
-    """Fitted per-column cost ratio across ``counts`` (>= 1, either direction).
-
-    Least-squares slope of log(cost) against log(n), carried across the whole
-    width range: 1.0 is flat, 16.0 is a fixed per-call cost amortized over
-    48 -> 768 columns.  This is the quantity the projection to production
-    width depends on.  ``max/min`` over the points is not: one point delayed
-    by the scheduler moves it by the whole delay (2.9.12 pass 19 R5, a shared test host at
-    load ~150: 48: 0.845, 96: 0.785, 192: 1.037, 384: 0.663, 768: 0.653 read
-    1.59 by max/min with no trend -- the middle point was the slow one; the
-    fitted ratio of those numbers is 1.32 and the same test passed 3/3 at
-    ~1.0x load), while the fit moves by a fraction of it.
-    """
-    x = np.log(np.asarray(counts, dtype=float))
-    y = np.log(np.asarray(costs, dtype=float))
-    slope = float(np.polyfit(x, y, 1)[0])
-    return float(np.exp(abs(slope) * (x[-1] - x[0])))
-
-
 def _land_surface_call(n: int) -> None:
     values, ivgtyp, isltyp = _columns(n, snow=False)
     _run(values, ivgtyp, isltyp)
@@ -474,32 +415,21 @@ def test_the_host_column_cost_is_still_flat_after_the_conversion() -> None:
     The bound is loose because the absolute number belongs to the host.  What
     makes flatness a measurement rather than an assertion is the control.
     """
-    costs = _ms_per_column(_land_surface_call)
-    # Scheduler noise on a loaded host only ever ADDS time, so a further
-    # best-of round can only lower a point toward its true cost; a real loss
-    # of flatness survives every round.  (2.9.4 passes e3aa36d0 and 35a19528:
-    # 40-slot Stage-1 hosts read 1.60-1.65 here while the unloaded file read
-    # flat.)  The statistic is the fitted trend across the widths, not
-    # max/min over the points: see ``_width_trend``.
-    for _round in range(3):
-        if _width_trend(costs) < 1.5:
-            break
-        costs = [min(a, b) for a, b in zip(costs, _ms_per_column(_land_surface_call))]
-    spread = _width_trend(costs)
-    report = ", ".join(f"{n}: {c:.3f}" for n, c in zip(_COST_COUNTS, costs))
-    assert spread < 1.5, (
-        f"RUC's per-column cost is no longer flat over {_COST_COUNTS} "
-        f"({report}; fitted ratio {spread:.2f}x); the projection to "
-        "production width assumes it is")
+    costs = ms_per_column(_land_surface_call)
+    trend = width_trend(costs)
+    assert trend < FLAT, (
+        f"RUC's per-column cost is no longer flat over {COST_COUNTS} "
+        f"({report(costs)} ms/col; fitted ratio {trend:.2f}x); the "
+        "projection to production width assumes it is")
 
     # The control.  Hold the work FIXED at the smallest count and divide by n
     # anyway: that is what a call whose cost is NOT per-column looks like
     # through this same statistic, and it must be rejected.
-    control = _ms_per_column(lambda _n: _land_surface_call(_COST_COUNTS[0]))
-    control_spread = _width_trend(control)
-    assert control_spread > 8.0, (
+    control = width_trend(ms_per_column(
+        lambda _n: _land_surface_call(COST_COUNTS[0])))
+    assert control > NOT_FLAT, (
         "the flatness statistic did not reject constant work "
-        f"(spread {control_spread:.1f}x), so it cannot tell per-column work "
+        f"({control:.1f}x), so it cannot tell per-column work "
         "from amortized work and the assertion above means nothing")
 
     # And the consequence, in the unit a caller cares about.  d04 of the

@@ -158,15 +158,17 @@ pub struct StoreVariableStyleTemplate {
     pub style: StoreVariableStyle,
 }
 
-/// The power of a thousand that puts `max_abs` in 1-1000, or 0 when it is
-/// already there.  Powers of a thousand, not of ten, so the decade in the
+/// The power of a thousand that puts `max_abs` in 1-1000, or 0 from 0.01 up
+/// to 10,000, where the plain number is as short: 0.8 hPa, 5640 gpm.  (A
+/// pressure difference of 0.9 hPa was drawn against `1e-3 hPa`, its ticks
+/// running to 1000.)  Powers of a thousand, not of ten, so the decade in the
 /// units is one a reader recognises (1e-3, 1e-6, 1e3) rather than an
 /// arbitrary shift.
 pub fn display_exponent(max_abs: f64) -> i32 {
     if !max_abs.is_finite() || max_abs <= 0.0 {
         return 0;
     }
-    if (1.0..1000.0).contains(&max_abs) {
+    if (0.01..10_000.0).contains(&max_abs) {
         return 0;
     }
     ((max_abs.log10() / 3.0).floor() * 3.0) as i32
@@ -191,6 +193,17 @@ pub fn grams_per_kilogram(units: &str) -> Option<(f64, &'static str)> {
         .collect::<String>()
         .to_ascii_lowercase();
     matches!(compact.as_str(), "kgkg-1" | "kg/kg").then_some((1000.0, "g kg-1"))
+}
+
+/// The units a field is DRAWN in where a map speaks another unit than the
+/// file, and the factor that gets there: a mass mixing ratio in grams per
+/// kilogram ([`grams_per_kilogram`]), a pressure stored in pascals in
+/// hectopascals.  Keyed on the units attribute alone.
+pub fn drawn_units(units: &str) -> Option<(f64, &'static str)> {
+    grams_per_kilogram(units).or_else(|| {
+        let name = units.trim().to_ascii_lowercase();
+        matches!(name.as_str(), "pa" | "pascal" | "pascals").then_some((0.01, "hPa"))
+    })
 }
 
 /// `1e-6 kg kg^{-1}`: the units with the decade the values were moved onto.
@@ -245,11 +258,12 @@ pub fn generic_style_for_store_variable(
     let range = usable_generic_range(finite_range);
     // A mass mixing ratio is drawn in grams per kilogram before any
     // decade is taken: the units decide, never the name.
-    let (grams_factor, base_units) = match grams_per_kilogram(stored_units) {
+    // A pressure in pascals is drawn in hectopascals the same way.
+    let (units_factor, base_units) = match drawn_units(stored_units) {
         Some((factor, units)) => (factor, units),
         None => (1.0, stored_units),
     };
-    let range = (range.0 * grams_factor, range.1 * grams_factor);
+    let range = (range.0 * units_factor, range.1 * units_factor);
     // The decade the legend will speak in, taken from the data's own range
     // before the levels are cut, so every level and the convert that rides
     // with them agree by construction.
@@ -263,7 +277,7 @@ pub fn generic_style_for_store_variable(
     );
     // The convert carries both moves as one decade: a thousand-fold into
     // grams is three decades, and the legend states the rest.
-    let total_exponent = exponent - (grams_factor.log10().round() as i32);
+    let total_exponent = exponent - (units_factor.log10().round() as i32);
     if total_exponent != 0 {
         style.convert = UnitConvert::ScaleByDecade(total_exponent);
     }
@@ -1532,6 +1546,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pressure_in_pascals_is_drawn_in_hectopascals() {
+        for units in ["Pa", "pascal", "Pascals"] {
+            let style = generic_style_for_store_variable("mslp", units, Some((98_700.0, 103_950.0)));
+            assert_eq!(style.display_units, "hPa", "{units}");
+            let scale = style.scale.resolved_discrete();
+            assert!((scale.levels[0] - 987.0).abs() < 1e-3, "{:?}", scale.levels);
+            assert!((f64::from(style.convert.apply(101_325.0)) - 1013.25).abs() < 1e-3);
+        }
+        // Omega is not a pressure, and a height chart reads in plain metres.
+        assert_eq!(drawn_units("Pa s-1"), None);
+        let height = generic_style_for_store_variable("z500", "gpm", Some((4_870.0, 5_930.0)));
+        assert_eq!((height.display_units.as_str(), height.convert), ("gpm", UnitConvert::None));
+    }
+
+    #[test]
     fn a_kilogram_per_kilogram_plane_is_labelled_in_grams_per_kilogram() {
         // Every spelling a file carries, and only those.
         for units in ["kg kg-1", "kg kg^-1", "kg kg^{-1}", "kg/kg", "kg kg**-1", "KG KG-1"] {
@@ -1938,9 +1967,17 @@ mod tests {
         let hourly = style_for("apcp_1h", &selector, "kg/m^2").expect("1h resolves");
         assert_eq!(total.convert, UnitConvert::MmToInches);
         assert_eq!(total.display_units, "in");
+        // The run total draws on the total scale (to 30 in); the 1-h window
+        // on its window's one scale (to 3 in), whose bands the total scale opens with.
         assert_eq!(
-            total.scale, hourly.scale,
-            "both windows share the QPF scale"
+            total.scale.resolved_discrete(),
+            crate::qpf::qpf_total_inches_scale(),
+            "the run total draws on the total QPF scale"
+        );
+        assert_eq!(
+            hourly.scale.resolved_discrete(),
+            crate::qpf::qpf_window_inches_scale(1),
+            "the 1-h window draws on its window's one scale"
         );
         assert_eq!(total.title, "Total QPF");
         assert_eq!(hourly.title, "1-h QPF", "titles pin the window identity");

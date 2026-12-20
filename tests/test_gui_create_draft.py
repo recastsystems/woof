@@ -56,7 +56,7 @@ from woof.gui.server import build_server, serve_in_thread
 from test_gui_machines import FakeMachine
 from test_gui_server import FakeRunner, make_run, request
 
-playwright_api = pytest.importorskip("playwright.sync_api")
+from gui_test_browser import browser_api, launch_chromium
 
 #: The page server binds in this range: the other ports on the test machines belong to other services.
 PORT = 8770
@@ -169,16 +169,8 @@ def served(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def browser():
-    with playwright_api.sync_playwright() as p:
-        launched = None
-        for channel in ("chrome", "msedge", None):
-            try:
-                launched = p.chromium.launch(channel=channel, headless=True) if channel else p.chromium.launch(headless=True)
-                break
-            except Exception:  # noqa: BLE001 - try the next browser this computer has
-                continue
-        if launched is None:
-            pytest.skip("No Chromium-family browser is installed")
+    with browser_api().sync_playwright() as p:
+        launched = launch_chromium(p)
         yield launched
         launched.close()
 
@@ -403,11 +395,12 @@ def test_an_untouched_customise_shows_every_grid_and_plans_what_the_events_butto
     tab.step("When")
     panel = tab.page.locator(".steppanel")
     # It opens on the event's own start data, start and length, says so, and the start data is in view.
+    # When first paints with a local cycle, before the source rows arrive.
+    chosen = panel.locator(".option.src.on")
+    chosen.wait_for()
     form = tab.form()
     assert (form["source"], form["cycle"], form["hours"]) == (recipe["start_source"], recipe["start_cycle"], 15)
     assert panel.locator(".fromevent", has_text="are the event's").count() == 1
-    chosen = panel.locator(".option.src.on")
-    chosen.wait_for()
     box = chosen.bounding_box()
     assert box["y"] + box["height"] <= tab.page.viewport_size["height"], box
     tab.next()
@@ -797,7 +790,7 @@ def shows_command(tab, button, text):
                  return b && b.textContent === label && out && !out.hidden && !!out.querySelector('.copyline code')
                    && box.dataset.command.includes(text); })""",
             arg=[button, text], timeout=20000)
-    except playwright_api.TimeoutError:
+    except browser_api().TimeoutError:
         bar = tab.page.evaluate("() => [...document.querySelectorAll('.steppanel .nav2 .btns .action')].map((a) =>"
                                 " [a.innerText, (a.querySelector('.showcmd.live') || {dataset: {}}).dataset.command])")
         raise AssertionError(f"{button} never showed {text!r}; the button bar shows {bar!r}") from None

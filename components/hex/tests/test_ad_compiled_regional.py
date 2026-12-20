@@ -308,14 +308,21 @@ def test_the_help_labels_it_experimental_and_says_what_it_is_not():
         assert "not MPAS's relaxation zone" in said and "no boundary layer, land, radiation or convection" in said
 
 
-def test_nothing_outside_the_compiled_package_imports_the_regional_model():
-    """Only the compiled route's own door reaches the regional moist model: nothing in the forecast imports it."""
+def test_only_explicit_derivative_entries_use_the_regional_model():
+    """Only explicit derivative bindings may reach this model, never an ordinary forecast."""
     src = Path(woof.hex.__file__).resolve().parent
     pattern = re.compile(r"regional_moist_door|card_tape|CardTapeStepEngine|RegionalMoistCompiledModel|ad\.compiled\.regional")
     users = sorted(p.relative_to(src).as_posix() for p in src.rglob("*.py")
                    if not p.relative_to(src).as_posix().startswith("ad/compiled/")
                    and pattern.search(p.read_text(encoding="utf-8")))
-    assert users == [], users
+    assert users == ["torch_bridge/pretrained.py", "torch_bridge/regional.py"], users
+    # Importing those adapters must still be safe without opening a CUDA context.
+    import ast
+    for user in users:
+        tree = ast.parse((src / user).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                assert not pattern.search(ast.unparse(node)), user
 
 
 def test_the_engine_record_names_the_twin(monkeypatch):

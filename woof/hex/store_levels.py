@@ -78,7 +78,7 @@ def _ladder_spec(name: str):
 
 def find_exe(name: str, explicit: str | None = None, *beside: Path | None) -> Path:
     """An engine program: as given, its environment variable (``RW_MPAS_LEVELS``, ``RW_WXTILES``, or the ladder's
-    ``GPUWM_HEX_`` names), this distribution's ``woof/hex/libexec`` and woof's bridges (woof.hex.engines), beside a
+    ``WOOF_HEX_`` names), this distribution's ``woof/hex/libexec`` and woof's bridges (woof.hex.engines), beside a
     program already found, or on PATH.
 
     THE BREAKAGE THIS PREVENTS (hex 0.7.0 candidate): the levels door looked only at the environment, beside

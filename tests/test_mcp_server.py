@@ -24,7 +24,7 @@ import os
 import sys
 import threading
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
 from pathlib import Path
 
 from woof import proc_identity
@@ -68,7 +68,8 @@ class McpClient:
     paying the interpreter start-up per test.
     """
 
-    def __init__(self, jobs_dir: Path):
+    def __init__(self, jobs_dir: Path, *, child_path: Path | None = None):
+        self._child_path = child_path
         self.jobs_dir = jobs_dir
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
@@ -85,6 +86,9 @@ class McpClient:
 
     async def _serve(self):
         env = {str(k): str(v) for k, v in os.environ.items()}
+        if self._child_path is not None:
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                str(self._child_path), str(REPO_ROOT), env.get("PYTHONPATH"))))
         env["GPUWM_NO_LOCAL_GPU"] = "1"
         env["WOOF_MCP_JOBS_DIR"] = str(self.jobs_dir)
         # A dry run checks the WPS_GEOG tree as the launch does (2.8.8), so
@@ -205,13 +209,30 @@ def test_arwen_estimate_prices_the_shipped_config(client):
     assert "d01" in document["report"]["domains"]
 
 
-def test_forecast_dry_run_prints_the_chain(client, tmp_path):
-    document = payload(client.call("arwen_forecast", {
-        "config": SHIPPED_CONFIG, "mode": "go", "dry_run": True,
-        "outdir": str(tmp_path / "dryrun")}))
-    text = "\n".join(document["commands"])
-    for stage in ("authority", "fetch", "prepare", "forecast", "render"):
-        assert stage in text, f"dry run names no {stage} stage:\n{text}"
+def test_forecast_dry_run_prints_the_chain(tmp_path):
+    # The server launches the CLI in a second interpreter. Give only this
+    # client a posted GFS cycle, replacing the same archive boundary as
+    # _posted_gfs_cycle. Leave both the transport and CLI dispatch real.
+    (tmp_path / "sitecustomize.py").write_text(
+        "from woof import fetch_endpoints\n"
+        "def posted(url, *, missing_path=False):\n"
+        "    return True\n"
+        "fetch_endpoints.settled_object_answer = posted\n", encoding="utf-8")
+    with closing(McpClient(tmp_path, child_path=tmp_path)) as live:
+        document = payload(live.call("arwen_forecast", {
+            "config": SHIPPED_CONFIG, "mode": "go", "dry_run": True,
+            "outdir": str(tmp_path / "dryrun")}))
+    assert document["exit_code"] == 0
+    lines = document["commands"]
+    previous = -1
+    for number, stage in enumerate(("authority", "fetch", "manifest", "prepare",
+                                    "forecast", "render"), start=1):
+        positions = [i for i, line in enumerate(lines) if line.startswith(f"{number}. {stage}")]
+        assert len(positions) == 1 and positions[0] > previous, lines
+        previous = positions[0]
+        command = lines[previous + 1]
+        assert command.startswith(" ") and command.strip(), lines
+    assert not (tmp_path / "dryrun").exists()
 
 
 # -------------------------------------------------------------------------

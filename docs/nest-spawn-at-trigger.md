@@ -84,7 +84,8 @@ spawn = { trigger = "uh", threshold = 60.0, earliest_s = 900.0, latest_s = 7200.
   line `woof.core.storm_tracking.STASH_BACKED_FIELDS` already draws).
 - `trigger = "time"` requires `at_s` alone (whole parent steps,
   spawning is a cycle-boundary operation) and spawns at the DECLARED
-  placement: the testable, bit-deterministic form.
+  placement at `at_s`, whatever the root's history interval: the testable,
+  bit-deterministic form (`docs/nest-lifecycle.md`).
 - Refusals: unknown keys (with did-you-mean); spawn on the root; spawn
   beside `start_time` (the trigger owns activation time); a child
   declared under a dormant parent (cascading activation is not

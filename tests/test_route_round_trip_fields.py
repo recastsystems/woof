@@ -210,6 +210,35 @@ def test_a_field_the_forecast_reads_from_the_toml_emits(tmp_path):
     assert paths["namelist_input"].is_file()
 
 
+def test_the_mynn_column_water_correction_can_be_turned_off_on_the_hrrr_route(tmp_path):
+    """``mynn_column_mass`` (correct-mode MY2) moves the HRRR recipes' MYNN, so a run that wants
+    the fork's transport, or a 3.0.15 checkpoint continued, has to be able to say so here."""
+
+    exp, paths = _emit(tmp_path, "column-mass", mynn_column_mass=False)
+    assert exp.root.run.mynn_column_mass is False
+    assert paths["namelist_input"].is_file()
+
+
+def _step_time_corrections():
+    """Every correct-mode key but the one a preparation reads (woof/correct_mode.py)."""
+    from woof.correct_mode import CORRECTION_KEYS
+    return sorted(set(CORRECTION_KEYS) - {"hydrometeor_handover_numbers"})
+
+
+@pytest.mark.parametrize("key", _step_time_corrections())
+def test_a_step_time_correction_can_be_turned_off_on_the_hrrr_route(tmp_path, key):
+    """Each correct-mode switch the forecast reads from its TOML can be turned off on this route.
+
+    Breakage: ``mynn_boulac_down_sign = false`` (ML1) in an HRRR config was refused at emission as
+    "config False vs namelist True": WRF has no key for it, so the round trip compared it against the
+    importer's default.  The documented switch could not be used on the HRRR recipes' MYNN."""
+
+    exp, paths = _emit(tmp_path, key, **{key: False})
+    assert getattr(exp.root.run, key) is False
+    assert paths["namelist_input"].is_file()
+    assert key in ROUTE_FORECAST_TOML_FIELDS or key == "thompson_cloud_surface_booking"
+
+
 def test_a_chem_switch_the_forecast_reads_from_the_toml_emits(tmp_path):
     """The chem operator's switches are group (b) too.
 
@@ -707,3 +736,84 @@ def test_history_switch_round_trips(tmp_path):
     replay = _replay(paths)
     assert replay.root.run.history_interval2_s == 7200.
     assert replay.root.run.history_interval_change_s == 10800.
+
+
+#: A shipped nested tree on this route.
+NESTED_HRRR = ROOT / "configs/les_nest_250m_grayzone.toml"
+
+#: Three WRF &dynamics settings a user asked for, alone and together.
+#: km_opt = 5 replaces the boundary-layer scheme, as WRF requires.
+WRF_DYNAMICS = {
+    "use_theta_m": {"use_theta_m": 1},
+    "do_avgflx_em": {"do_avgflx_em": 1},
+    "km_opt_5": {"km_opt": 5, "diff_opt": 2, "bl_pbl_physics": 0},
+    "all_three": {"use_theta_m": 1, "do_avgflx_em": 1,
+                  "km_opt": 5, "diff_opt": 2, "bl_pbl_physics": 0},
+}
+
+
+@pytest.mark.parametrize("case", sorted(WRF_DYNAMICS))
+def test_the_wrf_dynamics_options_reach_the_hrrr_route(tmp_path, case):
+    """Moist theta, averaged fluxes and SMS-3DTKE run from ``source = "hrrr"``.
+
+    The breakage: the engine, the importer, the
+    hierarchy gate and the export all take these settings, but this writer
+    stated ``use_theta_m = 0`` whatever the TOML said and never wrote
+    ``do_avgflx_em``, so ``woof go`` refused both on the default HRRR
+    source ("config 1 vs namelist 0") before its download.  Both halves
+    carry them: the export the stock arm reads is written in the selected
+    prognostic (woof.wrf_direct, ``USE_THETA_M``), so a stock half that
+    said otherwise would stop at WRF's input gate.
+    """
+
+    from woof.hrrr_hierarchy_direct import _require_raw_stock_delta
+
+    settings = WRF_DYNAMICS[case]
+    exp, paths = _emit(tmp_path, case, **settings)
+    replay = _replay(paths)
+    for key, value in settings.items():
+        assert getattr(exp.root.run, key) == value
+        assert getattr(replay.root.run, key) == value, key
+    theta = settings.get("use_theta_m", 0)
+    for half in ("namelist_input", "stock_namelist_input"):
+        dynamics = parse_namelist(paths[half])["dynamics"]
+        assert dynamics["use_theta_m"] == [theta]
+        assert dynamics.get("do_avgflx_em", [0]) == [settings.get("do_avgflx_em", 0)]
+    receipt = _require_raw_stock_delta(
+        paths["namelist_input"], paths["stock_namelist_input"])
+    assert receipt["status"] == "PASS"
+    assert ("shared_moist_theta" if theta else "shared_dry_theta") in receipt
+
+
+def test_averaged_fluxes_are_written_per_domain(tmp_path):
+    """WRF's do_avgflx_em is a max_domains column: a nest alone can carry it."""
+
+    from woof.companion_domains import candidate_wps_text
+
+    exp = load_experiment(NESTED_HRRR)
+    count = len(exp.domains)
+    assert count > 1
+    wanted = [0] * (count - 1) + [1]
+    exp = replace(exp, domains=tuple(
+        replace(d, run=replace(d.run, do_avgflx_em=on))
+        for d, on in zip(exp.domains, wanted)))
+    raw = tomllib.loads(NESTED_HRRR.read_text(encoding="utf-8"))
+    output = tmp_path / "nest.toml"
+    write_hrrr_route_inputs(
+        output, exp, wps_text=candidate_wps_text(raw, exp, exp, output),
+        writer=lambda path, text: path.write_text(text, encoding="utf-8"))
+    # The writer re-imports the pair and compares every domain with the TOML
+    # before it returns (verify_round_trip), so reaching here is the read-back.
+    paths = route_input_paths(output)
+    for half in ("namelist_input", "stock_namelist_input"):
+        assert parse_namelist(paths[half])["dynamics"]["do_avgflx_em"] == wanted
+
+
+def test_a_default_emission_names_neither_option(tmp_path):
+    """Off by default, and off writes the bytes it wrote before."""
+
+    _, paths = _emit(tmp_path, "default-dynamics")
+    for half in ("namelist_input", "stock_namelist_input"):
+        text = paths[half].read_text(encoding="utf-8")
+        assert " use_theta_m                         = 0,\n" in text
+        assert "do_avgflx_em" not in text

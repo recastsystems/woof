@@ -266,3 +266,25 @@ if __name__ == "__main__":
     code = pytest.main([__file__, "-q", "-rs"])
     print("MULTISLAB_HAZARDS " + ("PASS" if code == 0 else "FAIL"))
     raise SystemExit(code)
+
+
+def test_gfl_device_tables_are_uploaded_per_card():
+    """GF's small device tables (pack-lane source pointers, level counts) are cached per card.
+
+    The breakage it prevents: the cache was keyed by the table's contents only, so a rank on card 1 was handed
+    the level table uploaded by the rank on card 0, and its pack kernel read card 0's memory
+    (cudaErrorIllegalAddress at the first GF step of a two-card split, test_multislab_step_identity[True-gf-91]).
+    """
+    import cupy as cp
+    if cp.cuda.runtime.getDeviceCount() < 2:
+        pytest.skip("the per-card GF table test needs two visible CUDA cards; this host has one")
+    from woof.core import gfl
+    key = (118, 118, 1, 0)
+    with cp.cuda.Device(0):
+        first = gfl._device_table(key, cp.int32)
+    with cp.cuda.Device(1):
+        second = gfl._device_table(key, cp.int32)
+        assert second.device.id == 1, "card 1 was handed card 0's table"
+        assert cp.asnumpy(second).tolist() == list(key)
+    with cp.cuda.Device(0):
+        assert gfl._device_table(key, cp.int32) is first

@@ -74,6 +74,16 @@ def _cache_directory(compiler):
     raise ValueError("CuPy has no resolved disk cache directory")
 
 
+def _cupy_cache_key(compiler) -> str:
+    """CuPy's key over its bundled headers: the private function CuPy up to 14.2 offered, else where 14.3 keeps it
+    (woof.kernel_aot.cupy_cache_key; 14.3.0 removed ``_get_cupy_cache_key``)."""
+    legacy = getattr(compiler, "_get_cupy_cache_key", None)
+    if legacy is not None:
+        return str(legacy())
+    from woof.kernel_aot import cupy_cache_key
+    return cupy_cache_key()
+
+
 @lru_cache(maxsize=None)
 def _compile_environment(compiler, arch: str, options: tuple[str, ...]):
     """CuPy's own full-build discriminator and effective target selector."""
@@ -89,7 +99,7 @@ def _compile_environment(compiler, arch: str, options: tuple[str, ...]):
         "nvrtc_version": list(version),
         "nvrtc_banner": banner,
         "target": list(target),
-        "cupy_cache_key": str(compiler._get_cupy_cache_key()),
+        "cupy_cache_key": _cupy_cache_key(compiler),
         "compiler_sha256": hashlib.sha256(compiler_source).hexdigest(),
     }
 
@@ -125,31 +135,31 @@ def plan_probe(arguments, arch):
     return str(_cache_directory(compiler) / "gpuwm-direct-nvrtc" / (_entry_key(identity) + ".image"))
 
 
-@contextlib.contextmanager
-def _entry_lock(path: Path):
+def _entry_lock(path: Path, identity, filename):
     """One process compiles a missing entry; the others wait and read it.
 
     The breakage this prevents: ``woof warm-kernels`` workers side by side
     compiled the same shared units at once (408 direct compiles for 60 images
-    on a 4090).  No lock (no fcntl, unwritable cache) keeps the old behaviour.
+    on a 4090).  No lock (a file system without locks, an unwritable cache)
+    keeps the old behaviour.
+
+    THE WAIT HAD NO END (2026-12-15, two processes on one empty cache, the
+    radiation unit flg_gases.cu, real NVRTC).  This was a blocking ``flock``,
+    which lives until the last copy of its descriptor closes: a run killed in
+    its compile with a forked helper, a run that finished while a helper held
+    a copy, and a run stopped in its compile each left the second run waiting
+    past 60 s, silent.  Now the lock is freed by an explicit unlock, a waiter
+    prints one line after 10 s, the lock of a holder that ended or stays
+    stopped is taken over, and every wait ends once the entry is on disk or
+    after 30 min (:mod:`woof.kernel_cache_lock`).  The entry is one rename,
+    read back against its digest: a run never loads part of an image.  A
+    holder on another machine, or in another container, meets only the limit.
     """
-    handle = None
-    try:
-        import fcntl
-        # Beside the entry directory, not in it: the directory holds entries only.
-        locks = path.parent.with_name(path.parent.name + ".locks")
-        locks.mkdir(parents=True, exist_ok=True)
-        handle = open(locks / (path.name + ".lock"), "a")
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-    except (ImportError, OSError):
-        if handle is not None:
-            handle.close()
-        handle = None
-    try:
-        yield
-    finally:
-        if handle is not None:
-            handle.close()
+    from woof.kernel_cache_lock import held
+    # Beside the entry directory, not in it: the directory holds entries only.
+    locks = path.parent.with_name(path.parent.name + ".locks")
+    return held(locks / (path.name + ".lock"), f"the kernel image of {filename}",
+                ready=lambda: path.is_file() and _read_entry(path, identity) is not None)
 
 
 def _entry_key(identity):
@@ -314,7 +324,7 @@ def compile_using_nvrtc(source, options=(), arch=None, filename="kern.cu",
     else:
         result = None
     if result is None:
-        with (_entry_lock(path) if path is not None else contextlib.nullcontext()):
+        with (_entry_lock(path, identity, filename) if path is not None else contextlib.nullcontext()):
             if path is not None:
                 # Another process may have written the entry while this one waited.
                 result = _read_entry(path, identity)

@@ -15,8 +15,8 @@ outputs; treating those cells as Noah land would not be source-faithful.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass, field
+from functools import lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +67,10 @@ class LanduseInitialization:
     #: the thermal inertia the slab scheme turns into its heat capacity.
     #: Optional only for hand-built instances; initialize_landuse sets it.
     thc: np.ndarray | None = None
+    #: ``initialize_landuse`` on the same inputs with another sea-ice state:
+    #: call it with ``xice=`` and ``sea_ice_cells=``.  The lake analysis's ice
+    #: is bound after this object is built (woof.ingest.lake_ice_surface).
+    with_sea_ice: object = field(default=None, compare=False, repr=False)
 
 
 def _nonempty_lines(text: str) -> list[str]:
@@ -690,7 +694,16 @@ def initialize_landuse(
         ust=np.full(shape, np.float32(1.0e-4), dtype=np.float32),
         mavail=real(mavail), z0=real(z0), znt=real(z0),
         albbck=real(albbck), albedo=real(albedo),
-        embck=real(embck), emiss=real(emiss), thc=real(thc))
+        embck=real(embck), emiss=real(emiss), thc=real(thc),
+        with_sea_ice=partial(
+            initialize_landuse, lu_index, soil_type=soil_type,
+            landmask=landmask, snow=snow, valid_time=valid_time,
+            cen_lat=cen_lat, mminlu=mminlu, iswater=iswater, islake=islake,
+            isice=isice, isoilwater=isoilwater, isoilice=isoilice,
+            fractional_seaice=fractional_seaice, urban_legend=urban_legend,
+            soil_temperature=soil_temperature, sst=sst, tbl_dir=tbl_dir,
+            usemonalb=usemonalb, albbck_monthly=albbck_monthly,
+            snoalb=snoalb))
 
 
 __all__ = ["LANDUSE_COLUMNS", "LanduseInitialization", "LanduseTable",

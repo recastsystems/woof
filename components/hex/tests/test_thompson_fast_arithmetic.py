@@ -71,7 +71,7 @@ def test_offline_pack_records_matching_thompson_source_and_options(monkeypatch):
     for selected in ("strict", "fast"):
         rows = [row for row in physics_inventory(selected)
                 if row["physics_family"] == "thompson_workspace"]
-        assert len(rows) == 4  # ordinary and WB3 correction variants, on the MPAS (55) and RRFS (59) level grids
+        assert len(rows) == 6  # exact, WB3, WB1+WB3 variants, on the MPAS (55) and RRFS (59) level grids
         for row in rows:
             assert ("float r=__fadd_rn(a,b)" in row["source"]) == (selected == "strict")
             expected = "--fmad=false" if selected == "strict" else "--fmad=true"
@@ -90,11 +90,12 @@ def test_offline_pack_holds_the_thompson_aerosol_image_the_forecast_compiles(mon
     for selected in ("strict", "fast"):
         rows = [row for row in physics_inventory(selected)
                 if row["physics_family"] == "thompson_aero_workspace"]
-        assert len(rows) == 2  # the MPAS (55) and RRFS (59) level grids
+        assert len(rows) == 4  # exact and WB1+WB3 on the MPAS (55) and RRFS (59) level grids
         # What _aero_module compiles in a process of that numerics (launch_driver's default workspace path).
         monkeypatch.setattr(numerics, "mode", lambda: selected)
-        for row, levels in zip(rows, (55, 59)):
-            runtime = thompson_aero.cuda_source(device_math_source=maths, max_levels=levels, workspace=True)
+        for row, (levels, fixes) in zip(rows, ((n, c) for n in (55, 59) for c in ((), ("WB1", "WB3")))):
+            runtime = thompson_aero.cuda_source(device_math_source=maths, max_levels=levels, workspace=True,
+                                                 corrections=fixes)
             assert row["module_key"] == "nvrtc.direct." + source_hash(runtime)
             assert "static constexpr bool is_aerosol_aware = true;" in row["source"]
             assert list(row["options"]) == list(numerics.options(thompson.COMPILE_OPTIONS, numerics=selected))

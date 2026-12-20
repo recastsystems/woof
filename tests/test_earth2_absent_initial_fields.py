@@ -1,6 +1,6 @@
 """An initial-condition source that publishes none of a model input refuses before the model runs.
 
-WOOF owner canary run_b4dfcfa2b3767fb7 (AIFS from the GFS analysis, 2026-10-26): GFS has no skt, stl1, stl2, swvl1,
+WOOF owner a trial run (AIFS from the GFS analysis, 2026-10-26): GFS has no skt, stl1, stl2, swvl1,
 swvl2 or tcw; the model ran on NaN inputs and the failure surfaced only in preparation."""
 from collections import OrderedDict
 import json

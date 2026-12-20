@@ -287,6 +287,7 @@ def test_wizard_era5_config_uses_the_shared_declared_input_launch(tmp_path, caps
     assert not output.exists()
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_a_domain_tree_dry_runs_and_step_five_is_the_tree_runner(
         tmp_path, capsys, monkeypatch):
     """`woof go` runs a nest ladder; it used to refuse one.
@@ -410,6 +411,7 @@ def test_the_case_data_remedy_quotes_a_path_with_a_space_for_the_shell(
             "woof", "check", str(config), "&&", "woof", "run", str(config)]
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_the_default_emission_is_what_the_default_runner_accepts(
         tmp_path, capsys, monkeypatch):
     """Default wizard output piped to the default runner composes.
@@ -453,6 +455,7 @@ def test_the_default_emission_is_what_the_default_runner_accepts(
 # assertion fails on that warning rather than on anything about a
 # shipped physics profile, which is this test's actual subject.
 @requires_cupy
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_a_config_with_no_shipped_profile_runs_with_status_stated(
         tmp_path, capsys, monkeypatch):
     """Converted (owner ruling 2026-07-31): the chain's last stage runs
@@ -1282,6 +1285,7 @@ def test_explain_replays_every_stage(tmp_path, capsys, monkeypatch,
 # --dry-run
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_dry_run_prints_five_filled_in_commands_and_runs_nothing(
         tmp_path, capsys, monkeypatch, gfs_config):
     def explode(*args, **kwargs):
@@ -1307,6 +1311,7 @@ def test_dry_run_prints_five_filled_in_commands_and_runs_nothing(
     assert "proof.json" in printed
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_the_fetch_area_keeps_its_equals_form_for_a_negative_box(
         tmp_path, capsys, monkeypatch, gfs_config):
     """A leading-minus area is an option token unless it is joined.
@@ -1329,6 +1334,7 @@ def test_the_fetch_area_keeps_its_equals_form_for_a_negative_box(
     assert "--area -" not in printed
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_plan_review_reads_products_with_the_engine_tokenizer(
         tmp_path, capsys, monkeypatch, gfs_config):
     """A section's level list and the term that closes it are one product.
@@ -1382,6 +1388,7 @@ def test_plan_review_reads_products_with_the_engine_tokenizer(
 _SECTION_LINE = "38.3,-99.0,38.3,-98.4"
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_go_carries_its_section_line_to_every_render_it_runs(
         tmp_path, capsys, monkeypatch, gfs_config):
     """``woof go --section`` reaches the runner's renders and the batch.
@@ -1443,6 +1450,7 @@ def test_go_carries_its_section_line_to_every_render_it_runs(
                "prepared_content": "c" * 64}, early_render=spec)
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_review_refuses_a_section_with_no_line_before_anything_runs(
         tmp_path, capsys, monkeypatch, gfs_config):
     """An ``xsec:`` term with no line is refused by name at review.
@@ -2297,6 +2305,7 @@ def test_a_refused_real_go_still_announces_the_run_folder(
     assert "authority/, prepared/, run/ and png/" in printed
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_the_real_run_folder_line_agrees_with_the_dry_run(
         gfs_config, tmp_path, monkeypatch, capsys):
     """One line, one function, both paths -- the path a reader plans
@@ -2404,6 +2413,7 @@ def _fetch_stage_out(printed: str) -> str:
 
 
 @pytest.mark.parametrize("named_cache", [True, False])
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_the_announced_download_cache_is_the_one_the_stages_use(
         gfs_config, tmp_path, capsys, monkeypatch, named_cache):
     """One directory, said once and used once.

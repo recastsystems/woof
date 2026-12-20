@@ -17,7 +17,7 @@ use crate::mesh::density::{DensityField, MeshSpec};
 use crate::mesh::derive::Rings;
 use crate::mesh::geom::{V3, add, arc, circumcenter, scale, tri_area, unit};
 use crate::mesh::hull::{
-    SplitMix, TriangulationMode, delaunay_rings, delaunay_triangulation, repair_or_rebuild,
+    SplitMix, TriangulationMode, delaunay_rings, delaunay_triangulation, repair_rings,
 };
 
 /// Place `n_target` generators so their number density already follows the
@@ -181,6 +181,9 @@ pub struct LloydOutcome {
     pub min_dv_over_dc: f64,
     pub min_dv_over_dc_edge: (u32, u32),
     pub wall_seconds: f64,
+    /// The sweep at which the over-relaxed steps were found to be cycling and
+    /// the rest of the run went on in plain ones; `None` where they converged.
+    pub eased_to_plain_at: Option<usize>,
     pub rings: Rings,
 }
 
@@ -294,6 +297,10 @@ pub fn relax<F: DensityField + Sync>(
     let mut armed = false;
     let mut consecutive_degrading = 0usize;
     let mut previous_mq = f64::INFINITY;
+    // The step in use, and the sweep the detectors look back to: both change
+    // once, if the over-relaxed steps are found to cycle (D2 below).
+    let mut omega = opts.omega;
+    let mut eased_at: Option<usize> = None;
 
     for sweep in 1..=opts.max_sweeps {
         let step: Vec<(V3, f64)> = crate::mesh::profile::timed(
@@ -320,11 +327,11 @@ pub fn relax<F: DensityField + Sync>(
             .par_iter_mut()
             .zip(step.par_iter())
             .for_each(|(p, (c, _))| {
-                let moved = if opts.omega == 1.0 {
+                let moved = if omega == 1.0 {
                     *c
                 } else {
                     let d = crate::mesh::geom::sub(*c, *p);
-                    unit(add(*p, scale(d, opts.omega))).unwrap_or(*c)
+                    unit(add(*p, scale(d, omega))).unwrap_or(*c)
                 };
                 *p = moved;
             });
@@ -336,13 +343,12 @@ pub fn relax<F: DensityField + Sync>(
         } else {
             None
         };
-        rings = match &mut tri {
+        match &mut tri {
             Some(t) => {
-                repair_or_rebuild(points, t)?;
-                t.rings()?
+                repair_rings(points, t, &mut rings)?;
             }
-            None => delaunay_rings(points)?,
-        };
+            None => rings = delaunay_rings(points)?,
+        }
         if let Some(prev) = previous_rings {
             let (changed, rotated) = ring_churn(&prev, &rings);
             crate::mesh::profile::RING_CHURN.add(rotated, changed);
@@ -373,6 +379,7 @@ pub fn relax<F: DensityField + Sync>(
                 min_dv_over_dc: mq,
                 min_dv_over_dc_edge: medge,
                 wall_seconds: started.elapsed().as_secs_f64(),
+                eased_to_plain_at: eased_at,
                 rings,
             });
         }
@@ -412,7 +419,8 @@ pub fn relax<F: DensityField + Sync>(
         // uniform relaxation (density surplus migrates one cell width per
         // sweep across the annulus), and refusing a run whose own arithmetic
         // says it will finish was this detector's measured false positive.
-        if history.len() > opts.stall_window {
+        let judged = history.len() - eased_at.unwrap_or(0);
+        if judged > opts.stall_window {
             let recent = &history[history.len() - opts.stall_window..];
             let ratios: Vec<f64> = recent
                 .windows(2)
@@ -446,9 +454,23 @@ pub fn relax<F: DensityField + Sync>(
 
         // D2 OSCILLATION: a limit cycle, which on a variable mesh is nearly
         // always the density field asking for too steep a ramp.
-        if history.len() > opts.oscillation_window {
+        //
+        // Nearly always, and not here (2026-12-15): the 24-to-3 km globe of
+        // 2.38 million cells, at half the published mesh's gradient, was
+        // refused at 1.29e-3 against a 1.0e-3 target after two and a half
+        // minutes. What cycled was the over-relaxed step, flipping a few
+        // near-cocircular quads back and forth. A plain Lloyd step lowers the
+        // tessellation's energy every time and cannot cycle, so the run goes
+        // on in plain steps, and only a run that cycles in those is refused.
+        // A relaxation that never trips this takes the steps it always took.
+        if judged > opts.oscillation_window {
             let recent = &history[history.len() - opts.oscillation_window..];
             let ups = recent.windows(2).filter(|w| w[1] > w[0] * 1.03).count();
+            if ups >= opts.oscillation_increases && omega > 1.0 {
+                omega = 1.0;
+                eased_at = Some(sweep);
+                continue;
+            }
             if ups >= opts.oscillation_increases {
                 return Err(MpasError::Refusal(format!(
                     "the relaxation is in a limit cycle: mean(delta/h) rose in {ups} of the last {} sweeps and sits at {mean:.4e} (worst cell {worst:.4e}) against a target of {:.1e}. The steepest per-cell spacing change this field asks for is {:.2}%, against 1.53% in the published variable-resolution mesh; generators cannot settle across a ramp that steep, and a mesh emitted from a cycling relaxation is not centroidal anywhere near it",
@@ -760,6 +782,24 @@ mod tests {
             err.contains("stalled") || err.contains("used its whole budget"),
             "{err}"
         );
+    }
+
+    /// THE DEFECT: an over-relaxed run that cycled was refused, at full size
+    /// minutes into the build, though plain steps converge. A step of omega 2.3
+    /// overshoots every centroid and cycles; the run now finishes, says where it changed step,
+    /// and the default step, which does not cycle here, is left alone.
+    #[test]
+    fn a_cycling_over_relaxation_goes_on_in_plain_steps() {
+        let spec = MeshSpec::uniform(400.0);
+        let run = |omega: f64| {
+            let mut pts = seed_points(&spec, 1_500).unwrap();
+            let opts = LloydOptions { omega, max_sweeps: 900, monitor_floor: 0.0, ..Default::default() };
+            relax(&mut pts, &spec, &opts)
+        };
+        let out = run(2.3).unwrap_or_else(|e| panic!("{e}"));
+        let at = out.eased_to_plain_at.expect("omega 2.3 did not cycle, so this exercised nothing");
+        assert!(at < out.sweeps && out.mean_delta_over_h < 1e-3);
+        assert_eq!(run(1.4).unwrap_or_else(|e| panic!("{e}")).eased_to_plain_at, None);
     }
 
     #[test]

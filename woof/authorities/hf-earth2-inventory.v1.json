@@ -122,10 +122,43 @@
       ]
     },
     {
-      "repository": "kashif/weathernext2",
+      "repository": "weathernext-community/weathernext2",
       "type": "model",
       "evidence": [
-        "MODELS.json key=weathernext2 weights"
+        "earth2-models.v1.json key=weathernext2 weights",
+        "transformers==5.27.1 transformers/models/weathernext2 (WeatherNext2ForWeatherForecasting)"
+      ]
+    },
+    {
+      "repository": "weathernext-community/weathernext2-model2",
+      "type": "model",
+      "evidence": [
+        "earth2-models.v1.json key=weathernext2-model2 weights",
+        "transformers==5.27.1 transformers/models/weathernext2 (WeatherNext2ForWeatherForecasting)"
+      ]
+    },
+    {
+      "repository": "weathernext-community/weathernext2-model3",
+      "type": "model",
+      "evidence": [
+        "earth2-models.v1.json key=weathernext2-model3 weights",
+        "transformers==5.27.1 transformers/models/weathernext2 (WeatherNext2ForWeatherForecasting)"
+      ]
+    },
+    {
+      "repository": "weathernext-community/weathernext2-model4",
+      "type": "model",
+      "evidence": [
+        "earth2-models.v1.json key=weathernext2-model4 weights",
+        "transformers==5.27.1 transformers/models/weathernext2 (WeatherNext2ForWeatherForecasting)"
+      ]
+    },
+    {
+      "repository": "weathernext-community/weathernext2-mini",
+      "type": "model",
+      "evidence": [
+        "earth2-models.v1.json key=weathernext2-mini weights",
+        "transformers==5.27.1 transformers/models/weathernext2 (WeatherNext2ForWeatherForecasting)"
       ]
     },
     {

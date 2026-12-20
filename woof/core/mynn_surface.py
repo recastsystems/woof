@@ -320,6 +320,43 @@ def mynn_sfclay_variant_form(value) -> str:
     return value
 
 
+#: ``1`` asks for the solved z/L below outside an ArWen door, ``0`` keeps the
+#: fork's give-up value in a fast run.
+ZOLRI_SOLVE_ENV = "WOOF_MYNN_ZOLRI_SOLVE"
+
+
+def zolri_solve_enabled() -> bool:
+    """Whether ``gsl_wrf39``'s z/L search is solved where the fork gives up.
+
+    The fork's ``zolri`` (:1899-1952) makes at most five secant passes and
+    then returns 5*Ri or 8*Ri.  Where a sixth pass was needed that value is
+    several times the root: with 4 m/s over z0 0.5 m and 6.3 K of inversion
+    the heat flux stepped by 81 W/m2 for 0.005 K of skin temperature.  In a
+    fast-numerics process that entered one of WOOF-ArWen's doors the kernel
+    brackets and bisects the same residual instead (``MYNN_ZOLRI_SOLVE`` in
+    kernels/mynn_surface.cu); a column whose search converges keeps the
+    fork's words, its 0.01 stopping tolerance in z/L included (about 2
+    percent of the flux in a stable column).  Strict numerics,
+    ``GPUWM_WRF_EXACT=1`` and the regional adjoint's tape keep the fork.
+    """
+    import os
+    from woof.core import regional_speed
+
+    raw = os.environ.get(ZOLRI_SOLVE_ENV, "").strip()
+    exact = (regional_speed.wrf_exact_requested()
+             or regional_speed._mode_now() == "strict")
+    if raw not in ("", "0", "1"):
+        raise ValueError(f"{ZOLRI_SOLVE_ENV} takes 1 or 0, got {raw!r}")
+    if raw == "1" and exact:
+        raise ValueError(f"{ZOLRI_SOLVE_ENV}=1 is refused under strict numerics "
+                         "and WRF-exact: those runs are the fork word for word")
+    if raw:
+        return raw == "1"
+    if not os.environ.get(regional_speed.FAST_DEFAULTS_ENV, "").strip():
+        return False
+    return not (exact or regional_speed._adjoint_attached())
+
+
 def _zolri2(zol2, ri2, za, z0, zt):
     """Fork ``zolri2`` (:1954-1993).  Returns ``(residual, zol2)``.
 

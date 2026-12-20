@@ -323,7 +323,7 @@ def _inventory(hex_recipes=None):
         if root in path.parents: continue
         source=path.read_text()
         relative=str(path.relative_to(package))
-        if relative=='fddaobs/forecast.cu':
+        if relative in ('fddaobs/forecast.cu','fddaobs/theta_m.cu'):
             # The ordinary forecast loader prepends the ABI Frame definition.
             source=path.with_name('kernels.cu').read_text()+'\n'+source
         if relative in ('ocean/waves/physics.cu','ocean/waves/diagnostics.cu','ocean/waves/budget.cu'):

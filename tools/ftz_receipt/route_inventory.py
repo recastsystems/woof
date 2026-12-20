@@ -14,19 +14,48 @@ Usage::
     python -m tools.ftz_receipt.route_inventory --out <path>
 
 ``--check`` regenerates in memory and fails on any drift from the committed
-``receipt/route_inventory.json``.
+``receipt/route_inventory.json``, naming each site that was added, removed
+or changed.
+
+A site is pinned by what it is, never by where it sits.  Its key, ``site``,
+is ``<file>::<qualname>#<ordinal>``: the Python qualified name of the
+function or class whose body holds the call (``<module>`` at top level,
+``outer.<locals>.inner`` for a nested function, ``Class.method`` for a
+method) and the call's position among the compile sites of that same body.
+``call_sha256`` hashes the call's own source text, dedented, so a change on
+a continuation line of the call -- the code it compiles, an option element --
+is a change to the record even when the first line and the literal tuple
+are not.  No line or column is recorded.  While ``line`` was part of every
+record (3.0.15), an edit that added two lines above the RawModule site in
+``tests/test_nssl2_cccn_gpu.py`` moved it from line 57 to 59, the
+regenerated inventory differed from the committed one, and Stage 1 went red
+with no compile site changed.  :func:`locate` gives a site's current line
+when a reader needs one.
 """
 from __future__ import annotations
 
 import argparse
 import ast
 import fnmatch
+import hashlib
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
-SCHEMA_ID = "gpuwm.ftz-route-inventory/v1"
+SCHEMA_ID = "gpuwm.ftz-route-inventory/v2"
+
+#: Written into the inventory so a reader of the JSON knows what a record is
+#: keyed on without opening this file.
+ANCHORING_NOTE = (
+    "a site is <file>::<qualname>#<ordinal>: the qualified name of the "
+    "function or class whose body holds the call (<module> at top level) "
+    "and its position among that body's compile sites; call_sha256 hashes "
+    "the call's own dedented source text. No line or column is recorded, so "
+    "lines added, removed or moved elsewhere in a file leave the inventory "
+    "unchanged, while a site's options, its own source, or a site added or "
+    "removed changes it")
 
 #: Attribute/name tails that construct or invoke a device-code compile.  The
 #: walk matches on the tail so ``cp.RawModule``, ``cupy.RawModule`` and a
@@ -163,30 +192,81 @@ def _surface(path: str) -> str:
     return "other"
 
 
-def _enclosing(tree: ast.AST) -> dict[int, str]:
-    """Map every line to the innermost def/class name that contains it."""
-    owner: dict[int, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.ClassDef)):
-            end = getattr(node, "end_lineno", node.lineno)
-            for line in range(node.lineno, (end or node.lineno) + 1):
-                owner[line] = node.name
-    return owner
+def _calls_by_owner(tree: ast.AST) -> list[tuple[ast.Call, str]]:
+    """Every call in ``tree`` with the qualified name of the body it runs in.
+
+    The scoping is Python's own (``__qualname__``): a function's decorators,
+    defaults and annotations, and a class's decorators and bases, are
+    evaluated in the enclosing body, so a call there belongs to that body.
+    Lambdas and comprehensions are not owners; their calls belong to the
+    enclosing def.  Top level is ``<module>``.
+    """
+    found: list[tuple[ast.Call, str]] = []
+
+    def child_qualname(owner: str, owner_is_function: bool, name: str) -> str:
+        if not owner:
+            return name
+        return f"{owner}.<locals>.{name}" if owner_is_function else (
+            f"{owner}.{name}")
+
+    # An explicit stack, not recursion: a long generated expression nests
+    # deeper than Python's recursion limit and ast.parse accepts it.
+    stack: list[tuple[ast.AST, str, bool]] = [(tree, "", False)]
+    while stack:
+        node, owner, owner_is_function = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            outer = [*node.decorator_list, node.args]
+            if node.returns is not None:
+                outer.append(node.returns)
+            stack.extend((child, owner, owner_is_function) for child in outer)
+            inner = child_qualname(owner, owner_is_function, node.name)
+            stack.extend((child, inner, True) for child in node.body)
+            continue
+        if isinstance(node, ast.ClassDef):
+            outer = [*node.decorator_list, *node.bases, *node.keywords]
+            stack.extend((child, owner, owner_is_function) for child in outer)
+            inner = child_qualname(owner, owner_is_function, node.name)
+            stack.extend((child, inner, False) for child in node.body)
+            continue
+        if isinstance(node, ast.Call):
+            found.append((node, owner or "<module>"))
+        stack.extend((child, owner, owner_is_function)
+                     for child in ast.iter_child_nodes(node))
+    return found
 
 
-def scan_source(path: str, text: str) -> list[dict]:
-    """Return one record per compile site in ``text``."""
+def _innermost(qualname: str) -> str | None:
+    """The innermost def/class name of a qualname, ``None`` at top level."""
+    if qualname == "<module>":
+        return None
+    return [part for part in qualname.split(".") if part != "<locals>"][-1]
+
+
+def call_source(text: str, call: ast.Call) -> str:
+    """The call's own source text, dedented and with trailing blanks cut.
+
+    Padding the first line to its column before dedenting keeps the
+    relative indentation of a multi-line call, so the same call at another
+    indentation reads the same.
+    """
+    segment = ast.get_source_segment(text, call, padded=True) or ""
+    return "\n".join(line.rstrip()
+                     for line in textwrap.dedent(segment).splitlines())
+
+
+def site_id(path: str, qualname: str, ordinal: int) -> str:
+    return f"{path}::{qualname}#{ordinal}"
+
+
+def _scan(path: str, text: str) -> list[tuple[dict, int]]:
+    """Each compile site's record with the line it starts on."""
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    owner = _enclosing(tree)
     lines = text.splitlines()
-    records: list[dict] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+    found: list[tuple[ast.Call, str, str]] = []
+    for node, qualname in _calls_by_owner(tree):
         tail = _callee_tail(node.func)
         kind = CONSTRUCTOR_KINDS.get(tail or "")
         if kind is None:
@@ -197,20 +277,30 @@ def scan_source(path: str, text: str) -> list[dict]:
         if (kind == "cupy.RawModule" and not node.args
                 and [keyword.arg for keyword in node.keywords] == ["path"]):
             continue
+        found.append((node, qualname, kind))
+    found.sort(key=lambda item: (item[0].lineno, item[0].col_offset,
+                                 item[0].end_lineno or 0,
+                                 item[0].end_col_offset or 0))
+    ordinals: dict[str, int] = {}
+    located: list[tuple[dict, int]] = []
+    for node, qualname, kind in found:
+        ordinal = ordinals.get(qualname, 0)
+        ordinals[qualname] = ordinal + 1
         option_node = _option_argument(node, kind)
         options, option_elements = _literal_options(option_node, text)
         if option_node is None:
             option_expr = None
         else:
             option_expr = ast.get_source_segment(text, option_node)
-        records.append({
+        record = {
+            "site": site_id(path, qualname, ordinal),
             "file": path,
-            "line": node.lineno,
-            "column": node.col_offset,
+            "qualname": qualname,
+            "ordinal": ordinal,
             "surface": _surface(path),
             "constructor": _dotted(node.func),
             "constructor_kind": kind,
-            "enclosing": owner.get(node.lineno),
+            "enclosing": _innermost(qualname),
             "takes_caller_options": OPTION_ARG[kind] != (None, None),
             "options_argument_present": option_node is not None,
             "options_expression": option_expr,
@@ -220,9 +310,40 @@ def scan_source(path: str, text: str) -> list[dict]:
                 item is not None for item in options),
             "text": lines[node.lineno - 1].strip() if node.lineno <= len(lines)
                     else "",
-        })
-    records.sort(key=lambda r: (r["file"], r["line"], r["column"]))
-    return records
+            "call_sha256": hashlib.sha256(
+                call_source(text, node).encode("utf-8")).hexdigest(),
+        }
+        located.append((record, node.lineno))
+    return located
+
+
+def _order(record: dict) -> tuple:
+    return (record["file"], record["qualname"], record["ordinal"])
+
+
+def scan_source(path: str, text: str) -> list[dict]:
+    """Return one record per compile site in ``text``, keyed by symbol."""
+    return sorted((record for record, _line in _scan(path, text)), key=_order)
+
+
+def site_lines(path: str, text: str) -> dict[str, int]:
+    """``site`` key -> the line the call starts on, in this text."""
+    return {record["site"]: line for record, line in _scan(path, text)}
+
+
+def locate(site: dict, root: Path | None = None) -> int:
+    """The line a recorded site starts on in the working tree today.
+
+    For a reader that has to show a coordinate (the probe writes
+    ``file:line`` into the receipt); the inventory itself carries none.
+    """
+    root = root or Path(__file__).resolve().parents[2]
+    text = (root / site["file"]).read_text(encoding="utf-8")
+    lines = site_lines(site["file"], text)
+    if site["site"] not in lines:
+        raise LookupError(f"{site['site']} is not in {site['file']} today; "
+                          f"regenerate the route inventory")
+    return lines[site["site"]]
 
 
 def build_inventory(root: Path) -> dict:
@@ -234,7 +355,7 @@ def build_inventory(root: Path) -> dict:
         except (OSError, UnicodeDecodeError):
             continue
         records.extend(scan_source(rel, text))
-    records.sort(key=lambda r: (r["file"], r["line"], r["column"]))
+    records.sort(key=_order)
     by_kind: dict[str, int] = {}
     by_surface: dict[str, dict[str, int]] = {}
     for record in records:
@@ -250,6 +371,7 @@ def build_inventory(root: Path) -> dict:
         "schema": SCHEMA_ID,
         "generator": "tools/ftz_receipt/route_inventory.py",
         "scope": "git ls-files -- *.py minus RELEASE-EXCLUDE.txt globs",
+        "anchoring_note": ANCHORING_NOTE,
         "constructor_kinds": sorted(set(CONSTRUCTOR_KINDS.values())),
         "site_count": len(records),
         "site_count_by_kind": dict(sorted(by_kind.items())),
@@ -277,23 +399,50 @@ def load_inventory(root: Path | None = None) -> dict:
 
 
 def find_site(inventory: dict, *, file: str, constructor_kind: str,
-              enclosing: str | None = None) -> dict:
-    """Return the one site matching the triple, or raise.
+              enclosing: str | None = None,
+              qualname: str | None = None) -> dict:
+    """Return the one site matching the description, or raise.
 
     Consumers address a production site by what it IS rather than by a line
     number, so an unrelated edit above it does not silently repoint them at
-    a different compile.
+    a different compile.  ``enclosing`` is the innermost def or class name;
+    ``qualname`` the full qualified name when that is ambiguous.
     """
     matches = [site for site in inventory["sites"]
                if site["file"] == file
                and site["constructor_kind"] == constructor_kind
-               and (enclosing is None or site["enclosing"] == enclosing)]
+               and (enclosing is None or site["enclosing"] == enclosing)
+               and (qualname is None or site.get("qualname") == qualname)]
     if len(matches) != 1:
         raise LookupError(
             f"expected exactly one {constructor_kind} site in {file}"
             + (f" within {enclosing}" if enclosing else "")
+            + (f" ({qualname})" if qualname else "")
             + f"; found {len(matches)}")
     return matches[0]
+
+
+def site_differences(committed: dict, current: dict) -> list[str]:
+    """Each site added, removed or changed between two inventories."""
+    before = {site.get("site"): site for site in committed.get("sites", [])}
+    after = {site["site"]: site for site in current["sites"]}
+    problems = []
+    if committed.get("schema") != current["schema"]:
+        problems.append(f"schema {committed.get('schema')!r} is not "
+                        f"{current['schema']!r}; regenerate")
+        return problems
+    for key in sorted(after.keys() - before.keys(), key=str):
+        problems.append(f"unlisted compile site {key}: {after[key]['text']}")
+    for key in sorted(before.keys() - after.keys(), key=str):
+        problems.append(f"listed compile site no longer present {key}")
+    for key in sorted(before.keys() & after.keys(), key=str):
+        changed = sorted(field for field in before[key].keys()
+                         | after[key].keys()
+                         if before[key].get(field) != after[key].get(field))
+        if changed:
+            problems.append(f"compile site {key} changed: "
+                            f"{', '.join(changed)}")
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -319,6 +468,12 @@ def main(argv: list[str] | None = None) -> int:
         current = out.read_text(encoding="utf-8")
         if current != text:
             print(f"route inventory out of date: {out}", file=sys.stderr)
+            try:
+                committed = json.loads(current)
+            except ValueError:
+                committed = {}
+            for problem in site_differences(committed, document):
+                print(f"  {problem}", file=sys.stderr)
             return 1
         print(f"route inventory current: {document['site_count']} sites")
         return 0

@@ -202,6 +202,7 @@ def _points_stand_in(monkeypatch, seen: list):
         return Done()
 
     monkeypatch.setattr(products_door.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr(products_door.step_watch, "run_watched", fake_subprocess_run)    # the point pictures
     monkeypatch.setattr(products_door, "resolve_points_exe", lambda explicit, convert: Path("rw_hex_points"))
     # the stand-in rw_hex_points is a current build: it draws --brand
     monkeypatch.setattr(products_door, "points_take_brand", lambda exe: True)
@@ -819,6 +820,24 @@ def test_a_global_row_without_brand_gets_one(monkeypatch, tmp_path):
     assert points[points.index("--brand") + 1] == "WOOF-HEX-A · Global 120 km · Init GFS 22 Oct 2026 00Z"
 
 
+@pytest.mark.parametrize("source, line", [("ifs", " \u00b7 \u00a9 2026 ECMWF, CC BY 4.0, modified"), ("gfs", "")])
+def test_soundings_carry_the_credit_the_start_asks_for(monkeypatch, tmp_path, source, line):
+    """Soundings and meteograms of a run from CC BY data named no licence holder; only its maps did (19 Dec 2026)."""
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=True, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    for name in ("WOOF_HEX_SOURCE_CREDIT", "WOOF_HEX_SOURCE_CREDIT_ROW"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(products_door, "_mesh_row_spacing", lambda name, mesh, extra_rows=(): (120.0, 120.0))
+    (tmp_path / "init-source-receipt.json").write_text(json.dumps({
+        "source": source, "cycle": "2026-10-22_00:00:00"}), encoding="utf-8")
+    args = _arguments(tmp_path, _histories(tmp_path), simulation_start="2026-10-22_00:00:00")
+    assert products_door.run_products(args) == 0
+    points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
+    assert points[points.index("--model-label") + 1] == args.model_label + line
+    assert len(points[points.index("--brand") + 1]) <= 120   # rw_hex_points refuses a longer one
+
+
 def test_a_first_look_without_a_forecast_receipt_reads_the_init_source_receipt(monkeypatch, tmp_path):
     # the first look draws f000 with --history while the forecast runs, before its receipt exists
     seen: list = []
@@ -1391,7 +1410,7 @@ def test_renderer_passes_are_bounded_by_host_memory(tmp_path, monkeypatch):
     history.write_bytes(b"x" * 1000)
     histories = [history]
     gib = 1024 ** 3
-    # a test host: 31 GB host, 25.6-28.5 GB available at the stage's start -> one renderer at a time.
+    # test host: 31 GB host, 25.6-28.5 GB available at the stage's start -> one renderer at a time.
     assert products_door.auto_renderer_jobs(histories, 3, available=28_500 * 1024 ** 2) == 1
     # A 2 TB host keeps the three views' renderers side by side; never more than the views drawn.
     assert products_door.auto_renderer_jobs(histories, 3, available=2048 * gib) == 3
@@ -1428,3 +1447,92 @@ def test_an_mpas_suite_region_is_branded_with_its_init_source(tmp_path):
     assert metadata["source"] == "HRRR"
     assert products_door.default_brand(**{**metadata, "spacing_km": 3.0}) == \
         "WOOF-HEX-A · Region 3 km · Init HRRR 8 Dec 2026 17Z"
+
+
+def test_a_step_the_host_budget_refuses_is_named_and_the_other_views_still_draw(monkeypatch, tmp_path, capsys):
+    """A step the host-memory budget refuses (its measured need more than the host can give) is named in the manifest's
+    budget_refused and the run ends 0 with every other view drawn. THE BREAKAGE THIS PREVENTS (run_8c4f9cfb1d59fcdc,
+    18 Dec 2026): the step ran, the host ran out of memory, and the views beside it lost their maps too."""
+    monkeypatch.setenv("WOOF_HEX_HOST_BUDGET_DIR", str(tmp_path / "holders"))
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=False, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    run = render_door._run
+    words = "HOST-BUDGET refused refined-context:CATALOG over 2 frames: it needs 116.5G"
+
+    def refuse_the_context(command, *, log_prefix, env=None):
+        if log_prefix == "CATALOG" and any("/render-refined-context/" in str(c) for c in command):
+            raise render_door.HostBudgetRefusal(words)
+        return run(command, log_prefix=log_prefix, env=env)
+
+    monkeypatch.setattr(render_door, "_run", refuse_the_context)
+    histories = _histories(tmp_path)
+    args = _arguments(tmp_path, histories, case="patch-case")
+    assert products_door.run_products(args) == 0
+    manifest = json.loads((tmp_path / "out" / "patch-case" / "products-manifest.json").read_text())
+    assert manifest["budget_refused"] == [{"view": "refined-context", "part": "frames", "reason": words}]
+    assert manifest["failed_views"] == []
+    assert (tmp_path / "out" / "patch-case" / "refined-core" / "total_qpf").is_dir()
+    assert f"PRODUCTS budget refused view=refined-context part=frames: {words}" in capsys.readouterr().out
+
+
+def test_a_live_view_deferred_beside_the_forecast_is_drawn_by_the_products_pass_and_the_rest_of_its_frame_stands(
+        monkeypatch, tmp_path, capsys):
+    """THE BREAKAGE THIS PREVENTS (hex zoom 600 km on 62 GB host, 2026-12-18): the global view's live import, too big to
+    sit beside the forecast, was run anyway and the kernel killed the forecast with it. Now the budget defers it
+    (render_door.HostBudgetDeferral): the live draw ends 0 with its other views drawn and yields to the forecast; the
+    deferral is kept in the run's gate folder, the first look names it in live-frames.json, and the products pass draws
+    the global view's frame again, and only that view's."""
+    monkeypatch.setenv("WOOF_HEX_HOST_BUDGET_DIR", str(tmp_path / "holders"))
+    from woof.hex import first_look
+
+    seen: list = []
+    _stand_in_engines(monkeypatch, tmp_path, uniform=False, seen=seen)
+    _points_stand_in(monkeypatch, seen)
+    run = render_door._run
+    words = "HOST-BUDGET deferred global:CATALOG over 1 frame: (hex zoom 600 km on 62 GB host, 2026-12-18)"
+
+    def defer_the_global(command, *, log_prefix, env=None):
+        if log_prefix == "CATALOG" and any("/render-global/" in str(c) for c in command):
+            raise render_door.HostBudgetDeferral(words)
+        return run(command, log_prefix=log_prefix, env=env)
+
+    yielded = []
+    monkeypatch.setattr(first_look, "yield_to_the_forecast", lambda: yielded.append(1) or True)
+    histories = _histories(tmp_path)
+    f000 = histories[0]
+    gate_dir = tmp_path / "out.import-gate"
+    # The live draw of f000, beside the running forecast.
+    monkeypatch.setattr(render_door, "_run", defer_the_global)
+    monkeypatch.setenv("WOOF_HEX_LIVE_DRAW", "1")
+    monkeypatch.setenv("WOOF_HEX_BESIDE_FORECAST", "1")
+    monkeypatch.setenv("WOOF_HEX_IMPORT_GATE", str(gate_dir))
+    assert products_door.run_products(_arguments(tmp_path, histories[:1], case="patch-case")) == 0
+    assert yielded == [1]
+    case = tmp_path / "out" / "patch-case"
+    manifest = json.loads((case / "products-manifest.json").read_text())
+    assert manifest["budget_deferred"] == [{"view": "global", "part": "frames", "frames": [f000.name], "reason": words}]
+    assert manifest["failed_views"] == [] and manifest["budget_refused"] == []
+    assert (case / "refined-core" / "total_qpf").is_dir() and not list(case.glob("global/**/*_f000.png"))
+    assert f"PRODUCTS budget deferred view=global part=frames frames={f000.name}: {words}" in capsys.readouterr().out
+    assert first_look.deferrals(gate_dir)["global"]["frames"] == [f000.name]
+
+    # The products pass after the forecast, with the first look's receipt naming the deferral.
+    for name in ("WOOF_HEX_LIVE_DRAW", "WOOF_HEX_BESIDE_FORECAST", "WOOF_HEX_IMPORT_GATE"):
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(render_door, "_run", run)
+    receipt = tmp_path / "live-frames.json"
+    receipt.write_text(json.dumps({
+        "schema": "gpuwm-hex.live-frames/v1", "out": str(tmp_path / "out"), "case": "patch-case",
+        "drawn": [f000.name], "stat": {f000.name: [f000.stat().st_size, f000.stat().st_mtime_ns]},
+        "products": ["2m_temperature_10m_winds", "total_qpf"],
+        "deferred": first_look.deferrals(gate_dir)}), encoding="utf-8")
+    seen.clear()
+    assert products_door.run_products(_arguments(tmp_path, histories, case="patch-case", live_frames=str(receipt))) == 0
+    frames_of = lambda c: sorted(Path(x).name for x in c if Path(x).name.startswith("wrfout_d01_"))  # noqa: E731
+    rest = {re.search(r"/render-([a-z0-9-]+?)-rest/", " ".join(command)).group(1): frames_of(command)
+            for stage, command in seen if stage == "RENDER" and "qpf_6h" not in command[command.index("--products") + 1]}
+    assert rest["global"] == ["wrfout_d01_2026-10-03_12_00_00", "wrfout_d01_2026-10-03_18_00_00"]
+    assert rest["refined-core"] == rest["refined-context"] == ["wrfout_d01_2026-10-03_18_00_00"]
+    assert (case / "global" / "2m_temperature_10m_winds" / "2026-10-03"
+            / "hex48-3km_global_2m_temperature_10m_winds_f000.png").is_file()

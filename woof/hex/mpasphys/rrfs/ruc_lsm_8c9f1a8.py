@@ -5557,9 +5557,37 @@ extern "C" __global__ void ruc_math_probe(float *x,float *y,float *out,int n) {
 
 
 @lru_cache(maxsize=2)
+def forecast_source(numerics=None):
+    """Convert intercepted depths to soil input rates for default runs.
+
+    With a snowpack, the two tiles both use infwater and neither consumes
+    the original drip. On bare ground soilmoist already gets that depth.
+    The pinned strict image retains the reference arithmetic.
+    """
+    if (numerics or _hex_numerics.mode()) == "strict":
+        return CUDA_SOURCE
+    source = CUDA_SOURCE
+    edits = (
+        ("infwater = __fadd_rn(infwater, dripliq);",
+         "infwater = __fadd_rn(infwater, __fdiv_rn(dripliq, delt));"),
+        ("} // L1655", """} // L1655
+    if (newsn == 0.f && snhei > 0.f && drip > 0.f)
+        infwater = __fadd_rn(infwater, __fdiv_rn(drip, delt));"""),
+        ("cst = 0.f; // L1630", """if (cst > 0.f) infwater = __fdiv_rn(cst, delt);
+    cst = 0.f; // L1630"""),
+        ("infwater = prcpms; // L1634",
+         "infwater = __fadd_rn(prcpms, infwater); // L1634"),
+    )
+    for before, after in edits:
+        if source.count(before) != 1:
+            raise ValueError("RUC canopy interception source changed")
+        source = source.replace(before, after)
+    return source
+
+
 def fast_cuda_source():
     """RUC LSM CUDA source with pure-FP32 hardware math & FFMA enabled (GPUWM_FWD_SPEED=1 only)."""
-    src = CUDA_SOURCE
+    src = forecast_source()
     src = (
         src.replace("__fadd_rn(", "ruc_fadd(")
         .replace("__fsub_rn(", "ruc_fsub(")
@@ -5625,7 +5653,7 @@ def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_i
                 except OSError:
                     pass
         else:
-            binary, _ = compiler.compile_using_nvrtc(shared_math_source() + CUDA_SOURCE,
+            binary, _ = compiler.compile_using_nvrtc(shared_math_source() + forecast_source(),
                 options=_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)+(('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ()), arch=_compilation_target(device, xp=cp), cache_in_memory=True)
             module.load(binary)
         # The shared saturation table every land and sea-ice launch of this module reads (ruc_tbq_init), filled

@@ -7,7 +7,7 @@ remain inside each driver. No scheme arithmetic is generated or translated.
 allocation, conversion, updates and finalization are explicit native entries.
 All schemes selected by upstream Makefiles, MMM, UGWP and Noah-MP are linked.
 `--licence-stub noahmp` compiles the Apache-2.0 interface stub beside this file
-(`licence_stub_noahmp.F90`, written by `make_licence_stubs.py`) in place of
+(`licence_stub_noahmp.F90`, written clean-room from MPAS-Model's BSD driver files) in place of
 Noah-MP v5.0 (UCAR terms: no sale); a called stub stops the run naming the
 opt-in. `woof hex physics-resources build` passes it unless
 `--licence-opt-in ucar-noahmp` names the terms; without the flag this builder

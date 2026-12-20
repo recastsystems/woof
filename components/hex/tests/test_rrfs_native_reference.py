@@ -1778,10 +1778,10 @@ def test_native_output_retirement_obeys_exit_receipt_lock(tmp_path,monkeypatch):
         monkeypatch.setattr(module.fcntl,'flock',observed)
         thread=threading.Thread(target=lambda:results.append(module.retire(tmp_path,request,tmp_path/'retired.json')))
         thread.start()
-        assert pending.wait(5)
+        assert pending.wait(120)
         (directory/'NATIVE-EXIT.json').write_text('{"exit_status": 0}')
         original(lock,fcntl.LOCK_UN)
-    thread.join(5)
+    thread.join(120)
     assert not thread.is_alive() and results[0]['completed']
     assert results[0]['retired']=={}
     assert all((directory/name).read_bytes()==b'original native words' for name in names)

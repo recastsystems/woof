@@ -19,6 +19,7 @@ def isolated(monkeypatch):
 
 
 def rows(path):
+    time_ledger.flush()                 # rows are appended by a background writer (WOOF_HEX_LEDGER_BACKGROUND)
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
@@ -62,6 +63,7 @@ def test_failure_warns_once_and_names_file(tmp_path, capsys):
         time_ledger.emit("finish")
     finally:
         os.environ.pop("WOOF_TIME_LEDGER")
+    time_ledger.flush()
     error = capsys.readouterr().err
     assert error.count("cannot append") == 1
     assert str(path / "bad.jsonl") in error

@@ -37,7 +37,7 @@ merge is `rla_mynn_gsd41` in `woof/core/kernels/rrtmg_legacy_adapter.cu`.
 | P4, P5, P6 | Ten 100 m plume classes, surface excess, resolved-motion taper, trigger, entrainment, overshoot and height damping, v4.1.21 :5107-5562. | 17 columns against unmodified DMP_mf, including every plume stopping at its first interface. |
 | P10 | Scale awareness uses dx, not 2.5 dx, v4.1.21 :6011-6049. | Source check and coupled forecast cuts. |
 | P23 | Closure level 2.5 (the fork's levflag 2): only TKE is predicted; tsq, qsq and cov are diagnosed from their production with the start-of-call qkw, v4.1.21 :2232-2253 (v4.6.1's closure 2.6 predicts qsq). mym_turbulence already ran level 2.5 under gsd_41. | Eight 12-level columns with nonzero variance production against the unmodified predictor: qke, tsq, qsq and cov as FP32 bits (`variance-gsd41.csv`). |
-| P11 | Density-free mass flux, local transport and surface forcing; no EDMF K floors, v4.1.21 :2044-2114, :2835-3114, :5633-5729. | Full plume oracle and eight clear transport columns. Ten-class workspace sizes are priced and allocated only for gsd_41. |
+| P11 | Density-free mass flux, local transport and surface forcing; no EDMF K floors, v4.1.21 :2044-2114, :2835-3114, :5633-5729. Source form: `mynn_column_mass = false` (exact mode); the default carries the density (see "Water budget" below). | Full plume oracle and eight clear transport columns. Ten-class workspace sizes are priced and allocated only for gsd_41. |
 
 ## Exactness (development branch)
 
@@ -60,6 +60,83 @@ signed zeros as equal. The fork leaf CSVs `mixlength2-gsd41*.csv`,
 `turbulence2-gsd41-sq.csv` and `condensation-gsd41.csv` were rebuilt on
 glibc 2.39, the library of every WRF v4.6.1 oracle (2.43's atanf and tanhf
 are correctly rounded); the leaf budgets are now 0.
+
+## Water budget
+
+The fork's column solve is `dx/dt = -(1/dz) d(flux)/dz` with `flux = -K dx/dz +
+a*w*(x_up - x)` and no air density, so what leaves a layer is not what the next
+one receives: the column integral of `rho*x` falls as moisture is mixed up.
+`mynn_column_mass` (correct-mode finding MY2, on by default from 3.0.16) puts
+the density in, in `kernels/mynn_pbl.cu` under `MYNN_COLUMN_MASS`:
+
+- the interface fluxes are multiplied by the density interpolated to the
+  interface and divided by the layer's, in the TKE, heat, water and momentum
+  solves, and the surface flux, handed in as `qfx/rho(kts)`, returns as `qfx`;
+- the interface under the top layer is closed, because the solve never updates
+  the top layer;
+- the moved mass becomes a mixing-ratio rate with `1/(1 - sqv)` of the starting
+  state, which is `rho/rho_dry`. The fork's updated vapour (P21) books `sqv` of
+  the column's vapour change a second time.
+
+Budget of one call in float64 on 8,192 columns drawn from 3 km forecasts, after
+15 calls on the fixed columns (`rho_dry*dz` times the mixing-ratio rates of
+vapour, liquid and ice, less `qfx*dt`), kg m-2 per call, RTX 4090 and RTX 5090,
+binary32:
+
+| Columns | Form | Surface flux | Mean error | Mean absolute | 99th percentile |
+|---|---|---|---|---|---|
+| Oklahoma, 19 May 2025 20Z, dt 15 s | fork | 1.715e-3 | -2.81e-4 | 2.85e-4 | 1.96e-3 |
+| | default | 1.715e-3 | 1.8e-8 | 4.0e-7 | 1.6e-6 |
+| | wrf_461 | 1.715e-3 | 1.8e-6 | 1.9e-6 | 4.8e-6 |
+| Ohio Valley, 10 Dec 2025 18Z, dt 20 s | fork | 4.930e-4 | -2.12e-5 | 2.16e-5 | 1.29e-4 |
+| | default | 4.930e-4 | -1.8e-9 | 1.4e-7 | 4.9e-7 |
+| | wrf_461 | 4.930e-4 | 6.3e-7 | 6.4e-7 | 2.0e-6 |
+
+Column momentum, against the surface stress, closes to 1.4e-3 and 2.0e-3 kg
+m-1 s-1 where the fork's form leaves 0.40 and 0.37. `tests/test_mynn_column_mass_gpu.py`
+holds both on built columns.
+
+WRF 4.7.1's and 4.8.0's wrapper (`mynnedmf_post_run`) has its own version of the
+last point: it multiplies cloud water and ice by `1 + sqv` where the way in
+divided by `1/(1 - sqv)`, so a call with no mixing returns `-sqv**2` of them,
+and it uses the updated vapour. Under the same key both routes use the starting
+state's factor (`mynn471_gpu.post_run_mass`). On the columns above their mean
+absolute error goes from 3.6e-5 to 1.6e-5 (Oklahoma) and 3.6e-6 to 2.6e-6 (Ohio
+Valley) and the 99th percentile from 2.9e-4 to 4.0e-5 on the first. What is left,
+0.9% and 0.5% of the flux, is their surface density's virtual-temperature factor,
+which MY1 corrects in `wrf_461` and lists as uncorrected here.
+
+A forecast's own calls lose more than these repeated ones, because its profiles and TKE have developed. The same sum
+over every call and every interior column of two 3 km forecasts (RTX 5090, fast numerics, dry mass from pressure and
+temperature):
+
+| Forecast | Calls | Evaporated, kg m-2 | Fork: lost | Default: made |
+|---|---|---|---|---|
+| Oklahoma, 19 May 2025 18Z, 2 h | 480 | 0.78 | 0.236 (30%; 34% of the first half hour's, 28% of the last's) | 0.0002 (0.02%) |
+| Ohio Valley, 10 Dec 2025 14Z, 4 h | 720 | 0.30 | 0.0217 (7%; 5% of the first hour's, 9% of the last's) | 0.0001 (0.03%) |
+
+Whole forecasts, fast numerics, RTX 5090: Oklahoma 19 May 2025 18Z, 192 x 160 at 3
+km, 2 h (Thompson 28, RUC, legacy RRTMG): domain-mean precipitable water 31.93 to
+32.10 kg m-2, 2 m mixing ratio +0.04 g/kg. Ohio Valley 10 Dec 2025 14Z, 292 x 230 at
+3 km, 4 h: cloud liquid path 127.9 to 131.7 g m-2, surface shortwave 137.0 to 135.3
+W m-2, 2 m temperature -0.005 K. With `mynn_column_mass = false` all 5,080 variable
+frames of the second are 3.0.16-candidate 1294b517d3's byte for byte.
+
+## Moisture repair
+
+`moisture_check` fills a layer's negative cloud water, ice or snow from its
+vapour and adds the latent heat of the fill to the `th` it is handed. WRF
+4.6.1 hands it thl and then builds theta from that thl and from the filled
+cloud water and ice, so the heat of those fills is counted twice (the theta
+rebuild has no snow term, so a snow fill counts once). `mynn_fill_heat_once`
+(correct-mode finding MY3, on by default from 3.0.18) builds theta before the
+repair and lets the repair add its heat to the theta tendency, the order of
+NCAR/MYNN-EDMF commit e4476911 (v6.1.0, Apache-2.0). It is compiled into the
+`wrf_461` and `gsd_41` tendency kernel under `MYNN_FILL_HEAT_ONCE`; the fork's
+own cloud form (`bl_mynn_cloud_tendency_form = "gsd_41"`) has no repair.
+`wrf_471` and `wrf_480` are generated sources that do not read the key.
+`tests/test_mynn_fill_heat_once.py` holds the arithmetic on the WRF 4.6.1
+tendency oracle's columns, on the CPU and the card.
 
 ## Selection
 

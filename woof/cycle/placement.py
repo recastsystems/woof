@@ -8,10 +8,11 @@ any origin, and it keeps meaning the same thing when the parent moves
 under it between cycles.  A request expressed in parent indices silently
 means a different place on every parent, and nothing reports it.
 
-Resolution goes through :func:`woof.downscale._nearest_parent_index` --
-projection-agnostic, cos-lat weighted, and already proven on this line to
-re-derive a reference run's real nest geometry from nothing but a point --
-and then :func:`woof.downscale._centered_placement` for the footprint.
+Resolution goes through :func:`woof.downscale._fractional_parent_index`
+-- projection-agnostic, the point's own position in the parent as WPS's
+``latlon_to_ij`` gives it -- and then
+:func:`woof.downscale._centered_placement` for the footprint, which puts
+the child's centre nearest that position as WPS centres a domain.
 The spine does not own a second copy of either.
 
 **Refusal, never a silent clamp.**  A footprint that leaves fewer parent
@@ -179,14 +180,19 @@ def _ratio_for(request: PlacementRequest, parent: ParentGeometry) -> int:
 
 
 def _centered_start(center: float, span: int) -> int:
-    """1-based footprint start centred on a parent cell.
+    """1-based footprint start whose centre is nearest ``center``.
 
-    Round half UP, not banker's, so a half-cell-ambiguous centre resolves
-    deterministically toward the higher parent index -- the same rule
-    :func:`woof.downscale._centered_placement` states.
+    ``center`` is the point's 0-based fractional parent position.  Round
+    half UP, not banker's, so a half-cell-ambiguous centre resolves
+    deterministically toward the higher parent index -- the same rule and
+    the same tie tolerance :func:`woof.downscale._centered_placement`
+    states.
     """
 
-    return int(math.floor(center + 1 - (span - 1) / 2.0 + 0.5))
+    from woof.downscale import PLACEMENT_TIE_CELLS
+
+    return int(math.floor(center + 1 - (span - 1) / 2.0 + 0.5
+                          + PLACEMENT_TIE_CELLS))
 
 
 def _confirm_with_primitive(parent: ParentGeometry, *, ratio: int,
@@ -225,13 +231,13 @@ def resolve_placement(request: PlacementRequest, *,
     plan does not die at materialization hours later.
     """
 
-    from woof.downscale import _nearest_parent_index
+    from woof.downscale import _fractional_parent_index
 
     parent = parent_geometry
     ratio = _ratio_for(request, parent)
-    j0, i0 = _nearest_parent_index(np.asarray(parent.lat_field),
-                                   np.asarray(parent.lon_field),
-                                   float(request.lat), float(request.lon))
+    j0, i0 = _fractional_parent_index(np.asarray(parent.lat_field),
+                                      np.asarray(parent.lon_field),
+                                      float(request.lat), float(request.lon))
     span_i = int(request.nx) // ratio
     span_j = int(request.ny) // ratio
     # The centring arithmetic is _centered_placement's, transcribed rather

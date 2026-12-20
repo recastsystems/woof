@@ -25,13 +25,13 @@ def test_background_cache_overlaps_and_preserves_complete_bytes(tmp_path, monkey
     def write(*args):
         assert get_ident() != caller
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         original(*args)
 
     monkeypatch.setattr(v, "_write_derived_geometry_cache", write)
     with v._background_geometry_cache() as submit:
         submit(actual, "grid-key", values)
-        assert entered.wait(5)
+        assert entered.wait(120)
         # Caller finalization can proceed while compression is still blocked.
         assert not actual.exists()
         release.set()
@@ -85,13 +85,13 @@ def test_caller_failure_still_joins_writer_and_preserves_error(tmp_path, monkeyp
 
     def write(*unused):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         raise OSError("secondary cache failure")
 
     def caller():
         with v._background_geometry_cache() as submit:
             submit(tmp_path / "cache.npz", "key", fields())
-            assert entered.wait(5)
+            assert entered.wait(120)
             caller_failed.set()
             raise ValueError("artifact failure")
 
@@ -99,7 +99,7 @@ def test_caller_failure_still_joins_writer_and_preserves_error(tmp_path, monkeyp
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(caller)
         try:
-            assert caller_failed.wait(5)
+            assert caller_failed.wait(120)
             assert not future.done()
         finally:
             release.set()

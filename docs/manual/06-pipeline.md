@@ -383,8 +383,7 @@ a box where the route using them died, and three render bridges were in no
 bundle at all while doctor printed a green estate)
 [tests/test_doctor_route_accuracy.py].
 
-`doctor --source` accepts every registered source id, the 92 rows of section
-5.1: the choice list is the source registry itself, and a registry route
+`doctor --source` accepts every registered source id, the 102 rows of section 5.1: the choice list is the source registry itself, and a registry route
 answers in one line naming its packaged profile, the engine that decodes it,
 and the transport that fetches it, with the engine's own verdict kept on the
 engine's own line so an unbuilt binary reads as one gap with one remedy

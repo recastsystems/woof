@@ -13,7 +13,7 @@
       "keep_alive": true,
       "throttle": {"statuses": [429, 503], "codes": [], "first_wait_s": 2, "max_wait_s": 60, "budget_s": 600},
       "transfer": {"idle_s": 20, "slow_after_s": 6, "slow_below_bytes_per_s": 200000, "fresh_connections": 2, "wide_files_in_flight": 24, "wide_below_bytes_per_s": 1000000, "sample": 10, "sample_min_bytes": 500000},
-      "why": "DWD's open-data server serves a new ICON cycle slowly on some nights. 2026-11-11 02:00-05:30Z it served the 00Z cycle at a median 3.9 s per 3.3 MB object (0.6-0.7 MB/s per file, single objects up to 54 s at 50-70 kB/s) against 1.3 s (2.5 MB/s) on a normal night, so a WOOF ICON start (236 objects, 732 MB, 10 files in flight) took 132-190 s instead of 35 s. The slowness was per connection, not a limit on this client: one connection from one host got 67-159 kB/s while ten connections from another host each got about 700 kB/s. So: a connection that waits 20 s for a byte, or averages under 200 kB/s after 6 s (about the slowest 5 percent of files that night, none on a normal night), asks for the rest of its file by byte range on a fresh connection, at most twice per file, and no byte is fetched twice. And once the last 10 files of at least 1 MB averaged under 1.0 MB/s, up to 24 files move at once: over files of 1 MB and more, normal nights (four ICON starts, 2026-11-11) never went below 1.30 MB/s over any 10 files and slow ones began at 0.46-0.63 MB/s; with the small invariants counted, a normal night's first ten read 1.19 MB/s and widened. Polite by bytes: 24 connections at that night's 0.6-0.7 MB/s draw 14-17 MB/s, less than the 21 MB/s ten connections draw on a normal night, and a fast night keeps ten. Connections, measured on WOOF run_7e63dba1265397ed (26 Nov 2026, ICON-D2 600 x 500 km, 6 h, a us-east-2 box): 4,796 one-message objects of 0.07-0.8 MB, ten in flight, each in its own object-door process on a new TCP and TLS connection; every object paid about 1.2 s before its first useful byte (68 kB in 1.15 s, 650 kB in 1.64 s, fitted 1.23 s + bytes at 1.5 MB/s), so ten connections moved 6 objects and 3.9 MB a second and the fetch was 15.5 of the run's 18 minutes; the widening never fired, because no object reached the 1 MB sample floor. So whole-object GETs stream on kept-alive connections (keep_alive), which pay the TLS set-up once per connection, not once per object, and at most ten of this host's files are in flight on a normal night whatever the box's width row says (concurrent). DWD publishes no connection or rate limit for opendata.dwd.de (its README.txt, the open-data help pages and the legal notice: free, no registration, CC BY 4.0); ten kept-alive connections open fewer connections a minute than ten closed ones did. A 429 or 503 is the host asking for less: each further ask of that file waits a doubling, jittered 2-60 s, for up to 600 s per file (throttle), instead of four asks in 30 s and a failed start. The widening's sample floor is 0.5 MB (was 1 MB): the floor kept out files whose seconds were mostly a new connection's set-up, and kept-alive connections have none to speak of, so ICON-D2's 0.6-0.8 MB model levels now count. Staged run_2431853fe80d0ffb (26 Nov 09:17Z, same shape, kept-alive): the fixed part per object fell from 1.23 s to 0.46 s (smallest object 1.15 s -> 0.32 s), but DWD served each connection at 0.30 MB/s against 1.54 MB/s at 07:44Z (ICON-EU on the same release 119 s against 68 s; from a home test host at 09:32Z a kept-alive object took 2.5 s against 0.25 s at 08:40Z), and with no object over 1 MB the pool stayed at ten. At 0.30 MB/s 24 connections draw about 7 MB/s, a third of what ten draw on a normal night."
+      "why": "DWD's open-data server serves a new ICON cycle slowly on some nights. 2026-11-11 02:00-05:30Z it served the 00Z cycle at a median 3.9 s per 3.3 MB object (0.6-0.7 MB/s per file, single objects up to 54 s at 50-70 kB/s) against 1.3 s (2.5 MB/s) on a normal night, so a WOOF ICON start (236 objects, 732 MB, 10 files in flight) took 132-190 s instead of 35 s. The slowness was per connection, not a limit on this client: one connection from one host got 67-159 kB/s while ten connections from another host each got about 700 kB/s. So: a connection that waits 20 s for a byte, or averages under 200 kB/s after 6 s (about the slowest 5 percent of files that night, none on a normal night), asks for the rest of its file by byte range on a fresh connection, at most twice per file, and no byte is fetched twice. And once the last 10 files of at least 1 MB averaged under 1.0 MB/s, up to 24 files move at once: over files of 1 MB and more, normal nights (four ICON starts, 2026-11-11) never went below 1.30 MB/s over any 10 files and slow ones began at 0.46-0.63 MB/s; with the small invariants counted, a normal night's first ten read 1.19 MB/s and widened. Polite by bytes: 24 connections at that night's 0.6-0.7 MB/s draw 14-17 MB/s, less than the 21 MB/s ten connections draw on a normal night, and a fast night keeps ten. Connections, measured on a recorded run (26 Nov 2026, ICON-D2 600 x 500 km, 6 h, a us-east-2 box): 4,796 one-message objects of 0.07-0.8 MB, ten in flight, each in its own object-door process on a new TCP and TLS connection; every object paid about 1.2 s before its first useful byte (68 kB in 1.15 s, 650 kB in 1.64 s, fitted 1.23 s + bytes at 1.5 MB/s), so ten connections moved 6 objects and 3.9 MB a second and the fetch was 15.5 of the run's 18 minutes; the widening never fired, because no object reached the 1 MB sample floor. So whole-object GETs stream on kept-alive connections (keep_alive), which pay the TLS set-up once per connection, not once per object, and at most ten of this host's files are in flight on a normal night whatever the box's width row says (concurrent). DWD publishes no connection or rate limit for opendata.dwd.de (its README.txt, the open-data help pages and the legal notice: free, no registration, CC BY 4.0); ten kept-alive connections open fewer connections a minute than ten closed ones did. A 429 or 503 is the host asking for less: each further ask of that file waits a doubling, jittered 2-60 s, for up to 600 s per file (throttle), instead of four asks in 30 s and a failed start. The widening's sample floor is 0.5 MB (was 1 MB): the floor kept out files whose seconds were mostly a new connection's set-up, and kept-alive connections have none to speak of, so ICON-D2's 0.6-0.8 MB model levels now count. Staged the recorded run (26 Nov 09:17Z, same shape, kept-alive): the fixed part per object fell from 1.23 s to 0.46 s (smallest object 1.15 s -> 0.32 s), but DWD served each connection at 0.30 MB/s against 1.54 MB/s at 07:44Z (ICON-EU on the same release 119 s against 68 s; from a home test host at 09:32Z a kept-alive object took 2.5 s against 0.25 s at 08:40Z), and with no object over 1 MB the pool stayed at ten. At 0.30 MB/s 24 connections draw about 7 MB/s, a third of what ten draw on a normal night."
     },
     "nomads.ncep.noaa.gov": {
       "concurrent": 2,
@@ -537,7 +537,21 @@
     },
     "nam218": {
       "label": "NAM 218 analyses (AWIPS grid 218, 12 km Lambert CONUS), 6-hourly",
-      "measured": "2026-12-03: NCAR archive listing of d609000/2012 (1,464 analyses from 2012-01-01 00Z) and the Rust inventory of 20120302 12Z; NCEI answered 503 all night",
+      "window_breaks": [
+        {
+          "at": "2013-07-25T12:00:00",
+          "why": "the model terrain changes there, at 8 of 262,792 points by up to 0.25 m"
+        },
+        {
+          "at": "2017-03-21T12:00:00",
+          "why": "the model terrain changes there, at 35,289 of 262,792 points by more than 1 m and by up to 146 m"
+        },
+        {
+          "at": "2019-08-21T12:00:00",
+          "why": "the model terrain changes there, at 2 of 262,792 points by up to 0.08 m"
+        }
+      ],
+      "measured": "2026-12-03: NCAR archive listing of d609000/2012 (1,464 analyses from 2012-01-01 00Z) and the Rust inventory of 20120302 12Z. 2026-12-15: the inventory of 2017-03-21 06Z and 12Z, 2018-05-01 12Z, 2021-12-10 18Z, 2021-12-11 00Z and 2025-03-14 18Z; 2026-11-03 06Z answers 200 and 12Z answers 404 (NAM retired); NCEI answers under /oa/prod-model/, its old /data/ address is gone",
       "hosts": [
         {
           "name": "gdex",
@@ -545,17 +559,36 @@
           "default": true,
           "retention_hours": null,
           "transfer_rank": 0,
-          "why": "NCAR's data archive (dataset d609000) through its anonymous OSDF door; holds every NAM 218 analysis from 2012-01-01 00Z, about 30 days behind real time. Its data.gdex.ucar.edu door did not answer from the nodes on 2026-12-03; the OSDF door did."
+          "why": "NCAR's data archive (dataset d609000) through its anonymous OSDF door; holds every NAM 218 analysis from 2012-01-01 00Z to the last one, 2026-11-03 06Z (NAM is retired). Its data.gdex.ucar.edu door did not answer from the nodes on 2026-12-03; the OSDF door did."
         },
         {
           "name": "ncei",
-          "base": "https://www.ncei.noaa.gov/data/north-american-mesoscale-model/access/historical/analysis",
+          "base": "https://www.ncei.noaa.gov/oa/prod-model/north-american-mesoscale-model/access/historical/analysis",
           "retention_hours": null,
           "transfer_rank": 1,
-          "why": "NCEI's historical NAM analysis archive, the older record. Not measured: it answered 503 from 06:12Z to past 08:00Z on 2026-12-03. Same bytes under NCEI's own file names.",
+          "cycle_window": [
+            "2017-04-01T00",
+            "2020-05-15T00"
+          ],
+          "why": "NCEI's historical NAM analyses under its own file names, the same objects as NCAR's (2018-05-01 12Z is 53,606,699 bytes at both). Read on 2026-12-15: its days run to 2020-05-15, and before 2017-03-21 it holds GRIB1 files (.grb, about 120 MB), which this GRIB2 profile does not read, so it is asked from 2017-04-01 only.",
           "key_rewrite": [
-            "(?P<y>\\d{4})/(?P<ym>\\d{6})(?P<d>\\d{2})\\.nam\\.t(?P<h>\\d{2})z\\.awphys00\\.grb2\\.tm00",
+            "(?P<y>\\d{4})/(?P<ym>\\d{6})(?P<d>\\d{2})\\.nam\\.t(?P<h>\\d{2})z\\.awphys00\\.tm00\\.grib2",
             "{ym}/{ym}{d}/namanl_218_{ym}{d}_{h}00_000.grb2"
+          ]
+        },
+        {
+          "name": "ncei-2020",
+          "base": "https://www.ncei.noaa.gov/oa/prod-model/north-american-mesoscale-model/access/analysis",
+          "retention_hours": null,
+          "transfer_rank": 2,
+          "cycle_window": [
+            "2020-05-18T00",
+            null
+          ],
+          "why": "NCEI's NAM analyses from 2020-05-18 to the last run, kept in a second folder under a second name, the same objects as NCAR's (2021-12-10 18Z is 54,273,674 bytes at both, read 2026-12-15).",
+          "key_rewrite": [
+            "(?P<y>\\d{4})/(?P<ym>\\d{6})(?P<d>\\d{2})\\.nam\\.t(?P<h>\\d{2})z\\.awphys00\\.tm00\\.grib2",
+            "{ym}/{ym}{d}/nam_218_{ym}{d}_{h}00_000.grb2"
           ]
         }
       ],
@@ -629,6 +662,7 @@
         {
           "label": "NAM 218 analyses named .awphys00.tm00.grib2",
           "valid_from": "2017-03-21T12:00:00",
+          "valid_until": "2026-11-03T12:00:00",
           "resolution_degrees": 0.108,
           "files": [
             {
@@ -637,8 +671,7 @@
               "leads": "all",
               "path": "{VYYYY}/{VYYYYMMDD}.nam.t{VHH}z.awphys00.tm00.grib2"
             }
-          ],
-          "prep_refusal": "from 2017-03-21 12Z NCAR's archive names these analyses .awphys00.tm00.grib2 and they carry a larger record set (about 53 MB against 24 MB) that this release's NAM 218 decoder has not been checked against, so this release reads 2012-01-01 00Z to 2017-03-21 06Z."
+          ]
         }
       ]
     },
@@ -681,6 +714,10 @@
           "steps": [
             [
               120,
+              1
+            ],
+            [
+              384,
               3
             ]
           ]
@@ -694,12 +731,110 @@
           "primary": true,
           "leads": "all",
           "path": "gfs.{YYYYMMDD}/{HH}/atmos/gfs.t{HH}z.pgrb2.0p25.f{FFF}",
-          "idx_sidecar": ".idx"
+          "idx_sidecar": ".idx",
+          "record_index": {
+            "format": "ncep-idx",
+            "select": [
+              [
+                "HGT",
+                "[0-9.]+ mb"
+              ],
+              [
+                "TMP",
+                "[0-9.]+ mb"
+              ],
+              [
+                "SPFH",
+                "[0-9.]+ mb"
+              ],
+              [
+                "UGRD",
+                "[0-9.]+ mb"
+              ],
+              [
+                "VGRD",
+                "[0-9.]+ mb"
+              ],
+              [
+                "CLMR",
+                "[0-9.]+ mb"
+              ],
+              [
+                "ICMR",
+                "[0-9.]+ mb"
+              ],
+              [
+                "RWMR",
+                "[0-9.]+ mb"
+              ],
+              [
+                "SNMR",
+                "[0-9.]+ mb"
+              ],
+              [
+                "GRLE",
+                "[0-9.]+ mb"
+              ],
+              [
+                "PRES",
+                "surface"
+              ],
+              [
+                "HGT",
+                "surface"
+              ],
+              [
+                "TMP",
+                "surface"
+              ],
+              [
+                "LAND",
+                "surface"
+              ],
+              [
+                "ICEC",
+                "surface"
+              ],
+              [
+                "WEASD",
+                "surface"
+              ],
+              [
+                "TMP",
+                "2 m above ground"
+              ],
+              [
+                "SPFH",
+                "2 m above ground"
+              ],
+              [
+                "UGRD",
+                "10 m above ground"
+              ],
+              [
+                "VGRD",
+                "10 m above ground"
+              ],
+              [
+                "PRMSL",
+                "mean sea level"
+              ],
+              [
+                "TSOIL",
+                "[0-9.]+-[0-9.]+ m below ground"
+              ],
+              [
+                "SOILW",
+                "[0-9.]+-[0-9.]+ m below ground"
+              ]
+            ],
+            "why": "the records the packaged mapping rw-wps-gfs-pressure-grib2 binds, one pair per field so an index that lacks or renames one moves the object whole: height, temperature, specific humidity, wind and the five hydrometeor mixing ratios (CLMR, ICMR, RWMR, SNMR, GRLE) on every pressure level, surface pressure and height, skin temperature, land, sea ice, snow water, 2 m temperature and humidity, 10 m wind, mean sea-level pressure and the four Noah soil layers' temperature and moisture"
+          }
         }
       ],
       "record_subset": {
-        "supported": false,
-        "why": "Whole pressure GRIB2 retains all five hydrometeor species"
+        "supported": true,
+        "why": "every fetch takes only the records the packaged mapping binds, by the .idx beside each object (the file row's record_index), the five hydrometeor species on every pressure level among them; an index no endpoint serves, or one that lists no record for a selected field, moves that object whole and says so. Breakage it closes: the HRRR start under GFS edges (woof domain --initial-source) moved 2.4 GiB of whole 0.25-degree files for a 12 h window, 111 s of a 172 s prepare on a home link"
       },
       "prep": {
         "source": "gfs-pressure",
@@ -1289,6 +1424,250 @@
             "role": "vegetation_surface_data"
           }
         ]
+      }
+    },
+
+    "rap13": {
+      "label": "RAP wrfprs (13 km rotated lat-lon, North America)",
+      "measured": "2026-12-15: noaa-rap-pds listings and .idx files of 2021-02-22 to 2026-12-14 (the same days and hours as awip32), and the NOMADS listing of 14 Dec 2026",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rap/prod",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first; 2 day directories present, measured 2026-08-24"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-rap-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data mirror is the unbounded archive; it lags publication, and serves what it has caught up with several times quicker at peak hours"
+        }
+      ],
+      "cycle_hours": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": [
+            0,
+            12
+          ],
+          "hours": 1.35,
+          "per_lead_hours": 0.0063,
+          "late_hours": 1.0,
+          "measured": "2026-12-15 reading of the NOMADS directory listing times, 14 Dec 2026 00Z to 23Z: wrfprs f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f18 at + 49 to 54 min, f21 at + 50 to 55 min (00Z and 12Z + 87 to 88 min), f51 (03/09/15/21Z) at + 63 to 67 min"
+        },
+        {
+          "cycle_hours": null,
+          "hours": 0.75,
+          "per_lead_hours": 0.0065,
+          "late_hours": 1.0,
+          "measured": "2026-12-15 reading of the NOMADS directory listing times, 14 Dec 2026 00Z to 23Z: wrfprs f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f18 at + 49 to 54 min, f21 at + 50 to 55 min (00Z and 12Z + 87 to 88 min), f51 (03/09/15/21Z) at + 63 to 67 min"
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects_and_index",
+        "late_after_minutes": 95,
+        "poll_seconds": 30,
+        "why": "one wrfprs object and its .idx per lead, posted in lead order: f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f51 at + 63 to 67 min"
+      },
+      "ladders": [
+        {
+          "cycle_hours": [
+            3,
+            9,
+            15,
+            21
+          ],
+          "steps": [
+            [
+              51,
+              1
+            ]
+          ]
+        },
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              21,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "wrfprs",
+          "primary": true,
+          "leads": "all",
+          "path": "rap.{YYYYMMDD}/rap.t{HH}z.wrfprsf{FF}.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9]+ mb"], ["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"], ["TSOIL|SOILW", "[0-9.]+-[0-9.]+ m below ground"]], "why": "the records the packaged profile rap-wrfprs-grib2-v1 binds, by the .idx beside each object: height, temperature, specific humidity and wind on the 39 whole-hPa levels (the 1013.2 hPa records are outside the mapping's ladder), surface pressure, terrain, skin temperature, land, sea ice, snow water and depth, 2 m temperature and humidity, 10 m wind and the nine-node RUC soil column. Measured on 30 indexes from 2021-04-26 03Z to 2026-12-14 18Z at f00, f01 and f18: 225-226 of 791-795 records, 88-93 of 231-248 MB per lead. A start from rap13 also takes the five condensates and 2 m RH (421-422 records, 97-104 MB). The decode reads only these records, so the start is the same"}
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the packaged profile rap-wrfprs-grib2-v1 binds, by the .idx beside each object (the file row's record_index): about 90 of 235 MB per lead. --mode idx-subset names that same transfer. An index no endpoint serves, or one that lists no record for a selected field, moves that object whole"
+      },
+      "prep": {
+        "source": "rap13",
+        "supplement": {
+          "from": "every_input",
+          "role": "rap_wrfprs_in_band_surface"
+        }
+      }
+    },
+
+    "rap-native-na": {
+      "label": "RAP wrfnat hybrid levels (13 km rotated lat-lon, North America)",
+      "measured": "2026-12-15: noaa-rap-pds listings of 2021-02-22 to 2026-12-14 (the same days and hours as awip32; no wrfnat .idx on 2024-04-10, one on 2024-04-20), and the NOMADS listing of 14 Dec 2026",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rap/prod",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first; 2 day directories present, measured 2026-08-24"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-rap-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data mirror is the unbounded archive; it lags publication, and serves what it has caught up with several times quicker at peak hours"
+        }
+      ],
+      "cycle_hours": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": [
+            0,
+            12
+          ],
+          "hours": 1.35,
+          "per_lead_hours": 0.0063,
+          "late_hours": 1.0,
+          "measured": "2026-12-15 reading of the NOMADS directory listing times, 14 Dec 2026 00Z to 23Z: wrfnat f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f18 at + 49 to 54 min, f21 at + 50 to 55 min (00Z and 12Z + 87 to 88 min), f51 (03/09/15/21Z) at + 63 to 67 min"
+        },
+        {
+          "cycle_hours": null,
+          "hours": 0.75,
+          "per_lead_hours": 0.0065,
+          "late_hours": 1.0,
+          "measured": "2026-12-15 reading of the NOMADS directory listing times, 14 Dec 2026 00Z to 23Z: wrfnat f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f18 at + 49 to 54 min, f21 at + 50 to 55 min (00Z and 12Z + 87 to 88 min), f51 (03/09/15/21Z) at + 63 to 67 min"
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects",
+        "late_after_minutes": 95,
+        "poll_seconds": 30,
+        "why": "One native-level object per lead, posted in lead order: f00 at + 42 to 47 min (00Z and 12Z + 78 to 80 min), f51 at + 63 to 67 min. The index is not waited for: the archive holds none before April 2024, and an object without one moves whole."
+      },
+      "ladders": [
+        {
+          "cycle_hours": [
+            3,
+            9,
+            15,
+            21
+          ],
+          "steps": [
+            [
+              51,
+              1
+            ]
+          ]
+        },
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              21,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "wrfnat",
+          "primary": true,
+          "leads": "all",
+          "path": "rap.{YYYYMMDD}/rap.t{HH}z.wrfnatf{FF}.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["(?!(?:TKE|MASSDEN|FRACCC|TCDC)$).+", "\\d+ hybrid level"], ["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"], ["TSOIL|SOILW", "[0-9.]+-[0-9.]+ m below ground"]], "why": "the records the packaged profile rap-wrfnat-grib2-v1 binds, by the .idx beside each object: every native-level record except the ones the mapping never reads (TKE, the smoke MASSDEN and the cloud fraction FRACCC), surface pressure, terrain, skin temperature, land, sea ice, snow water and depth, 2 m temperature and humidity, 10 m wind and the nine-node RUC soil column. Measured on 18 indexes from 2024-05-21 03Z to 2026-12-14 18Z at f00, f01 and f18: 880-881 of 1,090-1,094 records, 243-265 of 302-324 MB per lead. The decode reads only these records, so the start is the same. The archive holds no wrfnat .idx before April 2024, and those objects move whole"}
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the packaged profile rap-wrfnat-grib2-v1 binds, by the .idx beside each object (the file row's record_index): about 255 of 310 MB per lead. --mode idx-subset names that same transfer. An index no endpoint serves moves that object whole"
+      },
+      "prep": {
+        "source": "rap-native-na",
+        "supplement": {
+          "from": "every_input",
+          "role": "rap_wrfnat_in_band_surface"
+        }
       }
     },
 
@@ -2488,7 +2867,7 @@
           "leads": "all",
           "path": "gefs.{YYYYMMDD}/{HH}/atmos/pgrb2ap5/{MEMBER}.t{HH}z.pgrb2a.0p50.f{FFF}",
           "idx_sidecar": ".idx",
-          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "(1|2|3|5|7|10|20|30|50|70|100|150|200|250|300|350|400|450|500|550|600|650|700|750|800|850|900|925|950|975|1000) mb"], ["PRES|HGT|TMP|LAND|ICEC", "surface"], ["TMP|SPFH|UGRD|VGRD", "(2|10) m above ground"], ["TSOIL|SOILW", "(0-0\\.1|0\\.1-0\\.4|0\\.4-1|1-2) m below ground"]], "why": "the records the packaged mapping binds, by the .idx beside each object; the pgrb2a and pgrb2b rows carry the same selection, so a record NCEP moves between the halves (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken: height, temperature, specific humidity and wind on the mapping's 31 pressure levels, surface pressure, height, skin temperature, land-sea mask and sea ice, 2 m temperature and specific humidity, 10 m wind and the 4 soil layers. Measured on the 2020-09-24 to 2026-10-28 indexes: pgrb2a 51-52 of 71-85 records, 9.6-11.2 MB of 12-15 MB per lead"}
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "(1|2|3|5|7|10|20|30|50|70|100|150|200|250|300|350|400|450|500|550|600|650|700|750|800|850|900|925|950|975|1000) mb"], ["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH|UGRD|VGRD", "(2|10) m above ground"], ["TSOIL|SOILW", "(0-0\\.1|0\\.1-0\\.4|0\\.4-1|1-2) m below ground"]], "why": "the records the packaged mapping binds, by the .idx beside each object; the pgrb2a and pgrb2b rows carry the same selection, so a record NCEP moves between the halves (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken: height, temperature, specific humidity and wind on the mapping's 31 pressure levels, surface pressure, height, skin temperature, land-sea mask, sea ice, snow water and snow depth, 2 m temperature and specific humidity, 10 m wind and the 4 soil layers. Measured on the .idx of 20 gep01 objects (24 Sep 2020, 15 Jan 2023, 28 Oct and 18 Dec 2026, f000 to f384): pgrb2a 53-54 of 71-85 records, 9.6-11.0 MB of 13-16 MB per lead"}
         },
         {
           "role": "pgrb2b",
@@ -2496,7 +2875,7 @@
           "leads": "all",
           "path": "gefs.{YYYYMMDD}/{HH}/atmos/pgrb2bp5/{MEMBER}.t{HH}z.pgrb2b.0p50.f{FFF}",
           "idx_sidecar": ".idx",
-          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "(1|2|3|5|7|10|20|30|50|70|100|150|200|250|300|350|400|450|500|550|600|650|700|750|800|850|900|925|950|975|1000) mb"], ["PRES|HGT|TMP|LAND|ICEC", "surface"], ["TMP|SPFH|UGRD|VGRD", "(2|10) m above ground"], ["TSOIL|SOILW", "(0-0\\.1|0\\.1-0\\.4|0\\.4-1|1-2) m below ground"]], "why": "the same selection as the pgrb2a row (see its why). Measured on the 2020-09-24 to 2026-10-28 indexes: pgrb2b 120-121 of 473-505 records, 21.2-25.3 MB of 88-102 MB per lead"}
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "(1|2|3|5|7|10|20|30|50|70|100|150|200|250|300|350|400|450|500|550|600|650|700|750|800|850|900|925|950|975|1000) mb"], ["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH|UGRD|VGRD", "(2|10) m above ground"], ["TSOIL|SOILW", "(0-0\\.1|0\\.1-0\\.4|0\\.4-1|1-2) m below ground"]], "why": "the same selection as the pgrb2a row (see its why). Measured on the 2020-09-24 to 2026-10-28 indexes: pgrb2b 120-121 of 473-505 records, 21.2-25.3 MB of 88-102 MB per lead"}
         }
       ],
       "compose": [
@@ -2634,7 +3013,7 @@
       "hosts": [
         {"name": "ecmwf", "base": "https://data.ecmwf.int/forecasts", "default": true, "retention_hours": 72, "why": "the publisher's own door, which keeps its last four days of cycles and publishes each one first; 72 h counted, measured 2026-09-25, so an older cycle goes straight to the mirror"},
         {"name": "aws", "base": "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com", "retention_hours": null, "why": "the mirror, which keeps every cycle the publisher's door has dropped: it serves a cycle past the door's window, and any cycle with --transport aws"},
-        {"name": "google", "base": "https://storage.googleapis.com/ecmwf-open-data", "retention_hours": null, "why": "the official open-data mirror, holding the same keys and bytes as the AWS mirror and every cycle back to at least 2025-01 (measured 2026-11-10, 206 on each range read); the last rung, so an older cycle has a second archive when the AWS mirror answers 503 SlowDown to every GET, as it did on 2026-11-10 (WOOF run_3a2359c356a18cbc)"}
+        {"name": "google", "base": "https://storage.googleapis.com/ecmwf-open-data", "retention_hours": null, "why": "the official open-data mirror, holding the same keys and bytes as the AWS mirror and every cycle back to at least 2025-01 (measured 2026-11-10, 206 on each range read); the last rung, so an older cycle has a second archive when the AWS mirror answers 503 SlowDown to every GET, as it did on 2026-11-10 (a recorded run)"}
       ],
       "host_note": "the 0.4 and 0.25 degree open sets use CC-BY-4.0. IFS publishes LATER than AIFS; a cycle whose aifs-single tree is complete may hold only a BUFR track file here.",
       "publication_era_note": "A13: intervals are inclusive at valid_from and exclusive at valid_until, in UTC. Layout, pressure level, soil layer and forecast horizon transitions were measured in the mirror listings and indexes. The earliest preparable cycle and refusal advice are derived from the first era without prep_refusal.",
@@ -2900,7 +3279,7 @@
               "path": "{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDDHHMMSS}-{F}h-oper-fc.grib2",
               "idx_sidecar": ".index",
               "index_suffix_replaces": ".grib2",
-              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same The sfc list also takes sd, the snow water equivalent the Earth-2 IFS donor binds (about 0.1 MB a lead); without it every Earth-2 start from that donor stopped at 'donor lacks requested snow_water_equivalent'."}
             }
           ]
         },
@@ -2927,7 +3306,7 @@
               "path": "{YYYYMMDD}/{HH}z/ifs/0p25/scda/{YYYYMMDDHHMMSS}-{F}h-scda-fc.grib2",
               "idx_sidecar": ".index",
               "index_suffix_replaces": ".grib2",
-              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same The sfc list also takes sd, the snow water equivalent the Earth-2 IFS donor binds (about 0.1 MB a lead); without it every Earth-2 start from that donor stopped at 'donor lacks requested snow_water_equivalent'."}
             }
           ]
         },
@@ -2958,7 +3337,7 @@
               "path": "{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDDHHMMSS}-{F}h-oper-fc.grib2",
               "idx_sidecar": ".index",
               "index_suffix_replaces": ".grib2",
-              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same The sfc list also takes sd, the snow water equivalent the Earth-2 IFS donor binds (about 0.1 MB a lead); without it every Earth-2 start from that donor stopped at 'donor lacks requested snow_water_equivalent'."}
             }
           ]
         },
@@ -2985,7 +3364,7 @@
               "path": "{YYYYMMDD}/{HH}z/ifs/0p25/scda/{YYYYMMDDHHMMSS}-{F}h-scda-fc.grib2",
               "idx_sidecar": ".index",
               "index_suffix_replaces": ".grib2",
-              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+              "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same The sfc list also takes sd, the snow water equivalent the Earth-2 IFS donor binds (about 0.1 MB a lead); without it every Earth-2 start from that donor stopped at 'donor lacks requested snow_water_equivalent'."}
             }
           ]
         },
@@ -3026,7 +3405,7 @@
           "path": "{YYYYMMDD}/{HH}z/ifs/0p25/oper/{YYYYMMDDHHMMSS}-{F}h-oper-fc.grib2",
           "idx_sidecar": ".index",
           "index_suffix_replaces": ".grib2",
-          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same The sfc list also takes sd, the snow water equivalent the Earth-2 IFS donor binds (about 0.1 MB a lead); without it every Earth-2 start from that donor stopped at 'donor lacks requested snow_water_equivalent'."}
         }
       ],
       "donors": [
@@ -3035,8 +3414,8 @@
           "role": "seaice_data",
           "leads": [0],
           "cycle": "same",
-          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"]], "why": "the one record the composition binds (sea_ice_fraction from ICEC), about 0.1 MB of the 513 MB f000, by the .idx beside the object; hex takes the same record the same way"},
-          "why": "ECMWF open data publishes sea-ice thickness only, never a concentration, at any lead (0.25- and 0.1-degree indexes checked 2026-10-28), so a start from it had no sea ice anywhere. The packaged profile ecmwf-open-data-oper-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell). GFS f000 posts about 3.5 h after the cycle, hours before the IFS files, so the donor never delays a start; only its ICEC record moves, by the object's .idx (about 0.1 MB, not the whole 490 MB object)."
+          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"], ["WEASD", "surface"], ["LAND", "surface"]], "why": "the records the composition binds (sea_ice_fraction from ICEC, snow_water_equivalent from WEASD where the source's own files carry no snow water, and the land mask that reads it), about 0.7 MB of the 513 MB f000, by the .idx beside the object; hex takes the same records the same way"},
+          "why": "ECMWF open data publishes sea-ice thickness only, never a concentration, at any lead (0.25- and 0.1-degree indexes checked 2026-10-28), so a start from it had no sea ice anywhere. The packaged profile ecmwf-open-data-oper-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell). GFS f000 posts about 3.5 h after the cycle, hours before the IFS files, so the donor never delays a start; only its ICEC, WEASD and LAND records move, by the object's .idx (about 0.7 MB, not the whole 490 MB object)."
         }
       ],
       "record_subset": {
@@ -3058,7 +3437,7 @@
           "base": "https://storage.googleapis.com/ecmwf-open-data",
           "default": true,
           "retention_hours": null,
-          "why": "the official open-data mirror, and an archive: measured 2026-11-10 it served the 2026-10-21 06Z 0.1-degree objects 20 days on and 0.25-degree oper, enfo and aifs-single cycles back to 2025-01 (206 on each range read), while the AWS mirror answered 503 SlowDown to every GET. The 72 h figure this row carried was wrong, and it left an older cycle with the AWS mirror alone (WOOF run_3a2359c356a18cbc). Measured 2026-10-24 from a rented box at 90 MB/s against 24 MB/s from the AWS mirror for the same 97 MB object"
+          "why": "the official open-data mirror, and an archive: measured 2026-11-10 it served the 2026-10-21 06Z 0.1-degree objects 20 days on and 0.25-degree oper, enfo and aifs-single cycles back to 2025-01 (206 on each range read), while the AWS mirror answered 503 SlowDown to every GET. The 72 h figure this row carried was wrong, and it left an older cycle with the AWS mirror alone (a recorded run). Measured 2026-10-24 from a rented box at 90 MB/s against 24 MB/s from the AWS mirror for the same 97 MB object"
         },
         {
           "name": "aws",
@@ -3205,7 +3584,7 @@
           "path": "{YYYYMMDD}/{HH}z/ifs/0p1/oper/{YYYYMMDDHHMMSS}-{F}h-oper-fc-pl.grib2",
           "idx_sidecar": ".index",
           "index_suffix_replaces": ".grib2",
-          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
         },
         {
           "role": "oper-fc-sfc",
@@ -3214,7 +3593,7 @@
           "path": "{YYYYMMDD}/{HH}z/ifs/0p1/oper/{YYYYMMDDHHMMSS}-{F}h-oper-fc-sfc.grib2",
           "idx_sidecar": ".index",
           "index_suffix_replaces": ".grib2",
-          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
+          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "the records the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, surface geopotential, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected by the ECMWF .index beside each object. Measured on the 2026-10-28 12Z indexes: 0.25 degree 37 of 97 MB per lead; 0.1 degree 137 of 374 MB (pl) and 25-29 of 77-90 MB (sfc). The decode reads only these records, so the start is the same"}
         }
       ],
       "compose": [
@@ -3235,8 +3614,8 @@
           "role": "seaice_data",
           "leads": [0],
           "cycle": "same",
-          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"]], "why": "the one record the composition binds (sea_ice_fraction from ICEC), about 0.1 MB of the 513 MB f000, by the .idx beside the object; hex takes the same record the same way"},
-          "why": "ECMWF open data publishes sea-ice thickness only, never a concentration, at any lead (0.25- and 0.1-degree indexes checked 2026-10-28), so a start from it had no sea ice anywhere. The packaged profile ecmwf-open-data-oper-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell). GFS f000 posts about 3.5 h after the cycle, hours before the IFS files, so the donor never delays a start; only its ICEC record moves, by the object's .idx (about 0.1 MB, not the whole 490 MB object)."
+          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"], ["WEASD", "surface"], ["LAND", "surface"]], "why": "the records the composition binds (sea_ice_fraction from ICEC, snow_water_equivalent from WEASD where the source's own files carry no snow water, and the land mask that reads it), about 0.7 MB of the 513 MB f000, by the .idx beside the object; hex takes the same records the same way"},
+          "why": "ECMWF open data publishes sea-ice thickness only, never a concentration, at any lead (0.25- and 0.1-degree indexes checked 2026-10-28), so a start from it had no sea ice anywhere. The packaged profile ecmwf-open-data-oper-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell). GFS f000 posts about 3.5 h after the cycle, hours before the IFS files, so the donor never delays a start; only its ICEC, WEASD and LAND records move, by the object's .idx (about 0.7 MB, not the whole 490 MB object)."
         }
       ],
       "record_subset": {
@@ -3260,7 +3639,7 @@
           "base": "https://storage.googleapis.com/ecmwf-open-data",
           "default": true,
           "retention_hours": null,
-          "why": "The official open-data mirror provides quoted strong object tags and rejects a mismatched If-Match. Live index and range requests verified 2026-10-02. Only a recent rolling window is assumed. It is also an archive, not a 72 h door: measured 2026-11-10 it served 0.25-degree enfo cycles 20 days old and older cycles back to 2025-01, while the AWS mirror answered 503 SlowDown to every GET (WOOF run_3a2359c356a18cbc)."
+          "why": "The official open-data mirror provides quoted strong object tags and rejects a mismatched If-Match. Live index and range requests verified 2026-10-02. Only a recent rolling window is assumed. It is also an archive, not a 72 h door: measured 2026-11-10 it served 0.25-degree enfo cycles 20 days old and older cycles back to 2025-01, while the AWS mirror answered 503 SlowDown to every GET (a recorded run)."
         },
         {
           "name": "aws",
@@ -3370,7 +3749,7 @@
               "stream": "enfo"
             }
           },
-          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "of the member's records, the ones the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask, surface geopotential where published; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names), selected from the same .index as the member. Measured on the 2026-10-28 12Z and 2026-10-29 00Z indexes at 0, 3 and 6 h, all 50 members: 85 of 177 records, 35.8-38.5 MB of 80-91 MB per member and lead. The decode reads only these records, so the start is the same"}
+          "record_index": {"format": "ecmwf-jsonl", "select": [{"levtype": "pl", "param": ["gh", "q", "t", "u", "v"]}, {"levtype": "sfc", "param": ["10u", "10v", "2d", "2t", "lsm", "skt", "sp", "z", "sd", "rsn", "st", "stl2", "stl3", "stl4", "swvl1", "swvl2", "swvl3", "swvl4"]}, {"levtype": "sol", "param": ["sot", "vsw"]}], "why": "of the member's records, the ones the packaged mapping binds (geopotential height, temperature, specific humidity and wind on the 14 pressure levels; surface pressure, skin temperature, 2 m temperature and dewpoint, 10 m wind, land-sea mask, surface geopotential where published; the 4 soil temperature and moisture layers, under the current and the 2024 parameter names, and the snow water equivalent the Earth-2 IFS donor binds), selected from the same .index as the member. Measured on the 2026-10-28 12Z and 2026-10-29 00Z indexes at 0, 3 and 6 h, all 50 members: 85 of 177 records, 35.8-38.5 MB of 80-91 MB per member and lead. The decode reads only these records, so the start is the same"}
         }
       ],
       "donors": [
@@ -3379,7 +3758,7 @@
           "role": "seaice_data",
           "leads": [0],
           "cycle": "same",
-          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"]], "why": "the one record the composition binds (sea_ice_fraction from ICEC), about 0.1 MB of the 513 MB f000, by the .idx beside the object; hex takes the same record the same way"},
+          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"], ["WEASD", "surface"], ["LAND", "surface"]], "why": "the records the composition binds (sea_ice_fraction from ICEC, snow_water_equivalent from WEASD where the source's own files carry no snow water, and the land mask that reads it), about 0.7 MB of the 513 MB f000, by the .idx beside the object; hex takes the same records the same way"},
           "why": "ECMWF ENS open data publishes sea-ice thickness only, never a concentration, at any lead, so a start from any member had no sea ice anywhere. The packaged profile ecmwf-ens-open-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell) for every member, as ecmwf-open-data does. GFS f000 posts about 3.5 h after the cycle, before the ENS files, so the donor never delays a start; only its ICEC record moves, once per request, by the object's .idx (about 0.1 MB, not the whole 490 MB object)."
         }
       ],
@@ -3418,7 +3797,7 @@
       "hosts": [
         {"name": "ecmwf", "base": "https://data.ecmwf.int/forecasts", "default": true, "retention_hours": 72, "why": "the publisher's own door, which keeps its last four days of cycles and publishes each one first; 72 h counted, measured 2026-09-25, so an older cycle goes straight to the mirror"},
         {"name": "aws", "base": "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com", "retention_hours": null, "why": "the mirror, which keeps every cycle the publisher's door has dropped: it serves a cycle past the door's window, and any cycle with --transport aws"},
-        {"name": "google", "base": "https://storage.googleapis.com/ecmwf-open-data", "retention_hours": null, "why": "the official open-data mirror, holding the same keys and bytes as the AWS mirror and every cycle back to at least 2025-01 (measured 2026-11-10, 206 on each range read); the last rung, so an older cycle has a second archive when the AWS mirror answers 503 SlowDown to every GET, as it did on 2026-11-10 (WOOF run_3a2359c356a18cbc)"}
+        {"name": "google", "base": "https://storage.googleapis.com/ecmwf-open-data", "retention_hours": null, "why": "the official open-data mirror, holding the same keys and bytes as the AWS mirror and every cycle back to at least 2025-01 (measured 2026-11-10, 206 on each range read); the last rung, so an older cycle has a second archive when the AWS mirror answers 503 SlowDown to every GET, as it did on 2026-11-10 (a recorded run)"}
       ],
       "cycle_hours": [0, 6, 12, 18],
       "publication_lag": [
@@ -3445,8 +3824,8 @@
           "role": "seaice_data",
           "leads": [0],
           "cycle": "same",
-          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"]], "why": "the one record the composition binds (sea_ice_fraction from ICEC), about 0.1 MB of the 513 MB f000, by the .idx beside the object; hex takes the same record the same way"},
-          "why": "AIFS single open data publishes no sea-ice field at any lead, so a start from it had no sea ice anywhere. The packaged profile aifs-single-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell), as ecmwf-open-data does. GFS f000 posts about 3.5 h after the cycle, before the AIFS files, so the donor never delays a start; only its ICEC record moves, by the object's .idx (about 0.1 MB, not the whole 490 MB object)."
+          "records": {"format": "ncep-idx", "select": [["ICEC", "surface"], ["WEASD", "surface"], ["LAND", "surface"]], "why": "the records the composition binds (sea_ice_fraction from ICEC, snow_water_equivalent from WEASD where the source's own files carry no snow water, and the land mask that reads it), about 0.7 MB of the 513 MB f000, by the .idx beside the object; hex takes the same records the same way"},
+          "why": "AIFS single open data publishes no sea-ice field at any lead, so a start from it had no sea ice anywhere. The packaged profile aifs-single-grib2-v1 binds sea_ice_fraction to this same cycle's GFS analysis ICEC (nearest 0.25-degree cell), as ecmwf-open-data does. GFS f000 posts about 3.5 h after the cycle, before the AIFS files, so the donor never delays a start; only its ICEC, WEASD and LAND records move, by the object's .idx (about 0.7 MB, not the whole 490 MB object)."
         }
       ],
       "record_subset": {

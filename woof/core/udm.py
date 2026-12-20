@@ -63,7 +63,14 @@ def module_source(capacity: int, version: str = DEFAULT_GENERATION) -> str:
     if version == "wrf_471" and capacity == 64:
         return kernels.module_source("udm")
     return udm_header(kernels.module_source_int_defines(
-        "udm", (("UDM_COLUMN_KMAX", capacity),)), version)
+        "udm", _defines(capacity)), version)
+
+
+def _defines(capacity: int) -> tuple[tuple[str, int], ...]:
+    """The tier's integer defines: above 256 levels the column arrays move
+    to a device workspace (woof.core.column_workspace)."""
+    from woof.core import column_workspace
+    return column_workspace.unit_defines("udm", capacity)
 
 
 @cuda_cache(maxsize=None)
@@ -81,7 +88,7 @@ def module(capacity: int, version: str = DEFAULT_GENERATION):
     generation("udm_version", version)
     if version == "wrf_471":
         return (load_module("udm") if capacity == 64 else
-                load_module_int_defines("udm", (("UDM_COLUMN_KMAX", capacity),)))
+                load_module_int_defines("udm", _defines(capacity)))
     return _module_480(capacity, version)
 
 
@@ -92,19 +99,23 @@ def launch_driver(fields, scalars, *, first=False, radar=False,
     from woof.core.wsm_family import check_volume, check_surface
     shape = fields["q"].shape
     nz, ny, nx = shape
-    if not 1 <= nz <= 256:
-        raise ValueError("UDM private column arrays support 1..256 levels")
+    from woof.core import column_workspace
+    if not 1 <= nz <= column_workspace.MAX_LEVELS:
+        raise ValueError(f"UDM column arrays support 1..{column_workspace.MAX_LEVELS} levels")
     check_volume({n: fields[n] for n in VOLUME + ["refl_10cm"]}, shape)
     check_surface({n: fields[n] for n in SURFACE + OPTIONAL[1:]}, (ny, nx))
     if len(scalars) != 19:
         raise ValueError("UDM driver requires its 19 native scalar arguments")
-    capacity = next(n for n in (64, 128, 256) if nz <= n)
+    capacity = column_workspace.capacity(nz)
     kernels = module(capacity, version)
     owner, tp = tables(cp.cuda.Device().id)
     fp = cp.asarray(np.array([fields[n].data.ptr for n in VOLUME + SURFACE + OPTIONAL], dtype=np.uint64))
     s = cp.asarray(np.asarray(scalars, dtype=np.float32))
-    kernels.get_function("udm_step")(((ny * nx + 31) // 32,), (32,),
-        (fp, s, np.int32(nz), np.int32(ny * nx), np.int32(first), np.int32(radar), tp))
+    args = (fp, s, np.int32(nz), np.int32(ny * nx), np.int32(first), np.int32(radar), tp)
+    if column_workspace.uses_workspace(nz):
+        column_workspace.launch(kernels.get_function("udm_step"), "udm", nz, ny * nx, args)
+    else:
+        kernels.get_function("udm_step")(((ny * nx + 31) // 32,), (32,), args)
 
 
 def scalar_arguments(dt, ccn):

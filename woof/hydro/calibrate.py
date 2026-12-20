@@ -366,12 +366,14 @@ def _run(cp, ens, base, U, table, zone_of, nz, hours, gauge_nodes, stream):
     M, C, N = ens.M, ens.C, ens.N
     # Reset and parameter copies are enqueued on the launch stream itself: the stream is
     # non-blocking, so work left on the default stream would race the first hour's kernels.
+    # U was made on the caller's stream, which the launch stream does not wait for by itself: U lands here, before the
+    # multipliers read it.
+    cp.cuda.get_current_stream().synchronize()
     with stream:
         mult = _build_multipliers(cp, table, U, zone_of, nz, M, C)
         ens.reset()
         _apply(cp, ens, table, mult)
     stream.synchronize()
-    cp.cuda.get_current_stream().synchronize()
     G = gauge_nodes.size
     idx = (gauge_nodes[None, :] + (cp.arange(M, dtype=cp.int32) * N)[:, None]).ravel()
     series = cp.empty((hours, M * G), dtype=cp.float32)
@@ -379,6 +381,7 @@ def _run(cp, ens, base, U, table, zone_of, nz, hours, gauge_nodes, stream):
     noah = ens.noah
     shared = [base[n] for n in ("forcing64", "forcing32", "pet")] + ([] if noah is not None else [base["noah"]])
     rain2, pet2 = ens.rain.reshape(M, C), ens.pet_st.reshape(M, C)
+    cp.cuda.get_current_stream().synchronize()           # the gauge index above is read on the launch stream
     with stream:
         for h in range(hours):
             for comp in shared:

@@ -162,6 +162,11 @@ def check_config(cfg) -> None:
                 f"{option}={value!r} is not supported by the regional adjoint "
                 f"(supported: {', '.join(repr(a) for a in allowed)}: {what})" + (f": {why}" if why else ""))
     refuse_gfs_v17_words(cfg)
+    if getattr(cfg, "cloud_shadow_3d", 0):
+        raise RefusedOption(
+            "cloud_shadow_3d=1 is not supported by the regional adjoint: its step would differentiate the "
+            "column shortwave while the forecast's land saw the moved shadow. The shadow operator's own "
+            "derivative is woof.ad.physics_options.shadow_adjoint (docs/physics-options.md)")
     if getattr(cfg, "open_x", False) or getattr(cfg, "open_y", False):
         raise RefusedOption("open lateral boundaries are not supported by the regional adjoint "
                             "(supported: specified boundaries)")

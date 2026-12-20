@@ -372,6 +372,27 @@ def test_every_release_machinery_gate_is_listed(entry: str) -> None:
         "between the tag and PyPI, where there is no cheap way back")
 
 
+DOC_ANCHORS = "tests/test_doc_anchors.py"
+
+
+def test_the_documentation_anchor_check_is_listed() -> None:
+    """Earned by 3.0.16 (16 Dec 2026).
+
+    Five citations in docs/manual/02-dynamics-grids-nesting.md sent a
+    reader to the wrong rows of docs/public/CONFIGURATION.md at a commit
+    that had passed Stage 1, both GPU passes and the cut.  The file that
+    finds such a citation was on the fastfix 'always' list only, which no
+    release gate runs, so the records' end check found them after the green
+    pass and moved the final commit.  On Stage 1 a moved anchor stops the cut
+    that would ship it.
+    """
+
+    assert DOC_ANCHORS in _entries(), (
+        f"{DOC_ANCHORS} is not in tools/battery/stage1_files.txt.  It is the "
+        "only check that a public manual citation still lands on the row its "
+        "sentence names, and no other release gate runs it")
+
+
 # The per-case half of the exclusion rule above.  A listed file survives the
 # export, but a case inside it can still read a file the export drops: dry
 # cut 4 of 2.8.0 ran Stage 1 at the exported commit and seven cases failed

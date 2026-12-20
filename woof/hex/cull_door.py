@@ -55,6 +55,7 @@ import time
 from typing import Any
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 #: What a cull produces, and the order it produces it in.  The grid comes
 #: first because everything else is checked against it; the init comes last
@@ -239,12 +240,12 @@ def carry_lineage(
     from .netcdf_define import deferred_definition
 
     carried: dict[str, Any] = {}
-    with Dataset(str(parent), "r") as source:
+    with NETCDF, Dataset(str(parent), "r") as source:
         available = {name: source.getncattr(name) for name in source.ncattrs()}
     # One define session for every carried attribute: set one at a time, each grew the header of a file that
     # already holds its data and moved the whole data section again (11-15 s of one core per region cull,
     # 2026-10-27).  The file's bytes are the same (woof.hex.netcdf_define).
-    with deferred_definition(Dataset)(str(child), "a", keepweakref=True) as target:
+    with NETCDF, deferred_definition(Dataset)(str(child), "a", keepweakref=True) as target:
         present = set(target.ncattrs())
         with target.definition_batch():
             for name, value in available.items():
@@ -269,7 +270,7 @@ def carry_lineage(
         identity = port_identity()
         supplied = {name: identity[name] for name in missing if name in identity}
         if supplied:
-            with Dataset(str(child), "a") as target:
+            with NETCDF, Dataset(str(child), "a") as target:
                 for name, value in supplied.items():
                     target.setncattr(name, value)
                 final = sorted(target.ncattrs())

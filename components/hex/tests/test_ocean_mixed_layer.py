@@ -47,7 +47,12 @@ def test_native_global_energy_freezing_melting_and_inertial_stability(monkeypatc
     import numpy as np
     from woof.hex.ocean_mixed_layer import _kernel
     from woof.hex import numerics
+    # One process runs one numerics mode, on hex's side and the engine's (woof.hex.numerics._check_engine): the
+    # parameter is set on both, with the kernel unbound, as --numerics does at launch.
+    monkeypatch.setenv(numerics.ENV, numeric_mode)
+    monkeypatch.setenv("GPUWM_NUMERICS", numeric_mode)
     monkeypatch.setattr(numerics, "_mode", numeric_mode)
+    monkeypatch.setattr(numerics, "_bound", False)
     _kernel.cache_clear()
     n = 40962
     p = configuration({})

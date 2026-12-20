@@ -72,6 +72,10 @@ def test_the_shipped_table_has_the_five_resolutions_and_the_morrison_arm():
     assert table["physics"]["morrison"]["overrides"]["mp_physics"] == "10"
     for mesh_id, mesh in table["meshes"].items():
         assert mesh["url"].endswith(f"/{mesh_id}.tar.gz")
+        # The second source of every mesh is the ArWen geography mirror (same bytes, same pin).
+        from woof.geog_assets import HF_MIRROR_BASE_URL
+        assert mesh["mirror_url"] == f"{HF_MIRROR_BASE_URL}/mpas_meshes/{mesh_id}.tar.gz"
+        assert global_door.mesh_sources(mesh) == [mesh["url"], mesh["mirror_url"]]
         assert mesh["grid_member"] == f"{mesh_id}.grid.nc"
         for key in ("archive_sha256", "grid_sha256"):
             assert len(mesh[key]) == 64 and int(mesh[key], 16) >= 0, (mesh_id, key)
@@ -261,6 +265,41 @@ def test_the_mesh_stage_fetches_verifies_and_then_skips_out_loud(tmp_path):
     assert second["cached"] is True
     skips = [e for e in run_status.read_events(tmp_path / "run") if e["event"] == "stage-skip"]
     assert skips and "pinned sha256" in skips[0]["reason"]
+
+
+def test_a_mesh_url_that_does_not_serve_falls_back_to_the_mirror_url(tmp_path):
+    # THE BREAKAGE THIS PREVENTS (2026-12-18): NCAR's server refused connections and a first `woof hex global` run
+    # of 0.7.11 stopped in its mesh stage, because the mesh row's only URL was NCAR's.  The row's mirror_url serves
+    # the same pinned bytes.
+    table = _local_table(tmp_path, b"grid from the mirror")
+    doc = json.loads(table.read_text())
+    mesh = doc["meshes"]["x1.42"]
+    mesh["mirror_url"] = mesh["url"]
+    mesh["url"] = (tmp_path / "upstream-down" / "x1.42.tar.gz").as_uri()
+    table.write_text(json.dumps(doc))
+    value = _mesh_plan(tmp_path, table)
+    status = run_status.StatusWriter(tmp_path / "run", "global", stages=("mesh",))
+    assert global_door.stage_mesh(value, status)["cached"] is False
+    grid = Path(value["paths"]["grid"])
+    assert grid.read_bytes() == b"grid from the mirror"
+    assert json.loads((grid.parent / "fetch-receipt.json").read_text())["url"] == mesh["mirror_url"]
+    notes = [e.get("text", "") for e in run_status.read_events(tmp_path / "run") if e["event"] == "note"]
+    assert any("did not serve the pinned mesh" in note for note in notes), notes
+
+
+def test_no_serving_source_names_every_url_tried(tmp_path):
+    table = _local_table(tmp_path, b"grid")
+    doc = json.loads(table.read_text())
+    mesh = doc["meshes"]["x1.42"]
+    mesh["url"] = (tmp_path / "a" / "x1.42.tar.gz").as_uri()
+    mesh["mirror_url"] = (tmp_path / "b" / "x1.42.tar.gz").as_uri()
+    table.write_text(json.dumps(doc))
+    value = _mesh_plan(tmp_path, table)
+    status = run_status.StatusWriter(tmp_path / "run", "global", stages=("mesh",))
+    with pytest.raises(global_door.GlobalDoorError, match="no source served") as caught:
+        global_door.stage_mesh(value, status)
+    assert mesh["url"] in str(caught.value) and mesh["mirror_url"] in str(caught.value)
+    assert not Path(value["paths"]["grid"]).exists()
 
 
 def test_an_archive_that_is_not_the_pinned_one_is_removed_and_refused(tmp_path):

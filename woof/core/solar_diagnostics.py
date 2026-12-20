@@ -53,10 +53,13 @@ def prepare(state,cfg,atmosphere):
     zero=s('solar_input_qv')
     n=cfg.nx*cfg.ny
     fqi,fqs=legacy_cloud_fraction_flags(cfg.mp_physics)
-    qv=state.qv if state.qv is not None else zero[:cfg.nz]
-    qc=state.qc if state.qc is not None else zero[:cfg.nz]
-    qi=state.qi if state.qi is not None else zero[:cfg.nz]
-    qs=state.qs if state.qs is not None else zero[:cfg.nz]
+    # A state allocates only its scheme's species (Kessler: qv, qc and qr), so
+    # an absent carrier is zero here, as update() reads it; WRF's solar_diag
+    # takes ice and snow only under f_qi/f_qs (phys/module_diag_solar.F).
+    def mass(k):
+        value=getattr(state,k,None)
+        return zero[:cfg.nz] if value is None else value
+    qv,qc,qi,qs=(mass(k) for k in ('qv','qc','qi','qs'))
     # phy_prep precedes radiation, surface and transport, so hold its EOS
     # density and layer depth until the diagnostics driver at solve end.
     cl=s('solar_input_cldfrac3d')[:cfg.nz]
@@ -81,7 +84,17 @@ def prepare(state,cfg,atmosphere):
     if cfg.icloud==1 and mynn_bl_cloud_active(cfg.bl_pbl_physics,cfg.icloud_bl):
         from woof.core.rrtmg_legacy import _adapter_kernel
         f=state.physics.fields
-        _adapter_kernel('rla_mynn')(((cfg.nz*n+127)//128,),(128,),
+        from woof.core.mynn_radiation import preserve_resolved_cloud
+        if preserve_resolved_cloud():
+            # EXPERIMENTAL, opt-in (GPUWM_MYNN_RADIATION_CLOUD=preserve): the
+            # solar products see the cloud radiation sees.
+            _adapter_kernel('rla_mynn_preserve')(((cfg.nz*n+127)//128,),(128,),
+                (np.int64(cfg.nz*n),s('solar_input_qc_tot'),s('solar_input_qi_tot'),
+                 f['qc_bl'],f['qi_bl'],f['cldfra_bl'],atmosphere['temperature'],
+                 np.int32(getattr(cfg,'bl_mynn_version','wrf_461')=='gsd_41'),cl,
+                 np.uint64(0),np.uint64(0),np.int32(0)))
+        else:
+            _adapter_kernel('rla_mynn')(((cfg.nz*n+127)//128,),(128,),
             (np.int64(cfg.nz*n),s('solar_input_qc_tot'),s('solar_input_qi_tot'),
              f['qc_bl'],f['qi_bl'],f['cldfra_bl'],cl,np.int32(state.elapsed_seconds>float(getattr(state,'domain_start_offset',0.) or 0.)),
              np.uint64(0),np.uint64(0),np.int32(0),np.float32(1.e-6),np.float32(1.e-8),np.float32(.001)))

@@ -65,6 +65,10 @@ def _no_engine_estate(monkeypatch, tmp_path, name):
         str(tmp_path / "purelib") if key == "purelib" else real_get_path(key, *args, **kwargs)))
     monkeypatch.setattr(engines, "_gpuwm_package_dir", lambda: tmp_path / "site" / "woof")
     monkeypatch.setattr(engines, "USER_BRIDGE_DIR", tmp_path / "home" / ".woof" / "bridges")
+    # The installed woof release staging folder (~/.woof/bridges/v<release>-<pins>/): a box where woof fetch-bridges
+    # ran keeps writers there, and this estate has no engine (on a host, 18 Dec 2026, the absent-writer tests
+    # resolved ~/.woof/bridges/v3.0.16-1f4dca839142/met_intermediate and failed).
+    monkeypatch.setattr(engines, "_staging_dir", lambda: None)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     return tmp_path / "site" / "woof" / "libexec" / "bridges" / engines.executable_name(name)
 
@@ -538,7 +542,7 @@ def test_arco_surface_series_declares_only_native_surface_fields():
     assert {f["output"] for f in request["fields"]} == {f["name"] for f in surface["decode"]["fields"]}
 
 
-# WOOF production run_6452d3110cf0705f (2026-10-26 07:29Z): GFS 06Z asked for before it posted (about 09:30Z) was refused
+# a recorded run (2026-10-26 07:29Z): GFS 06Z asked for before it posted (about 09:30Z) was refused
 # as "https://data.gdex.ucar.edu/... answered HTTP 404", the last address tried (an archive about two days behind).
 def _all_404(monkeypatch, asked):
     def refuse(url, *a, **k):

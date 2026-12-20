@@ -1,6 +1,6 @@
 """Ensemble member downloads share the box's fetch sockets evenly (recipe_door._DownloadAdmission).
 
-Breakage it prevents (WOOF run_d69fe03b6b76beae, ICON-EU time-lagged x7, 26 Nov 2026): downloads started 5 s apart
+Breakage it prevents (a recorded run, ICON-EU time-lagged x7, 26 Nov 2026): downloads started 5 s apart
 sized their file pools from the sockets free at that instant less the reserve, so five of the seven members fetched
 their 879 DWD objects one at a time; 1,754 s of preparation where one member fetches in 68-155 s.
 """
@@ -51,6 +51,10 @@ def test_a_leaders_fetch_stage_carries_its_share_and_gives_it_back(tmp_path):
     class Slots:
         def __enter__(self):
             return self
+
+        def acquire(self, order=None):
+            # The door's admission takes a slot in member order (start-first).
+            return self.__enter__()
 
         def __exit__(self, *exc):
             return False

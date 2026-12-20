@@ -590,3 +590,85 @@ def test_a_checkpoint_snapshot_does_not_wait_for_the_frame_writer(grid):
         assert calls == ["frame writer"]
     finally:
         run.close()
+
+
+def test_split_nest_frame_keeps_its_running_maxima_through_the_reset():
+    """Two slabs on one card, the split nest's own state: the history frame
+    carries the 0-1, 0-2 and 0-3 km updraft helicity maxima of the resident
+    run, and only the slabs start the next window.
+
+    THE BREAKAGE: a nest split by ``[devices]`` is held as a
+    ``CanonicalStoreState`` whose scratch IS the ranked road's pinned host
+    store, the very arrays the deferred history frame reads.  The history
+    reset zeroed the slabs and then that "own copy" before the writer read
+    it, so every split nest wrote UP_HELI_MAX01/02/03 as zeros (a 3 -> 1 km
+    HRRR-suite tree, d02 on two slabs: 0 nonzero cells against 33,549 on one
+    card) while the natively reset UP_HELI_MAX was right.
+    """
+    from dataclasses import replace
+    import cupy as cp
+    import numpy as np
+    from woof.core import dycore, streaming
+    from woof.core.devices import DeviceOptions
+    from woof.core.streamed_state import CanonicalStoreState
+    from woof.core.uh_diag import reset_up_heli_max
+    from woof.ingest.lateral_bc import bind_lateral_boundary_clock
+    from tilestream.ranks_gate import _clock, config, fixture, make_ranked
+
+    cfg = replace(config(96, 80, 12), nwp_diagnostics=1, uh_layers=1,
+                  use_adaptive_time_step=False)
+    state, bundle = fixture(cfg, wind=25.0)
+    resident_clock, ranked_clock = _clock(cfg), _clock(cfg)
+    bind_lateral_boundary_clock(state, resident_clock)
+    options = DeviceOptions(count=2, grid=(1, 2), ids=(0, 0))
+    streamed = make_ranked(bundle, cfg, streaming.ranked_decision(cfg, options),
+                           options, ranked_clock, "threads")
+    run = streamed.tiled_run
+    # The split nest's node.state, as woof.ingest.ranked_spawn builds it.
+    nest = CanonicalStoreState(bundle.template, cfg, store=run.raw_store,
+                               geography=bundle.geography, scalars=bundle.scalars,
+                               inventory={}, geography_inventory={})
+    nest._streamed_domain = streamed
+    slots = {"UP_HELI_MAX01": "up_heli_max01", "UP_HELI_MAX02": "up_heli_max02",
+             "UP_HELI_MAX03": "up_heli_max03", "UP_HELI_MAX": "up_heli_max"}
+
+    def step(n):
+        for _ in range(n):
+            for clock in (resident_clock, ranked_clock):
+                clock.step_ticks = int(round(cfg.dt * clock.tick_den))
+                clock.dt_fp32 = np.float32(cfg.dt)
+                if clock.lbc_reset_due():
+                    clock.mark_force()
+                clock.prepare_step()
+            dycore.step(state, cfg)
+            streamed(None, cfg)
+            resident_clock.advance()
+            ranked_clock.advance()
+
+    try:
+        step(4)
+        resident = {name: cp.asnumpy(state.existing_scratch(slot))
+                    for name, slot in slots.items()}
+        for name in ("UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03"):
+            assert np.count_nonzero(resident[name]) > 0, name
+        frame = streamed.history_fields(state=nest)
+        # The download has landed and the writer has not read the frame yet.
+        run.wait_downloads(run.pending_downloads())
+        reset_up_heli_max(nest)
+        fields = frame.materialize() if hasattr(frame, "materialize") else frame
+        for name, expected in resident.items():
+            got = np.asarray(fields[name])
+            assert got.tobytes() == expected.tobytes(), (
+                f"{name}: frame max {float(got.max())} with "
+                f"{int(np.count_nonzero(got))} nonzero cells, resident max "
+                f"{float(expected.max())} with {int(np.count_nonzero(expected))}")
+        # The next window: the slabs restarted from zero exactly as one card.
+        reset_up_heli_max(state)
+        step(2)
+        joined = run.store
+        for name, slot in slots.items():
+            assert (cp.asnumpy(state.existing_scratch(slot)).tobytes()
+                    == np.asarray(joined["scratch/" + slot]).tobytes()), name
+    finally:
+        run.close()
+        dycore.reset_wrf_cfl_recording()

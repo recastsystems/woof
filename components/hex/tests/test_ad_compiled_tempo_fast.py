@@ -5,10 +5,16 @@ and that the default changes nothing. No GPU; the card checks are test_ad_compil
 from __future__ import annotations
 
 import argparse
+import ctypes
 import math
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import woof.hex
@@ -191,3 +197,156 @@ def test_once_the_regional_moist_model_is_on_the_door_its_run_applies_the_words(
     callers = [p.name for p in pkg.glob("*.py") if p.name != "tempo_fast.py"
                and "tempo_fast.apply(" in p.read_text(encoding="utf-8")]
     assert callers, "no module of woof.hex.ad.compiled calls tempo_fast.apply(model, tempo_fast.options_of(args))"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the smoothed TEMPO's numbers: the rain number floor and the ice number share (WOOF-RDA 1.2.5's), without a card.
+# SMOOTH_SOURCE is built by the host compiler and NumPy stands in for CuPy, around a stand-in scheme whose rain fall
+# depends on rain per drop, as TEMPO's does (its sensitivity to nr goes as 1 / nr), and whose ice and crystal number
+# feed each other.
+# ---------------------------------------------------------------------------------------------------------------
+_SHIM = """#include <math.h>
+#define __global__
+struct Dim {int x;}; static Dim blockIdx{0}, blockDim{1}, threadIdx{0};
+"""
+
+
+@pytest.fixture()
+def host_kernels(tmp_path):
+    cxx = shutil.which("c++") or shutil.which("g++")
+    if cxx is None:
+        pytest.skip("no host C++ compiler")
+    wraps, kinds = [], {}
+    for name, text in re.findall(r'extern "C" __global__ void (\w+)\(([^)]*)\)', T.SMOOTH_SOURCE):
+        params = [" ".join(q.split()) for q in text.split(",")]
+        names = [re.search(r"(\w+)$", q).group(1) for q in params]
+        kinds[name] = ["p" if "*" in q else ("i" if " int " in f" {q} " else "f") for q in params]
+        wraps.append(f'extern "C" void h_{name}(int n_, {", ".join(params)}) '
+                     f'{{ for (threadIdx.x = 0; threadIdx.x < n_; ++threadIdx.x) {name}({", ".join(names)}); }}')
+    assert sorted(kinds) == sorted(T.SMOOTH_KERNELS)
+    lib = tmp_path / "smooth.so"
+    subprocess.run([cxx, "-std=c++17", "-O1", "-ffp-contract=off", "-shared", "-fPIC", "-o", str(lib), "-x", "c++",
+                    "-"], input=_SHIM + T.SMOOTH_SOURCE + "\n".join(wraps), text=True, check=True)
+    so = ctypes.CDLL(str(lib))
+
+    def launcher(name):
+        def launch(grid, block, args):
+            for a, k in zip(args, kinds[name], strict=True):
+                if k == "p":
+                    assert a.dtype == np.float32 and a.flags.c_contiguous, name
+            c = [ctypes.c_void_p(a.ctypes.data) if k == "p" else
+                 (ctypes.c_int(int(a)) if k == "i" else ctypes.c_float(float(a)))
+                 for a, k in zip(args, kinds[name], strict=True)]
+            getattr(so, "h_" + name)(ctypes.c_int(int(args[0])), *c)
+        return launch
+    return {name: launcher(name) for name in kinds}
+
+
+class _StandIn:
+    """A phase two with TEMPO's two number dependencies, and its exact reverse: rain out = qr + 1e-4 log(nr / 1e3)
+    (d/dnr = 1e-4 / nr, the fall term's form); qi and ni feed each other linearly; theta passes."""
+    nz, dt, mp_tend_lim, rt, tw = 2, 20.0, 10.0, None, None
+
+    def forward(self, theta, pressure, z, w, sp, **kw):
+        self.seen = {k: np.array(v, dtype=np.float64) for k, v in sp.items()}
+        n = self.seen["nr"]
+        out = dict(sp, qr=(sp["qr"] + 1e-4 * np.log(n / 1e3)).astype(np.float32),
+                   qi=(0.9 * self.seen["qi"] - 2e-14 * self.seen["ni"]).astype(np.float32),
+                   ni=(-4.0 * self.seen["ni"] + 3e11 * self.seen["qi"]).astype(np.float32))
+        return {"theta": theta, "theta0": theta, "theta_phy": theta, "species": out, "surface": None,
+                "inside": np.ones_like(theta)}
+
+    def ad(self, rec, a_theta, a, a_sfc=None):
+        n = self.seen["nr"]
+        return {"theta": a_theta, "species": dict(
+            a, nr=(a["nr"] + a["qr"] * 1e-4 / n).astype(np.float32),
+            qi=(0.9 * a["qi"].astype(np.float64) + 3e11 * a["ni"]).astype(np.float32),
+            ni=(-2e-14 * a["qi"].astype(np.float64) - 4.0 * a["ni"]).astype(np.float32))}
+
+
+@pytest.fixture()
+def smoothed(host_kernels, monkeypatch):
+    monkeypatch.setitem(sys.modules, "cupy", np)   # the module imports cupy inside its functions
+    monkeypatch.setattr(T, "_smooth_kernels", lambda: host_kernels)
+    return T.SmoothedTempoPhase2(_StandIn(), T.SMOOTH_DEFAULT_Q)
+
+
+def _column(**given):
+    n = len(next(iter(given.values())))
+    sp = {k: np.zeros((1, n), np.float32) for k in ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")}
+    sp["qv"] += 1e-2
+    sp["nr"] += 1e3
+    for k, v in given.items():
+        sp[k] = np.atleast_2d(np.asarray(v, dtype=np.float32))
+    return np.full((1, n), 300.0, np.float32), sp
+
+
+def _step(sm, th, sp):
+    return sm.forward(th, th, th, th, sp)
+
+
+def test_near_dropless_trace_rain_gives_a_bounded_rain_number_reverse(smoothed):
+    """THE BREAKAGE (LAST-MILE 16 Dec 2026, WOOF-RDA 1.2.5's finding): the smooth gate covered the mixing ratios only,
+    and the fall term's reverse goes as 1 / nr, so trace rain with almost no drops blew the gradient up. At the point
+    of a real analysis (1.2e-7 kg/kg of rain, 2.3e-6 drops per kg) the rain number's sensitivity was 1e-4 / 2.3e-6 =
+    43; the floor makes it under 1e-5. The same rain with 2,000 drops per kg keeps its sensitivity."""
+    th, sp = _column(qr=[1.2e-7, 1.2e-7], nr=[2.3e-6, 2.0e3])
+    rec = _step(smoothed, th, sp)
+    seed = {k: np.zeros_like(v) for k, v in sp.items()}
+    seed["qr"] = np.ones_like(th)
+    a = smoothed.ad(rec, np.zeros_like(th), seed)["species"]
+    assert np.isfinite(a["qr"]).all() and np.isfinite(a["nr"]).all()
+    assert abs(float(a["nr"][0, 0])) < 1e-5, a["nr"]
+    assert float(a["nr"][0, 1]) == pytest.approx(1e-4 / 2.0e3, rel=1e-3)
+    assert rec["nr_floor"] is not None and float(smoothed.base.seen["nr"][0, 0]) > 1e-2   # the drops TEMPO saw
+
+
+def test_real_rain_keeps_its_number(smoothed):
+    q = np.geomspace(1e-7, 1e-2, 400)
+    fewest = q / (T.RAIN_FLOOR_DROP_MASS / 10.0)          # the fewest drops TEMPO itself keeps for this rain
+    th, sp = _column(qr=q, nr=fewest)
+    _step(smoothed, th, sp)
+    assert np.abs(smoothed.base.seen["nr"] / sp["nr"] - 1.0).max() < 0.0051
+
+
+def test_the_scheme_sees_crystals_of_their_own_mass_and_none_are_lost(smoothed):
+    """THE BREAKAGE (WOOF-RDA 1.2.5, the second spike source): the gate sent 2 % of trace ice into TEMPO with all of
+    its crystals, crystals 50 times too light. ni now enters in qi's shares, and the rest is added back after."""
+    qi = np.geomspace(1e-7, 1e-3, 60)
+    th, sp = _column(qi=qi, ni=np.full(60, 1.0e6))
+    rec = _step(smoothed, th, sp)
+    seen = smoothed.base.seen
+    assert np.allclose(seen["qi"] / seen["ni"], sp["qi"] / sp["ni"], rtol=1e-5, atol=0.0)   # ratios of 1e-13 to 1e-9
+    passed = rec["species"]["ni"] - (-4.0 * seen["ni"] + 3e11 * seen["qi"])
+    assert np.allclose(seen["ni"] + passed, sp["ni"], rtol=1e-4)
+
+
+def test_no_rain_no_ice_and_missing_drops_keep_their_path_and_stay_finite(smoothed):
+    th, sp = _column(qr=[0.0, 0.0, -1e-9, 1e-12, 1e-4], nr=[1.0, 5.0, 5.0, 0.0, 0.0],
+                     qi=[0.0, -1e-9, 0.0, 0.0, 0.0], ni=[5.0, 7.0, 0.0, 0.0, 0.0])
+    rec = _step(smoothed, th, sp)
+    seen = smoothed.base.seen
+    assert seen["nr"][0, :3].tolist() == [1.0, 5.0, 5.0] and seen["ni"][0, :2].tolist() == [5.0, 7.0]
+    back = smoothed.ad(rec, np.zeros_like(th), {k: np.ones_like(v) for k, v in sp.items()})["species"]
+    assert all(np.isfinite(v).all() for v in back.values())
+
+
+@pytest.mark.parametrize("name", ["qr", "nr", "qi", "ni"])
+def test_the_smoothed_reverse_is_the_transpose_of_its_forward(smoothed, name):
+    """The gate, the share and the floor reverses together against centred differences of the same forward."""
+    rng = np.random.default_rng(3)
+    m = 400
+    qr = 10.0 ** rng.uniform(-7.5, -3, m)
+    qi = 10.0 ** rng.uniform(-7.5, -3.5, m)
+    th, sp = _column(qr=qr, nr=qr / T.RAIN_FLOOR_DROP_MASS * 10.0 ** rng.uniform(-2, 3, m), qi=qi,
+                     ni=10.0 ** rng.uniform(4, 7, m))
+    rec = _step(smoothed, th, sp)
+    y = {k: np.zeros_like(v) for k, v in sp.items()}
+    y["qr"], y["nr"] = rng.normal(size=th.shape).astype(np.float32), (rng.normal(size=th.shape) * 1e-7).astype(np.float32)
+    y["qi"], y["ni"] = (rng.normal(size=th.shape) * 1e6).astype(np.float32), (rng.normal(size=th.shape) * 1e-6).astype(np.float32)
+    a = smoothed.ad(rec, np.zeros_like(th), y)["species"][name].astype(np.float64)
+    up, dn = (dict(sp, **{name: (sp[name] * np.float32(1 + s * 1e-3)).astype(np.float32)}) for s in (1, -1))
+    fu, fd = (_step(smoothed, th, s)["species"] for s in (up, dn))
+    diff = sum((fu[k].astype(np.float64) - fd[k]) * y[k] for k in ("qr", "nr", "qi", "ni"))
+    got = a * (up[name].astype(np.float64) - dn[name])
+    assert np.sqrt(((diff - got) ** 2).sum() / (diff ** 2).sum()) < 5e-3

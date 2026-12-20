@@ -155,6 +155,29 @@ def test_initial_and_later_posted_frames_equal_sealed_native_preparation(tmp_pat
                       NativePhysicalStore(outputs1[29]).read(0))
 
 
+@pytest.mark.parametrize("mode", ["correct", "exact"])
+def test_the_members_physics_mode_reaches_the_donor_alignment(tmp_path, bridge, monkeypatch, mode):
+    """A model-level donor keeps real.exe's assembly when its member is in
+    exact mode; the provider used to leave every donor on the default."""
+    from woof.ensemble import physical_recenter
+    seen = []
+
+    class Recorded(physical_recenter.RecenteredPhysicalPreparation):
+        def prepare(self, selected):
+            seen.append(self.physics_mode)
+            return super().prepare(selected)
+    monkeypatch.setattr(physical_recenter, "RecenteredPhysicalPreparation", Recorded)
+    plan = recipe()
+    sources = streams(tmp_path/"sources", plan)
+    for stream in sources.values():
+        publish(stream, 0)
+    provider = PostedPhysicalProvider(plan, sources, cpu_bridge=bridge)
+    assert provider.physics_mode is None
+    provider.physics_mode = mode
+    provider.prepare(START, {7: tmp_path/"member"}, work_root=tmp_path/"work")
+    assert seen == [mode]
+
+
 def test_missing_unselected_donor_cannot_change_mean_or_publish_outputs(tmp_path, bridge):
     plan = recipe()
     sources = streams(tmp_path/"sources", plan)

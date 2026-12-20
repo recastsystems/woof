@@ -73,7 +73,13 @@ def _fetch_url(url, dst, attempts=5):
     THE BREAKAGE THIS PREVENTS: a fresh install's first MPAS-physics forecast stopped at "HTTP Error 504: Gateway
     Time-out" from the release host while fetching the pinned physics assets (2026-11-09, x1.2562 hrrrv5); one
     gateway timeout ended the run. Any other HTTP status, and the last attempt's failure, still raise; the pinned
-    sha256 check after the copy is unchanged."""
+    sha256 check after the copy is unchanged.
+
+    A body cut short is retried too: Python's HTTP client ends a response early without an error when the
+    connection closes, so the copy is held to the answer's Content-Length.  THE BREAKAGE IT PREVENTS: a 0.7.10
+    release door's 3 km regional forecast stopped at "physics release file .../.partial-... is absent or differs
+    from pinned sha256" when a release download arrived short on a loaded network (17 Dec 2026)."""
+    import http.client
     import urllib.error
     for attempt in range(attempts):
         try:
@@ -81,11 +87,15 @@ def _fetch_url(url, dst, attempts=5):
             dst.truncate()
             with urllib.request.urlopen(url, timeout=300) as src:
                 shutil.copyfileobj(src, dst, 1 << 20)
+                headers = getattr(src, 'headers', None)   # an answer without headers (a local copy) has no length to hold
+                expected = headers.get('Content-Length') if headers is not None else None
+                if expected and expected.isdigit() and dst.tell() != int(expected):
+                    raise http.client.IncompleteRead(b'', int(expected) - dst.tell())
             return
         except urllib.error.HTTPError as error:
             if error.code not in _TRANSIENT_HTTP or attempt == attempts - 1:
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
             if attempt == attempts - 1:
                 raise
         time.sleep(2 ** (attempt + 1))
@@ -223,9 +233,20 @@ def fetch(cache=None, *, from_directory=None, pin_sets=rb.PIN_SETS, jobs=None,
     with _lock(cache):
         if destination.exists():
             then = time.perf_counter()
-            _verify(destination, assets, upstream, jobs)
+            try:
+                _verify(destination, assets, upstream, jobs)
+            except rb.PhysicsResourceError as error:
+                # THE BREAKAGE THIS PREVENTS (0.7.8 clean install, 15 Dec 2026): a release with one file deleted or
+                # damaged (a cache clean-up took auxiliary.bin) stopped `physics-resources fetch` with "is absent or
+                # differs from pinned sha256", the very command doctor names for that gap, so no command repaired it.
+                # The damaged release is set aside and fetched again; what a run reads is the verified new one.
+                log(f'{error}; this release is fetched again')
+                damaged = destination.with_name(f'.damaged-{destination.name}-{os.getpid()}')
+                os.replace(destination, damaged)
+                shutil.rmtree(damaged, ignore_errors=True)
+                timings['repaired_after'] = str(error)
             timings['verify_seconds'] = time.perf_counter()-then
-        else:
+        if not destination.exists():
             then = time.perf_counter()
             log(f'fetching {len(assets)} pinned physics assets and {len(upstream)} upstream files with {jobs} workers'
                 + (f' from {source}' if source is not None else ' from the release'))
@@ -345,8 +366,23 @@ def packet_path(cache=None, *, landuse=None):
 
 
 def command(arguments):
-    result = fetch(arguments.cache, from_directory=arguments.from_directory,
-                   pin_sets=tuple(arguments.pin_set or ('v8.4.2',)), jobs=arguments.jobs)
+    # An RRFS pin set (the hrrrv5 route's, e.g. rrfs-44c0849) has no release asset: its run-time physics tables are
+    # NOAA's published RRFS fix files and MPAS-Data, staged by rb.assemble_rrfs_source as the forecast stages them on
+    # first use. THE BREAKAGE THIS PREVENTS (a runner on the published woof hex 0.7.6, 9 Dec 2026): `fetch --pin-set
+    # rrfs-44c0849` refused in 0.2 s ("the packaged physics manifest has no assets for these pin sets"), so the first
+    # hrrrv5 forecast on a machine downloaded about 1 GB of tables while it held the card.
+    requested = tuple(dict.fromkeys(arguments.pin_set or ('v8.4.2',)))
+    pins, _ = load_manifest()
+    with_assets = {name for row in pins['assets'] for name in row['pin_sets']}
+    rrfs = [name for name in requested if name in rb.RRFS_PIN_SETS and name not in with_assets]
+    others = tuple(name for name in requested if name not in rrfs)
+    result = (fetch(arguments.cache, from_directory=arguments.from_directory, pin_sets=others, jobs=arguments.jobs)
+              if others else {'schema': 'gpuwm-hex.physics-resources-fetch/v1', 'pin_sets': []})
+    if rrfs:
+        cache = Path(arguments.cache if arguments.cache is not None else rb.default_cache()).resolve()
+        result['rrfs_sources'] = {name: rb.assemble_rrfs_source(cache, pin_set=name, jobs=arguments.jobs)
+                                  for name in rrfs}
+        result['pin_sets'] = list(requested)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

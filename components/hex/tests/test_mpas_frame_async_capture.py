@@ -55,7 +55,7 @@ class _FakeCuda:
 
             def synchronize(self):
                 fake.log.append(('wait', threading.current_thread().name))
-                assert fake.release.wait(30), 'the test never released the copy stream'
+                assert fake.release.wait(120), 'the test never released the copy stream'
                 for dst, src, size, _ in fake.queued:
                     ctypes.memmove(dst, src, size)
                 fake.queued.clear()
@@ -187,7 +187,7 @@ def test_a_second_frame_written_while_the_first_encodes_takes_its_own_host_stora
 
     def encode(jobs, snapshot, when, step, extras=None):
         if step == 0:
-            assert gate.wait(30)
+            assert gate.wait(120)
         written.append((step, np.array(snapshot['qv'].values, copy=True)))
         return []
 

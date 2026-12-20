@@ -1,0 +1,750 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpuwm-hex.hillclimb-edit-set/v1",
+  "title": "woof hex hillclimb edit: a state-edit set",
+  "description": "One base forecast and a list of members, each a set of physically balanced state edits, run beside an unedited control (always run, named 'control'). Experimental, opt-in. Units are SI except where a field name says otherwise (hpa, km, k, g_per_kg).",
+  "type": "object",
+  "required": [
+    "schema",
+    "base",
+    "members"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "gpuwm-hex.hillclimb-edit-set/v1"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "A label for the set (folder names and map titles)."
+    },
+    "base": {
+      "$ref": "#/$defs/base"
+    },
+    "restart_at": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "default": null,
+      "description": "Hours after the start. null or 0: edits apply to the start. Otherwise the control writes a checkpoint at this hour and each member resumes from it with its edits applied to the dycore state; the control is shared up to that hour. Must be a whole multiple of base.history_every_hours and less than base.hours. sst edits are refused with restart_at (the restart carries the surface state from the checkpoint)."
+    },
+    "members": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 15,
+      "items": {
+        "$ref": "#/$defs/member"
+      },
+      "description": "The edited members. The control is added by the engine; do not list it."
+    },
+    "devices": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null,
+      "pattern": "^[0-9]+(,[0-9]+)*$",
+      "description": "Cards to spread members over, one member per card at a time (CUDA indices). Default: the visible card, members one after another."
+    },
+    "products": {
+      "$ref": "#/$defs/products"
+    },
+    "balance": {
+      "$ref": "#/$defs/balance"
+    },
+    "aim": {
+      "$ref": "#/$defs/aim"
+    },
+    "noise": {
+      "$ref": "#/$defs/noise"
+    }
+  },
+  "$defs": {
+    "noise": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The noise twin: one more forecast, named 'noise', started from the control's start with theta one float32 ulp higher in one value (the cell nearest the members' edits, model level 10). Its difference from the control is what round-off alone grows into; each member's differences are marked within noise where they are at or under it (products/noise/, the numbers' noise rows, the beyond-noise and noise-envelope maps).",
+      "properties": {
+        "member": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "auto runs the twin when the set has two or more members (an aimed member counted); on and off decide it outright. hillclimb edit --no-noise is off."
+        },
+        "rings": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 12,
+          "default": 2,
+          "description": "The noise envelope at a cell is the twin's largest |difference| over the cell and its neighbours this many rings out (0: the cell's own)."
+        }
+      }
+    },
+    "base": {
+      "type": "object",
+      "required": [
+        "cycle"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mesh": {
+          "default": "global-60km",
+          "oneOf": [
+            {
+              "type": "string",
+              "description": "A global row of `woof hex global --list` (global-120km, global-60km, global-30km, ...)."
+            },
+            {
+              "type": "object",
+              "required": [
+                "mesh_plan"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "mesh_plan": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "description": "Path to a mesh-plan spec or mesh row JSON (woof hex mesh-plan --spec)."
+                    },
+                    {
+                      "type": "object",
+                      "description": "An inline mesh row (gpuwm-hex.mesh-ask/v1) or resolution spec, as mesh-plan --spec takes it."
+                    }
+                  ]
+                }
+              },
+              "description": "A variable global mesh built by `woof hex mesh-plan --global-mesh --generate`."
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "default": "gfs",
+          "description": "An init-source row (woof hex init-source --list)."
+        },
+        "cycle": {
+          "type": "string",
+          "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}|latest)$"
+        },
+        "suite": {
+          "type": "string",
+          "default": "gfs_v17",
+          "description": "Physics suite, as --physics-suite takes it."
+        },
+        "hours": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 384,
+          "default": 120
+        },
+        "history_every_hours": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 6,
+          "description": "History (and difference-map) cadence. Must divide hours."
+        },
+        "forecast_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Advanced: extra forecast-door flags, each one token in --flag=value form, given to the control and every member alike."
+        }
+      }
+    },
+    "member": {
+      "type": "object",
+      "required": [
+        "name",
+        "edits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+          "not": {
+            "const": "control"
+          }
+        },
+        "about": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "recipe": {
+          "type": "object",
+          "description": "A complete hillclimb model or registered ML recipe. May accompany start edits.",
+          "required": ["options"],
+          "properties": {
+            "schema": {"type": "string"},
+            "bench": {"type": "string"},
+            "base": {"type": "string"},
+            "options": {"type": "object"},
+            "note": {"type": "string"},
+            "start": {"type": "null"}
+          },
+          "additionalProperties": false
+        },
+        "edits": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/edit"
+          }
+        }
+      }
+    },
+    "edit": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/thermal"
+        },
+        {
+          "$ref": "#/$defs/moisture"
+        },
+        {
+          "$ref": "#/$defs/vortex"
+        },
+        {
+          "$ref": "#/$defs/shift"
+        },
+        {
+          "$ref": "#/$defs/sst"
+        },
+        {
+          "$ref": "#/$defs/physics"
+        }
+      ]
+    },
+    "region": {
+      "description": "Where an edit acts: weight 1 inside, falling to 0 over taper_km outside (cosine squared).",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "circle"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "circle": {
+              "type": "object",
+              "required": [
+                "lat",
+                "lon",
+                "radius_km"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "lat": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "lon": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 360
+                },
+                "radius_km": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 5000
+                },
+                "taper_km": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 5000,
+                  "description": "Default: half of radius_km."
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "box"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "box": {
+              "type": "object",
+              "required": [
+                "south",
+                "north",
+                "west",
+                "east"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "south": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "north": {
+                  "type": "number",
+                  "minimum": -90,
+                  "maximum": 90
+                },
+                "west": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 360
+                },
+                "east": {
+                  "type": "number",
+                  "minimum": -180,
+                  "maximum": 360
+                },
+                "taper_km": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 5000,
+                  "default": 250
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "layer": {
+      "type": "object",
+      "required": [
+        "bottom_hpa",
+        "top_hpa"
+      ],
+      "additionalProperties": false,
+      "description": "A pressure layer of the unedited state; weight 1 between, falling to 0 over taper_hpa outside.",
+      "properties": {
+        "bottom_hpa": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1100
+        },
+        "top_hpa": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1100
+        },
+        "taper_hpa": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 500,
+          "default": 50
+        }
+      }
+    },
+    "mass_balance": {
+      "type": "string",
+      "enum": [
+        "balanced",
+        "hydrostatic",
+        "none"
+      ],
+      "default": "balanced",
+      "description": "balanced: mass rebuilt by the init's own discrete hydrostatic relation, and the wind given the geostrophic increment of the new pressure field (linear balance, f floored at 10 degrees and tapered to zero within 5 degrees of the equator). hydrostatic: mass only. none: the field alone (a test of the balance check; it jolts)."
+    },
+    "anchor": {
+      "type": "string",
+      "enum": [
+        "surface",
+        "top"
+      ],
+      "default": "surface",
+      "description": "surface: each column keeps its surface pressure (its mass); heights above a warmed layer rise. top: the model-top pressure is kept; surface pressure under a warmed layer falls."
+    },
+    "thermal": {
+      "type": "object",
+      "required": [
+        "kind",
+        "region",
+        "layer",
+        "delta_t_k"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "thermal"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "delta_t_k": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10,
+          "description": "Temperature change at fixed height, K."
+        },
+        "balance": {
+          "$ref": "#/$defs/mass_balance"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        }
+      }
+    },
+    "moisture": {
+      "type": "object",
+      "required": [
+        "kind",
+        "region",
+        "layer"
+      ],
+      "additionalProperties": false,
+      "description": "Exactly one of scale, delta_rh, delta_g_per_kg. Vapour never below zero; never raised past max_rh (where it was already past, it is not raised).",
+      "properties": {
+        "kind": {
+          "const": "moisture"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "layer": {
+          "$ref": "#/$defs/layer"
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Vapour multiplied by this (0.5 halves it)."
+        },
+        "delta_rh": {
+          "type": "number",
+          "minimum": -1,
+          "maximum": 1,
+          "description": "Relative humidity change, fraction (-0.3 is 30 points drier)."
+        },
+        "delta_g_per_kg": {
+          "type": "number",
+          "minimum": -20,
+          "maximum": 20
+        },
+        "max_rh": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1.0,
+          "default": 1.0
+        },
+        "balance": {
+          "$ref": "#/$defs/mass_balance"
+        },
+        "anchor": {
+          "$ref": "#/$defs/anchor"
+        }
+      }
+    },
+    "vortex": {
+      "type": "object",
+      "required": [
+        "kind",
+        "action",
+        "lat",
+        "lon"
+      ],
+      "additionalProperties": false,
+      "description": "insert: an axisymmetric vortex in gradient-wind and hydrostatic balance (tangential wind vmax_ms at radius_km, decaying outward as (r/R) exp(1 - r/R), to zero at outer_radius_km; full strength at the surface falling to zero at top_hpa); pressure from the gradient-wind relation, temperature from the hydrostatic relation (a warm core). remove: the axisymmetric part of the vortex found about the surface-pressure minimum within search_km of lat/lon (its azimuthal-mean tangential wind to outer_radius_km, below top_hpa) is taken away with its balanced pressure and temperature.",
+      "properties": {
+        "kind": {
+          "const": "vortex"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "insert",
+            "remove"
+          ]
+        },
+        "lat": {
+          "type": "number",
+          "minimum": -85,
+          "maximum": 85
+        },
+        "lon": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 360
+        },
+        "vmax_ms": {
+          "type": "number",
+          "minimum": -80,
+          "maximum": 80,
+          "default": 25,
+          "description": "insert: peak tangential wind; positive is cyclonic in its hemisphere, negative anticyclonic."
+        },
+        "radius_km": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 1000,
+          "default": 100,
+          "description": "insert: radius of the peak wind."
+        },
+        "outer_radius_km": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 3000,
+          "default": 800
+        },
+        "top_hpa": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 900,
+          "default": 250
+        },
+        "search_km": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 300,
+          "description": "remove: how far from lat/lon the centre is looked for."
+        }
+      }
+    },
+    "shift": {
+      "type": "object",
+      "required": [
+        "kind",
+        "region",
+        "east_km",
+        "north_km"
+      ],
+      "additionalProperties": false,
+      "description": "Moves a feature: inside the region each column is replaced by the column found east_km/north_km upstream (times the region's weight), in height, so terrain is respected; temperature, vapour and wind move, surface pressure is carried to the new terrain height and mass is rebuilt hydrostatically.",
+      "properties": {
+        "kind": {
+          "const": "shift"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "east_km": {
+          "type": "number",
+          "minimum": -2000,
+          "maximum": 2000
+        },
+        "north_km": {
+          "type": "number",
+          "minimum": -2000,
+          "maximum": 2000
+        },
+        "layer": {
+          "$ref": "#/$defs/layer"
+        }
+      }
+    },
+    "sst": {
+      "type": "object",
+      "required": [
+        "kind",
+        "region",
+        "delta_k"
+      ],
+      "additionalProperties": false,
+      "description": "Open water only (no land, no sea ice): sea-surface and skin temperature, and the deep-soil temperature a water cell carries.",
+      "properties": {
+        "kind": {
+          "const": "sst"
+        },
+        "region": {
+          "$ref": "#/$defs/region"
+        },
+        "delta_k": {
+          "type": "number",
+          "minimum": -10,
+          "maximum": 10
+        }
+      }
+    },
+    "physics": {
+      "type": "object",
+      "required": [
+        "kind",
+        "multipliers"
+      ],
+      "additionalProperties": false,
+      "description": "Multiplies named physics constants for the whole run (woof hex param-grad's constant table, the forward's WOOF_HEX_AD_PARAMS path). A constant the base suite does not carry is refused by name before any run.",
+      "properties": {
+        "kind": {
+          "const": "physics"
+        },
+        "multipliers": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 10
+          }
+        }
+      }
+    },
+    "products": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "every_hours": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 24,
+          "description": "Difference maps at every this many hours and at the last hour."
+        },
+        "maps": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "mslp",
+              "z500",
+              "precip",
+              "t2m",
+              "track"
+            ]
+          },
+          "default": [
+            "mslp",
+            "z500",
+            "precip",
+            "t2m",
+            "track"
+          ],
+          "description": "track is drawn only for a member with a vortex edit."
+        },
+        "view": {
+          "type": "string",
+          "enum": [
+            "edits",
+            "globe",
+            "both"
+          ],
+          "default": "both",
+          "description": "edits: a window around the member's edits; globe: the whole sphere."
+        }
+      }
+    },
+    "balance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The jolt check: over the cells an edit touched, the first hour's mean |dps/dt| of the member against the control's over the same cells.",
+      "properties": {
+        "policy": {
+          "type": "string",
+          "enum": [
+            "warn",
+            "refuse",
+            "off"
+          ],
+          "default": "warn",
+          "description": "refuse stops a member that fails the bound after its first hour and records it as refused by name."
+        },
+        "max_excess_hpa_per_h": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0
+        },
+        "max_ratio": {
+          "type": "number",
+          "minimum": 1,
+          "default": 2.0
+        }
+      }
+    },
+    "aim": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "default": null,
+      "additionalProperties": false,
+      "description": "Optional: before the members run, woof hex sensitivity on the start (of the base's source and cycle, on aim.mesh) gives where an edit of the given size most changes the measure; the proposal is written to aim/aim.json and, with add_member, run as one more member named aimed.",
+      "required": [
+        "measure",
+        "edit"
+      ],
+      "properties": {
+        "measure": {
+          "type": "object",
+          "required": [
+            "metric",
+            "lat",
+            "lon",
+            "radius_km"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "metric": {
+              "type": "string",
+              "description": "A metric the sensitivity door offers for the suite (gfs_v17: theta, theta_m, qv, ps)."
+            },
+            "lat": {
+              "type": "number"
+            },
+            "lon": {
+              "type": "number"
+            },
+            "radius_km": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "levels": {
+              "type": "string",
+              "description": "1-based model levels, e.g. 1-10 (not for ps)."
+            },
+            "steps": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Window length in model steps (the measure's time)."
+            }
+          }
+        },
+        "edit": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "description": "A thermal or moisture edit with its size and shape; its region centre is what the aim chooses.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "thermal",
+                "moisture"
+              ]
+            }
+          }
+        },
+        "search": {
+          "$ref": "#/$defs/region"
+        },
+        "goal": {
+          "type": "string",
+          "enum": [
+            "increase",
+            "decrease",
+            "largest"
+          ],
+          "default": "largest"
+        },
+        "add_member": {
+          "type": "boolean",
+          "default": false
+        },
+        "mesh": {
+          "type": "string",
+          "description": "A global row to take the gradient on (default the base's). A 60 km gfs_v17 gradient needs more than a 32 GB card; global-120km aims a 60 km run on one."
+        }
+      }
+    }
+  }
+}

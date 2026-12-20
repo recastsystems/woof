@@ -14,7 +14,8 @@
             "hrrr",
             "hrrr-native",
             "rap",
-            "rap-native"
+            "rap-native",
+            "rap-native-na"
           ],
           "settings": {
             "use_rap_aero_icbc": true,

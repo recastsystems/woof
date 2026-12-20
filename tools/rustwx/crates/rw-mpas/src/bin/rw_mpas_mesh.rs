@@ -92,7 +92,16 @@ fn usage() -> String {
         \x20                 flips. rebuild rebuilds the hull from scratch every sweep (slower).\n\
         \x20                 Rings start at their smallest neighbour index, so both arms write\n\
         \x20                 the same bytes. Meshes generated before 2026-10-16 used the old\n\
-        \x20                 ring rotation and are not reproduced byte for byte by either.\n\n\
+        \x20                 ring rotation and are not reproduced byte for byte by either.\n\
+         --edge-ratio-floor  the smallest dvEdge/dcEdge the mesh may have (default 0.15; 0 is off).\n\
+        \x20                 The cells within two rings of an edge under it are moved until it\n\
+        \x20                 opens, and one further out only where an opened edge pinches the\n\
+        \x20                 next; a mesh with no such edge is the same file, byte for byte, as\n\
+        \x20                 with the stage off. The\n\
+        \x20                 EDGERATIO line and the receipt's edge_ratio block give the smallest\n\
+        \x20                 ratio before and after. Naming a floor makes it a promise: a mesh\n\
+        \x20                 that still has an edge under it is refused. With --from-centres the\n\
+        \x20                 stage is off unless named, and repairs an existing grid file.\n\n\
          THE REGIONAL CULL\n\
          --cull-parent    cut a limited-area mesh out of an existing global grid or static\n\
          --cull-provenance-grid GRID  bind static provenance to the final regional grid\n\
@@ -169,9 +178,9 @@ struct Args {
 /// never asked the ladder to build). A new option is added here with its
 /// reader; `the_option_list_is_every_word_the_binary_reads` holds the two
 /// together.
-pub const KNOWN_OPTIONS: [&str; 39] = [
+pub const KNOWN_OPTIONS: [&str; 40] = [
     "background-km", "base-cells", "card", "cells", "clobber", "cull-mark-parent", "cull-parent",
-    "cull-parent-sha256", "cull-provenance-grid", "dry-run", "edge-floor", "field", "finish-flag-deg",
+    "cull-parent-sha256", "cull-provenance-grid", "dry-run", "edge-floor", "edge-ratio-floor", "field", "finish-flag-deg",
     "finish-goal-deg", "finish-rounds", "finish-sweeps", "fit-spacing", "from-centres", "geometry",
     "graph", "level-work", "list-cards", "local-radius", "local-rounds", "obtuse", "omega", "out",
     "ramp-onset", "ramp-shape", "ramp-widths", "receipt", "region", "rings", "seed", "spec", "sweeps",
@@ -269,6 +278,20 @@ fn run() -> Result<String, String> {
         None => None,
     };
 
+    // THE EDGE-RATIO FLOOR. On by default on the routes that generate; a floor
+    // the caller named is a promise, so a mesh that misses it is refused.
+    let mut edge_ratio = rw_mpas::mesh::PinchOptions::default();
+    let edge_ratio_named = args.number::<f64>("edge-ratio-floor")?;
+    if let Some(v) = edge_ratio_named {
+        if !(v >= 0.0 && v <= rw_mpas::mesh::pinch::MAX_EDGE_RATIO_FLOOR) {
+            return Err(format!(
+                "--edge-ratio-floor is {v}; it is the smallest dvEdge/dcEdge the mesh may have, 0 (off) to {}. A regular hexagon reads 0.577 and the cells round the twelve pentagons every sphere has read 0.394, so a higher floor asks for a mesh that does not exist",
+                rw_mpas::mesh::pinch::MAX_EDGE_RATIO_FLOOR
+            ));
+        }
+        edge_ratio.floor = v;
+    }
+
     // --- rebuilding from centres somebody else chose ------------------------
     if let Some(source) = args.get("from-centres") {
         if args.get("spec").is_some() || args.get("background-km").is_some() {
@@ -284,7 +307,8 @@ fn run() -> Result<String, String> {
                 ));
             }
         }
-        return rebuild_from_centres(&args, source);
+        let finish = edge_ratio_named.filter(|&v| v > 0.0).map(|_| edge_ratio);
+        return rebuild_from_centres(&args, source, finish);
     }
 
     // --- culling a region out of a global parent ----------------------------
@@ -495,6 +519,8 @@ fn run() -> Result<String, String> {
         v2_acute_finish: acute.max_rounds > 0,
         acute,
         v2_report_obtuse,
+        edge_ratio,
+        edge_ratio_required: edge_ratio_named.is_some_and(|v| v > 0.0),
         // Same source as the grid attribute this route stamps below, so the
         // gate and the file cannot disagree about how precisely this mesh is
         // stored.
@@ -733,6 +759,7 @@ fn cull_region(args: &Args, parent: &str) -> Result<String, String> {
         "sweeps",
         "tolerance",
         "omega",
+        "edge-ratio-floor",
     ] {
         if args.get(named).is_some() {
             return Err(format!(
@@ -832,7 +859,11 @@ fn cull_region(args: &Args, parent: &str) -> Result<String, String> {
 }
 
 /// `--from-centres`: the centres are the request.
-fn rebuild_from_centres(args: &Args, source: &str) -> Result<String, String> {
+fn rebuild_from_centres(
+    args: &Args,
+    source: &str,
+    edge_ratio: Option<rw_mpas::mesh::PinchOptions>,
+) -> Result<String, String> {
     let source_path = PathBuf::from(source);
     let bytes = std::fs::metadata(&source_path)
         .map_err(|e| format!("cannot read the source mesh {source}: {e}"))?
@@ -905,7 +936,7 @@ fn rebuild_from_centres(args: &Args, source: &str) -> Result<String, String> {
         .ok_or_else(|| format!("--out was not given, and it has no default\n\n{}", usage()))?
         .into();
 
-    let rebuilt = rw_mpas::mesh::rebuild(
+    let rebuilt = rw_mpas::mesh::rebuild_finished(
         cell_xyz,
         mesh_density,
         nominal_min_dc,
@@ -913,6 +944,7 @@ fn rebuild_from_centres(args: &Args, source: &str) -> Result<String, String> {
         // published point set keeps the 200 m binary32 floor, a generated one
         // keeps the floor its own storage earns.
         Limits::for_storage(source_static_coordinates.unwrap_or_default()),
+        edge_ratio,
         |line| println!("{line}"),
     )
     .map_err(|e| e.to_string())?;

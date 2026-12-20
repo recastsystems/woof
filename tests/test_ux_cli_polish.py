@@ -459,7 +459,9 @@ def test_doctor_announces_2_7_changes_once_after_2_6_5(tmp_path):
     state.write_text(json.dumps({"version": "2.6.5"}), encoding="utf-8")
     message = doctor.upgrade_note("2.7.0", state)
     assert message is not None
-    for fragment in ("2.6.5", "2.7.0", "woof tui", "woof domain-tiles",
+    from _woof_snapshot import left_out
+    terminal = () if left_out("woof/tui_cli.py") else ("woof tui",)      # (WOOF) the terminal front end is not in it
+    for fragment in ("2.6.5", "2.7.0", *terminal, "woof domain-tiles",
                      "woof render --series", "woof sim --restart"):
         assert fragment in message
     assert doctor.upgrade_note("2.7.0", state) is None

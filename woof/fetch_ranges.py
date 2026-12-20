@@ -20,7 +20,7 @@ class RangeRefused(ValueError):
 
     A 200 with the whole representation, a 206 whose Content-Range names
     other bytes, or an encoded body.  Named breakage (WOOF incident
-    2026-11-04, fix/ecmwf-open-data-range): a customer start from the
+    2026-11-04, fix/ecmwf-open-data-range): a regional start from the
     2026-10-21 06Z IFS 0.1-degree cycle failed in 41 s because the one
     mirror that still kept that cycle "ignored or changed the requested
     byte range" on all five rounds, although the whole object was

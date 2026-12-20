@@ -59,6 +59,10 @@ def test_replayed_packs_match_all_resident_file_words_and_preserve_members(tmp_p
     assert hashlib.sha256(control.read_bytes()).digest() == hashlib.sha256(product.read_bytes()).digest()
     assert values.get().tobytes() == before
     assert len(row["maps"]) == 2 and all((spool.root / path).is_file() for path in row["maps"])
+    # The spool's writer thread writes the manifest; the file holds the newest
+    # state once flushed (as the collector's checkpoint, finish_run and
+    # require_complete flush it).
+    spool.flush_manifest()
     manifest = json.loads(spool.manifest_path.read_text())
     assert manifest["frames"][0]["status"] == "complete"
     assert manifest["frames"][0]["members_received"] == list(range(members))
@@ -274,6 +278,7 @@ def test_async_owned_stream_and_independent_process_spills_match_synchronous_byt
             member_order=(member,), requests=requests, latitude=latitude,
             longitude=longitude, renderer=renderer, export_coordinates=True)
         child.submit({"temperature2": values[member:member+1]}, member_ids=(member,), valid_time=valid)
+        child.flush_manifest()
         manifest = json.loads(child.manifest_path.read_text())
         pack = manifest["frames"][0]["diagnostic_files"][0]
         complete = adopted.adopt_committed_pack(child.root / pack["path"],

@@ -40,9 +40,25 @@ class RecenteredPhysicalPreparation:
     the normal real initializer reconstructs mass, hydrostatics and C-grid
     prognostics from the recentered temperature, humidity, wind and height.
     Soil and surface properties stay with the base trajectory.
+
+    A donor on model levels is aligned with every level it has above its
+    surface, as the initializer assembles a model-level start
+    (:func:`woof.ingest.real.source_column_assembly`).  real.exe's rule for
+    isobaric input drops the levels within 500 Pa of the surface, so a native
+    HRRR donor's two lowest levels never reached a member and its
+    perturbation there was a line drawn from its 2 m value.  An isobaric
+    donor, and ``physics_mode = "exact"`` (a strict process forces it), keep
+    real.exe's assembly and the bytes they had.
     """
+    #: The assembly rule's mode (None: this process's default) and the donors
+    #: it aligned on model levels, by ID; set for each preparation below.
+    physics_mode = None
+    _model_level_donors = None
+
     def __init__(self, base_store, donor_stores, *, amplitude, cpu_bridge=None, workers=1,
-                 bounds=None):
+                 bounds=None, physics_mode=None):
+        from woof.correct_mode import resolve
+        self.physics_mode = resolve(physics_mode, source="physics_mode").mode
         self.base = NativePhysicalStore(base_store)
         self.donors = {key: NativePhysicalStore(value) for key, value in sorted(donor_stores.items())}
         if len(self.donors) < 2 or any(not isinstance(key, str) or not key for key in self.donors):
@@ -72,6 +88,8 @@ class RecenteredPhysicalPreparation:
         self.backend = ParallelCpuPreprocessBackend(bridge=cpu_bridge, workers=workers)
         self.workers = workers
         self._frames = {}
+        #: Donors aligned as model-level columns, by ID, and the rule used.
+        self._model_level_donors = {}
         self.identity = {
             "schema": SCHEMA, "stage": "physical fields before native real initialization",
             "grid_sha256": self.base.grid_sha256,
@@ -126,7 +144,25 @@ class RecenteredPhysicalPreparation:
             return np.ascontiguousarray(frame.fields["PRES"], dtype=np.float32)
         return self.native.pressure_levels(frame.levels_hpa, frame.fields["PSFC"].shape)
 
-    def _align(self, frame, target_pressure):
+    def _column_assembly(self, pressure, surface, frame, key):
+        """One donor frame's surface level and assembly keywords, as the
+        initializer assembles a start's columns."""
+        from types import SimpleNamespace
+        from woof.correct_mode import resolve
+        from woof.ingest.real import (
+            assembled_surface_pressure, column_assembly_options,
+            source_column_assembly)
+        assembly = source_column_assembly(
+            pressure, SimpleNamespace(**resolve(self.physics_mode).settings),
+            source_levels=getattr(frame, "source_levels", None),
+            surface_pressure=surface)
+        if assembly["zap_close_levels_pa"] == 0.0 and self._model_level_donors is not None:
+            self._model_level_donors[key] = assembly["policy"]
+        return (np.ascontiguousarray(
+            assembled_surface_pressure(surface, pressure[0], assembly), dtype=np.float32),
+            column_assembly_options(assembly))
+
+    def _align(self, frame, target_pressure, key=None):
         fields = frame.fields
         required = (set(PHYSICAL_BOUNDS) - {"SPFH", "Q2"}) | {"SOURCE_OROGRAPHY"}
         if not required <= set(fields):
@@ -149,6 +185,7 @@ class RecenteredPhysicalPreparation:
         reverse = bool(pressure[0,0,0] < pressure[-1,0,0])
         if reverse:
             pressure = np.ascontiguousarray(pressure[::-1])
+        surface, assembly = self._column_assembly(pressure, surface, frame, key)
         plans = {"mass": self.backend.prepare_wrf_vertical(pressure, surface, target_pressure)}
         for key, axis in (("UU", 2), ("VV", 1)):
             plans[key] = self.backend.prepare_wrf_vertical(
@@ -160,18 +197,19 @@ class RecenteredPhysicalPreparation:
             value = np.ascontiguousarray(fields[key][::-1] if reverse else fields[key], dtype=np.float32)
             result[key] = plans.get(key, plans["mass"]).apply(
                 value, np.ascontiguousarray(fields[surface_name], dtype=np.float32),
-                interp_in_logp=True, extrap="temperature" if key == "TT" else "constant")
+                interp_in_logp=True, extrap="temperature" if key == "TT" else "constant",
+                **assembly)
         return result
 
     def _donor_at(self, key, valid_time, target_pressure):
         times = self.donors[key].times
         position = bisect_left(times, valid_time)
         if position < len(times) and times[position] == valid_time:
-            return self._align(self._frame(key, position), target_pressure)
+            return self._align(self._frame(key, position), target_pressure, key)
         if position == 0 or position == len(times):
             raise ValueError(f"donor {key} does not bracket initial/boundary valid time {valid_time}")
-        left = self._align(self._frame(key, position-1), target_pressure)
-        right = self._align(self._frame(key, position), target_pressure)
+        left = self._align(self._frame(key, position-1), target_pressure, key)
+        right = self._align(self._frame(key, position), target_pressure, key)
         weight = (valid_time-times[position-1]).total_seconds() / (times[position]-times[position-1]).total_seconds()
         return {field: self.native.time_blend(
             np.ascontiguousarray(left[field], dtype=np.float32),
@@ -253,4 +291,7 @@ class RecenteredPhysicalPreparation:
         for member, writer in writers.items():
             writer.write(replace(base, fields=member_fields[member]))
             writer.document["source"]["frame_operations"].append(
-                {"valid_time": base.valid_time.isoformat(), "fields": operations})
+                {"valid_time": base.valid_time.isoformat(), "fields": operations,
+                 # Isobaric populations keep the record they had.
+                 **({"model_level_donors": dict(sorted(self._model_level_donors.items()))}
+                    if self._model_level_donors else {})})

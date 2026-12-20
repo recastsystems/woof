@@ -1501,17 +1501,33 @@
         "mapping_base": "rw-wps-aifs-single-step0-donor.mapping.json",
         "clock": "source_cycle_analysis_broadcast",
         "keyless": true,
+        "derivations_append": [
+          {
+            "name": "surface-water-temperature-from-skin",
+            "operation": "copy",
+            "source": "skin_temperature"
+          }
+        ],
+        "surface_temperature_policy": "IFS analysis skin temperature is the ocean SST donor (the open-data analysis publishes no SST); the copy is consumed only over water.",
+        "bound_supplements": {
+          "seaice": {
+            "source_id": "earth2-gfs-physical-analysis-donor",
+            "mapping": "rw-wps-earth2-gdas-donor.mapping.json",
+            "mapping_role": "seaice_mapping",
+            "data_role": "seaice_data",
+            "provenance": "rw-wps-gfs-analysis-seaice.provenance.json",
+            "provenance_role": "seaice_provenance",
+            "fields": [
+              "sea_ice_fraction"
+            ],
+            "grid_alignment": "nearest_coordinate",
+            "time_alignment": "source_cycle_analysis_broadcast",
+            "why": "ECMWF open data publishes sea-ice thickness only, never a concentration; the ecmwf-open-data fetch route takes the same cycle's GFS analysis ICEC record beside the IFS analysis (its seaice_data donor), as profile ecmwf-open-data-oper-grib2-v1 binds it"
+          }
+        },
         "field_overrides": {
           "sea_surface_temperature": {
-            "selectors": [
-              {
-                "format": "grib2",
-                "discipline": 10,
-                "category": 3,
-                "parameter": 0,
-                "level_type": 1
-              }
-            ],
+            "selectors": [],
             "units": {
               "source": "K",
               "target": "K"
@@ -1528,35 +1544,8 @@
             "staggering": "none",
             "missing": {
               "kind": "preserve_mask"
-            }
-          },
-          "sea_ice_fraction": {
-            "selectors": [
-              {
-                "format": "grib2",
-                "discipline": 10,
-                "category": 2,
-                "parameter": 0,
-                "level_type": 1
-              }
-            ],
-            "units": {
-              "source": "1",
-              "target": "1"
             },
-            "source_axes": [
-              "y",
-              "x"
-            ],
-            "target_axes": [
-              "y",
-              "x"
-            ],
-            "location": "surface",
-            "staggering": "none",
-            "missing": {
-              "kind": "preserve_mask"
-            }
+            "derivation": "surface-water-temperature-from-skin"
           },
           "snow_water_equivalent": {
             "selectors": [
@@ -5795,6 +5784,1355 @@
       "ai_cost": "unmeasured"
     },
     "weathernext2": {
+      "name": "WeatherNext 2",
+      "aliases": [],
+      "runtime": "transformers",
+      "earth2studio_extra": "transformers",
+      "kind": "prognostic",
+      "experimental": true,
+      "step_hours": 6,
+      "input_history_steps": 2,
+      "input_history_hours": [
+        -6,
+        0
+      ],
+      "grid": "0.25-degree global 721x1440",
+      "channels": [
+        "t50",
+        "t100",
+        "t150",
+        "t200",
+        "t250",
+        "t300",
+        "t400",
+        "t500",
+        "t600",
+        "t700",
+        "t850",
+        "t925",
+        "t1000",
+        "z50",
+        "z100",
+        "z150",
+        "z200",
+        "z250",
+        "z300",
+        "z400",
+        "z500",
+        "z600",
+        "z700",
+        "z850",
+        "z925",
+        "z1000",
+        "u50",
+        "u100",
+        "u150",
+        "u200",
+        "u250",
+        "u300",
+        "u400",
+        "u500",
+        "u600",
+        "u700",
+        "u850",
+        "u925",
+        "u1000",
+        "v50",
+        "v100",
+        "v150",
+        "v200",
+        "v250",
+        "v300",
+        "v400",
+        "v500",
+        "v600",
+        "v700",
+        "v850",
+        "v925",
+        "v1000",
+        "w50",
+        "w100",
+        "w150",
+        "w200",
+        "w250",
+        "w300",
+        "w400",
+        "w500",
+        "w600",
+        "w700",
+        "w850",
+        "w925",
+        "w1000",
+        "q50",
+        "q100",
+        "q150",
+        "q200",
+        "q250",
+        "q300",
+        "q400",
+        "q500",
+        "q600",
+        "q700",
+        "q850",
+        "q925",
+        "q1000",
+        "t2m",
+        "msl",
+        "v10m",
+        "u10m",
+        "sst",
+        "u100m",
+        "v100m",
+        "tp06"
+      ],
+      "transformers": {
+        "package": "transformers",
+        "pinned_version": "5.27.1",
+        "model_class": "WeatherNext2ForWeatherForecasting",
+        "processor_class": "WeatherNext2FeatureExtractor",
+        "load_kwargs": {
+          "dtype": "float32",
+          "use_kernels": true
+        },
+        "deterministic_algorithms": true,
+        "latitude_order": "ascending",
+        "levels_hpa": [
+          50,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          850,
+          925,
+          1000
+        ],
+        "inputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "geopotential_at_surface": "z",
+          "land_sea_mask": "lsm"
+        },
+        "outputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "total_precipitation_6hr": "tp06"
+        },
+        "derived_inputs": {
+          "sst": [
+            {
+              "copy": "skt"
+            },
+            {
+              "where": {
+                "field": "skt",
+                "op": "<",
+                "value": 271.46
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "sithick",
+                "op": ">",
+                "value": 0.0
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "lsm",
+                "op": ">=",
+                "value": 0.5
+              },
+              "set": "nan"
+            }
+          ]
+        },
+        "derivation_note": "ECMWF open data publishes no sea surface temperature. sst is the IFS skin temperature over water (land-sea mask below 0.5), floored at 271.46 K, the freezing point of sea water and ERA5's SST under sea ice; 271.46 K under sea ice (IFS sea-ice thickness above 0); missing over land, where the processor's nan_fill_values fills it as in training. Against ERA5 at 2025-12-08T00Z this rule is 0.20 K cooler than ERA5 sst on average (area-weighted mean absolute difference 0.26 K); its largest differences are on coasts and lakes.",
+        "ic_surface_levtype": [
+          "z"
+        ],
+        "lead_zero_fill": {
+          "tp06": 0.0
+        },
+        "not_written": "the model's tropical-cyclone diagnostic channels (cyclone_*); they have no Earth-2 vocabulary name"
+      },
+      "weights": {
+        "host": "huggingface",
+        "repository": "weathernext-community/weathernext2",
+        "revision": "893e00ae7795dd960573dd2e42a43b0ffbf5f9b0",
+        "revision_kind": "git_commit",
+        "metadata_url": "https://huggingface.co/api/models/weathernext-community/weathernext2/revision/893e00ae7795dd960573dd2e42a43b0ffbf5f9b0",
+        "gated": false,
+        "account_needed": false,
+        "licence": "CC BY 4.0",
+        "uri": "hf://weathernext-community/weathernext2@893e00ae7795dd960573dd2e42a43b0ffbf5f9b0",
+        "files": [
+          {
+            "path": "attention_mask.safetensors",
+            "size": 1266414452,
+            "sha256": "a21debd23dd10c303091e6177116183eb98fb88c7b88b80ccaf200923a544c03"
+          },
+          {
+            "path": "config.json",
+            "size": 4882,
+            "sha256": "bbc259109e7ffd76b19d856f9f71ce0f999f341b384ca4e65c9bcf63bce8e7f7"
+          },
+          {
+            "path": "generation_config.json",
+            "size": 82,
+            "sha256": "1ca6d396d3b1f69de45a59cc3b9d90a59ef0e8e72cc7e05cee1eaedecfddedfa"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 899615644,
+            "sha256": "444eaac612acc51484ca3f00a2dc1bf81dff6116f112ad5b8635cef8bb9e0fc8"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "size": 49679,
+            "sha256": "fa6f9e48e206671833d83a325f96e084e9d593c3abff3f0d26ae1e8285ddde84"
+          }
+        ]
+      },
+      "licence_class": "permissive",
+      "attribution": "WeatherNext 2 weights by Google DeepMind and Google Research, CC BY 4.0 (https://huggingface.co/weathernext-community/weathernext2); model code in Hugging Face transformers (Apache-2.0), originally google-deepmind/weathernext (Apache-2.0). Initial conditions: ECMWF open data, CC BY 4.0.",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified",
+      "profile": "earth2-pl13-q-netcdf-v1",
+      "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+      "initial_condition_source": "ifs",
+      "donor_policy": {
+        "source": "ifs"
+      },
+      "ic_kwargs": {
+        "source": "google"
+      },
+      "members": {
+        "kind": "native_noise",
+        "population": 1000,
+        "first_seed": 333,
+        "batch_size": 1,
+        "native_rng": {
+          "seed_method": "set_rng"
+        },
+        "perturbation": {
+          "class": "Zero",
+          "parameters": {}
+        },
+        "note": "Functional generative network: member k draws its own 32-value noise vector every step from a CPU torch.Generator seeded first_seed + k, so a member replays alone on any card"
+      },
+      "scope": "Experimental. A research model per Google DeepMind's own model card: not an official warning system and not endorsed by any government meteorological agency. Started here from ECMWF open-data IFS analyses, with sea surface temperature derived from skin temperature (open data publishes none).",
+      "note": "Training run 1 (model1), the default checkpoint of the WeatherNext 2 card.",
+      "ai_cost": "unmeasured",
+      "min_vram_gib": 16.0,
+      "vram_note": "WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, gpuwm fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype)."
+    },
+    "weathernext2-model2": {
+      "name": "WeatherNext 2 (training run 2)",
+      "aliases": [],
+      "runtime": "transformers",
+      "earth2studio_extra": "transformers",
+      "kind": "prognostic",
+      "experimental": true,
+      "step_hours": 6,
+      "input_history_steps": 2,
+      "input_history_hours": [
+        -6,
+        0
+      ],
+      "grid": "0.25-degree global 721x1440",
+      "channels": [
+        "t50",
+        "t100",
+        "t150",
+        "t200",
+        "t250",
+        "t300",
+        "t400",
+        "t500",
+        "t600",
+        "t700",
+        "t850",
+        "t925",
+        "t1000",
+        "z50",
+        "z100",
+        "z150",
+        "z200",
+        "z250",
+        "z300",
+        "z400",
+        "z500",
+        "z600",
+        "z700",
+        "z850",
+        "z925",
+        "z1000",
+        "u50",
+        "u100",
+        "u150",
+        "u200",
+        "u250",
+        "u300",
+        "u400",
+        "u500",
+        "u600",
+        "u700",
+        "u850",
+        "u925",
+        "u1000",
+        "v50",
+        "v100",
+        "v150",
+        "v200",
+        "v250",
+        "v300",
+        "v400",
+        "v500",
+        "v600",
+        "v700",
+        "v850",
+        "v925",
+        "v1000",
+        "w50",
+        "w100",
+        "w150",
+        "w200",
+        "w250",
+        "w300",
+        "w400",
+        "w500",
+        "w600",
+        "w700",
+        "w850",
+        "w925",
+        "w1000",
+        "q50",
+        "q100",
+        "q150",
+        "q200",
+        "q250",
+        "q300",
+        "q400",
+        "q500",
+        "q600",
+        "q700",
+        "q850",
+        "q925",
+        "q1000",
+        "t2m",
+        "msl",
+        "v10m",
+        "u10m",
+        "sst",
+        "u100m",
+        "v100m",
+        "tp06"
+      ],
+      "transformers": {
+        "package": "transformers",
+        "pinned_version": "5.27.1",
+        "model_class": "WeatherNext2ForWeatherForecasting",
+        "processor_class": "WeatherNext2FeatureExtractor",
+        "load_kwargs": {
+          "dtype": "float32",
+          "use_kernels": true
+        },
+        "deterministic_algorithms": true,
+        "latitude_order": "ascending",
+        "levels_hpa": [
+          50,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          850,
+          925,
+          1000
+        ],
+        "inputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "geopotential_at_surface": "z",
+          "land_sea_mask": "lsm"
+        },
+        "outputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "total_precipitation_6hr": "tp06"
+        },
+        "derived_inputs": {
+          "sst": [
+            {
+              "copy": "skt"
+            },
+            {
+              "where": {
+                "field": "skt",
+                "op": "<",
+                "value": 271.46
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "sithick",
+                "op": ">",
+                "value": 0.0
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "lsm",
+                "op": ">=",
+                "value": 0.5
+              },
+              "set": "nan"
+            }
+          ]
+        },
+        "derivation_note": "ECMWF open data publishes no sea surface temperature. sst is the IFS skin temperature over water (land-sea mask below 0.5), floored at 271.46 K, the freezing point of sea water and ERA5's SST under sea ice; 271.46 K under sea ice (IFS sea-ice thickness above 0); missing over land, where the processor's nan_fill_values fills it as in training. Against ERA5 at 2025-12-08T00Z this rule is 0.20 K cooler than ERA5 sst on average (area-weighted mean absolute difference 0.26 K); its largest differences are on coasts and lakes.",
+        "ic_surface_levtype": [
+          "z"
+        ],
+        "lead_zero_fill": {
+          "tp06": 0.0
+        },
+        "not_written": "the model's tropical-cyclone diagnostic channels (cyclone_*); they have no Earth-2 vocabulary name"
+      },
+      "weights": {
+        "host": "huggingface",
+        "repository": "weathernext-community/weathernext2-model2",
+        "revision": "d107de1a49211889245075de247b4bcc4d46e447",
+        "revision_kind": "git_commit",
+        "metadata_url": "https://huggingface.co/api/models/weathernext-community/weathernext2-model2/revision/d107de1a49211889245075de247b4bcc4d46e447",
+        "gated": false,
+        "account_needed": false,
+        "licence": "CC BY 4.0",
+        "uri": "hf://weathernext-community/weathernext2-model2@d107de1a49211889245075de247b4bcc4d46e447",
+        "files": [
+          {
+            "path": "attention_mask.safetensors",
+            "size": 1266414452,
+            "sha256": "a21debd23dd10c303091e6177116183eb98fb88c7b88b80ccaf200923a544c03"
+          },
+          {
+            "path": "config.json",
+            "size": 4882,
+            "sha256": "bbc259109e7ffd76b19d856f9f71ce0f999f341b384ca4e65c9bcf63bce8e7f7"
+          },
+          {
+            "path": "generation_config.json",
+            "size": 82,
+            "sha256": "1ca6d396d3b1f69de45a59cc3b9d90a59ef0e8e72cc7e05cee1eaedecfddedfa"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 899615644,
+            "sha256": "3886c4104cb0782aca76f2fc0245a40cfc22384d9244c4e4f15fac5c421e01b3"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "size": 49679,
+            "sha256": "fa6f9e48e206671833d83a325f96e084e9d593c3abff3f0d26ae1e8285ddde84"
+          }
+        ]
+      },
+      "licence_class": "permissive",
+      "attribution": "WeatherNext 2 weights by Google DeepMind and Google Research, CC BY 4.0 (https://huggingface.co/weathernext-community/weathernext2-model2); model code in Hugging Face transformers (Apache-2.0), originally google-deepmind/weathernext (Apache-2.0). Initial conditions: ECMWF open data, CC BY 4.0.",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified",
+      "profile": "earth2-pl13-q-netcdf-v1",
+      "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+      "initial_condition_source": "ifs",
+      "donor_policy": {
+        "source": "ifs"
+      },
+      "ic_kwargs": {
+        "source": "google"
+      },
+      "members": {
+        "kind": "native_noise",
+        "population": 1000,
+        "first_seed": 333,
+        "batch_size": 1,
+        "native_rng": {
+          "seed_method": "set_rng"
+        },
+        "perturbation": {
+          "class": "Zero",
+          "parameters": {}
+        },
+        "note": "Functional generative network: member k draws its own 32-value noise vector every step from a CPU torch.Generator seeded first_seed + k, so a member replays alone on any card"
+      },
+      "scope": "Experimental. A research model per Google DeepMind's own model card: not an official warning system and not endorsed by any government meteorological agency. Started here from ECMWF open-data IFS analyses, with sea surface temperature derived from skin temperature (open data publishes none).",
+      "note": "Training run 2 of four independently trained checkpoints; with weathernext2 (run 1) it forms the card's multi-model ensemble: run each row for its members and pool them.",
+      "ai_cost": "unmeasured",
+      "min_vram_gib": 16.0,
+      "vram_note": "WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, gpuwm fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2."
+    },
+    "weathernext2-model3": {
+      "name": "WeatherNext 2 (training run 3)",
+      "aliases": [],
+      "runtime": "transformers",
+      "earth2studio_extra": "transformers",
+      "kind": "prognostic",
+      "experimental": true,
+      "step_hours": 6,
+      "input_history_steps": 2,
+      "input_history_hours": [
+        -6,
+        0
+      ],
+      "grid": "0.25-degree global 721x1440",
+      "channels": [
+        "t50",
+        "t100",
+        "t150",
+        "t200",
+        "t250",
+        "t300",
+        "t400",
+        "t500",
+        "t600",
+        "t700",
+        "t850",
+        "t925",
+        "t1000",
+        "z50",
+        "z100",
+        "z150",
+        "z200",
+        "z250",
+        "z300",
+        "z400",
+        "z500",
+        "z600",
+        "z700",
+        "z850",
+        "z925",
+        "z1000",
+        "u50",
+        "u100",
+        "u150",
+        "u200",
+        "u250",
+        "u300",
+        "u400",
+        "u500",
+        "u600",
+        "u700",
+        "u850",
+        "u925",
+        "u1000",
+        "v50",
+        "v100",
+        "v150",
+        "v200",
+        "v250",
+        "v300",
+        "v400",
+        "v500",
+        "v600",
+        "v700",
+        "v850",
+        "v925",
+        "v1000",
+        "w50",
+        "w100",
+        "w150",
+        "w200",
+        "w250",
+        "w300",
+        "w400",
+        "w500",
+        "w600",
+        "w700",
+        "w850",
+        "w925",
+        "w1000",
+        "q50",
+        "q100",
+        "q150",
+        "q200",
+        "q250",
+        "q300",
+        "q400",
+        "q500",
+        "q600",
+        "q700",
+        "q850",
+        "q925",
+        "q1000",
+        "t2m",
+        "msl",
+        "v10m",
+        "u10m",
+        "sst",
+        "u100m",
+        "v100m",
+        "tp06"
+      ],
+      "transformers": {
+        "package": "transformers",
+        "pinned_version": "5.27.1",
+        "model_class": "WeatherNext2ForWeatherForecasting",
+        "processor_class": "WeatherNext2FeatureExtractor",
+        "load_kwargs": {
+          "dtype": "float32",
+          "use_kernels": true
+        },
+        "deterministic_algorithms": true,
+        "latitude_order": "ascending",
+        "levels_hpa": [
+          50,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          850,
+          925,
+          1000
+        ],
+        "inputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "geopotential_at_surface": "z",
+          "land_sea_mask": "lsm"
+        },
+        "outputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "total_precipitation_6hr": "tp06"
+        },
+        "derived_inputs": {
+          "sst": [
+            {
+              "copy": "skt"
+            },
+            {
+              "where": {
+                "field": "skt",
+                "op": "<",
+                "value": 271.46
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "sithick",
+                "op": ">",
+                "value": 0.0
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "lsm",
+                "op": ">=",
+                "value": 0.5
+              },
+              "set": "nan"
+            }
+          ]
+        },
+        "derivation_note": "ECMWF open data publishes no sea surface temperature. sst is the IFS skin temperature over water (land-sea mask below 0.5), floored at 271.46 K, the freezing point of sea water and ERA5's SST under sea ice; 271.46 K under sea ice (IFS sea-ice thickness above 0); missing over land, where the processor's nan_fill_values fills it as in training. Against ERA5 at 2025-12-08T00Z this rule is 0.20 K cooler than ERA5 sst on average (area-weighted mean absolute difference 0.26 K); its largest differences are on coasts and lakes.",
+        "ic_surface_levtype": [
+          "z"
+        ],
+        "lead_zero_fill": {
+          "tp06": 0.0
+        },
+        "not_written": "the model's tropical-cyclone diagnostic channels (cyclone_*); they have no Earth-2 vocabulary name"
+      },
+      "weights": {
+        "host": "huggingface",
+        "repository": "weathernext-community/weathernext2-model3",
+        "revision": "3f24fe4d6078b961660026b941065743adf34df4",
+        "revision_kind": "git_commit",
+        "metadata_url": "https://huggingface.co/api/models/weathernext-community/weathernext2-model3/revision/3f24fe4d6078b961660026b941065743adf34df4",
+        "gated": false,
+        "account_needed": false,
+        "licence": "CC BY 4.0",
+        "uri": "hf://weathernext-community/weathernext2-model3@3f24fe4d6078b961660026b941065743adf34df4",
+        "files": [
+          {
+            "path": "attention_mask.safetensors",
+            "size": 1266414452,
+            "sha256": "a21debd23dd10c303091e6177116183eb98fb88c7b88b80ccaf200923a544c03"
+          },
+          {
+            "path": "config.json",
+            "size": 4882,
+            "sha256": "bbc259109e7ffd76b19d856f9f71ce0f999f341b384ca4e65c9bcf63bce8e7f7"
+          },
+          {
+            "path": "generation_config.json",
+            "size": 82,
+            "sha256": "1ca6d396d3b1f69de45a59cc3b9d90a59ef0e8e72cc7e05cee1eaedecfddedfa"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 899615644,
+            "sha256": "dd1587e321f75f34eaad86884143eb5464231d8d65c2d63ae709fa62587feff7"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "size": 49679,
+            "sha256": "fa6f9e48e206671833d83a325f96e084e9d593c3abff3f0d26ae1e8285ddde84"
+          }
+        ]
+      },
+      "licence_class": "permissive",
+      "attribution": "WeatherNext 2 weights by Google DeepMind and Google Research, CC BY 4.0 (https://huggingface.co/weathernext-community/weathernext2-model3); model code in Hugging Face transformers (Apache-2.0), originally google-deepmind/weathernext (Apache-2.0). Initial conditions: ECMWF open data, CC BY 4.0.",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified",
+      "profile": "earth2-pl13-q-netcdf-v1",
+      "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+      "initial_condition_source": "ifs",
+      "donor_policy": {
+        "source": "ifs"
+      },
+      "ic_kwargs": {
+        "source": "google"
+      },
+      "members": {
+        "kind": "native_noise",
+        "population": 1000,
+        "first_seed": 333,
+        "batch_size": 1,
+        "native_rng": {
+          "seed_method": "set_rng"
+        },
+        "perturbation": {
+          "class": "Zero",
+          "parameters": {}
+        },
+        "note": "Functional generative network: member k draws its own 32-value noise vector every step from a CPU torch.Generator seeded first_seed + k, so a member replays alone on any card"
+      },
+      "scope": "Experimental. A research model per Google DeepMind's own model card: not an official warning system and not endorsed by any government meteorological agency. Started here from ECMWF open-data IFS analyses, with sea surface temperature derived from skin temperature (open data publishes none).",
+      "note": "Training run 3 of four independently trained checkpoints; with weathernext2 (run 1) it forms the card's multi-model ensemble: run each row for its members and pool them.",
+      "ai_cost": "unmeasured",
+      "min_vram_gib": 16.0,
+      "vram_note": "WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, gpuwm fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2."
+    },
+    "weathernext2-model4": {
+      "name": "WeatherNext 2 (training run 4)",
+      "aliases": [],
+      "runtime": "transformers",
+      "earth2studio_extra": "transformers",
+      "kind": "prognostic",
+      "experimental": true,
+      "step_hours": 6,
+      "input_history_steps": 2,
+      "input_history_hours": [
+        -6,
+        0
+      ],
+      "grid": "0.25-degree global 721x1440",
+      "channels": [
+        "t50",
+        "t100",
+        "t150",
+        "t200",
+        "t250",
+        "t300",
+        "t400",
+        "t500",
+        "t600",
+        "t700",
+        "t850",
+        "t925",
+        "t1000",
+        "z50",
+        "z100",
+        "z150",
+        "z200",
+        "z250",
+        "z300",
+        "z400",
+        "z500",
+        "z600",
+        "z700",
+        "z850",
+        "z925",
+        "z1000",
+        "u50",
+        "u100",
+        "u150",
+        "u200",
+        "u250",
+        "u300",
+        "u400",
+        "u500",
+        "u600",
+        "u700",
+        "u850",
+        "u925",
+        "u1000",
+        "v50",
+        "v100",
+        "v150",
+        "v200",
+        "v250",
+        "v300",
+        "v400",
+        "v500",
+        "v600",
+        "v700",
+        "v850",
+        "v925",
+        "v1000",
+        "w50",
+        "w100",
+        "w150",
+        "w200",
+        "w250",
+        "w300",
+        "w400",
+        "w500",
+        "w600",
+        "w700",
+        "w850",
+        "w925",
+        "w1000",
+        "q50",
+        "q100",
+        "q150",
+        "q200",
+        "q250",
+        "q300",
+        "q400",
+        "q500",
+        "q600",
+        "q700",
+        "q850",
+        "q925",
+        "q1000",
+        "t2m",
+        "msl",
+        "v10m",
+        "u10m",
+        "sst",
+        "u100m",
+        "v100m",
+        "tp06"
+      ],
+      "transformers": {
+        "package": "transformers",
+        "pinned_version": "5.27.1",
+        "model_class": "WeatherNext2ForWeatherForecasting",
+        "processor_class": "WeatherNext2FeatureExtractor",
+        "load_kwargs": {
+          "dtype": "float32",
+          "use_kernels": true
+        },
+        "deterministic_algorithms": true,
+        "latitude_order": "ascending",
+        "levels_hpa": [
+          50,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          850,
+          925,
+          1000
+        ],
+        "inputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "geopotential_at_surface": "z",
+          "land_sea_mask": "lsm"
+        },
+        "outputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "100m_u_component_of_wind": "u100m",
+          "100m_v_component_of_wind": "v100m",
+          "total_precipitation_6hr": "tp06"
+        },
+        "derived_inputs": {
+          "sst": [
+            {
+              "copy": "skt"
+            },
+            {
+              "where": {
+                "field": "skt",
+                "op": "<",
+                "value": 271.46
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "sithick",
+                "op": ">",
+                "value": 0.0
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "lsm",
+                "op": ">=",
+                "value": 0.5
+              },
+              "set": "nan"
+            }
+          ]
+        },
+        "derivation_note": "ECMWF open data publishes no sea surface temperature. sst is the IFS skin temperature over water (land-sea mask below 0.5), floored at 271.46 K, the freezing point of sea water and ERA5's SST under sea ice; 271.46 K under sea ice (IFS sea-ice thickness above 0); missing over land, where the processor's nan_fill_values fills it as in training. Against ERA5 at 2025-12-08T00Z this rule is 0.20 K cooler than ERA5 sst on average (area-weighted mean absolute difference 0.26 K); its largest differences are on coasts and lakes.",
+        "ic_surface_levtype": [
+          "z"
+        ],
+        "lead_zero_fill": {
+          "tp06": 0.0
+        },
+        "not_written": "the model's tropical-cyclone diagnostic channels (cyclone_*); they have no Earth-2 vocabulary name"
+      },
+      "weights": {
+        "host": "huggingface",
+        "repository": "weathernext-community/weathernext2-model4",
+        "revision": "af99b18a746a45e9f8fb3ea6ffe4451670e4f106",
+        "revision_kind": "git_commit",
+        "metadata_url": "https://huggingface.co/api/models/weathernext-community/weathernext2-model4/revision/af99b18a746a45e9f8fb3ea6ffe4451670e4f106",
+        "gated": false,
+        "account_needed": false,
+        "licence": "CC BY 4.0",
+        "uri": "hf://weathernext-community/weathernext2-model4@af99b18a746a45e9f8fb3ea6ffe4451670e4f106",
+        "files": [
+          {
+            "path": "attention_mask.safetensors",
+            "size": 1266414452,
+            "sha256": "a21debd23dd10c303091e6177116183eb98fb88c7b88b80ccaf200923a544c03"
+          },
+          {
+            "path": "config.json",
+            "size": 4882,
+            "sha256": "bbc259109e7ffd76b19d856f9f71ce0f999f341b384ca4e65c9bcf63bce8e7f7"
+          },
+          {
+            "path": "generation_config.json",
+            "size": 82,
+            "sha256": "1ca6d396d3b1f69de45a59cc3b9d90a59ef0e8e72cc7e05cee1eaedecfddedfa"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 899615644,
+            "sha256": "6e183069ae6926d45c438b901ac8cdc7b459c8b1df70d2068e46363a1d53030c"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "size": 49679,
+            "sha256": "fa6f9e48e206671833d83a325f96e084e9d593c3abff3f0d26ae1e8285ddde84"
+          }
+        ]
+      },
+      "licence_class": "permissive",
+      "attribution": "WeatherNext 2 weights by Google DeepMind and Google Research, CC BY 4.0 (https://huggingface.co/weathernext-community/weathernext2-model4); model code in Hugging Face transformers (Apache-2.0), originally google-deepmind/weathernext (Apache-2.0). Initial conditions: ECMWF open data, CC BY 4.0.",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified",
+      "profile": "earth2-pl13-q-netcdf-v1",
+      "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+      "initial_condition_source": "ifs",
+      "donor_policy": {
+        "source": "ifs"
+      },
+      "ic_kwargs": {
+        "source": "google"
+      },
+      "members": {
+        "kind": "native_noise",
+        "population": 1000,
+        "first_seed": 333,
+        "batch_size": 1,
+        "native_rng": {
+          "seed_method": "set_rng"
+        },
+        "perturbation": {
+          "class": "Zero",
+          "parameters": {}
+        },
+        "note": "Functional generative network: member k draws its own 32-value noise vector every step from a CPU torch.Generator seeded first_seed + k, so a member replays alone on any card"
+      },
+      "scope": "Experimental. A research model per Google DeepMind's own model card: not an official warning system and not endorsed by any government meteorological agency. Started here from ECMWF open-data IFS analyses, with sea surface temperature derived from skin temperature (open data publishes none).",
+      "note": "Training run 4 of four independently trained checkpoints; with weathernext2 (run 1) it forms the card's multi-model ensemble: run each row for its members and pool them.",
+      "ai_cost": "unmeasured",
+      "min_vram_gib": 16.0,
+      "vram_note": "WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, gpuwm fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2."
+    },
+    "weathernext2-mini": {
+      "name": "WeatherNext 2 Mini",
+      "aliases": [],
+      "runtime": "transformers",
+      "earth2studio_extra": "transformers",
+      "kind": "prognostic",
+      "experimental": true,
+      "step_hours": 6,
+      "input_history_steps": 2,
+      "input_history_hours": [
+        -6,
+        0
+      ],
+      "grid": "1-degree global 181x360",
+      "channels": [
+        "t50",
+        "t100",
+        "t150",
+        "t200",
+        "t250",
+        "t300",
+        "t400",
+        "t500",
+        "t600",
+        "t700",
+        "t850",
+        "t925",
+        "t1000",
+        "z50",
+        "z100",
+        "z150",
+        "z200",
+        "z250",
+        "z300",
+        "z400",
+        "z500",
+        "z600",
+        "z700",
+        "z850",
+        "z925",
+        "z1000",
+        "u50",
+        "u100",
+        "u150",
+        "u200",
+        "u250",
+        "u300",
+        "u400",
+        "u500",
+        "u600",
+        "u700",
+        "u850",
+        "u925",
+        "u1000",
+        "v50",
+        "v100",
+        "v150",
+        "v200",
+        "v250",
+        "v300",
+        "v400",
+        "v500",
+        "v600",
+        "v700",
+        "v850",
+        "v925",
+        "v1000",
+        "w50",
+        "w100",
+        "w150",
+        "w200",
+        "w250",
+        "w300",
+        "w400",
+        "w500",
+        "w600",
+        "w700",
+        "w850",
+        "w925",
+        "w1000",
+        "q50",
+        "q100",
+        "q150",
+        "q200",
+        "q250",
+        "q300",
+        "q400",
+        "q500",
+        "q600",
+        "q700",
+        "q850",
+        "q925",
+        "q1000",
+        "t2m",
+        "msl",
+        "v10m",
+        "u10m",
+        "sst",
+        "tp06"
+      ],
+      "transformers": {
+        "package": "transformers",
+        "pinned_version": "5.27.1",
+        "model_class": "WeatherNext2ForWeatherForecasting",
+        "processor_class": "WeatherNext2FeatureExtractor",
+        "load_kwargs": {
+          "dtype": "float32",
+          "use_kernels": true
+        },
+        "deterministic_algorithms": true,
+        "latitude_order": "ascending",
+        "levels_hpa": [
+          50,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          850,
+          925,
+          1000
+        ],
+        "inputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "geopotential_at_surface": "z",
+          "land_sea_mask": "lsm"
+        },
+        "outputs": {
+          "temperature": "t{level}",
+          "geopotential": "z{level}",
+          "u_component_of_wind": "u{level}",
+          "v_component_of_wind": "v{level}",
+          "vertical_velocity": "w{level}",
+          "specific_humidity": "q{level}",
+          "2m_temperature": "t2m",
+          "mean_sea_level_pressure": "msl",
+          "10m_v_component_of_wind": "v10m",
+          "10m_u_component_of_wind": "u10m",
+          "sea_surface_temperature": "sst",
+          "total_precipitation_6hr": "tp06"
+        },
+        "derived_inputs": {
+          "sst": [
+            {
+              "copy": "skt"
+            },
+            {
+              "where": {
+                "field": "skt",
+                "op": "<",
+                "value": 271.46
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "sithick",
+                "op": ">",
+                "value": 0.0
+              },
+              "set": 271.46
+            },
+            {
+              "where": {
+                "field": "lsm",
+                "op": ">=",
+                "value": 0.5
+              },
+              "set": "nan"
+            }
+          ]
+        },
+        "derivation_note": "ECMWF open data publishes no sea surface temperature. sst is the IFS skin temperature over water (land-sea mask below 0.5), floored at 271.46 K, the freezing point of sea water and ERA5's SST under sea ice; 271.46 K under sea ice (IFS sea-ice thickness above 0); missing over land, where the processor's nan_fill_values fills it as in training. Against ERA5 at 2025-12-08T00Z this rule is 0.20 K cooler than ERA5 sst on average (area-weighted mean absolute difference 0.26 K); its largest differences are on coasts and lakes.",
+        "ic_surface_levtype": [
+          "z"
+        ],
+        "lead_zero_fill": {
+          "tp06": 0.0
+        },
+        "not_written": "the model's tropical-cyclone diagnostic channels (cyclone_*); they have no Earth-2 vocabulary name"
+      },
+      "weights": {
+        "host": "huggingface",
+        "repository": "weathernext-community/weathernext2-mini",
+        "revision": "d6dc14db73874d36285b9cfd34c4e1fd8723605c",
+        "revision_kind": "git_commit",
+        "metadata_url": "https://huggingface.co/api/models/weathernext-community/weathernext2-mini/revision/d6dc14db73874d36285b9cfd34c4e1fd8723605c",
+        "gated": false,
+        "account_needed": false,
+        "licence": "CC BY 4.0",
+        "uri": "hf://weathernext-community/weathernext2-mini@d6dc14db73874d36285b9cfd34c4e1fd8723605c",
+        "files": [
+          {
+            "path": "attention_mask.safetensors",
+            "size": 79691244,
+            "sha256": "199e8cf14d174cc646089efcb0c92df1f9dbef5f7a5947a2a965f6ea4482a70f"
+          },
+          {
+            "path": "config.json",
+            "size": 4674,
+            "sha256": "a785c3edcbe23e71b026d2f48e6ea49b361dd577841b0697484a33d982a827d8"
+          },
+          {
+            "path": "generation_config.json",
+            "size": 82,
+            "sha256": "1ca6d396d3b1f69de45a59cc3b9d90a59ef0e8e72cc7e05cee1eaedecfddedfa"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 237192556,
+            "sha256": "b409c80bf643dd363d67c58795fb6bbc1c95a846ee2519da7dbf724b3f6fbd0f"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "size": 49550,
+            "sha256": "ffba14382700c46dea5991497903e8340b3078962bf7fd87c9a4da0649466a50"
+          }
+        ]
+      },
+      "licence_class": "permissive",
+      "attribution": "WeatherNext 2 weights by Google DeepMind and Google Research, CC BY 4.0 (https://huggingface.co/weathernext-community/weathernext2-mini); model code in Hugging Face transformers (Apache-2.0), originally google-deepmind/weathernext (Apache-2.0). Initial conditions: ECMWF open data, CC BY 4.0.",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified",
+      "profile": "earth2-pl13-q-netcdf-v1",
+      "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+      "initial_condition_source": "ifs",
+      "donor_policy": {
+        "source": "ifs"
+      },
+      "ic_kwargs": {
+        "source": "google"
+      },
+      "members": {
+        "kind": "native_noise",
+        "population": 1000,
+        "first_seed": 333,
+        "batch_size": 1,
+        "native_rng": {
+          "seed_method": "set_rng"
+        },
+        "perturbation": {
+          "class": "Zero",
+          "parameters": {}
+        },
+        "note": "Functional generative network: member k draws its own 32-value noise vector every step from a CPU torch.Generator seeded first_seed + k, so a member replays alone on any card"
+      },
+      "scope": "Experimental. A research model per Google DeepMind's own model card: not an official warning system and not endorsed by any government meteorological agency. Started here from ECMWF open-data IFS analyses, with sea surface temperature derived from skin temperature (open data publishes none).",
+      "note": "1-degree Mini: no 100 m winds. Initial fields are taken from the 0.25-degree IFS grid at the 1-degree points (every fourth point), not area-averaged. A smoke-size model, not the product shape.",
+      "ai_cost": "unmeasured",
+      "min_vram_gib": 4.0,
+      "vram_note": "WeatherNext 2 Mini (1 degree) needs 4 GiB of free GPU memory in float32 with the Hub kernels, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, gpuwm fetch --source earth2 --model weathernext2-mini --cycle 2026-12-08T00 --hours 6 --member 0 through the managed Earth-2 environment: card memory peak 3,370 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 2.385 GiB, max_memory_reserved 2.598 GiB (earth2-run.json); 4 GiB is that peak rounded up. On an RTX 5070 Ti 16 GB, 2 members to 24 h, torch peaked at 2.425 GiB allocated."
+    },
+    "weathernext-cyclones": {
       "name": "WeatherNext2Cyclones",
       "aliases": [],
       "earth2studio_class": "WeatherNext2Cyclones",
@@ -6012,9 +7350,10 @@
           "parameters": {}
         }
       },
-      "ai_cost": "unmeasured"
+      "ai_cost": "unmeasured",
+      "note": "Earth2Studio's WeatherNext2Cyclones class with the GCS WeatherNextCyclones parameters (JAX). Listed as weathernext2 until 2026-12-18; that name now runs WeatherNext 2 itself. Not measured here."
     },
-    "weathernext2-mini": {
+    "weathernext-cyclones-mini": {
       "name": "WeatherNext2CyclonesMini",
       "aliases": [],
       "earth2studio_class": "WeatherNext2CyclonesMini",
@@ -6230,7 +7569,8 @@
           "parameters": {}
         }
       },
-      "ai_cost": "unmeasured"
+      "ai_cost": "unmeasured",
+      "note": "Earth2Studio's WeatherNext2CyclonesMini class with the GCS WeatherNextCyclones Mini parameters (JAX). Listed as weathernext2-mini until 2026-12-18; that name now runs WeatherNext 2 Mini. Not measured here."
     },
     "dlesym": {
       "name": "DLESyMLatLon",

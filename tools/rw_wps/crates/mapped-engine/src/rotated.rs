@@ -169,6 +169,75 @@ pub fn declared_grid_rotation(parameters: &RotatedParameters) -> (Vec<f64>, Vec<
 mod tests {
     use super::*;
 
+    /// RAP's full North American lattice (wrfprs / wrfnat, NCEP GDT
+    /// 3.32769) as grib-core restates it from the 2026-11-17 18Z bytes.
+    fn rap() -> RotatedParameters {
+        RotatedParameters {
+            lat1: -50.7434445,
+            lon1: 302.007492,
+            dlat_deg: 0.121833,
+            dlon_deg: 0.121833,
+            nx: 953,
+            ny: 834,
+            south_pole_lat: -36.0,
+            south_pole_lon: 254.0,
+            rotation_angle: 0.0,
+            earth_radius_m: 6_371_229.0,
+            shape_of_earth: 6,
+        }
+    }
+
+    #[test]
+    fn rap_first_point_is_where_its_own_section_states_it() {
+        // Octets 47-54 of the section: 10.590603 S, 220.914154 E.
+        let frame = RotatedFrame::from_declaration(&rap());
+        let (lat, lon) = frame.to_geographic(-50.7434445, 302.007492);
+        assert!((lat + 10.590603).abs() < 1e-4, "lat {lat}");
+        assert!((lon - (220.914154 - 360.0)).abs() < 1e-4, "lon {lon}");
+    }
+
+    #[test]
+    fn rap_grid_relative_wind_turns_by_the_lattice_bearing() {
+        // Independent of the frame's own tangent algebra: walk a small
+        // step along the lattice row and take the geographic bearing of
+        // the displacement.  That bearing is the angle a grid-relative
+        // wind must be turned by to become earth-relative.
+        let frame = RotatedFrame::from_declaration(&rap());
+        let p = rap();
+        for (j, i) in [(0i64, 0i64), (0, 952), (833, 0), (833, 952), (200, 100), (600, 800)] {
+            let rlat = p.lat1 + j as f64 * p.dlat_deg;
+            let rlon = p.lon1 + i as f64 * p.dlon_deg;
+            let (lat0, lon0) = frame.to_geographic(rlat, rlon - 5e-4);
+            let (lat1, lon1) = frame.to_geographic(rlat, rlon + 5e-4);
+            let (lat, _) = frame.to_geographic(rlat, rlon);
+            let mut dlon = lon1 - lon0;
+            if dlon > 180.0 {
+                dlon -= 360.0;
+            } else if dlon < -180.0 {
+                dlon += 360.0;
+            }
+            let bearing = (lat1 - lat0).atan2(dlon * lat.to_radians().cos());
+            let (sin_a, cos_a) = frame.wind_rotation(rlat, rlon);
+            assert!(
+                (sin_a - bearing.sin()).abs() < 1e-6 && (cos_a - bearing.cos()).abs() < 1e-6,
+                "cell ({j}, {i}): rotation ({sin_a}, {cos_a}), bearing {} deg",
+                bearing.to_degrees()
+            );
+            // A 10 m/s wind along the lattice row, turned to earth axes,
+            // keeps its speed and blows along that bearing.
+            let (u, v) = (10.0_f64, 0.0_f64);
+            let (u_earth, v_earth) = (u * cos_a - v * sin_a, v * cos_a + u * sin_a);
+            assert!((u_earth.hypot(v_earth) - 10.0).abs() < 1e-9);
+            assert!((v_earth.atan2(u_earth) - bearing).abs() < 1e-6);
+        }
+        // On the centre meridian the lattice row runs due east.
+        let (sin_a, cos_a) = frame.wind_rotation(-10.0, 0.0);
+        assert!(sin_a.abs() < 1e-12 && (cos_a - 1.0).abs() < 1e-12);
+        // At the south-west corner it runs well north of east.
+        let (sin_a, _) = frame.wind_rotation(p.lat1, p.lon1);
+        assert!(sin_a > 0.1, "corner sin {sin_a}");
+    }
+
     /// HRDPS continental 2.5 km, as MSC Datamart published it on
     /// 2026-10-28 (GDT 3.1, shape of earth 6).
     fn hrdps() -> RotatedParameters {

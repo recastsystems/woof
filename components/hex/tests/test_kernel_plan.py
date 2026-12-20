@@ -83,6 +83,7 @@ class _StubCompiler:
 
 
 def _fresh(monkeypatch, compiler):
+    monkeypatch.setattr(kernel_plan.compile_memory, "available_mib", lambda: 512_000)   # not this machine's free memory
     monkeypatch.setattr(kernel_plan, "_compiler", lambda: compiler)
     monkeypatch.setattr(kernel_plan, "compiler_identity", lambda: {"stub": 1})
     monkeypatch.setattr(kernel_plan, "_current_device", lambda: None)
@@ -455,7 +456,7 @@ def test_foreground_compile_during_background_plan_loading_is_not_duplicated(mon
     original = kernel_plan.load_plan
     def held():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return original()
     monkeypatch.setattr(kernel_plan, "load_plan", held)
     monkeypatch.setattr(kernel_prewarm, "enabled", lambda: True)
@@ -463,7 +464,7 @@ def test_foreground_compile_during_background_plan_loading_is_not_duplicated(mon
     monkeypatch.setattr(kernel_prewarm, "_start_manifest_replay", lambda device, pool: None)
     future = kernel_prewarm.start_replay_async()
     try:
-        assert entered.wait(5)
+        assert entered.wait(120)
         image = compiler._compile_using_nvrtc_no_warning(*requests[0][0])
         assert len(compiler.calls) == 1
     finally:
@@ -816,9 +817,9 @@ def test_the_catalog_starts_the_longest_sources_first():
 
 def test_compile_pool_default_is_capped_by_available_memory(monkeypatch):
     """32 spawn compile workers peaked at 13-15 GB host RSS for one cold
-    compile (jacobbieker/woof#239): the default holds COMPILE_WORKER_BYTES
-    per worker within COMPILE_MEMORY_SHARE of the available memory; the
-    variable overrides the memory cap."""
+    compile (jacobbieker/woof#239): the default holds compile_memory.WORKER_MIB
+    per worker within compile_memory.SHARE of the available memory; the
+    variable sets the count instead."""
     from woof.ingest import preparation_workers
     monkeypatch.delenv(kernel_plan.WORKERS_ENVIRONMENT, raising=False)
     monkeypatch.setattr(kernel_plan.os, "sched_getaffinity", lambda pid: set(range(32)), raising=False)

@@ -1,10 +1,13 @@
-"""Scalar transport sub-steps when the vertical Courant number of the transport step passes 1 (on by default).
+"""Scalar transport sub-steps when the vertical or donor Courant bound exceeds 1 (on by default).
 
 MPAS-A's split transport (``config_split_dynamics_transport``, the only schedule hex's v8.4.1 drivers run) moves every
 scalar once per model step with the step's time-averaged mass fluxes: a three-stage Runge-Kutta over the whole step,
 the last stage with the monotonic flux-corrected limiter. The dynamics take three sub-steps of a third of that step,
-but the scalars take the whole step at once, so their vertical Courant number is ``|ww| dt rdzw / rho_zz`` with the
-FULL step. Its low-order upwind flux, the base of the limiter, is monotone only while that number stays at or under 1.
+but the scalars ordinarily take the whole step at once, so their vertical Courant number is ``|ww| dt rdzw / rho_zz`` with the
+FULL step. The low-order upwind flux at the base of the limiter can exhaust a donor even when the
+vertical bound passes. It must also be able to supply the sum of the outgoing horizontal and vertical fluxes.
+For example, exporting 75% through the top and 50% through a side makes the residual mass of an isolated tracer
+negative before any antidiffusive flux is added. Inflow from a neighbor carrying no tracer cannot offset that loss.
 
 THE BREAKAGE THIS PREVENTS (60 km, GFS 2024-05-21 00Z, ``--vertical-spec gfs-v17-l127``, 360 s): the 127-level grid has
 layers of 75-130 m between 1 and 2 km and of 230-330 m in the upper troposphere, about half the 55-level grid's.
@@ -12,14 +15,13 @@ In the first hours of that run the scalar step's vertical Courant number passed 
 the East Pacific ITCZ at +1 h, w 2.09 m/s across a 318 m layer), and some 40-80 columns passed 1 in every hourly
 frame. The run stopped at step 415 (+41.5 h) with a negative hydrometeor and non-finite density.
 
-With this on, a step whose largest vertical Courant number C (over every cell and layer, read once on the device as a
-whole number) passes 1 moves its scalars in N = ceil(C) sub-steps of dt/N with the same averaged fluxes, the density
+Use the larger count from the vertical and donor bounds, over every owned cell and layer. A count N above 1
+moves the scalars in N sub-steps of dt/N with the same averaged fluxes, the density
 taken linearly from the step's start to its end (the continuity the averaged fluxes satisfy), each sub-step the same
 three stages and limiter. A step at or under 1 runs exactly as before: same launches, same words.
 
-Scope: one card, the global route, correct physics mode (the default). An exact-mode run (native MPAS-A, which takes
-no sub-steps; :func:`follow_native_exact`), a regional run, a run over several cards (the sub-step count would have to
-agree across ranks; it says so once) and a forward watched by a derivative recorder keep one transport step.
+Scope: global route, correct physics mode (the default), one card or cooperating same-host ranks. An exact-mode run (native MPAS-A, which takes
+no sub-steps; :func:`follow_native_exact`), a regional run, a run without rank agreement and a forward watched by a derivative recorder keep one transport step.
 ``WOOF_HEX_SCALAR_SUBSTEP=0`` turns it off. Strict numerics (``--numerics strict``, the proof mode against native
 MPAS-A) leaves it off unless ``WOOF_HEX_SCALAR_SUBSTEP=1`` asks for it: native MPAS-A v8.4.2 always moves its
 scalars in one transport step, so a strict run that sub-steps can never be native's words. THE BREAKAGE THIS
@@ -82,7 +84,9 @@ _COURANT_MAX_SRC = r"""
 extern "C" __global__ void hex_scalar_vertical_courant_max(
     const float* __restrict__ ww, const float* __restrict__ rho0, const float* __restrict__ rho1,
     const double* __restrict__ rdzw, const double dt, const double limit, const int nlev, const long long ncells,
-    const int cap, int* __restrict__ out_max)
+    const long long owned, const int cap,
+    const int nedges, const int width, const float* uh, const int* counts, const int* edges,
+    const float* signs, const float* dv, const float* area, int* __restrict__ out_max)
 {
     __shared__ int warp_max[32];
     const long long n = (long long)nlev * ncells;
@@ -91,6 +95,7 @@ extern "C" __global__ void hex_scalar_vertical_courant_max(
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         int k = (int)(i / ncells);
         long long c = i - (long long)k * ncells;
+        if (c >= owned) continue;
         double fbot = fabs((double)ww[(long long)k * ncells + c]);
         double ftop = fabs((double)ww[(long long)(k + 1) * ncells + c]);
         double r = fmin((double)rho0[i], (double)rho1[i]);
@@ -105,6 +110,26 @@ extern "C" __global__ void hex_scalar_vertical_courant_max(
             }
         }
         best = max(best, need);
+        if (nedges && r > 0.0) {
+            // A positive acoustic sign means outward. Only the donor side spends this cell's mass.
+            double outward = rdzw[k] * (fmax(0., -(double)ww[i]) + fmax(0., (double)ww[i + ncells]));
+            double horizontal = 0.;
+            for (int s = 0; s < counts[c] && s < width; ++s) {
+                const long long slot = c * width + s;
+                const int e = edges[slot];
+                if (e < 0 || e >= nedges) continue;
+                const double flux = (double)signs[slot] * uh[(long long)k * nedges + e];
+                horizontal += fmax(0., flux) * dv[e];
+            }
+            outward += horizontal / area[c];
+            // Pass j starts at rho0 + j*(rho1-rho0)/N. The least starting density
+            // occurs on the first or last pass. N * min(start) = rho0 + (N-1)*r.
+            const double excess = dt * outward / limit - (double)rho0[i];
+            if (excess > 0.) {
+                double donor = 1. + ceil(excess / r);
+                atomicMax(out_max + 1, donor > (double)cap ? cap : (int)donor);
+            }
+        }
     }
     for (int off = 16; off > 0; off >>= 1)
         best = max(best, __shfl_down_sync(0xffffffffu, best, off));
@@ -183,11 +208,19 @@ def scaled_schedule(schedule: Any, n: int):
 
 
 def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt: float, *,
-                    limit: float = COURANT_LIMIT, cap: int = MAX_SUBSTEPS + 1) -> int:
+                    limit: float = COURANT_LIMIT, cap: int = MAX_SUBSTEPS + 1,
+                    owned_cells: int | None = None) -> int:
     """The whole number of sub-steps that keeps every layer's scalar vertical Courant number at or under ``limit``.
 
     One launch folds every (layer, cell)'s count to its maximum on the card; one integer is read back. No array is
     written (:data:`_COURANT_MAX_SRC`)."""
+    return _transport_counts(cp, ww, rho_old, rho_new, rdzw, dt, limit=limit, cap=cap,
+                             owned_cells=owned_cells)[0]
+
+
+def _transport_counts(cp, ww, rho_old, rho_new, rdzw, dt, *, owned_cells, horizontal=None,
+                      limit=COURANT_LIMIT, cap=MAX_SUBSTEPS + 1):
+    """Vertical and outgoing donor counts with one device read. The latter applies only to limited transport."""
     nlev, ncells = int(rho_old.shape[0]), int(rho_old.shape[-1])
     if tuple(ww.shape) != (nlev + 1, ncells) or tuple(rho_new.shape) != (nlev, ncells):
         raise ValueError(f"scalar sub-step: mass flux {tuple(ww.shape)} and density {tuple(rho_old.shape)} "
@@ -195,6 +228,11 @@ def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt:
     for name, a in (("ww", ww), ("rho_old", rho_old), ("rho_new", rho_new)):
         if a.dtype != cp.float32 or not a.flags.c_contiguous:
             raise ValueError(f"scalar sub-step: {name} must be C-contiguous float32")
+    # Owned cells form a prefix. Halo columns still determine the pitch, but their outer
+    # stencils are incomplete and must never select the count for the entire globe.
+    owned = ncells if owned_cells is None else int(owned_cells)
+    if not 0 < owned <= ncells:
+        raise ValueError(f"scalar sub-step: {owned} owned columns out of {ncells}")
     dev = int(cp.cuda.runtime.getDevice())
     kern = _MAX_KERNEL.get(dev)
     if kern is None:
@@ -204,12 +242,23 @@ def substeps_needed(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt:
                   and rdzw.ndim == 1 and rdzw.flags.c_contiguous) else cp.asarray(rdzw, dtype=cp.float64).reshape(-1)
     if int(rd.size) != nlev:
         raise ValueError(f"scalar sub-step: rdzw has {int(rd.size)} levels, density {nlev}")
-    out = cp.ones((1,), dtype=cp.int32)  # a buffer per call: two callers on one card never share a maximum
+    if horizontal is None:
+        geometry = (0,) * 8  # zero edges, so the six unused pointers are never dereferenced
+    else:
+        from .cuda_transport import _geometry
+        mesh, uh = horizontal
+        counts, edges, _, _, signs, dv, area, width = _geometry(mesh)
+        if (uh.shape != (nlev, dv.size) or uh.dtype != cp.float32 or not uh.flags.c_contiguous
+                or counts.size != ncells or area.size != ncells or edges.shape != (ncells, width)
+                or signs.shape != edges.shape):
+            raise ValueError("scalar sub-step: horizontal flux and mesh extents disagree")
+        geometry = (int(dv.size), width, uh, counts, edges, signs, dv, area)
+    out = cp.ones((2,), dtype=cp.int32)  # per caller, including two callers on one card
     total = nlev * ncells
     blocks = max(1, min((total + 255) // 256, 4096))
     kern((blocks,), (256,),
-         (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), int(cap), out))
-    return int(out.get()[0])
+         (ww, rho_old, rho_new, rd, float(dt), float(limit), int(nlev), int(ncells), owned, int(cap), *geometry, out))
+    return tuple(map(int, out.get()))
 
 
 def substeps_needed_per_cell(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw: Any, dt: float, *,
@@ -231,7 +280,12 @@ def substeps_needed_per_cell(cp: Any, ww: Any, rho_old: Any, rho_new: Any, rdzw:
     return out
 
 
-def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any) -> SubstepPlan:
+def _cooperates(exchange):
+    return (getattr(exchange, "scalar_comm", None) is not None
+            and not exchange.skip_d1 and not exchange.skip_final_d)
+
+
+def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any, *, uh: Any = None) -> SubstepPlan:
     """The sub-step plan of one transport step on ``driver`` (a hex v8.4.1 CUDA driver)."""
     if getattr(driver, "regional_v841", None) is not None:
         return SubstepPlan(reason="regional route: unchanged")
@@ -246,7 +300,8 @@ def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any) -> Sub
         # A derivative recorder watches this forward (woof.core.launch_observer): it is told about one transport
         # step per model step, as the forward it differentiates was run; the sub-steps are a forecast's own.
         return SubstepPlan(reason="a launch observer is attached: unchanged")
-    if getattr(driver, "halo_exchanger_v841", None) is not None:
+    exchange = getattr(driver, "halo_exchanger_v841", None)
+    if exchange is not None and not _cooperates(exchange):
         if not getattr(driver, "_scalar_substep_multirank_said", False):
             print(f"hex scalar transport: sub-steps are not taken on several cards (the count would have to agree "
                   f"across ranks); one transport step per model step ({ENV})", flush=True)
@@ -258,25 +313,38 @@ def plan(driver: Any, ww: Any, rho_old: Any, rho_new: Any, schedule: Any) -> Sub
         rdzw = cp.asarray(driver.atmosphere.vertical.rdzw, dtype=cp.float64)
         driver._scalar_substep_rdzw = rdzw
     try:
-        need = substeps_needed(cp, ww, rho_old, rho_new, rdzw, float(schedule.full_timestep))
+        owned = None if exchange is None else exchange.tables.n_owned_cells
+        limited = uh is not None and (driver.config.config_monotonic or driver.config.config_positive_definite)
+        counts = _transport_counts(cp, ww, rho_old, rho_new, rdzw, float(schedule.full_timestep),
+                                   owned_cells=owned, horizontal=(driver.atmosphere.mesh, uh) if limited else None)
     except ValueError as error:
         if not getattr(driver, "_scalar_substep_layout_said", False):
             print(f"hex scalar transport: sub-steps not taken on this layout ({error}); one transport step per "
                   f"model step", flush=True)
             driver._scalar_substep_layout_said = True
-        return SubstepPlan(reason=f"layout: {error}")
+        if exchange is None:
+            return SubstepPlan(reason=f"layout: {error}")
+        counts = None
+    return _choose(driver, exchange, counts, float(schedule.full_timestep))
+
+
+def _choose(driver, exchange, counts, dt):
+    if exchange is not None:
+        counts = exchange.agree_scalar_count(counts, MAX_SUBSTEPS)
+    vertical, donor = counts or (1, 1)
+    need = max(vertical, donor)
     if need <= 1:
         return SubstepPlan()
     count = min(need, MAX_SUBSTEPS)
-    seen = int(getattr(driver, "_scalar_substep_steps", 0)) + 1
-    driver._scalar_substep_steps = seen
-    driver._scalar_substep_max = max(int(getattr(driver, "_scalar_substep_max", 1)), need)
-    if seen <= 5 or seen % 100 == 0:
-        print(f"hex scalar transport: vertical Courant number past {COURANT_LIMIT:g} at this step "
-              f"(sub-steps needed {need}{', capped' if need > MAX_SUBSTEPS else ''}): scalars moved in {count} "
-              f"sub-steps of {float(schedule.full_timestep) / count:g} s (steps so far {seen}, most needed "
-              f"{driver._scalar_substep_max})", flush=True)
-    return SubstepPlan(count=count, needed=need, reason="vertical Courant number past the limit")
+    if donor > vertical:
+        changed = int(getattr(driver, "_scalar_donor_steps", 0)) + 1
+        driver._scalar_donor_steps = changed
+        if changed <= 5 or changed % 100 == 0:
+            print(f"hex scalar donor: vertical requires {vertical}, combined requires {donor} "
+                  f"(steps raised so far {changed})", flush=True)
+    _say(driver, need, count, dt)
+    reason = "donor outflow past the limit" if donor > vertical else "vertical Courant number past the limit"
+    return SubstepPlan(count=count, needed=need, reason=reason)
 
 
 def _observed() -> bool:
@@ -292,7 +360,7 @@ def _say(counter: Any, need: int, count: int, dt: float) -> None:
     counter._scalar_substep_steps = seen
     counter._scalar_substep_max = max(int(getattr(counter, "_scalar_substep_max", 1)), need)
     if seen <= 5 or seen % 100 == 0:
-        print(f"hex scalar transport: vertical Courant number past {COURANT_LIMIT:g} at this step "
+        print(f"hex scalar transport: Courant number past {COURANT_LIMIT:g} at this step "
               f"(sub-steps needed {need}{', capped' if need > MAX_SUBSTEPS else ''}): scalars moved in {count} "
               f"sub-steps of {dt / count:g} s (steps so far {seen}, most needed {counter._scalar_substep_max})",
               flush=True)
@@ -310,51 +378,61 @@ class _Held:
 def substep_transport(native: Any, counter: Any, *, need_fn: Any = None, copy: Any = None) -> Any:
     """The sub-stepping stand-in for ``advance_scalar_transport_cuda_v841`` in one driver's default step.
 
-    ``native`` is the real function; ``counter`` keeps the count of sub-stepped steps (the driver). The stage 1 and 2
+    ``native`` is the real function; ``counter`` keeps the count of sub-stepped steps (the driver). On one card the stage 1 and 2
     calls of a global split transport are held; at stage 3 the number of sub-steps N is read (``need_fn(ww, rho_old,
     rho_new, rdzw, dt)``, the card count by default) and the three calls run N times. With N = 1 they run once with
     exactly the arguments the driver gave (the second call's input is the first call's output, as in the driver).
-    A regional call (``config_apply_lbcs``), a call that exchanges halos, a call under a derivative recorder or with
+    With cooperating ranks, agree at stage 1 and advance the first pass in the driver so its halo exchanges
+    see each stage's result. Repeat the same exchanges and calls here for any subsequent pass.
+    A regional call (``config_apply_lbcs``), a call without rank agreement on a split mesh, a call under a derivative recorder or with
     the switch off goes straight to ``native``."""
     held: dict = {}
 
-    def _count(ww, rho_old, rho_new, rdzw, dt):
+    def _count(ww, rho_old, rho_new, rdzw, dt, horizontal):
         import cupy as cp
         r = getattr(counter, "_scalar_substep_rdzw", None)
         if r is None:
             r = cp.asarray(rdzw, dtype=cp.float64)
             counter._scalar_substep_rdzw = r
-        return substeps_needed(cp, ww, rho_old, rho_new, r, dt)
+        exchange = getattr(counter, "halo_exchanger_v841", None)
+        owned = None if exchange is None else exchange.tables.n_owned_cells
+        return _transport_counts(cp, ww, rho_old, rho_new, r, dt, owned_cells=owned, horizontal=horizontal)
 
     def _copy(a):
         import cupy as cp
         return cp.array(a, copy=True)
 
-    need_of = need_fn or _count
     copy_of = copy or _copy
 
-    def run(calls):
-        a3, k3 = calls[2]
-        dt = float(a3[8])
+    def count(a, k, dt, exchange):
         try:
-            need = int(need_of(a3[7], a3[4], a3[5], k3.get("rdzw"), dt))
+            fields = (a[7], a[4], a[5], k.get("rdzw"), dt)
+            limited = k.get("config_monotonic") or k.get("config_positive_definite")
+            counts = ((int(need_fn(*fields)), 1) if need_fn is not None else
+                      _count(*fields, (a[0], a[6]) if limited else None))
         except ValueError as error:
             if not getattr(counter, "_scalar_substep_layout_said", False):
-                print(f"hex scalar transport: sub-steps not taken on this layout ({error}); one transport step per "
-                      f"model step", flush=True)
+                print(f"hex scalar transport: sub-steps not taken on this layout ({error})", flush=True)
                 counter._scalar_substep_layout_said = True
-            need = 1
-        n = 1 if need <= 1 else min(need, MAX_SUBSTEPS)
-        if n > 1:
-            _say(counter, need, n, dt)
+            counts = None
+        return _choose(counter, exchange, counts, dt).count
+
+    def run(calls, n, exchange=None, result=None):
         start = calls[0][0][2]
         rho_old, rho_new = calls[0][0][4], calls[0][0][5]
         old = start
-        result = None
-        for i in range(n):
+        first = 0
+        if exchange is not None:
+            # The driver already exchanged and advanced the first three stages in order.
+            first, old = 1, result.scalars
+        for i in range(first, n):
+            if exchange is not None:
+                exchange.round_transport(old)
             r0, r1 = density_window(i, n, rho_old, rho_new)
             stage = calls[0][0][3] if i == 0 else copy_of(old)
             for a, k in calls:
+                if exchange is not None:
+                    exchange.round_transport(stage)
                 b = list(a)
                 b[2], b[3], b[4], b[5] = old, stage, r0, r1
                 if n > 1:
@@ -365,7 +443,9 @@ def substep_transport(native: Any, counter: Any, *, need_fn: Any = None, copy: A
         return result
 
     def transport(*args, **kwargs):
-        plain = (len(args) >= 9 and not kwargs.get("config_apply_lbcs") and kwargs.get("halo_exchange") is None
+        exchange = kwargs.get("halo_exchange")
+        plain = (len(args) >= 9 and not kwargs.get("config_apply_lbcs")
+                 and (exchange is None or _cooperates(exchange))
                  and bool(kwargs.get("config_split_dynamics_transport")) and enabled() and not _observed())
         rk = kwargs.get("rk_step")
         if not plain or rk not in (1, 2, 3):
@@ -376,18 +456,31 @@ def substep_transport(native: Any, counter: Any, *, need_fn: Any = None, copy: A
         if rk == 1:
             held.clear()
             held["start"] = args[2]
-            held["calls"] = [(args, kwargs)]
-            return _Held(args[3])
+            held["calls"] = []
+            if exchange is not None:
+                # D already ran for this stage. Deferring it would let the driver's D2/D3
+                # publish copies of the unadvanced state, even in a one-pass step.
+                held["count"] = count(args, kwargs, float(counter.config.config_dt), exchange)
+                held["rho"] = density_window(0, held["count"], args[4], args[5])
         calls = held.get("calls")
         if calls is None or held.get("start") is not args[2] or len(calls) != rk - 1:
             held.clear()
             raise RuntimeError(f"hex scalar sub-steps: transport stage {rk} came without its earlier stages of the "
                                f"same step; {ENV}=0 runs the transport unheld")
         calls.append((args, kwargs))
-        if rk == 2:
-            return _Held(args[3])
+        if exchange is None:
+            if rk < 3:
+                return _Held(args[3])
+            held.clear()
+            return run(calls, count(args, kwargs, float(args[8]), None))
+        n = held["count"]
+        if n > 1:
+            args = (*args[:4], *held["rho"], *args[6:8], args[8] / n, *args[9:])
+        result = native(*args, **kwargs)
+        if rk < 3:
+            return result
         held.clear()
-        return run(calls)
+        return run(calls, n, exchange, result) if n > 1 else result
 
     transport.native = native
     return transport
@@ -396,13 +489,14 @@ def substep_transport(native: Any, counter: Any, *, need_fn: Any = None, copy: A
 def install(driver: Any) -> str:
     """Give ``driver`` (a hex v8.4.1 CUDA driver) its sub-stepping default step; returns what was done, in words.
 
-    Nothing is installed when the switch is off, on a regional driver, on a driver with a halo exchanger (several
-    cards), or when the driver's step is not ``cuda_driver.py``'s own (the fast step plans its sub-steps itself)."""
+    Nothing is installed when the switch is off, on a regional driver, on a driver without rank agreement
+    on several cards, or when the driver's step is not ``cuda_driver.py``'s own (the fast step plans its sub-steps itself)."""
     if not enabled():
         return f"{ENV}=0: not installed"
     if getattr(driver, "regional_v841", None) is not None:
         return "regional route: not installed"
-    if getattr(driver, "halo_exchanger_v841", None) is not None:
+    exchange = getattr(driver, "halo_exchanger_v841", None)
+    if exchange is not None and not _cooperates(exchange):
         print(f"hex scalar transport: sub-steps are not taken on several cards (the count would have to agree "
               f"across ranks); one transport step per model step ({ENV})", flush=True)
         return "several cards: not installed"

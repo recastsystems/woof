@@ -11,7 +11,7 @@
   "file:core/kernels/gfs_mp_post.cu": "1c4fca6c237414865680ebba1e369c4f07cc55ec7e70169954056babaca93cdc",
   "py:gpuwm.core.gfs_v17_host:GfsV17Host.after_microphysics": "c6a10cbf7bb2b7ba690d5154c46400c09950599fe135f199b8cbbf0d9750fede",
   "py:gpuwm.core.mpas_column_suite:MpasColumnPhysics.run_phase2": "ec35624b0d6171000b40935c704bfa59ce9a1683270aefcb256baf7b6e4a2d66",
-  "py:gpuwm.core.tempo:apply": "1569c43b0502ce0b8bd41493194d00066a96f7e22f7b08e0e3e51d359b4b7f5a"
+  "py:gpuwm.core.tempo:apply": "165b4fe5234726f09f5fc6d2c6ec475a56871247c6c8288fb88bdfc7a1eb7336"
  },
  "GFS_PBL_generic_post": {
   "GfsV17Bindings.pbl_generic_post": "9af330f8167388417f8bf6980f61374d6babc5a3f211db8d9166653dccfdb888"
@@ -28,9 +28,9 @@
   "GfsV17Bindings.photochemistry_post": "a6a07f5699dbe1fbcf1c4558ad5ae84a1863eb13f657e5a14894eadf5b5e699c"
  },
  "GFS_radiation": {
-  "file:core/gfs_radiation.py": "b1d3eb808b36c59eed1291bf624e3df1ec86a64e14fb2cf723a90b17518104d6",
-  "file:core/gfs_radiation_inputs.py": "e8e6115f0a0ecaae5681de31bd238858c3a807f21abaf3c830b4586ababfd2ba",
-  "file:core/gfs_v17_host.py": "3e194ec6802d5a9f886a5fad0b4790ebfff477d33a401267fd1543bd906cad62",
+  "file:core/gfs_radiation.py": "db34e6db5c8f55eaf6f833ae7e98dde4430601c1abec44b8efc40be388e0bd35",
+  "file:core/gfs_radiation_inputs.py": "ccd4264eda73a6de7876a84e53ad39ad91fdee2cdf29c660f9d5d55007009525",
+  "file:core/gfs_v17_host.py": "6e57cf33f62750f1cc794f6d6dd42593275cec73dec6eb65e0e32416e2513cae",
   "file:core/kernels/gfs_radiation_inputs.cu": "4ca4e5b9b4aa6457f63705ef66fb16d19552d9c967e289d0739d74b1c359fd13",
   "file:core/kernels/gfs_rrtmgp.cu": "4261fb575f51eedf161a8b7b03db071f3982776523a251d81e1e24b8ac4f064c"
  },
@@ -111,15 +111,15 @@
  },
  "dcyc2t3": {
   "GfsV17Bindings.dcyc2t3": "58d3fe0cef57f87b9a1a5454ac314c4b98e9a3c2d74425a1ddc1ffdce6be9868",
-  "file:core/gfs_radiation.py": "b1d3eb808b36c59eed1291bf624e3df1ec86a64e14fb2cf723a90b17518104d6",
+  "file:core/gfs_radiation.py": "db34e6db5c8f55eaf6f833ae7e98dde4430601c1abec44b8efc40be388e0bd35",
   "file:core/kernels/gfs_rrtmgp.cu": "4261fb575f51eedf161a8b7b03db071f3982776523a251d81e1e24b8ac4f064c"
  },
  "dynamics": {
-  "hexfile:ad/compiled/kernels/mpas_dycore_ad.py": "e19b6c8b713c3733ff6081028a3740a6f8b272b57a34635a4d58c4ffd90bcd1e",
-  "hexfile:ad/external_tendency.py": "64e48bdc0774d52d49be40f90731f2834cde9da907ca6d63dd93a61e131a62ea",
-  "hexfile:cuda_driver.py": "e52639c9692256a9b433b95833b51f854cfbc1b889b9a712100c0439dd0ff3da",
+  "hexfile:ad/compiled/kernels/mpas_dycore_ad.py": "4adcaa445e7ba79c8d5edc166f83fecb4b57f766bb93cf4ee1f0f6b1200058a7",
+  "hexfile:ad/external_tendency.py": "3e180890b6490a337161f1195a833b545a51f2db1a66b2ea49962f8247989121",
+  "hexfile:cuda_driver.py": "ac828869d861b7ae1f575591996bccd36be79d7141a673ee2d9140e7afeb7c07",
   "hexfile:cuda_physics_prep_v841.py": "e5d03958105ea00631086d7cd1b8aab076498a5708005a7e550ac466ddcfc9c5",
-  "hexfile:cuda_physics_v841.py": "680534ac58071daad9fe7e0e231e8b681058e9157a28621adeff2bffe0bcd918",
+  "hexfile:cuda_physics_v841.py": "22b72d289edc7b6a93c561c47a03ff671b5dd1eba6eab59445f78fea33a68785",
   "hexfile:lagged_heating_v841.py": "1d36b1c47f9f863a466877050f54ad0b1f8d8b89f27b2b8a246933181665717e"
  },
  "get_phi_fv3": {
@@ -140,7 +140,7 @@
   "file:core/kernels/gfs_mp_post.cu": "1c4fca6c237414865680ebba1e369c4f07cc55ec7e70169954056babaca93cdc",
   "py:gpuwm.core.gfs_v17_host:GfsV17Host.after_microphysics": "c6a10cbf7bb2b7ba690d5154c46400c09950599fe135f199b8cbbf0d9750fede",
   "py:gpuwm.core.mpas_column_suite:MpasColumnPhysics.run_phase2": "ec35624b0d6171000b40935c704bfa59ce9a1683270aefcb256baf7b6e4a2d66",
-  "py:gpuwm.core.tempo:apply": "1569c43b0502ce0b8bd41493194d00066a96f7e22f7b08e0e3e51d359b4b7f5a"
+  "py:gpuwm.core.tempo:apply": "165b4fe5234726f09f5fc6d2c6ec475a56871247c6c8288fb88bdfc7a1eb7336"
  },
  "mp_tempo": {
   "GfsV17Bindings.mp_tempo": "8e2f6e129ca07a5cd3053bdd8043a77df80e941fde5dcddcf37875b185748e0d",
@@ -149,15 +149,15 @@
   "file:core/kernels/tempo325/tempo_diags.cuh": "01c9f43693cd3ed1b6c8c915d096ec1d478888f4c809065a61609e708a15c264",
   "file:core/kernels/tempo325/tempo_processes.cuh": "2659ebd9a4a4d9ee55edbcb157a2441e8a8efc10e3e77682388bfcbc38755a63",
   "file:core/tempo_profile.py": "d3a7fa3c4e98d74eb192b121737d98930b227514bbf5477c421fd9c3fbfa8fbe",
-  "file:core/tempo_runtime.py": "63dc8da6a8f17a98e01928fe9287ff2134cb2a9b23e623060384768b4a56419f"
+  "file:core/tempo_runtime.py": "a771f238eb233f5bc06424b9dd06557a6971b558153b7c0f65d8f515aa174e1a"
  },
  "mp_tempo_post": {
   "GfsV17Bindings.mp_tempo_post": "5941ee8303b20328757dd09ed0a20f8dd765b78c2a470cd9b44d6201d8ebe612"
  },
  "noahmpdrv": {
   "GfsV17Bindings.noahmpdrv": "c90c5cff01ff50f101979aeebca1b1b607684793ce9ed6d7aea1235081c62bb8",
-  "file:core/kernels/noahmp_gfs/noahmp_gfs_gen.cuh": "f1758cf6469e9cd0cba3a9f3e3547d26bc1cdf76ac1885e4215bd4db29ca06d4",
-  "file:core/noahmp_gfs.py": "6de4bec7cf7bd68c622505a26dd7cb05a61be3ea4f3784da40bb705de96d5857"
+  "file:core/kernels/noahmp_gfs/noahmp_gfs_gen.cuh": "b9017e7f24871374f77955cc17f656df41dd02ceaac913b11502d2b8b4288528",
+  "file:core/noahmp_gfs.py": "3fd2df7196924e9f374dc86bfab05775215285c9c769b42c51083ee499319bc5"
  },
  "samfdeepcnv": {
   "GfsV17Bindings.samf_chain": "4c7b0a26370758f3b208be757dee22543a5c583cd073eae1adb849284372db3f",
@@ -210,9 +210,10 @@
  },
  "ugwpv1_gsldrag": {
   "GfsV17Bindings._drag_from_pool": "9d73a9302f81e2d257fbbfffd16098bc4deedc14ecea06ee909077202fa9dbf2",
+  "GfsV17Bindings._drag_statics_from_pool": "5a114405f8f02f3d4d0b80c24e54d3bc311e045d5b5309d52a853a600a2164e1",
   "GfsV17Bindings.ugwpv1_gsldrag": "ca97de348cb90de70f29cf4377d2e43359366b974efac95379963353e88b84b1",
   "file:core/kernels/ugwpv1_gsldrag.cu": "d9aff0ae44f809209b45d09b26583e41b4eeee8fe18f2ec7e987c2f49039fa0c",
-  "file:core/ugwpv1_gsldrag.py": "0b089c7cff1481b78296d6501b6d4d47890e33c0fc5a515c9f788f708fc8ae9c"
+  "file:core/ugwpv1_gsldrag.py": "967bf11336aa16e22937afe8a29801145f9401cc201283af6cee381213612ae8"
  },
  "ugwpv1_gsldrag_post": {
   "GfsV17Bindings.ugwpv1_gsldrag_post": "35a533f08368e129b67c44d7c3171261d426416a0ff7b83212b6b8689b1c305e"

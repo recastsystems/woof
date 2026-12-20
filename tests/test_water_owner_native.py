@@ -300,7 +300,14 @@ def test_preprocess_workers_two_reach_the_water_entries(monkeypatch):
     assert all(count == 2 for _, count in calls), calls
 
 
-def test_no_worker_count_takes_the_automatic_one():
+def test_no_worker_count_takes_the_automatic_one(monkeypatch):
+    # The count follows the CPUs this process may run on, and a host may change
+    # those between two calls.
+    from woof.ingest import preparation_workers
+    monkeypatch.setattr(preparation_workers, "effective_workers",
+                        lambda requested=None: 7 if requested is None else int(requested))
+    monkeypatch.setattr(cpu_backend, "_AUTOMATIC_WORKERS", {})
+    assert automatic_workers() == 7
     assert CpuPreprocessBackend._water_workers(None) == automatic_workers()
     assert host_step_workers(None) == automatic_workers()
     assert host_step_workers("cpu") == automatic_workers()

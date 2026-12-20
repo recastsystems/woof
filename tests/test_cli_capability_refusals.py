@@ -579,11 +579,13 @@ def test_prepared_forecast_is_silent_when_the_runtime_is_present(
     config = tmp_path / "config.toml"
     config.write_text("[experiment]\nname = \"x\"\n", encoding="utf-8")
     outdir = tmp_path / "run"
-    try:
-        runner.main(_prepared_argv(outdir, config))
-    except BaseException:                                   # noqa: BLE001
-        pass
+    # A bad proof digest reaches the next check after the runtime gate.
+    argv = _prepared_argv(outdir, config)
+    argv[argv.index("--proof-sha256") + 1] = "invalid"
+    assert runner.main(argv) == 2
+    assert not outdir.exists()
     text = capsys.readouterr().err
+    assert "--proof-sha256 refused" in text
     assert "this command needs cupy" not in text
 
 

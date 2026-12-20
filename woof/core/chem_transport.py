@@ -35,8 +35,9 @@ import numpy as np
 from woof.core.advection import launch_flux_div_scalar, vertical_orders
 from woof.core.chem_context import MONO_IMPLICIT_SLOT, MONO_SCRATCH_SLOTS
 from woof.core.moist import (
-    _exclude_specified_ring_advection, _ieva_scalar, _pd_fold_sources,
-    _update_scalar_in_place, launch_pd_fluxes, launch_pd_renorm_apply,
+    _exclude_specified_ring_advection, _ieva_scalar, _open_pd_edges,
+    _pd_fold_sources, _update_scalar_in_place, add_open_pd_boundary_terms,
+    launch_pd_fluxes, launch_pd_renorm_apply,
 )
 
 __all__ = ["MONO_IMPLICIT_SLOT", "MONO_SCRATCH_SLOTS", "advance_chem_stage",
@@ -93,11 +94,9 @@ def advance_chem_stage(state, cfg, ru, rv, ww, dt_eff: float, final: bool,
     boundary_x = cfg.open_x or boundary_forced
     boundary_y = cfg.open_y or boundary_forced
     # chem_adv_opt = 1 (positive definite) on the final stage, exactly the
-    # moist routing, including its documented open-boundary deviation (the
-    # PD kernels carry no open radiation blocks, so an open domain takes the
-    # unlimited final stage plus the clamp).
-    pd = (final and cfg.chem_adv_opt == 1
-          and not (cfg.open_x or cfg.open_y))
+    # moist routing, radiative-open edges included (WRF's non-cb open
+    # blocks, moist.add_open_pd_boundary_terms).
+    pd = final and cfg.chem_adv_opt == 1
     # chem_adv_opt = 2: WRF's advect_scalar_mono on the final stage
     # (module_em.F:1282-1297), after the same source fold (solve_em.F:1981
     # folds for every chem_adv_opt but 0 and 3).  Its kernel carries WRF's
@@ -156,6 +155,10 @@ def advance_chem_stage(state, cfg, ru, rv, ww, dt_eff: float, final: bool,
                                    dt=dt_eff, msft=state.msft,
                                    has_msf=state.has_msf,
                                    open_x=boundary_x, open_y=boundary_y)
+            if _open_pd_edges(cfg):
+                add_open_pd_boundary_terms(q, q0_eff, ru, rv, tend, cfg.dx,
+                                           cfg.dy, open_x=cfg.open_x,
+                                           open_y=cfg.open_y)
             if implicit is not None:
                 _ieva_scalar(state, tend, q0_eff, implicit, mu0, mu, dt_eff)
             if boundary_forced:

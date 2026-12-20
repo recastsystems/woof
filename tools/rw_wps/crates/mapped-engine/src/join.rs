@@ -315,17 +315,142 @@ fn take_subset(
     latitude: &[usize],
     longitude: &[usize],
 ) -> Result<ArrayD<f64>> {
-    let position = |name: &str| -> Result<usize> {
-        axes.iter().position(|axis| axis == name).ok_or_else(|| {
-            frame_invalid(format!(
-                "a borrowed field declares axes {} with no '{name}' axis to \
-                 subset along",
-                python_list_repr(axes)
-            ))
-        })
-    };
-    let result = values.select(Axis(position("y")?), latitude);
-    Ok(result.select(Axis(position("x")?), longitude))
+    take_subset_levels(values, axes, latitude, longitude, None)
+}
+
+/// `take_subset(values, axes, latitude, longitude)` and then, when
+/// `levels` names an axis, `.select(Axis(axis), levels)`: the same values
+/// in the same C order, gathered in one pass with the rows on every core.
+/// Breakage it prevents: a REFS member composed with its companion's
+/// condensate copied each 3 km CONUS companion field three times over its
+/// whole grid (`select` along y, then x, then the levels) to keep some
+/// levels of it, about 20 s of every valid time on one core.
+fn take_subset_levels(
+    values: &ArrayD<f64>,
+    axes: &[String],
+    latitude: &[usize],
+    longitude: &[usize],
+    levels: Option<(usize, &[usize])>,
+) -> Result<ArrayD<f64>> {
+    let gather = SubsetGather::new(values, axes, latitude, longitude, levels)?;
+    let source = values.as_standard_layout();
+    let flat = source.as_slice().expect("a standard-layout array is one slice");
+    let mut out = vec![0.0f64; gather.len()];
+    if gather.inner > 0 && !out.is_empty() {
+        crate::threads::install(|| {
+            use rayon::prelude::*;
+            out.par_chunks_mut(gather.inner).enumerate().for_each(|(row, destination)| {
+                gather.row(flat, row, destination);
+            });
+        });
+    }
+    Ok(ArrayD::from_shape_vec(ndarray::IxDyn(&gather.shape), out)
+        .expect("the gathered values fill the subset shape"))
+}
+
+/// [`array_digest`] of `take_subset_levels(..)`, streamed row by row: the
+/// same identity without holding the subset.
+fn subset_digest(
+    values: &ArrayD<f64>,
+    axes: &[String],
+    latitude: &[usize],
+    longitude: &[usize],
+    levels: Option<(usize, &[usize])>,
+) -> Result<String> {
+    let gather = SubsetGather::new(values, axes, latitude, longitude, levels)?;
+    let source = values.as_standard_layout();
+    let flat = source.as_slice().expect("a standard-layout array is one slice");
+    let mut digest = crate::digest::ArraySha256::new(&gather.shape);
+    let mut buffer = vec![0.0f64; gather.inner];
+    if gather.inner > 0 {
+        for row in 0..gather.len() / gather.inner {
+            gather.row(flat, row, &mut buffer);
+            digest.update(&buffer);
+        }
+    }
+    Ok(digest.finish())
+}
+
+/// The index list of every axis of a subset, and how to gather one
+/// innermost row of it from the source's standard-layout values.
+struct SubsetGather {
+    lists: Vec<Vec<usize>>,
+    shape: Vec<usize>,
+    strides: Vec<usize>,
+    inner: usize,
+    inner_start: Option<usize>,
+}
+
+impl SubsetGather {
+    fn new(
+        values: &ArrayD<f64>,
+        axes: &[String],
+        latitude: &[usize],
+        longitude: &[usize],
+        levels: Option<(usize, &[usize])>,
+    ) -> Result<Self> {
+        let position = |name: &str| -> Result<usize> {
+            axes.iter().position(|axis| axis == name).ok_or_else(|| {
+                frame_invalid(format!(
+                    "a borrowed field declares axes {} with no '{name}' axis to \
+                     subset along",
+                    python_list_repr(axes)
+                ))
+            })
+        };
+        let y = position("y")?;
+        let x = position("x")?;
+        let source_shape = values.shape();
+        let lists: Vec<Vec<usize>> = source_shape.iter().enumerate().map(|(axis, &extent)| {
+            let list: Vec<usize> = if axis == y {
+                latitude.to_vec()
+            } else if axis == x {
+                longitude.to_vec()
+            } else if let Some((_, chosen)) = levels.filter(|(level_axis, _)| *level_axis == axis) {
+                chosen.to_vec()
+            } else {
+                (0..extent).collect()
+            };
+            // `select` panics on an index past the axis: so does this.
+            assert!(list.iter().all(|index| *index < extent),
+                    "subset index out of bounds on axis {axis} of extent {extent}");
+            list
+        }).collect();
+        let shape: Vec<usize> = lists.iter().map(Vec::len).collect();
+        let mut strides = vec![1usize; source_shape.len()];
+        for axis in (0..source_shape.len().saturating_sub(1)).rev() {
+            strides[axis] = strides[axis + 1] * source_shape[axis + 1];
+        }
+        let last = lists.last().map_or(&[][..], Vec::as_slice);
+        let inner = last.len();
+        let inner_start = (!last.is_empty() && last.windows(2).all(|pair| pair[1] == pair[0] + 1))
+            .then(|| last[0]);
+        Ok(SubsetGather { lists, shape, strides, inner, inner_start })
+    }
+
+    fn len(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    /// Innermost row `row` (C order over the outer axes) into `destination`.
+    fn row(&self, flat: &[f64], row: usize, destination: &mut [f64]) {
+        let outer = self.shape.len() - 1;
+        let mut rest = row;
+        let mut base = 0usize;
+        for axis in (0..outer).rev() {
+            let index = rest % self.shape[axis];
+            rest /= self.shape[axis];
+            base += self.lists[axis][index] * self.strides[axis];
+        }
+        match self.inner_start {
+            Some(start) => destination.copy_from_slice(&flat[base + start..base + start + self.inner]),
+            None => {
+                for (slot, index) in destination.iter_mut().zip(&self.lists[outer]) {
+                    *slot = flat[base + index];
+                }
+            }
+        }
+    }
 }
 
 /// The refusal [`take_subset`] makes, without taking the subset: the
@@ -891,8 +1016,8 @@ fn apply_companion(
             }
             _ => (plan.latitude_indices.as_slice(), plan.longitude_indices.as_slice()),
         };
-        let slab = take_subset(&value.values, &value.axes, latitude, longitude)?
-            .select(Axis(axis), &companion.above);
+        let slab = take_subset_levels(&value.values, &value.axes, latitude, longitude,
+                                      Some((axis, &companion.above)))?;
         let joined = if companion.ascending {
             ndarray::concatenate(Axis(axis), &[slab.view(), own.values.view()])
         } else {
@@ -947,8 +1072,8 @@ fn apply_companion(
             .iter()
             .position(|axis| axis == "vertical")
             .expect("a lent column was planned on its vertical axis");
-        let column = take_subset(&value.values, &value.axes, &plan.latitude_indices, &plan.longitude_indices)?
-            .select(Axis(axis), &companion.lent_levels);
+        let column = take_subset_levels(&value.values, &value.axes, &plan.latitude_indices,
+                                        &plan.longitude_indices, Some((axis, &companion.lent_levels)))?;
         let missing_count = crate::array::contiguous(&column).iter().filter(|item| item.is_nan()).count();
         slice.direct.insert(
             (key.0, key.1.clone(), name.clone()),
@@ -1519,6 +1644,9 @@ fn plan_companion(
         companion_ladder(primary.vertical_values, &donor.vertical_values, binding_name)?;
     let mut chosen: BTreeMap<(String, NaiveDateTime), crate::assemble::DirectKey> = BTreeMap::new();
     let mut slab_hashes: BTreeMap<String, String> = BTreeMap::new();
+    // The slab digests are taken once every refusal below has had its
+    // turn, all fields at once, each streamed from its donor array.
+    let mut deferred_slabs: Vec<(&str, &DirectValue, usize)> = Vec::new();
     let mut extension_bytes: u64 = 0;
     let cells = (primary.latitude.len() as u64) * (primary.longitude.len() as u64);
     for name in &declared.fields {
@@ -1560,9 +1688,9 @@ fn plan_companion(
                             crate::refusal::python_repr(name)
                         ))
                     })?;
-                let slab = take_subset(&value.values, &value.axes, latitude_indices, longitude_indices)?
-                    .select(Axis(axis), &above);
-                slab_hashes.insert(name.clone(), array_digest(&slab));
+                check_subset_axes(&value.axes)?;
+                deferred_slabs.push((name.as_str(), value, axis));
+                slab_hashes.insert(name.clone(), String::new());
             }
             chosen.insert((name.clone(), key.0), (*entry).clone());
         }
@@ -1590,6 +1718,7 @@ fn plan_companion(
             .collect::<Result<Vec<usize>>>()?
     };
     let mut lent_hashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut deferred_lent: Vec<(&str, &DirectValue, usize)> = Vec::new();
     for name in &declared.lent_columns {
         let supplied: BTreeMap<NaiveDateTime, (&crate::assemble::DirectKey, &DirectValue)> = donor
             .direct
@@ -1624,14 +1753,30 @@ fn plan_companion(
                         crate::refusal::python_repr(name)
                     ))
                 })?;
-                let slab = take_subset(&value.values, &value.axes, latitude_indices, longitude_indices)?
-                    .select(Axis(axis), &lent_levels);
-                lent_hashes.insert(name.clone(), array_digest(&slab));
+                check_subset_axes(&value.axes)?;
+                deferred_lent.push((name.as_str(), value, axis));
+                lent_hashes.insert(name.clone(), String::new());
             }
             chosen.insert((name.clone(), key.0), (*entry).clone());
         }
         extension_bytes = extension_bytes
             .saturating_add(cells.saturating_mul(composed.len() as u64).saturating_mul(16));
+    }
+    let jobs: Vec<(bool, &str, &DirectValue, usize, &[usize])> = deferred_slabs.iter()
+        .map(|(name, value, axis)| (false, *name, *value, *axis, above.as_slice()))
+        .chain(deferred_lent.iter()
+            .map(|(name, value, axis)| (true, *name, *value, *axis, lent_levels.as_slice())))
+        .collect();
+    let digests: Vec<Result<String>> = crate::threads::install(|| {
+        use rayon::prelude::*;
+        jobs.par_iter().map(|(_lent, _name, value, axis, levels)| {
+            subset_digest(&value.values, &value.axes, latitude_indices, longitude_indices,
+                          Some((*axis, *levels)))
+        }).collect()
+    });
+    for ((lent, name, _value, _axis, _levels), digest) in jobs.iter().zip(crate::threads::in_order(digests)?) {
+        let hashes = if *lent { &mut lent_hashes } else { &mut slab_hashes };
+        hashes.insert((*name).to_owned(), digest);
     }
     let real: Vec<&String> = primary_members.iter().flatten().collect();
     let mut fields = declared.fields.clone();
@@ -1683,6 +1828,46 @@ fn mixed_cycles(label: &str, cycles: &[NaiveDateTime]) -> crate::refusal::Refusa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_one_pass_subset_is_the_select_chain_and_digests_the_same() {
+        // The companion slab and lent-column digests are receipts: the
+        // one-pass gather must give the bytes, and so the digests, of the
+        // `select` chain it replaces, for contiguous and scattered indices,
+        // and for a source held in another memory order.
+        let values = ArrayD::from_shape_vec(
+            ndarray::IxDyn(&[5, 7, 9]), (0..315).map(|v| f64::from(v) * 0.5 - 3.0).collect()).unwrap();
+        let axes = vec!["vertical".to_owned(), "y".to_owned(), "x".to_owned()];
+        let cases: Vec<(Vec<usize>, Vec<usize>, Vec<usize>)> = vec![
+            (vec![1, 2, 3], (0..9).collect(), vec![0, 3, 4]),
+            (vec![0, 2, 6], vec![8, 1, 4], vec![4, 1]),
+            ((0..7).collect(), (2..6).collect(), (0..5).collect()),
+        ];
+        for (latitude, longitude, levels) in cases {
+            let chain = values.select(Axis(1), &latitude).select(Axis(2), &longitude).select(Axis(0), &levels);
+            let one = take_subset_levels(&values, &axes, &latitude, &longitude, Some((0, &levels))).unwrap();
+            assert_eq!(one, chain);
+            assert_eq!(
+                subset_digest(&values, &axes, &latitude, &longitude, Some((0, &levels))).unwrap(),
+                array_digest(&chain));
+            let plain = values.select(Axis(1), &latitude).select(Axis(2), &longitude);
+            assert_eq!(take_subset(&values, &axes, &latitude, &longitude).unwrap(), plain);
+        }
+        let transposed = values.clone().reversed_axes();
+        let transposed_axes = vec!["x".to_owned(), "y".to_owned(), "vertical".to_owned()];
+        let chain = transposed.select(Axis(1), &[1, 3]).select(Axis(0), &[2, 0]).select(Axis(2), &[1]);
+        assert_eq!(
+            take_subset_levels(&transposed, &transposed_axes, &[1, 3], &[2, 0], Some((2, &[1][..]))).unwrap(),
+            chain);
+        assert_eq!(
+            subset_digest(&transposed, &transposed_axes, &[1, 3], &[2, 0], Some((2, &[1][..]))).unwrap(),
+            array_digest(&chain));
+        let surface = values.index_axis(Axis(0), 2).to_owned().into_dyn();
+        let surface_axes = vec!["y".to_owned(), "x".to_owned()];
+        assert_eq!(take_subset(&surface, &surface_axes, &[6, 0], &[3, 4, 5]).unwrap(),
+                   surface.select(Axis(0), &[6, 0]).select(Axis(1), &[3, 4, 5]));
+        assert!(take_subset(&surface, &["y".to_owned()], &[0], &[0]).is_err());
+    }
 
     #[test]
     fn declared_stride_matches_the_whole_prep_coordinate_regression() {

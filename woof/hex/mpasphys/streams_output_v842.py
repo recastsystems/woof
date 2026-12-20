@@ -3,6 +3,7 @@
 MPAS v8.4.2 mpas_atm_core.F:663-705,877-902 owns alarm/reset order;
 mpas_io_streams.F:1659-1857 owns constituent and owned-entity selection.
 """
+import hashlib
 import json
 import os
 import threading
@@ -221,10 +222,7 @@ class PhysicsStreams(NativePoolStreams):
         super().__init__(session.native, session.layout, None, output,
                          stream_definitions=definitions, final_time=final_time,
                          alarms=alarms, contract=contract)
-        self.file_ids = NativeFileIds()
         self._file_attributes = {}
-        self.metadata_receipt = dict(file_id_seed=self.file_ids.seed,
-                                     file_id_algorithm='GNU/Linux rand, MPAS random_id.c')
         source = next((s.input_file for s in streams if s.name == 'input'), None)
         if source is not None:
             header = inspect_stream(source, scratch=self.output/'stream-scratch')
@@ -235,6 +233,17 @@ class PhysicsStreams(NativePoolStreams):
             self.attrs.update(getattr(session, 'output_extra_attributes', None) or {})
             self.field_attrs = input_field_attributes(session.layout, header,
                 field_definition=contract.registry.field_definition)
+        # Keep the native ID sequence, seeded by the run instead of the host
+        # clock. Use the input header's global grid sizes, not a rank's local
+        # partition. No output directory, PID, or order of mapping insertion.
+        dimensions = header['dimensions'] if source is not None else session.layout.dimensions
+        identity = json.dumps([self.start.isoformat(), dimensions, self.attrs],
+                              sort_keys=True, separators=(',', ':'), default=str).encode()
+        seed = int.from_bytes(hashlib.sha256(identity).digest()[:4], 'big')
+        self.file_ids = NativeFileIds(seed)
+        self.metadata_receipt = dict(file_id_seed=seed,
+                                     file_id_seed_source='SHA256/32 of start, dimensions and global attributes',
+                                     file_id_algorithm='GNU/Linux rand, MPAS random_id.c')
         # mpas_atm_core.F:264-277: restarts retain the original CF epoch.
         # The written initial_time and the CF Time units; None when the init's initial_time is blank, which
         # native writes back blank (restart_v842.initial_time_or_blank). The stream alarms and filenames then
@@ -697,7 +706,9 @@ class PhysicsStreams(NativePoolStreams):
             record['two_metre_from_first_call'] = first.two_metre_from_first_call(
                 arrays, call, temperature='t2m', humidity='q2' if 'q2' in arrays else None,
                 theta=snapshot['theta'].values, pressure=snapshot['pressure'].values,
-                surface_pressure=snapshot['surface_pressure'].values)
+                surface_pressure=snapshot['surface_pressure'].values,
+                skin=snapshot['skintemp'].values if 'skintemp' in snapshot else None,
+                vapour=snapshot['qv'].values if 'qv' in snapshot else None)
             how = ("the first call's own diagnosis of the start state (two_metre_from_first_call)"
                    if record['two_metre_from_first_call']['applied'] else
                    'held to the model terrain (two_metre_at_model_terrain)')

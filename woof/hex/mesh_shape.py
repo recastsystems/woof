@@ -252,11 +252,52 @@ def _densify(ring_xyz: np.ndarray, step_rad: float) -> np.ndarray:
     return np.concatenate(out, axis=0)
 
 
-def _check_size(row: Mapping[str, Any]) -> tuple[float, float]:
+#: A zone of a global mesh is built within this arc of its own centre. The mesh generator takes the side of a drawn
+#: outline that holds its corners' centre (``centroid``) as the inside; past a quarter turn that centre can fall
+#: outside the outline, and the zone is built as the rest of the globe. MEASURED (woof hex 0.7.12, 120 km globe,
+#: 60 km lat_lon_box zones, the size check lifted): a box 120 x 190 degrees (95.0 degrees from its centre) was built
+#: 60 km over 93 % of its cells; boxes 150 x 240 and 160 x 330 degrees were built 60 km over 95 % and 92 % of the
+#: cells OUTSIDE them and 120 km inside, their grown outlines' corner centres at 0.9 S 120.3 E and 5.7 S 165.5 E.
+GLOBE_ZONE_MAX_REACH_DEG = 90.0
+#: A lat_lon_box zone of a global mesh reaching this far is built as boxes side by side, each within it (box_pieces).
+GLOBE_BOX_PIECE_REACH_DEG = 85.0
+
+
+def reach_deg(row: Mapping[str, Any]) -> tuple[float, float, float]:
+    """The outline's centre (``centroid``) and how far its farthest corner is from it, in degrees of arc."""
+
     lat0, lon0 = centroid(row)
     c = _xyz(lat0, lon0)
-    reach = float(np.degrees(np.arccos(np.clip(_xyz(*_ring(row).T) @ c, -1.0, 1.0))).max())
-    if 60.0 <= reach < 90.0:
+    return lat0, lon0, float(np.degrees(np.arccos(np.clip(_xyz(*_ring(row).T) @ c, -1.0, 1.0))).max())
+
+
+def globe_zone_refusal(reach: float) -> str:
+    """Why a zone of a global mesh reaching ``reach`` degrees from its centre is not built, and what is."""
+
+    return (f"the drawn outline reaches {reach:.1f} deg from its centre, past the {GLOBE_ZONE_MAX_REACH_DEG:.0f} deg a "
+            f"zone of a global mesh is built within: the mesh generator takes the side of an outline that holds its "
+            f"corners' centre as the inside, and past a quarter turn that centre can fall outside the outline, so the "
+            f"zone would be built as the rest of the globe.  Split it into zones that each reach less than "
+            f"{GLOBE_ZONE_MAX_REACH_DEG:.0f} deg from their own centre (zones side by side build as one fine region), "
+            f"or give it as a lat_lon_box, which the door builds as boxes side by side itself")
+
+
+def _check_size(row: Mapping[str, Any], *, globe: bool = False, quiet: bool = False) -> tuple[float, float]:
+    """The outline's centre, after the size check: a zone of a global mesh (``globe``) within a quarter turn of its
+    centre and nothing said; a limited area within a hemisphere, with one line past 60 degrees unless ``quiet`` (the
+    line is said once, where the shape is read, not again by every step that projects it).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.12 price-cliff leg B, 18 Dec 2026): a 60 km box 82.3 degrees across from
+    its centre, a zone of `mesh-plan --global-mesh`, printed "building it as a limited area" three times, and nothing
+    was built as a limited area; a zone of a globe past a quarter turn was refused with "use mesh-plan --global-mesh",
+    which the run already was."""
+
+    lat0, lon0, reach = reach_deg(row)
+    if globe:
+        if reach >= GLOBE_ZONE_MAX_REACH_DEG:
+            raise ShapeRefusal(globe_zone_refusal(reach))
+        return lat0, lon0
+    if 60.0 <= reach < 90.0 and not quiet:
         # 0.7.3: 60 degrees was a design opinion; up to a hemisphere from the centroid the outline is still a
         # limited area the equal-area projection and the cull hold, so it runs with one line.
         print(f"woof hex: the drawn outline reaches {reach:.1f} deg from its centre; building it as a limited area "
@@ -362,7 +403,7 @@ def _geojson_polygon(document: Mapping[str, Any]) -> dict[str, Any]:
     return max(rows, key=area_km2)
 
 
-def load_shape(path: Path) -> dict[str, Any]:
+def load_shape(path: Path, *, globe: bool = False) -> dict[str, Any]:
     """A drawn region from a file: a Shape row (the rows ``rw_mpas_mesh``
     reads: cap, lat_lon_box, polygon with [lat, lon] vertices) or GeoJSON
     (Polygon, MultiPolygon, Feature, FeatureCollection; [lon, lat]
@@ -372,10 +413,38 @@ def load_shape(path: Path) -> dict[str, Any]:
         document = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ShapeRefusal(f"--shape {path}: cannot read a JSON shape ({error})") from error
-    return shape_from_document(document)
+    return shape_from_document(document, globe=globe)
 
 
-def shape_from_document(document: Mapping[str, Any]) -> dict[str, Any]:
+def box_pieces(lat_deg: Sequence[float], lon_deg: Sequence[float]) -> list[dict[str, Any]]:
+    """A lat_lon_box as boxes side by side, each within GLOBE_BOX_PIECE_REACH_DEG of its own centre: the zone the
+    generator builds as asked (each piece's inside is the side holding its corners' centre), one fine region."""
+
+    lat0, lat1 = sorted(float(v) for v in lat_deg)
+    west = float(lon_deg[0])
+    span = (float(lon_deg[1]) - west) % 360.0
+    if span == 0.0:
+        raise ShapeRefusal("lat_lon_box longitude span is zero")
+    columns, rows = max(1, math.ceil(span / 90.0)), max(1, math.ceil((lat1 - lat0) / 90.0))
+    for _ in range(16):
+        width, height = span / columns, (lat1 - lat0) / rows
+        pieces = [_box_polygon([lat0 + j * height, lat0 + (j + 1) * height], [west + i * width, west + (i + 1) * width])
+                  for j in range(rows) for i in range(columns)]
+        widest = max(reach_deg(piece)[2] for piece in pieces)
+        if widest < GLOBE_BOX_PIECE_REACH_DEG:
+            return pieces
+        if width * math.cos(math.radians(0.5 * (lat0 + lat1))) >= height:
+            columns += 1
+        else:
+            rows += 1
+    raise ShapeRefusal(f"a lat_lon_box {lat1 - lat0:g} x {span:g} degrees could not be laid down as boxes within "
+                       f"{GLOBE_BOX_PIECE_REACH_DEG:g} deg of their centres")
+
+
+def shape_from_document(document: Mapping[str, Any], *, globe: bool = False) -> dict[str, Any]:
+    """A drawn shape as a generator Shape row. ``globe``: it is a zone of a global mesh (_check_size). A lat_lon_box zone
+    of a global mesh past GLOBE_BOX_PIECE_REACH_DEG is the box with its ``pieces`` (box_pieces), which the doors hand
+    the generator one region each."""
     kind = document.get("kind")
     if kind == "cap":
         return {"kind": "cap", "center_deg": [float(v) for v in document["center_deg"]],
@@ -385,12 +454,21 @@ def shape_from_document(document: Mapping[str, Any]) -> dict[str, Any]:
                "vertices_deg": [[float(v[0]), float(v[1])] for v in _ring(document)]}
     elif kind == "lat_lon_box":
         row = _box_polygon(document["lat_deg"], document["lon_deg"])
+        if globe and reach_deg(row)[2] >= GLOBE_BOX_PIECE_REACH_DEG:
+            lat0, lat1 = sorted(float(v) for v in document["lat_deg"])
+            west = float(document["lon_deg"][0])
+            row["box_deg"] = [lat0, lat1, west, west + ((float(document["lon_deg"][1]) - west) % 360.0)]
+            row["pieces"] = box_pieces(document["lat_deg"], document["lon_deg"])
+            for piece in row["pieces"]:
+                _check_size(piece, globe=True)
+                check_simple(piece)
+            return row
     elif "type" in document:
         row = _geojson_polygon(document)
     else:
         raise ShapeRefusal(
             "the shape is neither a Shape row (kind cap, lat_lon_box or polygon) nor GeoJSON")
-    _check_size(row)
+    _check_size(row, globe=globe)
     check_simple(row)
     return row
 
@@ -415,7 +493,7 @@ def _distance_grid(row: Mapping[str, Any], reach_km: float, cell_km: float, *, s
 
     from scipy.spatial import cKDTree
 
-    lat0, lon0 = _check_size(row)
+    lat0, lon0 = _check_size(row, quiet=True)
     proj = _Azimuthal(lat0, lon0)
     ring = _xyz(*_ring(row).T)
     dense = _densify(ring, 0.5 * cell_km / EARTH_RADIUS_KM)

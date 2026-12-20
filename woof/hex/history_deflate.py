@@ -50,6 +50,7 @@ from typing import Any, Iterator, Mapping
 import numpy as np
 
 from . import history_compression, history_encode
+from .netcdf_lock import NETCDF
 
 ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE"
 LIBRARY_ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE_LIB"
@@ -184,7 +185,7 @@ def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dic
         return _State.layouts[key]
     found: dict[tuple[str, ...], dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix="hex-deflate-layout-") as scratch:
-        with Dataset(Path(scratch) / "layout.nc", "w", format="NETCDF4_CLASSIC") as probe:
+        with NETCDF, Dataset(Path(scratch) / "layout.nc", "w", format="NETCDF4_CLASSIC") as probe:
             for name, size in lengths.items():
                 probe.createDimension(name, size)
             for index, dims in enumerate(dims_list):

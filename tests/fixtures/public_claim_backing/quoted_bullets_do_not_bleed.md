@@ -21,5 +21,5 @@ point at that bullet.
 > * **Frame selection carries the registered coverage floor**: inside the
 >   tolerance the scored frame is the nearest one observing at least 0.9
 >   of the packed subdomain, and the command prints the floor it read.
-> * ArWen reproduces the WRF initial state at the FP32 floor on every
+> * WOOF-ArWen reproduces the WRF initial state at the FP32 floor on every
 >   domain of every case.

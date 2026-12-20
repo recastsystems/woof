@@ -157,6 +157,13 @@ rw-store = { path = "../rw-store" }
 name = "rw_refsnow"
 path = "src/bin/refsnow.rs"
 
+# The NBM snow-to-liquid ratio step: every ratio plane a run will need, fetched
+# and put on its grid at once, with the index the renderer, the ensemble
+# collectors and the point columns read (src/nbm_slr.rs).
+[[bin]]
+name = "rw_nbm_slr"
+path = "src/bin/nbm_slr.rs"
+
 [[bin]]
 name = "rw_tc_fields"
 path = "src/bin/tc_fields.rs"

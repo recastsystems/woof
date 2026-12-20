@@ -91,8 +91,10 @@ def test_no_refusal_in_the_package_cites_a_command_that_does_not_exist():
 
     from pathlib import Path
 
+    from woof.components import OPTIONAL_COMPONENTS     # (WOOF) words whose own package adds them
+
     package = Path(__file__).resolve().parents[1] / "woof"
-    subcommands = set(_parser()._subparsers._group_actions[0].choices)
+    subcommands = set(_parser()._subparsers._group_actions[0].choices) | set(OPTIONAL_COMPONENTS)
     offenders: list[str] = []
     for source in sorted(package.rglob("*.py")):
         text = source.read_text(encoding="utf-8", errors="replace")

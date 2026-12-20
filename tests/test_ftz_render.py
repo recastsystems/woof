@@ -338,11 +338,15 @@ def test_the_sections_fallback_records_an_unplaceable_header(monkeypatch):
 def test_a_site_passing_an_options_expression_is_not_filed_as_no_options():
     """Breakage: sites whose options are an expression (96 in 3.0.7, the
     woof.ad launcher among them) were listed under "no caller options"."""
-    site = {"file": "woof/x.py", "line": 1, "constructor": "cp.RawModule",
+    site = {"file": "woof/x.py", "site": "woof/x.py::build#0",
+            "constructor": "cp.RawModule",
             "options": None, "options_argument_present": True}
-    bare = dict(site, options_argument_present=False, line=2)
+    bare = dict(site, options_argument_present=False,
+                site="woof/x.py::build#1")
     inventory = {"sites": [site, bare]}
-    text = rs.render_tuples(inventory)
-    assert "options computed at run time, not a literal tuple -- `woof/x.py:1`" in text
-    assert "no caller options -- `woof/x.py:2`" in text
+    # Wrapping may break a bullet before its site key; read it as prose.
+    text = " ".join(rs.render_tuples(inventory).split())
+    assert ("options computed at run time, not a literal tuple -- "
+            "`woof/x.py::build#0`") in text
+    assert "no caller options -- `woof/x.py::build#1`" in text
     assert "1 distinct caller-supplied option tuples, and 1 sites whose options" in rs.tuple_lead_in(inventory)

@@ -132,7 +132,7 @@ a second execution path.
 ## Rust asset bridge in a source checkout
 
 Input preparation uses the existing `rw_fetch` bridge through
-`woof.geog_assets`. `WOOF_RW_FETCH` selects an explicit executable. The
+`woof.geog_assets`. `GPUWM_RW_FETCH` selects an explicit executable. The
 Python launcher checks its executable format, version and exact `--abi`
 record before issuing asset work. The required ABI includes `asset` and
 `hash`, along with the other declared fetch commands; a version number alone
@@ -147,7 +147,7 @@ export HYDRO_BUILD_ROOT=/path/to/scratch/hydro-build
 mkdir -p "$HYDRO_BUILD_ROOT/tmp" "$HYDRO_BUILD_ROOT/cargo-home"
 cd tools/rustwx
 CARGO_HOME="$HYDRO_BUILD_ROOT/cargo-home" CARGO_TARGET_DIR="$HYDRO_BUILD_ROOT/target" TMPDIR="$HYDRO_BUILD_ROOT/tmp" cargo build --release --locked --offline -j "$(nproc)" -p rw-fetch --bin rw_fetch
-export WOOF_RW_FETCH="$HYDRO_BUILD_ROOT/target/release/rw_fetch"
+export GPUWM_RW_FETCH="$HYDRO_BUILD_ROOT/target/release/rw_fetch"
 cd ../..
 ```
 

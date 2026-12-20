@@ -160,7 +160,8 @@ def test_acoustic_noop_and_level_guards_precede_device_work(monkeypatch):
     oversized = SimpleNamespace(
         nz=acoustic.MAX_ACOUSTIC_LEVELS + 1, ny=1, nx=1, epssm=0.5,
         top_lid=False)
-    with pytest.raises(ValueError, match=r"nz=257 exceeds"):
+    with pytest.raises(ValueError,
+                       match=rf"nz={acoustic.MAX_ACOUSTIC_LEVELS + 1} exceeds"):
         acoustic.prepare_acoustic_coefficients(NoWorkState(), oversized, 1.0)
 
     monkeypatch.setattr(

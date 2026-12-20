@@ -37,7 +37,7 @@ def test_a_plain_run_from_a_gfs_start_runs_gfs_v17(tmp_path, monkeypatch, capsys
     err = capsys.readouterr().err
     # The first line names the precision this run uses and the switch that changes it (0.7.6: binary32 is the
     # gfs_v17 default; this battery runs strict numerics, so it reads binary64 and names the way it was chosen).
-    assert "physics gfs_v17" in err and "GPUWM_HEX_GFS_V17_FAST_DEFAULT" in err and "the GFS analysis itself" in err
+    assert "physics gfs_v17" in err and "WOOF_HEX_GFS_V17_FAST_DEFAULT" in err and "the GFS analysis itself" in err
 
 
 @pytest.mark.parametrize("source", ["ifs", "aifs", "icon", "cfs", "gfs-gdex", "era5"])

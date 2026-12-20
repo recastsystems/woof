@@ -208,6 +208,10 @@ class SoilMeshPlan:
     #: from, ``((dx, dy, earth radius) of the source, (dx, dy, earth
     #: radius) of the target)`` in metres; ``None`` on a measured plan.
     nominal_spacing_m: tuple | None = None
+    #: The moisture was rebuilt on the target grid's own texture already
+    #: (woof/ingest/land_state.py, a source with a soil class map), so the
+    #: moisture step leaves it as it is; the deep temperature step still runs.
+    moisture_on_target_texture: bool = False
 
     def __post_init__(self) -> None:
         for name in ("source_spacing_deg_lat", "source_spacing_deg_lon",
@@ -225,6 +229,14 @@ class SoilMeshPlan:
                 self.spacing_metric != "nominal-grid-spacing"):
             raise ValueError("a nominal-grid-spacing plan carries its "
                              "declared spacings, and only it does")
+
+    @property
+    def source_axis_spacing_deg(self) -> tuple[float, float] | None:
+        """The source's ``(latitude, longitude)`` step on its own axes, for a
+        latitude/longitude source; ``None`` for a projected one."""
+        if self.spacing_metric != "coordinate-components":
+            return None
+        return self.source_spacing_deg_lat, self.source_spacing_deg_lon
 
     @property
     def footprint_cells(self) -> tuple[float, float]:
@@ -539,6 +551,12 @@ def downscale_soil_moisture(soil_moisture, *, soil_type, terrestrial,
     if not plan.enabled:
         receipt["applied"] = False
         receipt["reason"] = "declined by [ingest] soil_texture_downscale"
+        return soil_moisture, receipt
+    if plan.moisture_on_target_texture:
+        receipt["applied"] = False
+        receipt["reason"] = (
+            "the soil-moisture conversion already rebuilt it on the target "
+            "grid's own texture (woof/data/soil/land-state.v1.json)")
         return soil_moisture, receipt
     footprint_x, footprint_y = plan.footprint_cells
     if footprint_x <= 1.0 and footprint_y <= 1.0:

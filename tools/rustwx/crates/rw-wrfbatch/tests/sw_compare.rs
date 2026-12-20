@@ -148,10 +148,14 @@ fn native_sw_sheet_reads_both_dswrf_aliases_without_averages_or_wrong_leads() {
         );
         assert_eq!(receipt["difference"]["mean"], 25.0);
         assert_eq!(receipt["difference"]["rms"], 25.0);
+        // The HRRR panel's header (its name, init line, message line and a
+        // source line laid out whole on two rows) takes 160 rows more than a
+        // 480 x 360 canvas holds; the sheet stands all three panels at that
+        // height, each at its cell's bottom.
         let metrics = rw_wrfbatch::compare::sheet_metrics(480);
         assert_eq!(
             image::image_dimensions(&png).unwrap(),
-            (1440 + 2 * metrics.gap, 360 + metrics.header_height)
+            (1440 + 2 * metrics.gap, 360 + 160 + metrics.header_height)
         );
         // Keep only renderer artifacts and receipts when the artifact proof
         // names an evidence folder. The raw analytic fixtures stay scratch.

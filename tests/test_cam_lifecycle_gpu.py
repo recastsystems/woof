@@ -6,6 +6,7 @@ try:
     if cp.cuda.runtime.getDeviceCount()<1: raise RuntimeError('no device')
 except Exception:
     pytest.skip('no CUDA device',allow_module_level=True)
+pytestmark = pytest.mark.gpu
 
 def test_cam_held_radiation_and_carriers_resume_bitwise(tmp_path):
     from test_restart import _physics_state, _assert_restart_equal

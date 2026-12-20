@@ -993,6 +993,16 @@ fn slot_facing(tris: &[Tri], f: u32, g: u32) -> Option<usize> {
 /// does not cover, an input whose motion has folded the surface, and it hands
 /// the caller a REFUSAL naming the budget rather than spinning.
 pub fn lawson_repair(points: &[V3], tri: &mut Triangulation) -> MpasResult<usize> {
+    lawson_repair_logged(points, tri, None)
+}
+
+/// [`lawson_repair`], recording `(generator, a facet that holds it)` for the
+/// four generators of every flip: the only rings a repair can change.
+fn lawson_repair_logged(
+    points: &[V3],
+    tri: &mut Triangulation,
+    log: Option<&mut Vec<(u32, u32)>>,
+) -> MpasResult<usize> {
     let _span =
         crate::mesh::profile::Span::new(&crate::mesh::profile::LAWSON, tri.n_points as u64);
     if points.len() != tri.n_points {
@@ -1063,7 +1073,7 @@ pub fn lawson_repair(points: &[V3], tri: &mut Triangulation) -> MpasResult<usize
     // 3 per facet is already generous: the measured pass finds 13 to 63
     // violations in 286,000 to 610,912 ring steps.
     let budget = 3 * tris.len() + 64;
-    let (flips, more) = flip_stack(points, tris, &mut stack, budget)?;
+    let (flips, more) = flip_stack(points, tris, &mut stack, budget, log)?;
     tests += more;
     crate::mesh::profile::LAWSON.add(0, tests);
     crate::mesh::profile::LAWSON_FLIPS.add(0, flips as u64);
@@ -1079,6 +1089,7 @@ fn flip_stack(
     tris: &mut [Tri],
     stack: &mut Vec<(u32, u8)>,
     budget: usize,
+    mut log: Option<&mut Vec<(u32, u32)>>,
 ) -> MpasResult<(usize, u64)> {
     let mut tests = 0u64;
     let mut flips = 0usize;
@@ -1153,6 +1164,9 @@ fn flip_stack(
             }
         }
         flips += 1;
+        if let Some(l) = log.as_deref_mut() {
+            l.extend([(u, f), (x, f), (y, f), (w, g)]);
+        }
         // The four edges of the quad can now be non-Delaunay; the diagonal
         // just created cannot be, and is not re-pushed.
         stack.push((f, 0));
@@ -1182,6 +1196,114 @@ pub fn repair_or_rebuild(points: &[V3], tri: &mut Triangulation) -> MpasResult<u
             Ok(0)
         }
     }
+}
+
+/// [`repair_or_rebuild`], bringing `rings` (the rings of `tri` before the
+/// generators moved) along with it.
+///
+/// THE BREAKAGE THIS REMOVES (measured 2026-12-15, a 24-to-3 km globe of 1.0
+/// to 2.4 million cells): every sweep of every relaxation re-read the rings of
+/// the whole mesh from its facets, 1,309 times and 96 s of a 522 s build, for
+/// a repair that had changed the rings of a few hundred cells. A flip changes
+/// the rings of its own four generators and of nobody else, so those are the
+/// ones re-read; the rest are the same numbers in the same order. Rings start
+/// at their smallest neighbour either way, so the result is `tri.rings()`, to
+/// the bit.
+pub fn repair_rings(points: &[V3], tri: &mut Triangulation, rings: &mut Rings) -> MpasResult<usize> {
+    let mut log: Vec<(u32, u32)> = Vec::new();
+    match lawson_repair_logged(points, tri, Some(&mut log)) {
+        Ok(0) => Ok(0),
+        Ok(flips) => {
+            let patched = crate::mesh::profile::timed(
+                &crate::mesh::profile::TRI_RINGS,
+                tri.n_points as u64,
+                || patch_rings(tri, &log, rings),
+            );
+            if !patched {
+                *rings = tri.rings()?;
+            }
+            Ok(flips)
+        }
+        Err(_) => {
+            crate::mesh::profile::LAWSON_FALLBACK.add(0, 1);
+            *tri = delaunay_triangulation(points)?;
+            *rings = tri.rings()?;
+            Ok(0)
+        }
+    }
+}
+
+/// Re-read the rings of the generators `log` names, each from the last facet
+/// it was recorded in. `false` leaves `rings` alone and asks for a full read:
+/// when the flips reach a good part of the mesh, or a ring does not close.
+fn patch_rings(tri: &Triangulation, log: &[(u32, u32)], rings: &mut Rings) -> bool {
+    let n = tri.n_points;
+    if rings.n_cells() != n || log.len() > n / 2 {
+        return false;
+    }
+    // The last facet a generator was recorded in holds it: a later flip of
+    // that facet would have recorded the generator again.
+    let mut last: std::collections::HashMap<u32, u32> =
+        std::collections::HashMap::with_capacity(log.len());
+    for &(v, f) in log {
+        last.insert(v, f);
+    }
+    let mut cells: Vec<(u32, u32)> = last.into_iter().collect();
+    cells.sort_unstable();
+    let mut fresh: Vec<Vec<u32>> = Vec::with_capacity(cells.len());
+    for &(v, f0) in &cells {
+        let mut ring: Vec<u32> = Vec::with_capacity(8);
+        let mut f = f0;
+        loop {
+            let Some(t) = tri.tris.get(f as usize) else { return false };
+            let Some(k) = (0..3).find(|&k| t.v[k] == v) else { return false };
+            ring.push(t.v[(k + 1) % 3]);
+            f = t.adj[(k + 2) % 3];
+            if f == f0 {
+                break;
+            }
+            if ring.len() > 256 {
+                return false;
+            }
+        }
+        let mut seen = ring.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != ring.len() || ring.len() < 3 {
+            return false;
+        }
+        let k0 = (0..ring.len()).min_by_key(|&k| ring[k]).unwrap_or(0);
+        ring.rotate_left(k0);
+        fresh.push(ring);
+    }
+    // Same lengths: write in place. Otherwise the table is copied, the runs of
+    // unchanged cells whole.
+    if cells.iter().zip(&fresh).all(|(&(v, _), r)| rings.degree(v as usize) == r.len()) {
+        for (&(v, _), r) in cells.iter().zip(&fresh) {
+            let at = rings.offsets[v as usize] as usize;
+            rings.values[at..at + r.len()].copy_from_slice(r);
+        }
+        return true;
+    }
+    let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
+    let mut values: Vec<u32> = Vec::with_capacity(rings.values.len());
+    let mut from = 0usize;
+    let mut run = |upto: usize, offsets: &mut Vec<u32>, values: &mut Vec<u32>| {
+        let start = rings.offsets[from];
+        let shift = (values.len() as u32).wrapping_sub(start);
+        offsets.extend(rings.offsets[from..upto].iter().map(|&o| o.wrapping_add(shift)));
+        values.extend_from_slice(&rings.values[start as usize..rings.offsets[upto] as usize]);
+        from = upto + 1;
+    };
+    for (&(v, _), r) in cells.iter().zip(&fresh) {
+        run(v as usize, &mut offsets, &mut values);
+        offsets.push(values.len() as u32);
+        values.extend_from_slice(r);
+    }
+    run(n, &mut offsets, &mut values);
+    offsets.push(values.len() as u32);
+    *rings = Rings { offsets, values };
+    true
 }
 
 // ======================================================================
@@ -1433,7 +1555,7 @@ fn insert_vertex(
     tris[n_ca as usize].adj[k] = t2;
     let mut stack: Vec<(u32, u8)> = vec![(t2, 0), (t1, 0), (f, 0)];
     let budget = 3 * tris.len() + 64;
-    flip_stack(points, tris, &mut stack, budget).map_err(|_| ())?;
+    flip_stack(points, tris, &mut stack, budget, None).map_err(|_| ())?;
     *hint = f;
     Ok(())
 }
@@ -1645,6 +1767,31 @@ mod tests {
         let rebuilt = delaunay_rings(&moved).expect("rebuild");
         assert_eq!(repaired.offsets, rebuilt.offsets);
         assert_eq!(repaired.values, rebuilt.values);
+    }
+
+    /// THE BREAKAGE: the rings were re-read for the whole mesh after every
+    /// sweep. They are patched now where a flip changed them, and the patch
+    /// has to be the full read, offsets and slots, sweep after sweep: the
+    /// small motions (a few flips, some of them changing a cell's number of
+    /// sides), the large one that asks for a full read, and no motion at all.
+    #[test]
+    fn patched_rings_are_the_rings_read_whole() {
+        let mut pts = spiral(6_000);
+        let mut tri = delaunay_triangulation(&pts).expect("triangulation");
+        let mut rings = tri.rings().expect("rings");
+        assert_eq!(repair_rings(&pts, &mut tri, &mut rings).expect("repair"), 0);
+        let (mut flipped, mut resized) = (0usize, 0usize);
+        for sweep in 0..40u64 {
+            let size = if sweep == 20 { 0.02 } else { 0.0004 + 0.0001 * (sweep % 7) as f64 };
+            pts = jitter(&pts, size, 0xA11CE + sweep);
+            let before = rings.offsets.clone();
+            flipped += repair_rings(&pts, &mut tri, &mut rings).expect("repair");
+            resized += usize::from(rings.offsets != before);
+            let whole = tri.rings().expect("rings");
+            assert_eq!(rings.offsets, whole.offsets, "sweep {sweep}");
+            assert_eq!(rings.values, whole.values, "sweep {sweep}");
+        }
+        assert!(flipped > 100 && resized > 10, "{flipped} flips and {resized} resized tables exercise too little");
     }
 
     /// THE BREAKAGE: surgery rebuilt the hull on one thread after every

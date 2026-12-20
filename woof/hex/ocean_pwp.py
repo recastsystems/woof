@@ -180,7 +180,7 @@ def forecast_environment(args):
         from pathlib import Path
         if coupled["grid"] is None or coupled["init"] is None:
             raise ValueError("--ocean-mode coupled needs --coupled-ocean-grid GRID.npz and --coupled-ocean-init "
-                             "INIT.npz (woof global ocean build-grid / build-init)")
+                             "INIT.npz (gpuwm-global ocean build-grid / build-init)")
         value = {"grid": str(Path(coupled["grid"]).resolve(strict=True)),
                  "init": str(Path(coupled["init"]).resolve(strict=True))}
         if coupled["seconds"] is not None:

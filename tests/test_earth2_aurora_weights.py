@@ -1,6 +1,6 @@
 """Aurora rows fetch only the files their loader opens.
 
-WOOF owner canary run_867b9bec5bedcfd7 (2026-10-26): a row without weights.files fetched the whole microsoft/aurora
+WOOF owner a trial run (2026-10-26): a row without weights.files fetched the whole microsoft/aurora
 repository (21 files, 41.2 GB) and the box ran out of disk ('No space left on device')."""
 import json
 from pathlib import Path

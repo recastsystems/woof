@@ -1048,7 +1048,7 @@ def tail_source(device_math_source: str, max_levels: int, inline: str = "", corr
     mb = _tail_minblocks(inline)
     lb = f"#define TEMPO_TAIL_LB __launch_bounds__(32, {mb})\n" if mb else ""
     tk = _tail_kernel(col, work, tend)
-    mpas_src = t._mpas_source("fast")
+    mpas_src = t._mpas_source("fast", corrections)
     extra_to = ""
     if _fwd_t325():
         for _sp in "rghsic":

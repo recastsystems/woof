@@ -1,4 +1,4 @@
-"""Graceful recovery in the global ensemble door (WOOF 2026-10-26, run_2de68ba40c93de79): a member stage that fails is
+"""Graceful recovery in the global ensemble door (WOOF 2026-10-26, the recorded run): a member stage that fails is
 retried once, a member that still fails is recorded missing with its own reason, and the ensemble goes on.
 
 CPU only: the door commands are answered by stand-ins."""

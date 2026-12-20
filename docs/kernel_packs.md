@@ -25,6 +25,40 @@ retain the ordinary compiler path. A retained plan from a different compiler
 is an input seed; it must be reconstructed or captured for the target identity
 and target filenames before it becomes that compiler's production catalog.
 
+## Bound to the NVRTC build, not the CuPy release
+
+Since 3.0.18 a shipped pack is bound to the compiler that made its images, `woof.kernel_pack.binding`: the NVRTC
+package, version and library digest, and CuPy's PTX, precompiled-header and debug switches. The CuPy release and its
+header key are not part of it. Pack files, the first-run release assets and their pins are named by the binding's
+digest, so a CuPy 14.2 and a CuPy 14.3 install of one NVRTC read the same files. What CuPy adds to a request is in
+each row (source digest, options with their include folders, request metadata, the header trees the compile can
+open), and the loader checks all of it, so a row serves only the requests that compile exactly as it did.
+
+CuPy 14.3 adds its bundled and toolkit header folders inside `_compile_with_cache_cuda`, after the request woof's
+cached-route bridge sees, and keys its cache by the header groups a source includes. On 14.3 that bridge passes the
+request on, and its images are served and recorded at the final NVRTC request (`raw-nvrtc`), which carries the
+folders and the program name NVRTC is given. The compiler identity reads CuPy's header key where each release keeps
+it (`woof.kernel_aot.cupy_cache_key`); `woof doctor` names an install where it cannot (`kernel compiler identity`).
+
+Most of woof's own kernels compile to the same bytes under both releases. A row may then name its image by digest
+alone (`cubin_shared`): the bytes are those of a row in a pack always loaded beside it for the same compiler (the
+compiler or family pack, or another unit pack), and they are checked against the row's own digest.
+`tools/build_firstrun_pack.py` writes such rows for images a shipped pack already holds; within one grouped file an
+image is stored once anyway. A CuPy 14.2 and a 14.3 environment each list their door requests
+(`--write-door-requests`), and the share and the door manifest are cut from both (`--door-requests`).
+
+## Images in groups
+
+A `gpuwm.kernel-pack/v1` row carries its own image, compressed alone. The first-run packs use `gpuwm.kernel-pack/v2`
+since 3.0.16: the images of one card architecture are compressed together, kernels of one unit side by side, in groups
+of about 8 MB before compression, which takes about half the bytes. A row names its group, and its image's offset and
+length in it. Reading an image unpacks its group and keeps it for the next image, up to 96 MB of groups. Every image is
+still checked against its own SHA-256 after unpacking, and a group against the SHA-256 of its compressed bytes. A group
+that is damaged, cut short or missing is named once on standard error, and the kernels it held compile instead.
+Engines before 3.0.16 refuse a v2 file by its schema name and compile; they ask for the companion wheels of their own
+version exactly, so `pip` does not give them one. `tools/build_firstrun_pack.py --grouped` writes the form and
+`--regroup` converts a finished v1 pack.
+
 ## Build and stage
 
 Record the actual selected forecast or `warm-kernels` requests in each pinned
@@ -64,7 +98,12 @@ headers. Compiler, source, option and header mismatches retain normal fallback.
 Supported cubin requests, including first-start static captures, compile in
 CPU-only processes. GPU module loads stay in the parent thread pool. Every
 process compiles the parent's final options and exact program name. The pool
-honors `WOOF_KERNEL_PLAN_WORKERS`. Rebinding a configuration drains its old
+honors `WOOF_KERNEL_PLAN_WORKERS`. The compiles stay inside a host-memory budget, half of the memory free at the start:
+each kernel counts at its measured size (`woof/compile_memory.json`), small ones use every core and large ones take
+turns, each in a process that ends with it. A kernel whose compile process dies is compiled once more in a new process,
+and if that one dies too the run compiles it itself.
+`WOOF_KERNEL_PLAN_MEMORY_MIB` lowers the budget, for a scheduler that granted the run a fixed amount.
+Rebinding a configuration drains its old
 jobs before replacing the state used by their callbacks.
 
 Core CUDA handle factories install the same prebuilt-image loader, so direct

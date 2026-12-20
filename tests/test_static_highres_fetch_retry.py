@@ -393,7 +393,9 @@ def _slow_holder(target: str, blocks: int, pause_s: float,
 
 
 _HOLDER_PROCESS = """
-import importlib.util, sys
+import importlib.util, os, sys
+if sys.argv[7] == "unflushed":
+    os.fsync = lambda fd: None
 spec = importlib.util.spec_from_file_location("slow_holder", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -407,15 +409,20 @@ print("fetched")
 @contextlib.contextmanager
 def _holder_downloading(kind: str, target: Path, release: Path, *,
                         blocks: int, pause_s: float,
-                        stall_after: int | None = None):
+                        stall_after: int | None = None,
+                        flushed: bool = True):
     """Start the first preparation's download and yield once it has bytes
-    staged; on leaving, let it finish and check that it did."""
+    staged; on leaving, let it finish and check that it did.
+
+    ``flushed=False`` makes the holder's flushes to disk no-ops (in the
+    thread kind the test patches them for its whole process)."""
     outcome: list[object] = []
     if kind == "process":
         child = subprocess.Popen(
             [sys.executable, "-c", _HOLDER_PROCESS, __file__, str(target),
              str(blocks), str(pause_s),
-             "-" if stall_after is None else str(stall_after), str(release)],
+             "-" if stall_after is None else str(stall_after), str(release),
+             "flushed" if flushed else "unflushed"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env=dict(os.environ), cwd=str(Path(__file__).resolve().parents[1]))
 
@@ -469,13 +476,22 @@ def test_a_slow_but_live_download_is_waited_for_past_the_lock_budget(
         tmp_path, monkeypatch, kind):
     """The second preparation reads the file from the cache once the first
     has downloaded it, however long that takes, while bytes keep arriving."""
-    budget_s = 1.0
+    # The budget also runs while nothing grows although the holder is live:
+    # publishing the finished file (hash, flush, rename, receipt).  On a
+    # loaded host that stretch passed a 1 s budget, with single flushes to
+    # disk measured at up to 1.8 s, and a live holder was refused.  What is
+    # proved here is the wait on arriving bytes, so the holder does not
+    # flush, the budget is a few seconds of scheduling room, and the
+    # download is scaled with it to outlast it twice over.
+    budget_s = 4.0
     monkeypatch.setenv(fetch_guard.LOCK_TIMEOUT_ENV, str(budget_s))
+    if kind == "thread":
+        monkeypatch.setattr(os, "fsync", lambda fd: None)
     target = tmp_path / "cache" / "CGLC_MODIS_LCZ_global.tif"
     target.parent.mkdir()
-    blocks = 30
+    blocks = 40
     with _holder_downloading(kind, target, tmp_path / "release.flag",
-                             blocks=blocks, pause_s=0.1):
+                             blocks=blocks, pause_s=0.25, flushed=False):
         started = time.monotonic()
         waited = fetch_file(_LANDCOVER_URL, target,
                             urlopen=_never_downloads)

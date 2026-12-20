@@ -10,6 +10,8 @@ import pytest
 from conftest import requires_gpu
 
 sys.path.insert(0, str(Path(__file__).parents[1] / 'tools/nssl2_wrf461_variant_oracle'))
+from _oracle_cases import borrow as _borrow_cases, give_back as _give_back_cases
+_cases_before = _borrow_cases(Path(__file__).resolve().parents[1] / "tools/nssl2_wrf461_variant_oracle")
 import cases
 
 
@@ -327,3 +329,15 @@ def test_initial_nssl_history_slabs_match_resident_moments(monkeypatch, placemen
         live=(host._streamed_domain._geography['setup/thb'] if name=='thb' else
               host._streamed_domain.store['state/'+name]) if placement=='streamed' else getattr(host,name)
         np.testing.assert_array_equal(live.view(np.uint32),value.view(np.uint32))
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/nssl2_wrf461_variant_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import isolated
+    with isolated(_Path(__file__).resolve().parents[1] / "tools/nssl2_wrf461_variant_oracle"):
+        yield
+
+
+_give_back_cases(_cases_before)

@@ -2010,6 +2010,20 @@ def interpolate_hrrr_to_lambert(
             out[name + "_SFC"] = surface
     for name in snapshot.extra_fields:
         out[name] = mass_plan.apply(source[name], method="bilinear")
+        if name in ("QNC", "QNI", "QNR"):
+            # HRRR's own numbers (the HRRR start's extras) publish no surface
+            # record; initialize_real reads a surface pseudo-level for every
+            # number it carries, and it is the deepest native level, as for
+            # the aerosol pair above.
+            from woof.ingest.host_arrays import deepest_level
+
+            surface = deepest_level(
+                out["PRES"], out[name],
+                workers=getattr(engine, "host_step_workers", None))
+            if surface is None:
+                deepest = xp.argmax(out["PRES"], axis=0)[None, ...]
+                surface = xp.take_along_axis(out[name], deepest, axis=0)[0]
+            out[name + "_SFC"] = surface
     from .native_extras import map_boundary_rows
     # The files' cycle picks the source's units epoch (HRRR wrfnat MASSDEN
     # was ug m-3 before 2021-12-21 14Z under the same kg m-3 label).

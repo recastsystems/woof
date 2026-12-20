@@ -528,8 +528,10 @@ class CpuPreprocessBackend:
     arithmetic = "fp32-elementwise-v1"
 
     def __init__(self, bridge: Path | str | None = None):
+        from woof.bridges import checked_library
+
         self.path = resolve_cpu_bridge(bridge)
-        self._library = ctypes.CDLL(str(self.path))
+        self._library, self.abi_version = checked_library("gpuwm_preprocess_cpu", self.path)
         self._configure_abi()
 
     def _chem_symbol(self, name, argtypes):
@@ -631,15 +633,6 @@ class CpuPreprocessBackend:
 
     def _configure_abi(self) -> None:
         library = self._library
-        library.gpuwm_preprocess_cpu_abi_version.argtypes = []
-        library.gpuwm_preprocess_cpu_abi_version.restype = ctypes.c_uint32
-        observed = int(library.gpuwm_preprocess_cpu_abi_version())
-        if observed != CPU_BACKEND_ABI:
-            raise RuntimeError(
-                f"CPU preprocessing bridge ABI {observed} != required "
-                f"{CPU_BACKEND_ABI}")
-        self.abi_version = observed
-
         pointer = ctypes.c_void_p
         size = ctypes.c_size_t
         library.gpuwm_regular_interp_f32.argtypes = [

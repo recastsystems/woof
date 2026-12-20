@@ -231,7 +231,7 @@ BUILTINS = {"trigger_table": builtin_trigger_table, "member_roster": builtin_mem
 # --- running a step ----------------------------------------------------------------------------------------------
 
 def hex_command(argv: list[str]) -> list[str]:
-    return [sys.executable, "-m", "hexcore", *argv]
+    return [sys.executable, "-m", "woof.hex", *argv]
 
 
 def lease_prefix(leg: dict, lane: str) -> list[str]:

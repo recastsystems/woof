@@ -111,6 +111,28 @@ def _revision(handle) -> FileRevision:
                         info.st_mtime_ns, changed, info.st_ctime_ns, reusable)
 
 
+def _same_content(first, second):
+    """Whether two observations name the same file with the same content stamp.
+
+    The file id, the length and the last content-write time are what a
+    content change moves: a rewrite, truncation or append changes the length
+    or the write time, and a replacement changes the file id. The change
+    time (st_ctime, Windows ChangeTime) is left out here, because it also
+    moves on changes that leave every byte alone: another program's hard
+    link to the file (a runner publishing histories by os.link, cp -l,
+    rsync --link-dest, a backup or archive job), chmod, chown, an extended
+    attribute, or a touch that puts the times back. Counting it failed
+    members at their next history write (OutputChangedError, 5 of 101 runs
+    on one machine, 12 Dec 2026). The one change this does not see, an
+    in-place rewrite of the same length that also restores the write time,
+    is caught where bytes are read: a change-time move during a hash makes
+    the bytes be read again and compared (:func:`_hash_open_file`), and a
+    reused writer proof is re-read against its digest (:func:`file_record`).
+    """
+    return ((first.device, first.inode, first.size, first.modified_ns)
+            == (second.device, second.inode, second.size, second.modified_ns))
+
+
 def _address_matches(path, revision):
     try:
         if os.name == "nt":
@@ -118,15 +140,14 @@ def _address_matches(path, revision):
             # descriptor stat reports change time. Compare two descriptors
             # through the same owner instead of mixing those clocks.
             with path.open("rb") as addressed:
-                return _revision(addressed) == revision
+                return _same_content(_revision(addressed), revision)
         info = path.stat()
     except OSError as exc:
         raise OutputChangedError(
             f"Output {path} disappeared while its receipt was hashed.") from exc
-    return ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-             info.st_ctime_ns)
+    return ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
             == (revision.device, revision.inode, revision.size,
-                revision.modified_ns, revision.stat_ctime_ns))
+                revision.modified_ns))
 
 
 def _changed(path, detail=None):
@@ -176,6 +197,8 @@ class PublicationFile:
     def __init__(self, path):
         self.path = Path(path)
         self.handle = open_publication_file(path)
+        #: The receipt's digest of this file, once taken (bind_digest).
+        self.proof = None
         try:
             self.written = _revision(self.handle)
             self.check_validated()
@@ -183,10 +206,28 @@ class PublicationFile:
             self.close()
             raise
 
+    def bind_digest(self, proof):
+        """From here on, a change-time move is accepted only when the bytes still match ``proof``."""
+        self.proof = proof
+
+    def _bytes_still_hashed(self, path):
+        # Something moved the change time after the receipt's digest was
+        # taken: another program's hard link or chmod (accepted), or an
+        # in-place rewrite of the same length with its write time put back
+        # (refused). Only the bytes tell them apart.
+        self.handle.seek(0)
+        count, sha256 = _read_digest(self.handle, None)
+        if count != self.proof.size or sha256 != self.proof.sha256:
+            raise _changed(path, "its bytes no longer match the SHA-256 "
+                                 "taken for its receipt")
+
     def check_validated(self):
-        if (_revision(self.handle) != self.written
+        current = _revision(self.handle)
+        if (not _same_content(current, self.written)
                 or not _address_matches(self.path, self.written)):
             raise _changed(self.path)
+        if self.proof is not None and current != self.proof.revision:
+            self._bytes_still_hashed(self.path)
 
     def published(self, path, *, allow_missing=False):
         """The revision at ``path``, proved to be the file this handle validated.
@@ -220,10 +261,16 @@ class PublicationFile:
         # Where the id follows the directory entry, a replacement could take
         # the entry the retained file just left. The retained file cannot
         # then also report that entry, so observe it once more.
-        if _revision(self.handle) != revision:
+        latest = _revision(self.handle)
+        if not _same_content(latest, revision):
             if allow_missing and not os.path.lexists(path):
                 return _revision(self.handle)
             raise _changed(path, "the address stopped naming the validated file")
+        if self.proof is not None and latest != current:
+            # The change time moved after this rename (another program's
+            # link to the published name, the record's case): accept it
+            # only with the bytes the receipt hashed.
+            self._bytes_still_hashed(path)
         return revision
 
     def close(self):
@@ -235,11 +282,11 @@ def publication_revision(path, *, expected=None) -> FileRevision:
     path = Path(path).resolve(strict=True)
     with path.open("rb") as handle:
         revision = _revision(handle)
-        if expected is not None and revision != expected:
+        if expected is not None and not _same_content(revision, expected):
             raise _changed(path, "the address names a file other than the "
                                  "one the writer validated")
         if (not _address_matches(path, revision)
-                or _revision(handle) != revision):
+                or not _same_content(_revision(handle), revision)):
             raise _changed(path)
     return revision
 
@@ -251,7 +298,7 @@ def completed_file_record(path, *, published=None, cancel_event=None,
     path = Path(path).resolve(strict=True)
     with (path.open("rb") if handle is None else nullcontext(handle)) as stream:
         before = _revision(stream)
-        if published is not None and before != published:
+        if published is not None and not _same_content(before, published):
             raise _changed(path)
         return _hash_open_file(path, stream, before, address=address,
                                cancel_event=cancel_event)
@@ -262,7 +309,7 @@ def _check_cancel(cancel_event):
         raise InterruptedError("Output identity capture was cancelled before completion.")
 
 
-def _hash_open_file(path, handle, before, *, address=None, cancel_event=None):
+def _read_digest(handle, cancel_event):
     digest = hashlib.sha256()
     count = 0
     _check_cancel(cancel_event)
@@ -271,11 +318,31 @@ def _hash_open_file(path, handle, before, *, address=None, cancel_event=None):
         count += len(block)
         digest.update(block)
     _check_cancel(cancel_event)
+    return count, digest.hexdigest()
+
+
+def _hash_open_file(path, handle, before, *, address=None, cancel_event=None):
+    count, sha256 = _read_digest(handle, cancel_event)
     after = _revision(handle)
-    if (before != after or not _address_matches(path, after)
+    if (not _same_content(before, after) or not _address_matches(path, after)
             or count != after.size):
         raise _changed(path)
-    return CompletedFileRecord(str(path), count, digest.hexdigest(), after,
+    if after != before:
+        # Only the change time moved while the bytes were read: a hard link,
+        # chmod, chown, an attribute, or a touch that restores the times. An
+        # in-place rewrite of the same length with its write time put back
+        # moves it too, so read the same file again: equal bytes are the
+        # same content, and anything else is still refused.
+        handle.seek(0)
+        again_count, again_sha256 = _read_digest(handle, cancel_event)
+        again = _revision(handle)
+        if (again_count != count or again_sha256 != sha256
+                or not _same_content(after, again)
+                or not _address_matches(path, again)):
+            raise _changed(path, "its bytes differed between two reads "
+                                 "while its change time moved")
+        after = again
+    return CompletedFileRecord(str(path), count, sha256, after,
                                str(path) if address is None else address)
 
 
@@ -297,9 +364,8 @@ def file_record(path, *, completed=None) -> dict[str, object]:
             raise TypeError("completed output proof must come from the writer")
         if completed.path != str(path) or completed.revision.file_id != before.file_id:
             raise _changed(path)
-        if before.reusable and before == completed.revision:
-            if not _address_matches(path, before) or _revision(handle) != before:
-                raise _changed(path)
+        if (before.reusable and before == completed.revision
+                and _address_matches(path, before) and _revision(handle) == before):
             return completed.record()
         # Attribute-only changes need not invalidate unchanged bytes. Read
         # the same descriptor and require the original digest to survive.

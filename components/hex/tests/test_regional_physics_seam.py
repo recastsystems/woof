@@ -308,6 +308,8 @@ def test_the_garbage_discipline_leaves_the_physics_seam_alone():
     assert SELF_MANAGED_GARBAGE_MODULES == frozenset(
         {
             "hexcore.cuda_physics_prep_v841",
+            # The preparation's wind reconstruction, launched in its place (cuda_winds_cell_v841).
+            "hexcore.cuda_winds_cell_v841",
             "hexcore.cuda_physics_v841",
             "hexcore.cuda_gwdo_v841",
             "hexcore.cuda_arwen_physics_v841",
@@ -320,6 +322,9 @@ def test_the_garbage_discipline_leaves_the_physics_seam_alone():
     for module in ("cuda_physics_prep_v841", "cuda_physics_v841", "cuda_gwdo_v841"):
         source = (SRC / f"{module}.py").read_text(encoding="utf-8")
         assert f'module_key="hexcore.{module}"' in source, module
+    winds = (SRC / "cuda_winds_cell_v841.py").read_text(encoding="utf-8")
+    assert 'MODULE_KEY = "hexcore.cuda_winds_cell_v841"' in winds
+    assert "module_key=MODULE_KEY" in winds
 
     body = _between(
         (SRC / "cuda_regional_forecast_v841.py").read_text(encoding="utf-8"),

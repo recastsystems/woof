@@ -344,6 +344,13 @@ def test_updated_baseline_keeps_unrun_rows_and_the_native_half_only_of_unchanged
     assert native["units"]["same"]["native_differences"] == {"sha256": "ns", "sites": {}}
     with pytest.raises(ValueError, match="target sequence"):
         updated_baseline(previous, {"architectures": [120, 90]}, native=True, complete=False)
+    recorded = dict(previous, nvrtc_version=[13, 4])
+    other = {"architectures": [120, 100], "nvrtc_version": [12, 9]}
+    with pytest.raises(ValueError, match="recorded with NVRTC 13.4"):
+        updated_baseline(recorded, other, native=True, complete=False)
+    assert updated_baseline(recorded, other, native=True, complete=True)["nvrtc_version"] == [12, 9]
+    assert updated_baseline(recorded, {"architectures": [120, 100]}, native=True,
+                            complete=False)["nvrtc_version"] == [13, 4]
 
 
 def test_actual_source_capture_keeps_options_and_restores_hooks_on_error(tmp_path):
@@ -664,12 +671,15 @@ def compiled_rounding_audit(tmp_path_factory):
                               nvrtc_version=information["version"],
                               native=bool(native_tool), identity=identity)
     results = [(row["unit"], audit_record(row)) for row in compiled["units"]]
-    return baseline, results, bool(native_tool)
+    return baseline, results, bool(native_tool), information["version"]
 
 
 @pytest.mark.timeout(3700)  # Let the fixture's bounded 3600 s audit finish.
 def test_every_compiled_source_keeps_its_sm100_sm120_rounding_diagnostics(compiled_rounding_audit):
-    baseline, results, native = compiled_rounding_audit
+    baseline, results, native, version = compiled_rounding_audit
+    # The signatures are one compiler's.  With another NVRTC (CuPy's CUDA 12 wheel ships 12.9) every unit
+    # still has to compile for both targets from the audited source with the audited options.
+    same_compiler = list(version) == list(baseline["nvrtc_version"])
     changes = []
     for key, record in results:
         expected = baseline["units"].get(key)
@@ -678,8 +688,10 @@ def test_every_compiled_source_keeps_its_sm100_sm120_rounding_diagnostics(compil
         elif expected is None:
             changes.append(f"{key}: new compiled source has no target-rounding audit")
         else:
-            checked = ("source_sha256", "options", "differences", "dataflow_differences")
-            if native:
+            checked = ("source_sha256", "options")
+            if same_compiler:
+                checked += ("differences", "dataflow_differences")
+            if same_compiler and native:
                 checked += ("native_differences", "native_dataflow_differences")
             for field in checked:
                 if record[field] != expected[field]:
@@ -691,3 +703,21 @@ def test_every_compiled_source_keeps_its_sm100_sm120_rounding_diagnostics(compil
         "Target rounding diagnostics changed. Equal FFMA totals do not establish identity; "
         "review the operand DAG and replay changed weather kernels before refreshing the audit.\n"
         + "\n".join(changes[:30]))
+    if not same_compiler:
+        pytest.skip(f"all {len(results)} units compile from their audited source and options; their signatures were "
+                    f"recorded with NVRTC {'.'.join(map(str, baseline['nvrtc_version']))} and this is "
+                    f"{'.'.join(map(str, version))}")
+
+
+def test_every_unit_filter_names_a_unit():
+    from tools.cuda_rounding_check import select_units
+    zero_out = "operation:woof/core/microphysics.py:_mp_zero_out_kernel[8448b705c1]"
+    units = [Unit("kernels:acoustic", "", ()), Unit(zero_out, "", ())]
+    assert [unit.key for unit in select_units(units, ["acoustic", "_mp_zero_out"], operations=True)] == [
+        "kernels:acoustic", zero_out]
+    # Without --operations the operation units are not in the list. The other pattern matching
+    # must not let this one drop out: that run would leave the row's native half unrecorded.
+    with pytest.raises(ValueError, match=r"_mp_zero_out_kernel.*--operations"):
+        select_units(units[:1], ["acoustic", zero_out], operations=False)
+    with pytest.raises(ValueError, match="matched no source: nothing$"):
+        select_units(units, ["nothing"], operations=True)

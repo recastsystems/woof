@@ -343,6 +343,12 @@
         "kind": "reject"
       }
     },
+    "snow_water_equivalent": {
+      "provider": "composition_bound",
+      "units": {"source": "kg m-2", "target": "kg m-2"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}
+    },
     "sea_ice_fraction": {
       "provider": "composition_bound",
       "units": {
@@ -487,8 +493,8 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "not_published_in_aifs_single_surface_set",
-      "snow_depth": "not_published_in_aifs_single_surface_set",
+      "snow_water_equivalent": "borrowed_from_companion_analysis",
+      "snow_depth": "from_snow_water_placed_by_height",
       "sea_ice_fraction": "borrowed_from_companion_analysis"
     }
   }

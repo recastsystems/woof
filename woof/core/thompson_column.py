@@ -130,10 +130,17 @@ def apply_generated(state, cfg, dt, *, refl_10cm_due=False):
             *(surface[n] for n in ("rainnc", "rainncv", "snownc", "snowncv", "graupelnc", "graupelncv", "sr")),
             state.effc, state.effi, state.effs, refl, np.int32(refl_10cm_due), np.int32(nz), np.int32(ny*nx), np.float32(dt),
             *(owner[n] for n in TABLE_ARGUMENTS))
-    capacity = next(k for k in (64,128,256) if nz <= k)
+    from woof.core import column_workspace
+    capacity = column_workspace.capacity(nz)
     kernel = (get_kernel("thompson_column", "thompson_column_step") if capacity == 64
-              else get_kernel_int_defines("thompson_column","thompson_column_step",(("THOMPSON_COLUMN_KMAX",capacity),)))
-    kernel(((ny*nx+31)//32,), (32,), args)
+              else get_kernel_int_defines("thompson_column","thompson_column_step",
+                                          column_workspace.unit_defines("thompson_column", nz)))
+    if column_workspace.uses_workspace(nz):
+        # Deeper than 256 levels: the column arrays live in a device
+        # workspace, launched in chunks (woof.core.column_workspace).
+        column_workspace.launch(kernel, "thompson_column", nz, ny*nx, args)
+    else:
+        kernel(((ny*nx+31)//32,), (32,), args)
     # WRF v4.4 mp_gt_driver's negative-vapour fill (module_mp_thompson.F:
     # 1352-1362, the generation's pinned source): the same loop as v4.6.1's,
     # after the radii and reflectivity the kernel formed from the unfilled

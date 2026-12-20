@@ -820,7 +820,7 @@ def _host_reflectivity(state, cfg, temperature, pressure):
         if getattr(thb, "ndim", 0) == 1:
             thb = thb[:, None, None]
         pressure = state.p
-        temperature = ((thb + state.thp)
+        temperature = ((state.total_theta() if getattr(state, "use_theta_m", 0) else thb + state.thp)
                        * (np.asarray(pressure) / np.float32(c.P0))
                        ** np.float32(c.RCP))
 
@@ -1149,7 +1149,8 @@ def simulated_reflectivity(state, cfg, *, temperature=None, pressure=None,
         launch_aerosol_exner(pressure, exner)
         thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
         temperature = state.scratch(tuple(pressure.shape), "refl_t")
-        temperature[...] = (thb + state.thp) * exner
+        temperature[...] = (state.total_theta() if getattr(state, "use_theta_m", 0)
+                            else thb + state.thp) * exner
 
     if (int(cfg.mp_physics) in (8, 28)
             and thompson_graupel_number is None):

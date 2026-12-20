@@ -20,9 +20,9 @@
 
 Under the forecast door (chapter 6):
 `tools/run_cuda_v841_forecast_mesh.py` (registered-mesh runner, with
-`--verify-only` and `--selftest`), `src/hexcore/drivers/run_cuda_v841_forecast.py` (the
+`--verify-only` and `--selftest`), `woof/hex/drivers/run_cuda_v841_forecast.py` (the
 arbitrary-case driver whose `execute_forecast` the door drives),
-`src/hexcore/drivers/run_cuda_v841_full_physics_x4.py` (the sealed proof harness: native
+`woof/hex/drivers/run_cuda_v841_full_physics_x4.py` (the sealed proof harness: native
 comparison, checkpoint/restart proof),
 `tools/device_memory_ledger/hex_ledger_probe.py` (the per-allocation
 device-memory ledger a footprint row is fitted from).
@@ -65,7 +65,7 @@ fall-through.
 | `rw_mpas_stream` | `$WOOF_HEX_RW_MPAS_STREAM`, `$WOOF_RW_MPAS_STREAM`, this wheel's `woof/hex/libexec`, woof bridge directories, `PATH` |
 | `rw_mpas_static` | `--static-exe`, `$WOOF_HEX_RW_MPAS_STATIC`, `$RW_MPAS_STATIC`, `$WOOF_RW_MPAS_STATIC`, this wheel's `woof/hex/libexec`, woof bridge directories, `PATH` |
 
-The `GPUWM_HEX_*` spellings are preferred; the older spellings still work
+The `WOOF_HEX_*` spellings are preferred; the older spellings still work
 and always will: a rename never invalidates an install line that already
 works. "woof bridge directories" means a woof checkout's
 `tools/rustwx/target/release`, `libexec/bridges` beside the installed
@@ -76,21 +76,24 @@ the woof bridge directories; the prebuilt wheel carries three there,
 woof carries the versions this release needs ([engine bridges](../engine-bridges.md)).
 
 Other variables: `WOOF_HEX_NO_LOCAL_GPU=1` / `GPUWM_NO_LOCAL_GPU=1` ban
-device contact; `GPUWM_WPS_GEOG` names the geog root for `woof mesh`.
+device contact; `GPUWM_WPS_GEOG` names the geog root for `woof mesh`;
+`WOOF_HEX_STEP_STALL_S` is how long a map step may do nothing before it is
+stopped and named (seconds, 600; 0 turns it off; [the product
+door](../products-door.md)).
 
 ## 9.3 The mesh registry
 
-`src/hexcore/drivers/mpas_mesh_binding.py`, one entry per runnable mesh: name, declared
+`woof/hex/drivers/mpas_mesh_binding.py`, one entry per runnable mesh: name, declared
 `nCells`/`nEdges`, exact grid/static byte counts and SHA-256 digests, static
 provenance, nominal spacing (compared FP32-bit-exactly against the static's
 declaration), and the declared `dt_seconds`. Adding a mesh is adding a
 row: data, not a code path. Chapter 4.1 tabulates the current entries and
 their forecast status.
 
-**A timestep passes two gates.** `src/hexcore/timestep_admission.py` is
+**A timestep passes two gates.** `woof/hex/timestep_admission.py` is
 the geometry gate: the versioned outer-step Courant policy, re-measured at
 bind from the mesh's own complete `dcEdge` array and never from the nominal
-spacing (4.1). `src/hexcore/dt_admission.py` is the evidence gate: an
+spacing (4.1). `woof/hex/dt_admission.py` is the evidence gate: an
 earned-anchor registry keyed by CONFIGURATION (the timestep together with
 the cumulus selection and the surface/PBL cadence) not by timestep alone,
 and not per mesh digest, so a mesh finer than the one an anchor was earned
@@ -149,36 +152,23 @@ by omission.
 - Distribution and command: `woof hex`. Import namespace: `woof.hex`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine range: `gpuwm>=3.0.14,<4` is what pip enforces, any 3.x from the
-  floor, derived from a measured table in `woof.hex.engine_pin` rather than
-  typed. The floor is the engine whose bytes this release measured against
-  the sixteen-file seam manifest; an engine whose radiation helper set no row
-  admits runs its published radiation path with one line and the digests
-  recorded (0.7.3), and the range means installing woof hex never downgrades
-  an engine you already have. The floor clears, incidentally, the bundle rows that put the MPAS bridge
-  binaries (`rw_mpas_init`, `rw_mpas_convert`, `rw_mpas_mesh`,
-  `rw_mpas_static`, `rw_mpas_lbc`) within reach of `woof fetch-bridges`;
-  published 2.5.2 carries none of them and would strand every door that
-  drives one. The CEILING is exclusive and sits at the first engine not
-  measured usable, so an engine that has not been compared against the
-  manifest is never resolved onto, including ones not published yet. An
-  engine that is NOT on PyPI (a local version such as `2.9.0+x.1`, which
-  the range already resolves) is admitted only by a measured row of its
-  own in `woof.hex.engine_pin.ADMITTED_ENGINES`, written by the same
-  instrument's `--admit` from the engine's wheels and source tree and
-  keyed by its exact version string and its sixteen digests together; the
-  seam check, the door, `doctor` and the adapter name that row's bytes
-  under that version as that engine. Since 2026-10-10 the sixteen-file seam
-  manifest is evidence, not a wall: a forecast runs on an engine whose seam
-  bytes match no measured row, and its receipt records the comparison
-  (`arwen_engine_pin`: declared version, measured version, the moved and
-  absent files). The pip range above is what an install resolves; a tree
-  passed as `--gpuwm-checkout` may be any woof that carries
-  `woof/core/mpas_column_batch.py`. `woof hex doctor` compares the
-  installed engine's bytes against the manifest and names the version it
-  found; since 2.5.8 all sixteen pinned paths resolve from the install,
-  and since 0.3.2 the forecast runs on it with no clone. The x4
-  full-physics proof keeps the exact-bytes requirement.
+- Engine versions: It runs on the published gpuwm 3.0.14, 3.0.15, 3.0.16,
+  3.0.17 and 3.0.18 (`gpuwm>=3.0.14,<4`). Any 3.x from the minimum installs, so installing
+  woof hex never downgrades an engine you already have, and no engine is
+  refused for being newer than the ones tested. `woof hex doctor` says
+  whether the installed engine is one of them and names the features it is too
+  old for (section 9.7).
+- Engine bytes: the sixteen-file seam manifest in `woof.hex.engine_pin` is a
+  record, not a wall. A forecast runs on an engine whose files match no
+  measured row, and its receipt records the comparison (`arwen_engine_pin`:
+  declared version, measured version, the moved and absent files). An engine
+  whose radiation helper files no row holds runs its own radiation path, with
+  one line and the digests recorded. An engine that is not on PyPI (a local
+  version such as `3.0.14+x.1`, which the range resolves) is named as itself
+  when a measured row in `woof.hex.engine_pin.ADMITTED_ENGINES` holds its
+  version and bytes. A tree passed as `--gpuwm-checkout` may be any woof that
+  carries `woof/core/mpas_column_batch.py`. The x4 full-physics proof keeps
+  the exact-bytes requirement.
 - Licence: Apache-2.0, with only permissive upstream terms for the ported
   portions: MPAS-Atmosphere and NCAR MMM-physics (BSD-3-Clause), WRF physics
   (public-domain notice), RRTMG (AER BSD-3-Clause), MT19937 (BSD-3-Clause)
@@ -194,3 +184,19 @@ by omission.
   suite's WRF-lineage v4.x (WRF public-domain notice), not MPAS-bitwise. This
   is not the version available from LANS and UCAR, and neither they nor their
   contributors endorse it.
+
+## 9.7 What needs a newer woof
+
+The minimum runs everything not in this table.
+
+| Feature | Needs | With an older woof it |
+|---|---|---|
+| WeatherNext 2 and WeatherNext 2 Cyclones starts (the `earth2-weathernext2` and `earth2-weathernext-cyclones` sources) | gpuwm 3.0.18 | is refused by name before any download |
+| P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme | gpuwm 3.0.16 | is refused by name before any download |
+| `gfs_v17` land in full sun: Noah-MP's canopy resistance on the air temperature | gpuwm 3.0.16 | runs NOAA's land code as written: short vegetation on dry afternoon land can reach 60 to 85 C skin (docs/gfs-v17.md) |
+| Ensemble percentile and gust maps (`--ensemble-percentiles`) | gpuwm 3.0.16 | draws the other ensemble maps, and the receipt says why the percentiles are absent; `--ensemble-percentiles-only` is refused |
+| ICON, ICON-EU and ICON-D2 starts on a suite with the RUC land surface (`rrfs_v2_dev`, `hrrrv5`) | gpuwm 3.0.15 | is refused by name before any download |
+| `eofK` members in a zoom roster | gpuwm 3.0.15 | is refused by name; a member number works |
+
+The versions, this table and the checks that act on them come from one file,
+`woof/hex/data/engine-support.v1.json`.

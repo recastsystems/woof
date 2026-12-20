@@ -1,27 +1,35 @@
 # Hex coupled to the dynamic ocean (`--ocean-mode coupled`, experimental)
 
-`woof hex forecast ... --ocean-mode coupled` couples hex, on its MPAS mesh, to woof global's dynamic ocean:
+`woof hex forecast ... --ocean-mode coupled` couples hex, on its MPAS mesh, to gpuwm-global's dynamic ocean:
 the 1440 x 1080 x 75 Murray tripolar ocean at its GFSv17-class 900 s step (KPP, frazil, a split-explicit free
 surface), or the 1 degree ocean. Off by default: without the flag nothing of this mode is imported and a forecast is
 byte for byte what it was.
 
 ```sh
-# woof global 0.5.x and its dynamic ocean; woof global's own [ocean] extra brings the ocean package
+# gpuwm-global 0.5.x and its dynamic ocean; gpuwm-global's own [ocean] extra brings the ocean package
 # (the gpuwm_ocean module and the gpuwm-ocean command), which build-init --start rtofs imports
-pip install "recast-woof[ocean]" "woof global[ocean]>=0.5.2,<0.6"
+# recast-woof cannot share an environment with it: make one of its own, where the command is gpuwm-hex, not woof hex
+pip install "gpuwm-hex[ocean]" "gpuwm-global[ocean]>=0.5.2,<0.6"
 
 # public data for the atmosphere's day: ETOPO 2022 bed elevation, WOA23 temperature and salinity, and NOAA's
 # RTOFS nowcast (about 6 GB, converted and removed), into ~/.cache/gpuwm-ocean/data/fixed and .../dated/YYYYMMDD
 gpuwm-ocean fetch --date 2026-11-20 --ocean-only --analysis rtofs
 D=~/.cache/gpuwm-ocean/data
 
+# WOA23's salinity of all twelve months (about 53 MB each): a tripolar start reads them, and the fetch above brings
+# only the day's month (gpuwm-global 0.5.2, recast-woof-ocean 0.1.2: build-init stops at the first one missing)
+U=https://www.ncei.noaa.gov/data/oceans/woa/WOA23/DATA/salinity/netcdf/decav91C0/1.00
+for m in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    f=woa23_decav91C0_s${m}_01.nc; [ -s $D/fixed/$f ] || curl -fsSL --retry 3 -o $D/fixed/$f $U/$f
+done
+
 # the ocean's grid and its start (--etopo-surface ETOPO_2022_v1_60s_N90W180_surface.nc, from NOAA's ETOPO 2022
 # page, is optional; --start godas, the default, reads --godas-dir instead of --rtofs-dir)
-woof global ocean build-grid --kind tripolar_025 --etopo-bed $D/fixed/ETOPO_2022_v1_60s_N90W180_bed.nc --out grid.npz
-woof global ocean build-init --grid grid.npz --valid 2026112000 --start rtofs --rtofs-dir $D/dated/20261120 \
+gpuwm-global ocean build-grid --kind tripolar_025 --etopo-bed $D/fixed/ETOPO_2022_v1_60s_N90W180_bed.nc --out grid.npz
+gpuwm-global ocean build-init --grid grid.npz --valid 2026112000 --start rtofs --rtofs-dir $D/dated/20261120 \
     --woa-dir $D/fixed --out init.npz
 
-woof hex forecast ... --physics-suite tempo_edmf --dt 150 \
+gpuwm-hex forecast ... --physics-suite tempo_edmf --dt 150 \
     --ocean-mode coupled --coupled-ocean-grid grid.npz --coupled-ocean-init init.npz \
     [--coupled-ocean-device 1] [--out RUN]
 # through the global door: --forecast-arg=--ocean-mode=coupled --forecast-arg=--coupled-ocean-grid=grid.npz ...
@@ -30,7 +38,7 @@ woof hex forecast ... --physics-suite tempo_edmf --dt 150 \
 In Python:
 
 ```python
-from woof.hex.ocean_coupled import forecast
+from hexcore.ocean_coupled import forecast
 forecast(["--mesh", ..., "--init", ..., "--physics-suite", "tempo_edmf", "--out", "RUN"],
          ocean_grid="grid.npz", ocean_init="init.npz", ocean_device=1)
 ```
@@ -50,7 +58,7 @@ window on the SST from the end of the last one.
 | fresh water | the step's precipitation minus evaporation, and land runoff routed to the nearest owned coastal sea |
 | ice cover | hex's sea-ice fraction (held ice); with mEVP the ocean's ice goes the other way |
 
-The exchange is woof global's `arwen_global.ocean_dyn.exchange` (hex is its `mpas_voronoi` row): conservative
+The exchange is gpuwm-global's `arwen_global.ocean_dyn.exchange` (hex is its `mpas_voronoi` row): conservative
 weights made by our own code (each wet ocean cell cut into 6 x 6 sub-cells of exact spherical area, each given to the
 hex cell holding its centre, cached beside the grid), one matrix and its transpose on the card. **One coastline:**
 sea is the ocean's wet mask; a hex cell exchanges when it belongs to hex's connected open sea (the largest connected
@@ -115,11 +123,11 @@ that file: `python -c "from woof.hex.coupled_ocean_products import write_geometr
   divide 900 s), 300 s at 60 km (360 s), and the 30, 15 and 10 km rows' own steps (180, 90, 60 s). A `--dt` (or a
   namelist `config_dt`) that does not divide the window is refused before anything is built, naming the steps
   nearest it that do (`--forecast-arg=--dt=450` at 120 km).
-- **The ocean's version:** the coupler calls woof global 0.5.2's exchange (sea ice, vector rotation, runoff, gross
+- **The ocean's version:** the coupler calls gpuwm-global 0.5.2's exchange (sea ice, vector rotation, runoff, gross
   books); with an older one the door refuses before the start and names the release.
 - **Restart:** hex's window sums ride the surface service's words; the ocean state rides the restart payload. A step
   rolled back after it ran a coupling stops the run by name (the ocean is not in the per-step snapshot).
-- The start: the ocean and the atmosphere's open sea start from the ocean start's own SST (RTOFS or GODAS). woof global
+- The start: the ocean and the atmosphere's open sea start from the ocean start's own SST (RTOFS or GODAS). gpuwm-global
   0.5.2's start file carries no currents, so by default the ocean starts from rest and its currents spin up over the
   first day. `--coupled-ocean-start-currents geostrophic` (experimental) starts it instead with the surface geostrophic
   current of the start's own sea level, on the ocean's C-grid faces, decaying with depth (500 m e-folding), zero within

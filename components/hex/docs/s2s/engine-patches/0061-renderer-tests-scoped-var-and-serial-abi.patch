@@ -1,0 +1,123 @@
+diff -ru a/tools/rustwx/crates/rw-wrfbatch/tests/ensbatch_abi_guard.rs b/tools/rustwx/crates/rw-wrfbatch/tests/ensbatch_abi_guard.rs
+--- a/tools/rustwx/crates/rw-wrfbatch/tests/ensbatch_abi_guard.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/tests/ensbatch_abi_guard.rs
+@@ -13,6 +13,17 @@
+ use std::os::unix::fs::PermissionsExt;
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
++use std::sync::{Mutex, MutexGuard};
++
++/// The tests of this file run one at a time. Each test writes a program and starts it at once. When another test of
++/// this process forks while that program is still open for writing, the forked child holds the open file until it
++/// execs, and starting the program fails with ETXTBSY. THE BREAKAGE THIS PREVENTS (hex 0.7.8 renderer suites, 16 Dec
++/// 2026): "Text file busy" in 2 of 6 parallel runs, none in 6 runs one at a time; no renderer fault.
++static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
++
++fn one_at_a_time() -> MutexGuard<'static, ()> {
++    ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++}
+ 
+ fn temp_dir(label: &str) -> PathBuf {
+     let dir = std::env::temp_dir().join(format!(
+@@ -36,6 +47,7 @@
+ 
+ #[test]
+ fn ensbatch_passes_with_matching_sibling_wrfbatch() {
++    let _serial = one_at_a_time();
+     let ensbatch = PathBuf::from(env!("CARGO_BIN_EXE_rw_ensbatch"));
+     let wrfbatch = PathBuf::from(env!("CARGO_BIN_EXE_rw_wrfbatch"));
+     let dir = temp_dir("match");
+@@ -62,6 +74,7 @@
+ 
+ #[test]
+ fn ensbatch_refuses_mismatched_sibling_wrfbatch_in_one_line() {
++    let _serial = one_at_a_time();
+     let ensbatch = PathBuf::from(env!("CARGO_BIN_EXE_rw_ensbatch"));
+     let dir = temp_dir("mismatch");
+     let local_ens = dir.join("rw_ensbatch");
+@@ -90,6 +103,7 @@
+ 
+ #[test]
+ fn ensbatch_refuses_older_sibling_wrfbatch_without_abi_version_flag() {
++    let _serial = one_at_a_time();
+     let ensbatch = PathBuf::from(env!("CARGO_BIN_EXE_rw_ensbatch"));
+     let dir = temp_dir("legacy");
+     let local_ens = dir.join("rw_ensbatch");
+diff -ru a/tools/rustwx/crates/rw-wrfbatch/tests/named_import.rs b/tools/rustwx/crates/rw-wrfbatch/tests/named_import.rs
+--- a/tools/rustwx/crates/rw-wrfbatch/tests/named_import.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/tests/named_import.rs
+@@ -24,9 +24,29 @@
+     inputs: &[PathBuf],
+     catalog: bool,
+ ) -> String {
++    render_with(root, tag, products, inputs, catalog, &[])
++}
++
++/// A render that imports the frames whole, the reference a named import must draw the same pictures as.  `--heavy`
++/// makes any request unnamed (every diagnostic, the heavy ECAPE family with them).  A `var:NAME` term no longer does:
++/// hex patch 0027 scopes it like a product, on purpose, so these tests' old reference (`var:wrf_t2`) imported only
++/// that plane and their galleries came out empty.
++fn render_whole(root: &Path, tag: &str, products: &str, input: &Path) -> String {
++    render_with(root, tag, products, &[input.to_path_buf()], false, &["--heavy"])
++}
++
++fn render_with(
++    root: &Path,
++    tag: &str,
++    products: &str,
++    inputs: &[PathBuf],
++    catalog: bool,
++    extra: &[&str],
++) -> String {
+     let mut command = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"));
+     command
+         .args(["--products", products, "--width", "480", "--height", "360"])
++        .args(extra)
+         .arg("--store-root")
+         .arg(root.join(format!("store-{tag}")))
+         .arg("--out-dir")
+@@ -106,9 +126,9 @@
+         Scratch(std::env::temp_dir().join(format!("named-render-{}-{nonce}", std::process::id())));
+     std::fs::create_dir_all(&scratch.0).unwrap();
+     let input = stored_plane_fixture::write(&scratch.0);
+-    // A generic variable explicitly requests the complete diagnostic import.
+-    // Discover the reference set before running the filtered named import.
+-    let catalog = render_inputs(&scratch.0, "catalog", "var:wrf_t2", &[input.clone()], true);
++    // A listing of group keywords alone imports the frames whole and answers
++    // what they can draw: the reference set, found before the named import.
++    let catalog = render_inputs(&scratch.0, "catalog", "all", &[input.clone()], true);
+     let expected_slugs: BTreeSet<String> = catalog
+         .lines()
+         .filter_map(|line| line.strip_prefix("PRODUCT\t"))
+@@ -126,9 +146,8 @@
+         expected_slugs.len() > 20,
+         "the fixture must exercise a complete named gallery"
+     );
+-    let mut products: Vec<_> = expected_slugs.iter().cloned().collect();
+-    products.push("var:wrf_t2".into());
+-    let full = render(&scratch.0, "full", &products.join(","), &input);
++    let products: Vec<_> = expected_slugs.iter().cloned().collect();
++    let full = render_whole(&scratch.0, "full", &products.join(","), &input);
+     let named = render(&scratch.0, "named", "all", &input);
+     assert!(full.contains(": stp_effective"));
+     assert!(
+@@ -139,8 +158,7 @@
+         named.contains(": cloudfrac"),
+         "canonical cloud charts need the split diagnostic"
+     );
+-    let mut expected = pictures(&full);
+-    assert!(expected.remove("var:wrf_t2").is_some());
++    let expected = pictures(&full);
+     assert_eq!(
+         expected.keys().cloned().collect::<BTreeSet<_>>(),
+         expected_slugs
+@@ -155,7 +173,8 @@
+ 
+ /// The renderable named products of one frame, read off a full listing.
+ fn renderable_named(root: &Path, input: &Path) -> Vec<String> {
+-    render_inputs(root, "reference", "var:wrf_t2", &[input.to_path_buf()], true)
++    // Group keywords alone: the listing imports whole and lists every chart the frame can draw.
++    render_inputs(root, "reference", "all", &[input.to_path_buf()], true)
+         .lines()
+         .filter_map(|line| line.strip_prefix("PRODUCT\t"))
+         .filter_map(|line| {

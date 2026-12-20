@@ -116,6 +116,11 @@ pub struct LevelReport {
     /// than an in-flight one nobody can check afterwards.
     pub insert_front_spacing_km: f64,
     pub relaxation_sweeps: usize,
+    /// The sweep the anneal went on in plain steps from, where its
+    /// over-relaxed ones cycled. Absent on a level that did not, which is
+    /// every level of every mesh that built before this existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxation_eased_to_plain_at: Option<usize>,
     pub relaxation_mean_delta_over_h: f64,
     pub min_dv_over_dc_after_anneal: f64,
     pub surgery: SurgerySummary,
@@ -948,6 +953,9 @@ pub fn generate_graded(
             "ANNEALED\t{l}\t{}\t{:.4e}\t{:.4e}",
             outcome.sweeps, outcome.mean_delta_over_h, outcome.min_dv_over_dc
         ));
+        if let Some(at) = outcome.eased_to_plain_at {
+            progress(&format!("EASED\t{l}\tthe over-relaxed steps cycled at sweep {at}; the level went on in plain ones"));
+        }
 
         // G4 -- LOCATION FALSIFICATION, refuse-don't-repair, BEFORE surgery.
         // Every quad reading under Q_DISLOCATION must sit where the ladder
@@ -1070,7 +1078,11 @@ pub fn generate_graded(
             ledger.batch_cap_used,
             ledger.max_rounds_used
         ));
-        if ledger.retried_at_ship_floor.is_some() {
+        if let Some(edges) = ledger.opened_in_place {
+            progress(&format!(
+                "SURGERY\t{l}\ttwo drains left a stubborn site; {edges} pinched edges were opened in place and the rest drained"
+            ));
+        } else if ledger.retried_at_ship_floor.is_some() {
             progress(&format!(
                 "SURGERY\t{l}\tdrained again at the {} ship floor after a stubborn site",
                 surgery_opts.ship_floor
@@ -1147,7 +1159,7 @@ pub fn generate_graded(
         // rather than gate.
         if !((p50 - 1.0).abs() <= median_bound) {
             return Err(MpasError::Refusal(format!(
-                "level {l} (h_l = {:.1} km) missed its delivery contract: delivered/requested spacing median = {p50:.4} against a bound of 1 +/- {median_bound:.4} (2% plus the seed snap's own {snap_median_offset:.4} quantization). The tails are reported, not gated -- p05 = {p05:.4}, p95 = {p95:.4} -- because the measured delivery defect carried the lowest p95 and a mid-range p05 of every level run, so a tail clause separates nothing and refuses healthy meshes by roll. A level that under- or over-delivers its own field hands the next level a lattice whose edges are the wrong length for the splitting criterion, and the final mesh would carry the miss as a silent resolution lie -- the spacing on paper would not be the spacing in the window it was bought for",
+                "level {l} (h_l = {:.1} km) missed its delivery contract: delivered/requested spacing median = {p50:.4} against a bound of 1 +/- {median_bound:.4} (2% plus the seed snap's own {snap_median_offset:.4} quantization). The tails are reported, not gated -- p05 = {p05:.4}, p95 = {p95:.4} -- because the measured delivery defect carried the lowest p95 and a mid-range p05 of every level run, so a tail clause separates nothing and refuses healthy meshes by roll. A level that under- or over-delivers its own field hands the next level a lattice whose edges are the wrong length for the splitting criterion, and the final mesh would carry the miss as a silent resolution lie -- the spacing on paper would not be the spacing in the window it was bought for. What builds this request: --geometry 2, whose ramp is laid over the whole globe at once, so it has no front for cells to drift across; or a narrower transition (measured: at 24 to 3 km over CONUS a 1,400 km transition misses and a 400 km one holds)",
                 h_l / 1000.0
             )));
         }
@@ -1169,6 +1181,7 @@ pub fn generate_graded(
             insert_batches: batches,
             insert_front_spacing_km: front_m / 1000.0,
             relaxation_sweeps: outcome.sweeps,
+            relaxation_eased_to_plain_at: outcome.eased_to_plain_at,
             relaxation_mean_delta_over_h: outcome.mean_delta_over_h,
             min_dv_over_dc_after_anneal: outcome.min_dv_over_dc,
             surgery: SurgerySummary::from(&ledger),

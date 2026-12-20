@@ -50,7 +50,7 @@ A dry bit-exact gate proves the MECHANISM.  Only a full-physics gate proves
 the product, and the physics section (``--physics-only`` runs just it,
 ``--dry-only`` just the original) is the one that does.  It streams the whole
 restart manifest -- 138 to 229 arrays, ``state/*`` plus ``scratch/*`` plus
-``driver/*`` plus ``fields/*`` plus ``cumulus/w0avg`` -- across fourteen
+``driver/*`` plus ``fields/*`` plus ``cumulus/w0avg`` -- across sixteen
 rungs from dry to full physics + MYNN + Noah-MP, at 2x1 / 2x2 / 3x3-ragged /
 1x1 geometry, N = 1 / 3 / 8, VRAM store and pinned host store.
 
@@ -951,10 +951,17 @@ PHYSICS_RUNGS: dict[str, dict] = {
     "full+NSSL mp18":    dict(PHYSICS_FULL, mp_physics=18),
     "full fast cadence": dict(PHYSICS_FULL, radt_minutes=0.05,
                               cudt_minutes=0.1, bldt=1.0),
+    # RUC had no row before 1.2.10.  Radiation fires every step in both, so a
+    # longwave word that differs between the two legs reaches the soil.
+    "full+RUC fast cadence": dict(PHYSICS_FULL, sf_surface_physics=3,
+                                  num_soil_layers=9, radt_minutes=0.05),
+    "full+MYNN+RUC fast cadence": dict(PHYSICS_FULL, sf_sfclay_physics=5,
+                                       bl_pbl_physics=5, sf_surface_physics=3,
+                                       num_soil_layers=9, radt_minutes=0.05),
 }
 
 #: Domain for the physics matrix.  Non-square so a y/x transposition cannot
-#: pass unnoticed, and small enough that 14 rungs x several geometries is a
+#: pass unnoticed, and small enough that 16 rungs x several geometries is a
 #: gate rather than a benchmark.  The HALO cases use a bigger domain on
 #: purpose -- see :func:`physics_halo_vs_steps`.
 PHYS_NX, PHYS_NY = 96, 80
@@ -965,6 +972,29 @@ _PHYS_REF_CACHE: dict = {}
 
 def physics_cfg(rung: str, nx=PHYS_NX, ny=PHYS_NY, nz=NZ):
     return harness.make_config(nx, ny, nz, **PHYSICS_RUNGS[rung])
+
+
+def hold_the_run_doors_workspace(state, cfg) -> bool:
+    """Give a whole domain the RTE-RRTMGP chunk workspace ``woof run`` gives it.
+
+    A tile has none, and the adapter solves in another branch with one than
+    without.  A reference built without it compares the tiled branch with
+    itself: through 3.0.18 the two branches' longwave fluxes were a last bit
+    apart, every row here passed, and no tiled ``woof run`` was the
+    whole-domain run.  ``False`` where the radiation takes no workspace.
+    """
+    from woof.config import DEFAULT_COLUMN_CHUNK
+    from woof.core.model import SharedRRTMGPChunkWorkspace
+    from woof.core.radiation_composition import (
+        attach_modern_workspace, modern_radiation_adapters)
+
+    radiation = getattr(getattr(state, "physics", None), "radiation_callable", None)
+    if radiation is None or not modern_radiation_adapters(radiation):
+        return False
+    attach_modern_workspace(radiation, SharedRRTMGPChunkWorkspace(
+        nz=int(cfg.nz), p_top=float(state.p_top),
+        column_chunk=min(DEFAULT_COLUMN_CHUNK, int(cfg.nx) * int(cfg.ny))))
+    return True
 
 
 def physics_reference(rung, nx, ny, nsteps, nz=NZ, seed=SEED, warmup=PHYS_WARMUP):
@@ -987,6 +1017,7 @@ def physics_reference(rung, nx, ny, nsteps, nz=NZ, seed=SEED, warmup=PHYS_WARMUP
         return _PHYS_REF_CACHE[key]
     cfg = physics_cfg(rung, nx, ny, nz)
     state, _drv = physinv.default_builder(cfg, seed)
+    hold_the_run_doors_workspace(state, cfg)
     harness.run_steps(state, cfg, warmup)
     start = {k: _as_numpy(v).copy()
              for k, v in physinv.carrier_inventory(state).items()}
@@ -1122,7 +1153,7 @@ def physics_ring_vs_shadow(rung, tile_nx, tile_ny, nsteps, **kw) -> dict:
     }
 
 
-#: Rungs the ring/shadow agreement runs at.  Not all fourteen: the whole
+#: Rungs the ring/shadow agreement runs at.  Not all sixteen: the whole
 #: matrix already runs on the ring path (``physics_case`` defaults to it), so
 #: this is the independent-implementation cross-check, and it is deliberately
 #: weighted towards the rungs where the two paths could differ -- the ones

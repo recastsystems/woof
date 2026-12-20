@@ -46,9 +46,9 @@ Two layers:
   its copy, because both copies are the same bytes.
 
 ``WOOF_HEX_PREP_CACHE=off`` disables both layers.
-By default the disk layer leaves at least 10 GiB or 10% of the cache
-filesystem free, whichever is larger, and evicts the least recently used
-entries before storing a new one. An explicit ``WOOF_HEX_PREP_CACHE_MAX_GB``
+By default the disk layer leaves 10% of the cache filesystem free, at least
+10 GiB and at most 100 GiB (:func:`filesystem_reserve`), and evicts the least
+recently used entries before storing a new one. An explicit ``WOOF_HEX_PREP_CACHE_MAX_GB``
 sets the disk policy instead.
 
 WHAT IS IN THE KEY BESIDES THE ARGUMENTS.
@@ -142,6 +142,15 @@ SCHEMA = "gpuwm-hex.prep-cache/v2"
 ENVIRONMENT = "WOOF_HEX_PREP_CACHE"
 CAP_ENVIRONMENT = "WOOF_HEX_PREP_CACHE_MAX_GB"
 DEFAULT_CAP_GB = 48.0
+#: The free space a default store leaves on the cache filesystem: 10 % of it, between these bounds
+#: (:func:`filesystem_reserve`).  The floor keeps a small disk from being filled (a test host's work disk filled on
+#: 2026-10-05).  THE BREAKAGE THE CEILING PREVENTS (woof hex 0.7.11 on a 7.3 TB data disk, 18 Dec 2026):
+#: 10 % of that filesystem was 793,730,249,933 bytes with 759,603,286,016 free, so every store was refused ("prep
+#: cache skipped ... needed to keep the filesystem reserve") and every run recomputed its preparation.  100 GiB is
+#: 10 % of a 1000 GiB disk and more than twice the default cap, so the cache alone never takes a large disk to its
+#: last 100 GiB, and a store that would is still refused.
+RESERVE_FLOOR_BYTES = 10 << 30
+RESERVE_CEILING_BYTES = 100 << 30
 #: Libraries whose own functions a cached function may call by a module-level
 #: name (``from numpy import sqrt``): their code is not in the producer
 #: digest, but their versions are, and a binding is accepted only while it is
@@ -975,10 +984,16 @@ def _require_free_space(free: int, needed: int) -> None:
         raise OSError(errno.ENOSPC, f"{free} bytes free, {needed} needed to keep the filesystem reserve")
 
 
+def filesystem_reserve(total: int) -> int:
+    """Bytes a default store leaves free on a filesystem of ``total`` bytes: 10 %, within the floor and ceiling."""
+
+    return max(RESERVE_FLOOR_BYTES, min(RESERVE_CEILING_BYTES, (int(total) + 9) // 10))
+
+
 def _make_store_room(root: Path, needed: int) -> int:
     disk = shutil.disk_usage(root)
     free = disk.free
-    reserve = max(10 << 30, (disk.total + 9) // 10)
+    reserve = filesystem_reserve(disk.total)
     cap = int(DEFAULT_CAP_GB * (1 << 30))
     _require_free_space(disk.total, needed + reserve)
     if needed > cap:

@@ -1,16 +1,17 @@
-"""A state-only profile must carry echoes without enlarging the forecast profile.
+"""An operational RRFS start reads all pressure-level condensates; its boundary profile does not grow.
 
 Breakage: silently reusing the pressure-only profile initializes a clear model,
-while modifying that shared profile expands every WOOF-ArWen decode and fetch.
+while modifying that shared profile expands every WOOF-ArWen boundary decode and fetch.
 """
 import json
 from woof.source_authorities import packaged_authorities
 from woof.fetch import mapped_record_levels
+from woof.initial_source import initial_state_profile
 from woof import fetch_routes
 from datetime import datetime
 
 
-def test_state_fields_are_opt_in_and_match_the_published_index_names():
+def test_state_fields_are_the_start_default_and_match_the_published_index_names():
     base = packaged_authorities('rrfs-prslev-2dfld-grib2-v1')
     state = packaged_authorities('rrfs-prslev-2dfld-state-grib2-v1')
     before = json.loads(base['mapping'].read_text())
@@ -20,8 +21,9 @@ def test_state_fields_are_opt_in_and_match_the_published_index_names():
               'RWMR': ('rain_water_mixing_ratio',24),
               'SNMR': ('snow_mixing_ratio',25),
               'GRLE': ('graupel_or_hail_mixing_ratio',32)}
+    assert initial_state_profile('rrfs') == 'rrfs-prslev-2dfld-state-grib2-v1'
     original = mapped_record_levels('rrfs')
-    selected = mapped_record_levels('rrfs', profile='rrfs-prslev-2dfld-state-grib2-v1')
+    selected = mapped_record_levels('rrfs', profile=initial_state_profile('rrfs'))
     for idx_name,(name,param) in fields.items():
         assert name not in before['fields']
         selector = after['fields'][name]['selectors'][0]

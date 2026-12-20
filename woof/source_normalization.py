@@ -63,6 +63,19 @@ INVARIANT_KIND = "time-invariant"
 #: composition binds.
 FIELD_ROLES = frozenset({"geometry", "land_fraction", "terrain"})
 
+#: The methods a declared wind pair (a document's ``vectors``) may use: the
+#: native side carries the pair as one Earth-relative 3-D vector, which it
+#: interpolates or takes from the nearest cell.
+VECTOR_METHODS = frozenset({"idw4", "surface-idw4", "nearest"})
+
+#: The native remapper's wind-pair mode, as the literal its usage line
+#: compiles into the executable.  A document that declares ``vectors`` needs
+#: it: a build without the mode would average each component as a scalar,
+#: which near a pole mixes components measured in donor frames turned up to
+#: 180 degrees from the target's (the 18 Dec 2026 Yukon order, 87 N).
+VECTOR_MODE_MARKER = (b"apply-vector PLAN LATITUDE LAT_SELECTOR LONGITUDE "
+                      b"LON_SELECTOR CYCLE JOBS")
+
 
 def _sha(path: Path) -> str:
     h = hashlib.sha256()
@@ -128,6 +141,13 @@ class NormalizationSpec:
     @property
     def cycle_format(self) -> str:
         return self.document["objects"]["cycle_format"]  # type: ignore[index]
+
+    @property
+    def vector_pairs(self) -> tuple[tuple[str, str], ...]:
+        """The document's wind pairs, (eastward, northward) field names."""
+
+        return tuple((str(u), str(v))
+                     for u, v in self.document.get("vectors", ()))
 
     def names_with_role(self, role: str) -> tuple[str, ...]:
         return tuple(sorted(name for name, row in self.fields.items()
@@ -214,6 +234,33 @@ def _check_document(document, path: Path) -> None:
             raise ValueError(
                 f"{path.name} field {name!r} declares an unknown level "
                 f"ladder kind {levels.get('kind')!r}")
+    # A wind pair: two declared fields of the same kind, ladder and method,
+    # (eastward, northward), each in one pair at most.  The native side
+    # remaps the two together as one vector (VECTOR_MODE_MARKER).
+    vectors = document.get("vectors", [])
+    if not isinstance(vectors, list):
+        raise ValueError(f"{path.name} vectors must be a list of [u, v] pairs")
+    paired: set[str] = set()
+    for pair in vectors:
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(isinstance(x, str) for x in pair)):
+            raise ValueError(
+                f"{path.name} vectors names [eastward, northward] field "
+                f"pairs, not {pair!r}")
+        u, v = pair
+        if u == v or u not in fields or v not in fields or paired & {u, v}:
+            raise ValueError(
+                f"{path.name} wind pair {pair!r} must name two distinct "
+                "declared fields, each in one pair")
+        paired |= {u, v}
+        a, b = fields[u], fields[v]
+        if (a.get("kind") != b.get("kind") or a.get("levels") != b.get("levels")
+                or a.get("mode") != b.get("mode") or "role" in a or "role" in b
+                or a.get("mode") not in VECTOR_METHODS):
+            raise ValueError(
+                f"{path.name} wind pair {pair!r} must share one kind, level "
+                f"ladder and method from {sorted(VECTOR_METHODS)}, and carry "
+                "no role")
     for role in ("terrain", "provenance"):
         if not isinstance(document["roles"].get(role), str):
             raise ValueError(f"{path.name} must name its {role} role")
@@ -427,8 +474,12 @@ class TargetWindow:
         limits = self.spec.target
         step = float(limits["step_degrees"])
         max_points = int(limits["max_points"])
-        max_latitude = float(limits["max_abs_latitude"])
-        max_span = float(limits["max_longitude_span_degrees"])
+        # A document that carries its winds as vectors (``vectors``) has no
+        # latitude or longitude-span envelope: a pole and a window wider than
+        # a hemisphere are not singular for the native side then.  One that
+        # still declares either keeps it.
+        max_latitude = float(limits.get("max_abs_latitude", 90.0))
+        max_span = limits.get("max_longitude_span_degrees")
         if not all(math.isfinite(x)
                    for x in (self.west, self.south, self.dx, self.dy)):
             raise ValueError("nonfinite intermediate geometry")
@@ -449,13 +500,19 @@ class TargetWindow:
                   f"past the {max_points:,} measured; running it", file=sys.stderr, flush=True)
         if not -180. <= self.west < 180.:
             raise ValueError("the intermediate west must be in [-180,180)")
-        if (self.nx - 1) * self.dx >= max_span:
+        if self.nx * self.dx > 360. + 1e-9:
             raise ValueError(
-                f"a regional longitude window narrower than {max_span:g} "
+                "the intermediate holds at most one full circle of longitude "
+                "(nx * dx <= 360)")
+        if max_span is not None and (self.nx - 1) * self.dx >= float(max_span):
+            raise ValueError(
+                f"a regional longitude window narrower than {float(max_span):g} "
                 "degrees is required")
-        if (self.south < -max_latitude
-                or self.south + (self.ny - 1) * self.dy > max_latitude):
+        if (self.south < -max_latitude - 1e-9
+                or self.south + (self.ny - 1) * self.dy > max_latitude + 1e-9):
             raise ValueError(
+                "the intermediate's rows leave the sphere (beyond -90 to 90)"
+                if max_latitude >= 90. else
                 "this intermediate cannot include either pole or extend "
                 f"beyond {max_latitude:g} degrees; a polar-vector route is "
                 "required")
@@ -497,10 +554,25 @@ def target_from_points(spec: NormalizationSpec, latitudes: Sequence[float],
     east = math.ceil((east0 + halo) / step) * step
     south = math.floor((min(lat) - halo) / step) * step
     north = math.ceil((max(lat) + halo) / step) * step
+    # The halo stops at a pole: the pole row is the last row there is.
+    north, south = min(north, 90.), max(south, -90.)
+    nx = round((east - west) / step) + 1
+    circle = 360. / step
+    # A point whose halo reaches a pole takes every longitude.  Its domain
+    # holds the pole or passes beside it, and there a cell spans tens of
+    # degrees of longitude, so the largest gap between corner longitudes is
+    # no gap in the domain at all (18 Dec 2026, the Yukon order: corners
+    # covering 345 degrees, and a target point at 89.73 N, 61.6 E in the
+    # "gap").  Away from the poles every target point lies within its own
+    # cell's corner longitudes, and the window is the corners' arc and halo
+    # as before.
+    poleward = max(abs(min(lat)), abs(max(lat)))
+    if (nx >= circle or poleward + halo >= 90.) and abs(circle - round(circle)) < 1e-9:
+        # One full circle of columns, no meridian twice.
+        west, nx = -180., round(circle)
     # Keep the western anchor in [-180,180); the east may pass +180.
     shift = math.floor((west + 180.) / 360.) * 360.
-    return TargetWindow(spec, west - shift, south,
-                        round((east - west) / step) + 1,
+    return TargetWindow(spec, west - shift, south, nx,
                         round((north - south) / step) + 1, step, step)
 
 
@@ -611,6 +683,48 @@ def _job(obj: InputObject, source: Path, destination: Path) -> str:
               *(str(x) for x in obj.selector), obj.mode, obj.cycle,
               str((obj.lead or 0) * 3600)]
     return "\t".join(tokens) + "\n"
+
+
+def _vector_job(u: tuple[InputObject, Path, Path],
+                v: tuple[InputObject, Path, Path]) -> str:
+    """One wind pair's row for the native ``apply-vector`` mode: the U
+    record's input, output and selector, the V record's, then the shared
+    method, cycle and lead seconds."""
+
+    tokens = []
+    for obj, source, destination in (u, v):
+        tokens += [_path_token(source), _path_token(destination),
+                   *(str(x) for x in obj.selector)]
+    obj = u[0]
+    tokens += [obj.mode, obj.cycle, str((obj.lead or 0) * 3600)]
+    return "\t".join(tokens) + "\n"
+
+
+def _wind_pairs(spec: NormalizationSpec, objects: Sequence[InputObject]):
+    """``objects`` as units of work: a lone object, or a (U, V) wind pair at
+    one lead and level, in the order the first member of each appears."""
+
+    partner = {}
+    for u, v in spec.vector_pairs:
+        partner[u], partner[v] = v, u
+    by_identity = {(o.kind, o.field, o.lead, o.level): o for o in objects}
+    units, taken = [], set()
+    for obj in objects:
+        if obj.identity in taken:
+            continue
+        other = partner.get(obj.field)
+        if other is None:
+            units.append((obj,))
+            continue
+        mate = by_identity.get((obj.kind, other, obj.lead, obj.level))
+        if mate is None:
+            raise ValueError(
+                f"{spec.source_id} wind component {obj.field} at lead "
+                f"{obj.lead} level {obj.level} has no {other} to pair with")
+        first = dict(spec.vector_pairs).get(obj.field) is not None
+        units.append((obj, mate) if first else (mate, obj))
+        taken |= {obj.identity, mate.identity}
+    return units
 
 
 def _stage_workers(count: int) -> int:
@@ -744,6 +858,12 @@ def normalize(spec: NormalizationSpec, objects: tuple[InputObject, ...],
     authorities = dict(packaged_authorities(spec.profile))
     authorities["normalization"] = spec.path
     bridge = _resolve_bridge(spec) if bridge is None else Path(bridge).resolve()
+    if spec.vector_pairs and VECTOR_MODE_MARKER not in bridge.read_bytes():
+        raise RuntimeError(
+            f"{bridge.name} has no wind-pair mode (apply-vector): "
+            f"{spec.source_id} carries its winds as Earth-relative vectors, "
+            "which a scalar-only build cannot; install this release's "
+            "native bridges")
     native = spec.native_grid
     request = {"contract": spec.contract, "normalizer": spec.name,
                "source_cells": int(native["cells"]),
@@ -779,34 +899,52 @@ def normalize(spec: NormalizationSpec, objects: tuple[InputObject, ...],
                     str(target_path), str(plan_path), objects[0].cycle,
                     str(int(native["cells"])),
                     str(int(native["originating_centre"]))])
-        for path in coordinate_paths.values():
-            path.unlink()
         target_path.unlink()
         remapped = [obj for obj in objects if obj.field not in geometry]
+        # A wind pair's donors are read in their own cells' frames, from the
+        # same coordinate records the plan was built from.
+        coordinates = [token for name in plan_fields[:2]
+                       for token in (str(coordinate_paths[name]),
+                                     ",".join(str(x) for x in
+                                              spec.selector_for(name, None)))]
 
         def remap(indexed):
-            # One object: its own expanded twin and job list in its own
-            # folder, published to the same destination the serial loop
-            # used.  The converter writes each output from that object's
-            # bytes and the plan alone, so the order the objects run in
+            # One object, or one wind pair: its own expanded twins and job
+            # list in its own folder, published to the same destinations the
+            # serial loop used.  The converter writes each output from that
+            # unit's bytes and the plan alone, so the order the units run in
             # changes no byte (_stage_workers).
-            index, obj = indexed
+            index, unit = indexed
             staging = work / f".object-{index:05d}"
             staging.mkdir()
-            unpacked = staging / "current.grib2"
-            _snapshot_expand(spec, obj.path, unpacked,
-                             input_identities[_path_token(obj.path)])
-            destination = work / "fields" / obj.output_name
+            members = []
+            for n, obj in enumerate(unit):
+                unpacked = staging / f"current-{n}.grib2"
+                _snapshot_expand(spec, obj.path, unpacked,
+                                 input_identities[_path_token(obj.path)])
+                members.append((obj, unpacked, work / "fields" / obj.output_name))
             jobs = staging / "current.jobs"
-            jobs.write_text(_job(obj, unpacked, destination), encoding="utf-8")
-            _run(spec, [str(bridge), "apply", str(plan_path), str(jobs)])
-            row = {"name": obj.output_name,
-                   "bytes": destination.stat().st_size,
-                   "sha256": _sha(destination)}
+            if len(members) == 1:
+                jobs.write_text(_job(*members[0]), encoding="utf-8")
+                _run(spec, [str(bridge), "apply", str(plan_path), str(jobs)])
+            else:
+                jobs.write_text(_vector_job(*members), encoding="utf-8")
+                _run(spec, [str(bridge), "apply-vector", str(plan_path),
+                            *coordinates, objects[0].cycle, str(jobs)])
+            rows = {obj.identity: {"name": obj.output_name,
+                                   "bytes": destination.stat().st_size,
+                                   "sha256": _sha(destination)}
+                    for obj, _, destination in members}
             shutil.rmtree(staging)
-            return row
+            return rows
 
-        rows = _parallel_map(remap, enumerate(remapped))
+        done: dict = {}
+        for unit_rows in _parallel_map(
+                remap, enumerate(_wind_pairs(spec, remapped))):
+            done.update(unit_rows)
+        rows = [done[obj.identity] for obj in remapped]
+        for path in coordinate_paths.values():
+            path.unlink()
         # A raw input changing during native work invalidates the whole stage.
         changed = _parallel_map(
             lambda expected: _file_identity(Path(expected["path"])) != expected,

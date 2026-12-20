@@ -16,6 +16,12 @@ import pytest
 from woof.hex import init_sources as src
 
 
+def _mesh_file(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"mesh")
+    return path
+
+
 @pytest.mark.parametrize("source,member", [("ifs", None), ("ifs-0p1", None), ("aifs", None), ("ifs-ens", 7),
                                            ("aifs-ens", 0), ("aifs-ens", 12)])
 @pytest.mark.parametrize("lead", [0, 72])
@@ -66,11 +72,16 @@ def test_the_surface_input_stays_out_of_the_primary_decode_and_reaches_the_init(
         return 0
 
     for name, value in (("acquire", acquire), ("decode", decode), ("decode_surface_input", decode_surface_input),
-                        ("run_init", run_init), ("resolve_writer", lambda explicit: tmp_path / "writer")):
+                        ("run_init", run_init), ("resolve_writer", lambda explicit: tmp_path / "writer"),
+                        # the fake decode writes no WPS intermediate for the first-guess reads (ENGINE-GAPS 10a)
+                        ("heights_from_geopotential", lambda row, met: None),
+                        ("humidity_from_decode", lambda row, met: row),
+                        ("check_first_guess", lambda row, met, **words: {})):
         monkeypatch.setattr(src, name, value)
     arguments = argparse.Namespace(
         table=None, list=False, source="ifs-0p1", cycle="2026-10-28T00", member=None, lead_hours=0,
-        out_dir=tmp_path / "out", grid=tmp_path / "g.nc", static=tmp_path / "s.nc", vertical_spec=tmp_path / "v.json",
+        out_dir=tmp_path / "out", grid=_mesh_file(tmp_path / "g.nc"), static=_mesh_file(tmp_path / "s.nc"),
+        vertical_spec="tc55-v1.json",
         staged=[], writer=None, remapper=None, jobs=1, stop_after="init", order_map=None, hex_order=None,
         case_template=None, keep_unordered=False)
     assert src.run_init_source_command(arguments) == 0

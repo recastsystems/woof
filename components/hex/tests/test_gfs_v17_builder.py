@@ -84,8 +84,12 @@ def test_every_global_source_names_a_row_file_and_gfs_is_passthrough():
     for sid, module in expected.items():
         assert table[sid]["gfs_v17_start"]["row"] == module, sid
     for sid, entry in table.items():
-        if sid not in expected and sid not in ("gfs", "gfs-rrfs"):
-            # regional rows say why; the generated (earth2) rows carry no column yet: both stop by name
+        if (entry.get("generation") or {}).get("ic_source") == "era5":
+            # the generated (earth2) rows on ERA5's surface: their own row file (woof.hex.gfs_v17_rows.earth2)
+            assert entry["gfs_v17_start"] == {"row": "earth2"}, sid
+            assert B.row_for(sid, table).provide is not None
+        elif sid not in expected and sid not in ("gfs", "gfs-rrfs"):
+            # regional rows say why and stop by name
             column = entry.get("gfs_v17_start")
             assert column is None or (column["row"] is None and column["why"]), sid
             with pytest.raises(B.SourceRowMissing):
@@ -462,6 +466,9 @@ def test_a_gfs_start_hands_the_engine_the_same_command_as_before(tmp_path, monke
     monkeypatch.setattr(gfs_v17_start, "stage_gfs_v17_fix_files", lambda d: [])
     monkeypatch.setattr(gfs_v17_start, "engine_met_intermediate", lambda: Path("/m"))
     monkeypatch.setenv("WOOF_HEX_GFS_V17_CACHE", "0")
+    # the fake engine writes no start file: the water-table balance (test_gfs_v17_water_table.py) is not this test's
+    from woof.hex import gfs_v17_water_table
+    monkeypatch.setattr(gfs_v17_water_table, "balance_start", lambda start, table: {"rule": "ufs-cold-start"})
     seen = {}
 
     class Done:

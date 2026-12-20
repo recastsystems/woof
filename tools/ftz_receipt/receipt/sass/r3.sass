@@ -228,11 +228,11 @@
         /*00e0*/                   IMAD.WIDE R4, R9, 0x4, R4 ;
         /*00f0*/                   LDG.E R5, desc[UR4][R4.64] ;
         /*0100*/                   IMAD.WIDE R6, R9, 0x4, R6 ;
-        /*0110*/                   FSET.BF.NEU.AND R9, R2, R5, PT ;
-        /*0120*/                   STG.E desc[UR4][R6.64], R9 ;
-        /*0130*/                   EXIT ;
-        /*0140*/                   BRA 0x140;
-        /*0150*/                   NOP;
+        /*0110*/                   FSETP.NEU.AND P0, PT, R2, R5, PT ;
+        /*0120*/                   SEL R9, RZ, 0x3f800000, !P0 ;
+        /*0130*/                   STG.E desc[UR4][R6.64], R9 ;
+        /*0140*/                   EXIT ;
+        /*0150*/                   BRA 0x150;
         /*0160*/                   NOP;
         /*0170*/                   NOP;
         /*0180*/                   NOP;

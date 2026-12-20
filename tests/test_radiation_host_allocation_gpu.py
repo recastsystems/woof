@@ -25,7 +25,7 @@ import tracemalloc
 import numpy as np
 import pytest
 
-from conftest import HAS_GPU
+from conftest import requires_gpu
 
 import test_rrtmg_legacy_wiring as wiring
 
@@ -68,7 +68,7 @@ def _call_peak(profile, ny, nx):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not HAS_GPU, reason="no CUDA GPU / cupy")
+@requires_gpu
 def test_radiation_call_host_allocation_does_not_scale_with_columns(profile):
     (n0, nz, p0), (n1, _, p1) = (_call_peak(profile, ny, nx)
                                  for ny, nx in GRIDS)

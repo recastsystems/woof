@@ -29,17 +29,17 @@ from typing import Callable
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import AD_SINGLE_PREAMBLE, W, load_unit
+
 LOCAL_DIR = Path(__file__).resolve().parent
 GEN_DIR = LOCAL_DIR / "generated"
 RUST_AD_CUDA = Path(__file__).resolve().parents[3] / "headers"
 
-_NVRTC_OPTS = (
-    "-std=c++17",
-    "-DAD_REAL=double",
-    f"-I{RUST_AD_CUDA}",
-    f"-I{LOCAL_DIR}",
-    "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1",
-)
+
+def _nvrtc_opts() -> tuple[str, ...]:
+    """The generated kernels' options: one source, its arithmetic set by ``AD_REAL``."""
+    return ("-std=c++17", f"-DAD_REAL={W.ctype}", f"-I{RUST_AD_CUDA}", f"-I{LOCAL_DIR}",
+            "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1", *W.ad_options)
 
 # Shared lookup table indices in noah_column that are read by all threads (constant physics tables)
 CONSTANT_ARGUMENTS = _SHARED_READONLY_TABLES = {
@@ -88,7 +88,7 @@ class _TapePool:
     """
 
     def __init__(self) -> None:
-        self.capacity = 0            # nodes
+        self.capacity = 0            # bytes of tape (nodes and their adjoints)
         self.max_threads = 0
         self.nodes: cp.ndarray | None = None
         self.adj: cp.ndarray | None = None
@@ -97,16 +97,17 @@ class _TapePool:
         self.peak_nodes: cp.ndarray | None = None
 
     def ensure(self, n_threads: int, max_nodes: int) -> None:
-        need = int(n_threads) * int(max_nodes)
-        if self.nodes is None or need > self.capacity:
+        # 32 B a node in double (RevNode<double> 24 B and its adjoint 8 B), 20 B in single (16 B and 4 B)
+        count = int(n_threads) * int(max_nodes)
+        need = (count * W.node_bytes, count * W.itemsize)
+        if self.nodes is None or need[0] > self.nodes.nbytes or need[1] > self.adj.nbytes:
             self.nodes = self.adj = None
             self.capacity = 0
-            # sizeof(RevNode<double>) == 24 bytes, sizeof(double) == 8 bytes -> 32 B/node
             # Record the size only once both buffers exist: if the second allocation fails, the
             # next launch must not be told the first (or none) holds `need` nodes.
-            nodes = cp.empty(need * 24, dtype=cp.uint8)
-            adj = cp.empty(need, dtype=cp.float64)
-            self.nodes, self.adj, self.capacity = nodes, adj, need
+            nodes = cp.empty(need[0], dtype=cp.uint8)
+            adj = cp.empty((need[1] + 7) // 8, dtype=cp.float64)        # double words in either arithmetic
+            self.nodes, self.adj, self.capacity = nodes, adj, sum(need)
         if self.overflow is None:
             self.overflow = cp.zeros(1, dtype=cp.int32)
             self.peak_nodes = cp.zeros(1, dtype=cp.uint32)
@@ -120,7 +121,7 @@ class _TapePool:
 
 
 #: per kernel, the tape length (nodes per thread) that last sufficed
-_TAPE_NODES_THAT_SUFFICED: dict[str, int] = {}
+_TAPE_NODES_THAT_SUFFICED: dict = {}
 
 
 _TAPE_POOL = _TapePool()
@@ -130,7 +131,7 @@ _WS_CACHE: dict[tuple[str, int], cp.ndarray] = {}
 
 def _get_generated_kernel(stem: str, kernel_name: str, mode: str,
                           held: tuple[str, ...] = ()) -> tuple[cp.RawKernel, dict]:
-    key = (stem, mode) if not held else (stem, mode, held)
+    key = (stem, mode, W.name) if not held else (stem, mode, W.name, held)
     cached = _MODULE_CACHE.get(key)
     if cached is not None:
         return cached
@@ -145,11 +146,14 @@ def _get_generated_kernel(stem: str, kernel_name: str, mode: str,
     code = cu_path.read_text()
     if held:
         code = ysu_held_source(code, held)
-    mod = cp.RawModule(code=code, options=_NVRTC_OPTS)
+    if W.name == "f32":
+        code = AD_SINGLE_PREAMBLE + code
+    opts = _nvrtc_opts()
+    mod = cp.RawModule(code=code, options=opts)
     mod.compile()
     from woof.certify.kernel_manifest import record_module
     name = f"woof.ad.regional:{stem}_{mode}" + ("" if not held else "+held:" + ",".join(held))
-    record_module(name, source=code, options=_NVRTC_OPTS, module=mod)
+    record_module(name + W.suffix, source=code, options=opts, module=mod)
     fn = mod.get_function(f"{kernel_name}_{mode}")
     _MODULE_CACHE[key] = (fn, kmeta)
     return fn, kmeta
@@ -165,9 +169,9 @@ def _get_ws_buf(tag: str, n_elems: int, elem_bytes: int) -> cp.ndarray:
 
 
 def _to_f64_contig(arr: cp.ndarray) -> cp.ndarray:
-    if arr.dtype == cp.float64 and arr.flags.c_contiguous:
+    if arr.dtype == W.dtype and arr.flags.c_contiguous:
         return arr
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _null_ptr() -> np.uint64:
@@ -209,12 +213,13 @@ def _make_generated_bwd(stem: str, kernel_name: str, init_max_nodes: int = 32768
                     # always a separate accumulator: a launch whose tape overflows has already
                     # added the columns that finished before the flag was set, so it is
                     # discarded whole and the launch repeated with a longer tape
-                    tmp_grads[idx] = cp.zeros(grads_in[idx].shape, dtype=cp.float64)
+                    tmp_grads[idx] = cp.zeros(grads_in[idx].shape, dtype=W.dtype)
             if role in ("out", "inout"):
                 if idx in cotangents_out and cotangents_out[idx] is not None:
                     f64_gy[idx] = _to_f64_contig(cotangents_out[idx])
 
-        max_nodes = _TAPE_NODES_THAT_SUFFICED.get(kernel_name, min(init_max_nodes, 2048))
+        max_nodes = _TAPE_NODES_THAT_SUFFICED.get(kernel_name if W.name == "f64" else (kernel_name, "f32"),
+                                                  min(init_max_nodes, 2048))
         col0_idx = _COL0_ARG.get(kernel_name)
         bx = int(block[0]) if block else 1
         while True:
@@ -260,7 +265,7 @@ def _make_generated_bwd(stem: str, kernel_name: str, init_max_nodes: int = 32768
                         col0_pos = len(launch_args)
                     val = pre_args[idx]
                     if spec["type"] == "real":
-                        launch_args.append(np.float64(val))
+                        launch_args.append(W.scalar(val))
                     else:
                         launch_args.append(val)
                 else:
@@ -297,9 +302,15 @@ def _make_generated_bwd(stem: str, kernel_name: str, init_max_nodes: int = 32768
                     "max_nodes": max_nodes,
                     "n_threads": n_threads,
                     "chunks": len(chunks),
-                    "tape_bytes": tape_threads * max_nodes * 32,
+                    "tape_bytes": tape_threads * max_nodes * (W.node_bytes + W.itemsize),
                 }
-                _TAPE_NODES_THAT_SUFFICED[kernel_name] = max_nodes
+                if W.name == "f32":
+                    # what the longest column held, with room, where that is less than the power of two it ran with:
+                    # more columns a launch.  A longer column overflows and the launch is repeated, as a first one's is.
+                    _TAPE_NODES_THAT_SUFFICED[(kernel_name, "f32")] = min(
+                        max_nodes, max(256, (peak * 5 // 4 + 63) // 64 * 64))
+                else:
+                    _TAPE_NODES_THAT_SUFFICED[kernel_name] = max_nodes
                 break
             if max_nodes >= 262144:
                 raise RuntimeError(
@@ -341,9 +352,9 @@ def _make_generated_jvp(stem: str, kernel_name: str, held: tuple[str, ...] = ())
                     f64_din[idx] = _to_f64_contig(tangents_in[idx])
             if role == "inout":
                 jvp_out[idx] = (f64_din[idx].copy() if idx in f64_din
-                                else cp.zeros(pre_args[idx].shape, dtype=cp.float64))
+                                else cp.zeros(pre_args[idx].shape, dtype=W.dtype))
             elif role == "out":
-                jvp_out[idx] = cp.zeros(pre_args[idx].shape, dtype=cp.float64)
+                jvp_out[idx] = cp.zeros(pre_args[idx].shape, dtype=W.dtype)
 
         launch_args: list = []
         for idx, spec in enumerate(args_spec):
@@ -372,7 +383,7 @@ def _make_generated_jvp(stem: str, kernel_name: str, held: tuple[str, ...] = ())
             elif role == "passive_scalar":
                 val = pre_args[idx]
                 if spec["type"] == "real":
-                    launch_args.append(np.float64(val))
+                    launch_args.append(W.scalar(val))
                 else:
                     launch_args.append(val)
             else:
@@ -421,7 +432,7 @@ def _noah_forcing_bwd(meta_launch, pre_args, cotangents_out, grads_in):
 def _noah_forcing_jvp(meta_launch, pre_args, tangents_in):
     use_scheme_sr = int(pre_args[7])
     shape = pre_args[0].shape
-    z = lambda: cp.zeros(shape, dtype=cp.float64)
+    z = lambda: cp.zeros(shape, dtype=W.dtype)
     g = lambda idx: _to_f64_contig(tangents_in[idx]) if idx in tangents_in else z()
     return {
         10: 0.5 * (g(0) + g(1)),
@@ -441,8 +452,8 @@ def _noah_rain_clear_bwd(meta_launch, pre_args, cotangents_out, grads_in):
 
 def _noah_rain_clear_jvp(meta_launch, pre_args, tangents_in):
     return {
-        0: cp.zeros(pre_args[0].shape, dtype=cp.float64),
-        1: cp.zeros(pre_args[1].shape, dtype=cp.float64),
+        0: cp.zeros(pre_args[0].shape, dtype=W.dtype),
+        1: cp.zeros(pre_args[1].shape, dtype=W.dtype),
     }
 
 
@@ -622,18 +633,13 @@ void noah_sfcdiags_tl(
 }
 """
 
-_SFCDIAGS_MOD = None
+_SFCDIAGS_MOD: dict = {}
 
 
 def _sfcdiags_fn(name: str):
-    global _SFCDIAGS_MOD
-    if _SFCDIAGS_MOD is None:
-        _SFCDIAGS_MOD = cp.RawModule(code=_SFCDIAGS_AD_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _SFCDIAGS_MOD.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:noah_sfcdiags_ad", source=_SFCDIAGS_AD_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
-                      module=_SFCDIAGS_MOD)
-    return _SFCDIAGS_MOD.get_function(name)
+    return load_unit(_SFCDIAGS_MOD, "noah_sfcdiags", _SFCDIAGS_AD_SRC,
+                     ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:noah_sfcdiags_ad").get_function(name)
 
 
 def _noah_sfcdiags_bwd(meta_launch, pre_args, cotangents_out, grads_in):
@@ -648,10 +654,10 @@ def _noah_sfcdiags_bwd(meta_launch, pre_args, cotangents_out, grads_in):
     for i in range(8):
         if i in grads_in:
             g = grads_in[i]
-            if g.dtype == cp.float64 and g.flags.c_contiguous:
+            if g.dtype == W.dtype and g.flags.c_contiguous:
                 tmp_g[i] = g
             else:
-                tmp_g[i] = cp.zeros(g.shape, dtype=cp.float64)
+                tmp_g[i] = cp.zeros(g.shape, dtype=W.dtype)
             gx.append(tmp_g[i])
         else:
             gx.append(_null_ptr())
@@ -679,9 +685,9 @@ def _noah_sfcdiags_jvp(meta_launch, pre_args, tangents_in):
         _to_f64_contig(tangents_in[i]) if (i in tangents_in and tangents_in[i] is not None) else _null_ptr()
         for i in range(8)
     ]
-    dq2 = cp.zeros(shape, dtype=cp.float64)
-    dt2 = cp.zeros(shape, dtype=cp.float64)
-    dth2 = cp.zeros(shape, dtype=cp.float64)
+    dq2 = cp.zeros(shape, dtype=W.dtype)
+    dt2 = cp.zeros(shape, dtype=W.dtype)
+    dth2 = cp.zeros(shape, dtype=W.dtype)
     fn(
         grid, block,
         (
@@ -775,7 +781,7 @@ def ysu_held_source(code: str, held: tuple[str, ...]) -> str:
     return code
 
 
-_YSU_HELD_AD_CACHE: dict[str, cp.RawKernel] = {}
+_YSU_HELD_AD_CACHE: dict = {}
 _YSU_HELD_ACTIVE_IN = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 14, 15, 16)
 _YSU_HELD_TILE_COLS = 65536
 _YSU_HELD_LANES = 32
@@ -783,21 +789,13 @@ _YSU_HELD_SLOTS = 21
 
 
 def _get_ysu_held_ad_kernel() -> cp.RawKernel:
-    fn = _YSU_HELD_AD_CACHE.get("ysu_column_held_ad")
-    if fn is not None:
-        return fn
     from woof.cuda_subnormals import MARKER, install
     install()
     cu_path = LOCAL_DIR / "ysu_held_ad.cu"
     code = MARKER + cu_path.read_text(encoding="utf-8")
     opts = ("-std=c++17", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1")
-    mod = cp.RawModule(code=code, options=opts)
-    mod.compile()
-    from woof.certify.kernel_manifest import record_module
-    record_module("woof.ad.regional:ysu_held_ad", source=code, options=opts, module=mod)
-    fn = mod.get_function("ysu_column_held_ad")
-    _YSU_HELD_AD_CACHE["ysu_column_held_ad"] = fn
-    return fn
+    return load_unit(_YSU_HELD_AD_CACHE, "ysu_held_ad", code, opts,
+                     "woof.ad.regional:ysu_held_ad").get_function("ysu_column_held_ad")
 
 
 def _ysu_held_both_bwd(meta_launch, pre_args, cotangents_out, grads_in):
@@ -828,10 +826,10 @@ def _ysu_held_both_bwd(meta_launch, pre_args, cotangents_out, grads_in):
     for idx in _YSU_HELD_ACTIVE_IN:
         if idx in grads_in:
             g = grads_in[idx]
-            if g.dtype == cp.float64 and g.flags.c_contiguous:
+            if g.dtype == W.dtype and g.flags.c_contiguous:
                 direct_g[idx] = g
             else:
-                buf = cp.zeros(g.shape, dtype=cp.float64)
+                buf = cp.zeros(g.shape, dtype=W.dtype)
                 direct_g[idx] = buf
                 tmp_g[idx] = buf
 
@@ -841,7 +839,7 @@ def _ysu_held_both_bwd(meta_launch, pre_args, cotangents_out, grads_in):
     ws_elems = tile_blocks * _YSU_HELD_SLOTS * wskp * _YSU_HELD_LANES
     ws_buf = _get_ws_buf("ysu_held_ad_ws", ws_elems, 8)
 
-    dt = np.float64(pre_args[35])
+    dt = W.scalar(pre_args[35])
     topdown = np.int32(pre_args[39])
     nz32, ny32, nx32, wskp32 = np.int32(nz), np.int32(ny), np.int32(nx), np.int32(wskp)
 

@@ -2,12 +2,16 @@
 
 HELD FOR THE RUN (the default).  The renderer chooses the colour scale of a
 map whose scale follows its field (2 m temperature on a nest, an isobaric
-temperature outside its standard ladder, a surface wind past its ladder's
-top) ONCE, from the first frame it draws, and draws every later frame of the
-run on the same scale.  The scales are kept in ``<run folder>/colour-scales/``
+temperature outside its standard ladder) ONCE, from the first frame it draws,
+and draws every later frame of the run on the same scale.  The 10 m wind and
+every precipitation window are always on their own fixed scales, the same on
+every run (docs/colour-scales.md).  The scales are kept in ``<run folder>/colour-scales/``
 (one JSON file per product and grid), so every renderer process of a run
 reads them: the frames drawn as they land, the first-frame render, the
-end-of-run batch and a retry.  Grids of 250 km or less share one scale per
+end-of-run batch and a retry.  A run resumed from a checkpoint (``woof run
+--restart``, ``woof go --restart``) draws into a map folder of its own,
+which starts with the scales the run it continues held
+(:func:`seed_from_restart`).  Grids of 250 km or less share one scale per
 product, so the nests' loops compare colour for colour.  Nothing waits for a
 later frame, so maps drawn while the forecast runs need nothing more.  A later
 frame whose field leaves the held range takes the end colours under the
@@ -242,6 +246,156 @@ def seed_from_parent(parent_frame, child_render_dir) -> list[Path]:
         finally:
             partial.unlink(missing_ok=True)
     return written
+
+
+#: The folder a forecast keeps its maps in, beside or above its frames and
+#: checkpoints: ``<run>/png`` (the WRF-input, met_em and prepared doors) and,
+#: for a staged chain whose forecast writes into ``chain/run``, ``chain/png``.
+RENDER_FOLDER = "png"
+
+
+def _segment_ordinal(name: str) -> int | None:
+    from woof.stage_reuse import SEGMENT_PREFIX
+
+    if not name.startswith(SEGMENT_PREFIX):
+        return None
+    try:
+        return int(name[len(SEGMENT_PREFIX):])
+    except ValueError:
+        return None
+
+
+def _holds_of_render_folder(render: Path) -> list[Path]:
+    """The held-scale folders a forecast's map folder holds, oldest first.
+
+    ``<png>/colour-scales`` when the maps are drawn straight into it, and
+    ``<png>/run-.../colour-scales`` when a door stamps a run folder under it
+    (``woof run --met-em`` and ``--wrfinput``); stamps sort by launch time.
+    """
+
+    from woof.run_stamp import is_run_folder
+
+    holds = [render / HOLD_FOLDER] if (render / HOLD_FOLDER).is_dir() else []
+    try:
+        stamped = sorted(child for child in render.iterdir()
+                         if is_run_folder(child) and (child / HOLD_FOLDER).is_dir())
+    except OSError:
+        stamped = []
+    return holds + [child / HOLD_FOLDER for child in stamped]
+
+
+def restart_hold_folders(checkpoint) -> list[Path]:
+    """The held scales of the run that wrote ``checkpoint``, first segment first.
+
+    A forecast writes its checkpoints where it writes its frames: the run
+    folder, a ``segment-NNN`` of it once it has been resumed, or a staged
+    chain's ``chain/run``.  The run's maps are in ``png`` beside them
+    (``chain/png`` for a chain), with the held scales in that folder's
+    ``colour-scales`` or in its stamped ``run-...`` folder's.  Read for the
+    run folder itself, then every segment up to the checkpoint's own, so
+    the scale its first frame set comes first.  Empty when the run drew no
+    maps there (a ``--render-dir`` elsewhere, or ``--products none``).
+    """
+
+    if checkpoint is None:
+        return []
+    folder = Path(checkpoint).resolve().parent
+    ordinal = _segment_ordinal(folder.name)
+    root = folder.parent if ordinal is not None else folder
+    lineage = [root]
+    try:
+        segments = sorted((number, child) for child in root.iterdir()
+                          if (number := _segment_ordinal(child.name)) is not None
+                          and child.is_dir())
+    except OSError:
+        segments = []
+    lineage += [child for number, child in segments
+                if ordinal is not None and number <= ordinal]
+    holds: list[Path] = []
+    for run in lineage:
+        renders = [run / RENDER_FOLDER]
+        if run.name == "run" and run.parent.name == "chain":
+            renders.append(run.parent / RENDER_FOLDER)
+        for render in renders:
+            holds += _holds_of_render_folder(render)
+    return holds
+
+
+def seed_from_restart(checkpoint, hold) -> list[Path]:
+    """Give a resumed run the colour scales the run it continues held.
+
+    Breakage it prevents (gpuwm 3.0.15 real-case run c3, the March 2023 Iowa
+    squall line at 960 m): a resumed forecast draws into a new map folder
+    (``segment-NNN/png/run-...`` for ``woof run --restart``, a new
+    ``run-...`` folder for ``woof go --restart``) whose ``colour-scales``
+    was empty, so the resumed segment's first frame chose its own scales:
+    2 m temperature fell back to the standard -60..120 F scale where the
+    run's first frame had set 35..105 F, while the histories were
+    byte-identical.  ``hold`` (the resumed run's ``colour-scales``) now
+    starts with every scale the earlier segments held, the first segment's
+    first; a scale ``hold`` already has is kept, and a scale the earlier
+    run never set is left for the resumed run's first frame to set.
+    ``--scale`` still wins over both.  Returns the files written.
+    """
+
+    target = Path(hold)
+    written = []
+    for source in restart_hold_folders(checkpoint):
+        try:
+            if source.resolve() == target.resolve():
+                continue
+            held_files = sorted(path for path in source.glob("*.json")
+                                if not path.name.startswith("."))
+        except OSError:
+            continue
+        for held in held_files:
+            destination = target / held.name
+            if destination.exists():
+                continue
+            target.mkdir(parents=True, exist_ok=True)
+            partial = target / f".{held.name}.{os.getpid()}.seed"
+            partial.write_bytes(held.read_bytes())
+            try:
+                os.link(partial, destination)
+            except FileExistsError:
+                pass
+            else:
+                written.append(destination)
+            finally:
+                partial.unlink(missing_ok=True)
+    return written
+
+
+def run_hold(plan) -> Path:
+    """Where the renders of ``plan`` hold the run's colour scales.
+
+    ``<plan["render"]>/colour-scales``, the folder every render of the run
+    names (the frames drawn as they land, the first frame, the end-of-run
+    batch).  When the plan resumes a checkpoint (``plan["restart"]``), the
+    folder is first given the scales the run that wrote the checkpoint
+    held (:func:`seed_from_restart`), so the resumed frames are drawn on
+    the run's scales; done once per folder and checkpoint in a process.
+    """
+
+    hold = hold_folder(plan["render"])
+    restart = plan.get("restart")
+    if restart is not None:
+        key = (str(Path(restart)), str(hold))
+        if key not in _SEEDED:
+            _SEEDED.add(key)
+            try:
+                seed_from_restart(restart, hold)
+            except OSError as error:
+                import sys
+
+                print(f"woof: the resumed run's maps choose their own colour "
+                      f"scales: the scales the run held before {Path(restart).name} "
+                      f"could not be copied into {hold}: {error}", file=sys.stderr)
+    return hold
+
+
+#: The (checkpoint, hold) pairs this process has seeded.
+_SEEDED: set[tuple[str, str]] = set()
 
 
 def environment_error() -> str | None:

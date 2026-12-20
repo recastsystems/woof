@@ -1,4 +1,5 @@
 """The source MP28 profile binds its actual generation's process tables."""
+import os
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,31 @@ from woof.physics_compat import thompson_fork_table_root, thompson_table_root
 
 
 PROFILE = "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"
+
+
+def _fork_tables_unreachable_offline():
+    """Why this machine cannot hand the runtime the fork tables offline, or None.
+
+    The staged test reads the real wrf_39_noaa process tables at first use.  The
+    suite keeps the network away, so they must already be at the canonical root
+    or reachable by an offline way in (a source folder, packaged data, a mirror).
+    Without one the first-use acquisition failed inside the test, past its own
+    skip, and the file read red (3.0.16 run of 15 Dec 2026).  A complete root,
+    or one holding wrong bytes, is left to the runtime resolver to answer for.
+    """
+    from woof import thompson_fork_assets as fork
+    from woof.table_assets import classify_assets
+
+    root = Path(thompson_fork_table_root())
+    _valid, invalid, absent = classify_assets(root, FORK_TABLE_ASSETS)
+    if invalid or not absent:
+        return None
+    if (os.environ.get(fork.FORK_TABLE_SOURCE_ROOT_ENV) or fork._packaged_source()
+            or os.environ.get(fork.FORK_TABLE_ASSET_URL_BASE_ENV, "").strip()):
+        return None
+    return (f"needs the wrf_39_noaa fork Thompson tables staged: {root} lacks "
+            + ", ".join(asset.filename for asset in absent)
+            + "; stage them with `woof fetch-tables --thompson-fork`")
 
 
 def test_staged_mp28_native_authority_binds_fork_process_tables_and_classic_activation():
@@ -35,6 +61,9 @@ def test_staged_mp28_native_authority_binds_fork_process_tables_and_classic_acti
     from woof.core import microphysics_aerosol
     from woof.core.thompson_contract import validate_table_assets
 
+    unreachable = _fork_tables_unreachable_offline()
+    if unreachable is not None:
+        pytest.skip(unreachable)
     runtime_root = Path(microphysics_aerosol._wrf39_table_root()).resolve()
     assert runtime_root == Path(authority["table_root"]).resolve()
     validated = validate_table_assets(runtime_root, FORK_TABLE_ASSETS)

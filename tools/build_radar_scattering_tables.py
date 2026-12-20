@@ -43,7 +43,7 @@ def table_digest(arrays):
     return h.hexdigest()
 
 
-def build(path, *, band="S", jobs=6, diameters=192):
+def build(path, *, band="S", jobs=6, diameters=192, elevations=None):
     """Build once using Rust/Rayon, with a bounded worker pool. No GPU lease."""
     if band not in BANDS_MM or not 1 <= jobs <= 256 or diameters < 64:
         raise ValueError("band S/C/X, 1..256 workers and >=64 sizes required")
@@ -53,11 +53,14 @@ def build(path, *, band="S", jobs=6, diameters=192):
     from rustmatrix import _core, refractive
     start = time.perf_counter()
     wavelength = BANDS_MM[band]
+    elevations = ELEVATIONS if elevations is None else np.asarray(elevations, float)
+    if elevations.tolist() not in (ELEVATIONS.tolist(), [0.]):
+        raise ValueError("the runtime reads every elevation row or the 0 degree row alone")
     d = np.geomspace(.002, 80., diameters)
-    values = np.empty((5, len(DENSITIES), len(LIQUID), len(ELEVATIONS), len(d), 7), np.float32)
+    values = np.empty((5, len(DENSITIES), len(LIQUID), len(elevations), len(d), 7), np.float32)
     water = refractive.m_w_0C[wavelength]
     geoms = []
-    for elev in ELEVATIONS:
+    for elev in elevations:
         geoms.extend([(90.-elev, 90.+elev, 0., 180., 0., 0.),
                       (90.-elev, 90.-elev, 0., 0., 0., 0.)])
     # Gaussian canting on the sphere, including the surface measure. Fixed
@@ -105,7 +108,7 @@ def build(path, *, band="S", jobs=6, diameters=192):
                 np.ascontiguousarray(cant_weights),
                 1., wavelength, -1, 1e-3, 2)
             scale = wavelength**4/(np.pi**5*.93)*2.*np.pi
-            for ei in range(len(ELEVATIONS)):
+            for ei in range(len(elevations)):
                 z = zb[:,2*ei]; sf = sb[:,2*ei+1]
                 row = np.stack((scale*(z[:,0,0]-z[:,0,1]-z[:,1,0]+z[:,1,1]),
                                 scale*(z[:,0,0]+z[:,0,1]+z[:,1,0]+z[:,1,1]),
@@ -118,7 +121,7 @@ def build(path, *, band="S", jobs=6, diameters=192):
     if not np.isfinite(values).all():
         raise ValueError("T-matrix solver produced a nonfinite table")
     arrays = dict(values=values, diameter_mm=d.astype("f4"), density=DENSITIES.astype("f4"),
-                  liquid=LIQUID.astype("f4"), elevation=ELEVATIONS.astype("f4"))
+                  liquid=LIQUID.astype("f4"), elevation=elevations.astype("f4"))
     verification = verify_solver(wavelength)
     meta = dict(verification=verification, solver_license="MIT", revision=REVISION, band=band, wavelength_mm=wavelength,
                 solver="rustmatrix", solver_version=version("rustmatrix"), jobs=jobs,
@@ -144,7 +147,7 @@ def load(path):
         raise ValueError("weather products require a verified T-matrix table; rebuild the cache")
     for name in ("diameter_mm", "density", "liquid", "elevation"):
         axis = arrays[name]
-        if (axis.dtype != np.dtype("f4") or axis.ndim != 1 or len(axis) < 2
+        if (axis.dtype != np.dtype("f4") or axis.ndim != 1 or len(axis) < (1 if name == "elevation" else 2)
                 or not np.isfinite(axis).all() or not np.all(np.diff(axis) > 0)):
             raise ValueError(f"invalid scattering coordinate {name}")
     d = arrays["diameter_mm"]
@@ -156,7 +159,7 @@ def load(path):
             or not np.isfinite(arrays["values"]).all()):
         raise ValueError("invalid scattering values shape, dtype or finiteness")
     if (arrays["liquid"][0] != 0 or arrays["liquid"][-1] != 1
-            or arrays["elevation"][0] != 0 or arrays["elevation"][-1] != 90
+            or arrays["elevation"].tolist() not in (ELEVATIONS.tolist(), [0.])
             or tuple(meta.get("species", ())) != SPECIES
             or tuple(meta.get("components", ())) != COMPONENTS):
         raise ValueError("scattering table axes or component conventions do not match")
@@ -242,9 +245,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--band", choices=tuple(BANDS_MM), required=True)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--horizon-only", action="store_true",
+                        help="the 0 degree elevation row alone (scattering-S0, gridded products)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    build(args.out, band=args.band, jobs=args.jobs)
+    build(args.out, band=args.band, jobs=args.jobs, elevations=[0.] if args.horizon_only else None)
     arrays, metadata = load(args.out)
     export_native(args.out, arrays, metadata)
     print(json.dumps(metadata, indent=2))

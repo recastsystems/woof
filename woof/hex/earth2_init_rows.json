@@ -1,7 +1,7 @@
 {
   "schema": "gpuwm-hex.earth2-init-rows/v1",
   "about": "Table-only model-to-hex bindings. --cycle names the hex valid cycle. A positive default spinup starts model inference one model step earlier, so even a zero source lead initializes hex from a forecast rather than an analysis. Other source leads retain the common valid-time contract. Rust composition owns arrays and verifies the pressure mapping. Research-only rows require each exact licence name; unresolved grants remain refused.",
-  "engine_model_table_sha256": "e816854abebca1e8fbdf7484a5b739cc7efb3518d0d540db86d16e8f412fd1cf",
+  "engine_model_table_sha256": "c528969174e2cf412389d2401480255eaae04284c971718d222ace8059987a7a",
   "sources": [
     {
       "id": "earth2-fcn3",
@@ -713,6 +713,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -1431,6 +1436,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -2125,6 +2135,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Pangu-Weather (Bi et al. 2023, doi:10.1038/s41586-023-06185-3), weights licensed CC BY-NC-SA 4.0, non-commercial use only (https://creativecommons.org/licenses/by-nc-sa/4.0/; https://huggingface.co/api/models/NickGeneva/earth_ai/revision/main). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh). Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Pangu-Weather, CC BY-NC-SA 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -2819,6 +2834,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -3514,6 +3534,9 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -4484,6 +4507,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "AIFS Single 1.1 (c) ECMWF, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://huggingface.co/api/models/ecmwf/aifs-single-1.1/revision/main). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of ECMWF, and ECMWF does not endorse it or accept any liability for it. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 ECMWF, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -5185,6 +5213,9 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -5470,7 +5501,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The checkpoint has no verified weight licence grant. Supply an explicit licence at the source before enabling this row."
+      "refusal": "The checkpoint has no verified weight licence grant. Supply an explicit licence at the source before enabling this row.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-stormcast",
@@ -6139,7 +6173,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The output is regional or diagnostic and cannot cover a global hex pressure column."
+      "refusal": "The output is regional or diagnostic and cannot cover a global hex pressure column.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-corrdiff",
@@ -6200,7 +6237,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "a diagnostic downscaler that writes surface fields only (2 m temperature, 10 m wind, radar reflectivity) on a regional grid; it carries no 3-D state, so it can verify an ArWen run but cannot initialize one"
+      "refusal": "a diagnostic downscaler that writes surface fields only (2 m temperature, 10 m wind, radar reflectivity) on a regional grid; it carries no 3-D state, so it can verify an ArWen run but cannot initialize one",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-dlwp",
@@ -6323,7 +6363,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The checkpoint has no verified weight licence grant. Supply an explicit licence at the source before enabling this row."
+      "refusal": "The checkpoint has no verified weight licence grant. Supply an explicit licence at the source before enabling this row.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-atlas",
@@ -7053,6 +7096,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -7783,6 +7831,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -8867,6 +8920,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "AIFS Single 2.0 (c) ECMWF, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://huggingface.co/api/models/ecmwf/aifs-single-2.0/revision/08286fc247419bc40666226c816ad4ac686d2a8b). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of ECMWF, and ECMWF does not endorse it or accept any liability for it. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 ECMWF, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -9825,6 +9883,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "AIFS ENS 1.0 (c) ECMWF, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://huggingface.co/api/models/ecmwf/aifs-ens-1.0/revision/main). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of ECMWF, and ECMWF does not endorse it or accept any liability for it. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 ECMWF, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -10909,6 +10972,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "AIFS ENS 2.0 (c) ECMWF, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://huggingface.co/api/models/ecmwf/aifs-ens-2.0/revision/29a1f8c4ab76cd0e5b64cfd415f4ff9e08edf7cf). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of ECMWF, and ECMWF does not endorse it or accept any liability for it. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 ECMWF, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -11729,6 +11797,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -12549,6 +12622,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -13369,6 +13447,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -14189,6 +14272,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -14973,39 +15061,38 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "GenCast Mini (c) Google LLC (Google DeepMind), weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/gencast%2Fparams%2FGenCast%201p0deg%20Mini%20%3C2019.npz). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of Google. It is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 Google LLC, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
       "id": "earth2-weathernext2",
       "aliases": [],
       "engine_source_id": "earth2-weathernext2",
-      "display_name": "WeatherNext2Cyclones generated forecast",
+      "display_name": "WeatherNext 2 (Google DeepMind, model 1) 0.25 degree generated forecast, started from ECMWF IFS open data",
       "role": "global generated initialization",
       "license": {
         "code": {
           "name": "Apache-2.0",
-          "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
+          "source": "https://github.com/huggingface/transformers/blob/main/LICENSE"
         },
         "weights": {
           "name": "CC BY 4.0",
-          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_%3C2025_model1.npz"
+          "source": "https://huggingface.co/api/models/weathernext-community/weathernext2/revision/893e00ae7795dd960573dd2e42a43b0ffbf5f9b0"
         },
-        "default_enabled": false
+        "default_enabled": true
       },
       "generation": {
         "backend": "earth2studio",
         "model": "weathernext2",
         "profile": "earth2-pl13-q-netcdf-v1",
-        "ic_source": "era5",
+        "ic_source": "ifs",
         "spinup_hours": 6,
         "step_hours": 6,
         "channels": [
-          "t2m",
-          "msl",
-          "v10m",
-          "u10m",
-          "sst",
-          "tp06",
           "t50",
           "t100",
           "t150",
@@ -15083,51 +15170,17 @@
           "q700",
           "q850",
           "q925",
-          "q1000"
+          "q1000",
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "u100m",
+          "v100m",
+          "tp06"
         ],
         "bindings": [
-          {
-            "channel": "t2m",
-            "source_field": "air_temperature_2m",
-            "field": "TT",
-            "wps_level": 200100,
-            "units": "K",
-            "operation": "identity"
-          },
-          {
-            "channel": "msl",
-            "source_field": "air_pressure_at_mean_sea_level",
-            "field": "PMSL",
-            "wps_level": 200100,
-            "units": "Pa",
-            "operation": "identity"
-          },
-          {
-            "channel": "v10m",
-            "source_field": "northward_wind_10m",
-            "field": "VV",
-            "wps_level": 200100,
-            "units": "m s-1",
-            "operation": "identity"
-          },
-          {
-            "channel": "u10m",
-            "source_field": "eastward_wind_10m",
-            "field": "UU",
-            "wps_level": 200100,
-            "units": "m s-1",
-            "operation": "identity"
-          },
-          {
-            "channel": "sst",
-            "field": null,
-            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
-          },
-          {
-            "channel": "tp06",
-            "field": null,
-            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
-          },
           {
             "channel": "t50",
             "source_field": "air_temperature",
@@ -15712,21 +15765,63 @@
             "pressure_pa": 100000,
             "units": "kg kg-1",
             "operation": "identity"
+          },
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "u100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "v100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
           }
         ],
-        "contract_source": "earth2studio/models/px/weathernext2_cyclones.py (0.19.0)",
-        "weights_revision": "1786019804033797",
-        "global_donor": {
-          "provider": "arco",
-          "acquisition_receipt": "era5-arco-acquisition.json",
-          "data_role": "physical_analysis_surface_data",
-          "area": [
-            -90,
-            -180,
-            90,
-            180
-          ]
-        }
+        "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+        "weights_revision": "893e00ae7795dd960573dd2e42a43b0ffbf5f9b0",
+        "engine_minimum": "3.0.18"
       },
       "products": [],
       "decode": {
@@ -15746,7 +15841,7 @@
       "surface": {
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
-      "status": "research-only",
+      "status": "runnable",
       "members": {
         "control": {
           "number": 0,
@@ -15757,39 +15852,120 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
-      }
+      },
+      "upper_air_donor": {
+        "about": "WeatherNext 2's pressure ladder (the 13 levels of its IFS training data) tops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 starts on (25.9 km) and of the global rows (ztop 30 km); the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top. The column above comes from NCEP GFS 0.25 deg at the same valid time, from the GFS cycle at or before the WeatherNext 2 forecast's own issue time (gpuwm/ingest/upper_air_donor.py): its 40-1 hPa levels are appended, and from 100 hPa up to 50 hPa the model's levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa (as ifs-gfs-top). Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 120,
+        "levels_pa": [
+          4000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 10000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "attribution": "WeatherNext 2 (c) Google DeepMind, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). This forecast is computed with gpuwm from those published weights (modified: started from ECMWF open data and interpolated to the model mesh); it is not a forecast of Google or ECMWF. WeatherNext 2 is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use. Above 50 hPa: NCEP GFS 0.25 degree (US government work, public domain).",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified"
     },
     {
       "id": "earth2-weathernext2-mini",
       "aliases": [],
       "engine_source_id": "earth2-weathernext2-mini",
-      "display_name": "WeatherNext2CyclonesMini generated forecast",
+      "display_name": "WeatherNext 2 Mini (Google DeepMind) 1 degree generated forecast, started from ECMWF IFS open data",
       "role": "global generated initialization",
       "license": {
         "code": {
           "name": "Apache-2.0",
-          "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
+          "source": "https://github.com/huggingface/transformers/blob/main/LICENSE"
         },
         "weights": {
           "name": "CC BY 4.0",
-          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_Mini_%3C2024.npz"
+          "source": "https://huggingface.co/api/models/weathernext-community/weathernext2-mini/revision/d6dc14db73874d36285b9cfd34c4e1fd8723605c"
         },
-        "default_enabled": false
+        "default_enabled": true
       },
       "generation": {
         "backend": "earth2studio",
         "model": "weathernext2-mini",
         "profile": "earth2-pl13-q-netcdf-v1",
-        "ic_source": "era5",
+        "ic_source": "ifs",
         "spinup_hours": 6,
         "step_hours": 6,
         "channels": [
-          "t2m",
-          "msl",
-          "v10m",
-          "u10m",
-          "sst",
-          "tp06",
           "t50",
           "t100",
           "t150",
@@ -15867,51 +16043,15 @@
           "q700",
           "q850",
           "q925",
-          "q1000"
+          "q1000",
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "tp06"
         ],
         "bindings": [
-          {
-            "channel": "t2m",
-            "source_field": "air_temperature_2m",
-            "field": "TT",
-            "wps_level": 200100,
-            "units": "K",
-            "operation": "identity"
-          },
-          {
-            "channel": "msl",
-            "source_field": "air_pressure_at_mean_sea_level",
-            "field": "PMSL",
-            "wps_level": 200100,
-            "units": "Pa",
-            "operation": "identity"
-          },
-          {
-            "channel": "v10m",
-            "source_field": "northward_wind_10m",
-            "field": "VV",
-            "wps_level": 200100,
-            "units": "m s-1",
-            "operation": "identity"
-          },
-          {
-            "channel": "u10m",
-            "source_field": "eastward_wind_10m",
-            "field": "UU",
-            "wps_level": 200100,
-            "units": "m s-1",
-            "operation": "identity"
-          },
-          {
-            "channel": "sst",
-            "field": null,
-            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
-          },
-          {
-            "channel": "tp06",
-            "field": null,
-            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
-          },
           {
             "channel": "t50",
             "source_field": "air_temperature",
@@ -16496,21 +16636,53 @@
             "pressure_pa": 100000,
             "units": "kg kg-1",
             "operation": "identity"
+          },
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
           }
         ],
-        "contract_source": "earth2studio/models/px/weathernext2_cyclones.py (0.19.0)",
-        "weights_revision": "1786019805013231",
-        "global_donor": {
-          "provider": "arco",
-          "acquisition_receipt": "era5-arco-acquisition.json",
-          "data_role": "physical_analysis_surface_data",
-          "area": [
-            -90,
-            -180,
-            90,
-            180
-          ]
-        }
+        "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+        "weights_revision": "d6dc14db73874d36285b9cfd34c4e1fd8723605c",
+        "engine_minimum": "3.0.18"
       },
       "products": [],
       "decode": {
@@ -16530,7 +16702,7 @@
       "surface": {
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
-      "status": "research-only",
+      "status": "runnable",
       "members": {
         "control": {
           "number": 0,
@@ -16541,7 +16713,94 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
-      }
+      },
+      "upper_air_donor": {
+        "about": "WeatherNext 2's pressure ladder (the 13 levels of its IFS training data) tops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 starts on (25.9 km) and of the global rows (ztop 30 km); the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top. The column above comes from NCEP GFS 0.25 deg at the same valid time, from the GFS cycle at or before the WeatherNext 2 forecast's own issue time (gpuwm/ingest/upper_air_donor.py): its 40-1 hPa levels are appended, and from 100 hPa up to 50 hPa the model's levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa (as ifs-gfs-top). Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 120,
+        "levels_pa": [
+          4000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 10000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "attribution": "WeatherNext 2 (c) Google DeepMind, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). This forecast is computed with gpuwm from those published weights (modified: started from ECMWF open data and interpolated to the model mesh); it is not a forecast of Google or ECMWF. WeatherNext 2 is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use. Above 50 hPa: NCEP GFS 0.25 degree (US government work, public domain).",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified"
     },
     {
       "id": "earth2-dlesym",
@@ -16673,7 +16932,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "Sparse diagnostic atmosphere (z250/z500/z1000/t850/t2m/tcwv/tau300-700/ws10m) plus sst cannot supply a full pressure column. Generic donor vertical splice plus thickness and wind-speed decomposition policy; ocean -48/0 h and atmosphere -18/-12/-6/0 h history have separate masks."
+      "refusal": "Sparse diagnostic atmosphere (z250/z500/z1000/t850/t2m/tcwv/tau300-700/ws10m) plus sst cannot supply a full pressure column. Generic donor vertical splice plus thickness and wind-speed decomposition policy; ocean -48/0 h and atmosphere -18/-12/-6/0 h history have separate masks.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-ace2",
@@ -16734,7 +16996,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "Layer-mean moist thermodynamics and hybrid coefficients must be mapped conservatively, total water partitioned explicitly, and forcing source (SST, ice, solar, CO2) supplied throughout rollout; not table work over current pressure-level mapping operations."
+      "refusal": "Layer-mean moist thermodynamics and hybrid coefficients must be mapped conservatively, total water partitioned explicitly, and forcing source (SST, ice, solar, CO2) supplied throughout rollout; not table work over current pressure-level mapping operations.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-ucast",
@@ -17512,6 +17777,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -17526,8 +17796,8 @@
           "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
         },
         "weights": {
-          "name": "CC BY-NC-SA 4.0",
-          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/graphcast%2Fparams%2FGraphCast_operational%20-%20ERA5-HRES%201979-2021%20-%20resolution%200.25%20-%20pressure%20levels%2013%20-%20mesh%202to6%20-%20precipitation%20output%20only.npz"
+          "name": "CC BY 4.0",
+          "source": "https://storage.googleapis.com/dm_graphcast/LICENSE"
         },
         "default_enabled": false
       },
@@ -18290,6 +18560,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "GraphCast Operational (c) Google LLC (Google DeepMind), weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://storage.googleapis.com/dm_graphcast/LICENSE). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of Google. It is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 Google LLC, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -18304,8 +18579,8 @@
           "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
         },
         "weights": {
-          "name": "CC BY-NC-SA 4.0",
-          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/graphcast%2Fparams%2FGraphCast_small%20-%20ERA5%201979-2015%20-%20resolution%201.0%20-%20pressure%20levels%2013%20-%20mesh%202to5%20-%20precipitation%20input%20and%20output.npz"
+          "name": "CC BY 4.0",
+          "source": "https://storage.googleapis.com/dm_graphcast/LICENSE"
         },
         "default_enabled": false
       },
@@ -19068,6 +19343,11 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "attribution": "GraphCast Small (c) Google LLC (Google DeepMind), weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://storage.googleapis.com/dm_graphcast/LICENSE). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of Google. It is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "map_credit": "\u00a9 Google LLC, CC BY 4.0; Copernicus C3S {year}; modified",
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -19776,7 +20056,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "Cadence wrapper requires an explicit base prognostic model and six-hour endpoint trajectory; this row is not a standalone prognostic source."
+      "refusal": "Cadence wrapper requires an explicit base prognostic model and six-hour endpoint trajectory; this row is not a standalone prognostic source.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-fuxi-s2s",
@@ -20502,7 +20785,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "Daily-mean states need an explicit daily-mean to instantaneous initialization and boundary policy, plus the wrapper forcing and time semantics; a six-hour pressure-profile label cannot make daily means instantaneous."
+      "refusal": "Daily-mean states need an explicit daily-mean to instantaneous initialization and boundary policy, plus the wrapper forcing and time semantics; a six-hour pressure-profile label cannot make daily means instantaneous.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-stormcast-conus",
@@ -21171,7 +21457,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The output is regional or diagnostic and cannot cover a global hex pressure column."
+      "refusal": "The output is regional or diagnostic and cannot cover a global hex pressure column.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-atlas-crps",
@@ -21243,6 +21532,9 @@
           "last": 999,
           "tag": "m{member:04d}"
         }
+      },
+      "gfs_v17_start": {
+        "row": "earth2"
       }
     },
     {
@@ -21304,7 +21596,10 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The upstream row declares no output channel contract; field/level mapping cannot be verified."
+      "refusal": "The upstream row declares no output channel contract; field/level mapping cannot be verified.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
     },
     {
       "id": "earth2-windgust",
@@ -21372,7 +21667,4209 @@
         "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
       },
       "status": "refused",
-      "refusal": "The upstream row declares no output channel contract; field/level mapping cannot be verified."
+      "refusal": "The upstream row declares no output channel contract; field/level mapping cannot be verified.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
+    },
+    {
+      "id": "earth2-weathernext-cyclones",
+      "aliases": [],
+      "engine_source_id": "earth2-weathernext-cyclones",
+      "display_name": "WeatherNext 2 Cyclones (Google DeepMind) 0.25 degree generated forecast, started from ERA5",
+      "role": "global generated initialization",
+      "license": {
+        "code": {
+          "name": "Apache-2.0",
+          "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
+        },
+        "weights": {
+          "name": "CC BY 4.0",
+          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_%3C2025_model1.npz"
+        },
+        "default_enabled": false
+      },
+      "generation": {
+        "backend": "earth2studio",
+        "model": "weathernext-cyclones",
+        "profile": "earth2-pl13-q-netcdf-v1",
+        "ic_source": "era5",
+        "spinup_hours": 6,
+        "step_hours": 6,
+        "channels": [
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "tp06",
+          "t50",
+          "t100",
+          "t150",
+          "t200",
+          "t250",
+          "t300",
+          "t400",
+          "t500",
+          "t600",
+          "t700",
+          "t850",
+          "t925",
+          "t1000",
+          "z50",
+          "z100",
+          "z150",
+          "z200",
+          "z250",
+          "z300",
+          "z400",
+          "z500",
+          "z600",
+          "z700",
+          "z850",
+          "z925",
+          "z1000",
+          "u50",
+          "u100",
+          "u150",
+          "u200",
+          "u250",
+          "u300",
+          "u400",
+          "u500",
+          "u600",
+          "u700",
+          "u850",
+          "u925",
+          "u1000",
+          "v50",
+          "v100",
+          "v150",
+          "v200",
+          "v250",
+          "v300",
+          "v400",
+          "v500",
+          "v600",
+          "v700",
+          "v850",
+          "v925",
+          "v1000",
+          "w50",
+          "w100",
+          "w150",
+          "w200",
+          "w250",
+          "w300",
+          "w400",
+          "w500",
+          "w600",
+          "w700",
+          "w850",
+          "w925",
+          "w1000",
+          "q50",
+          "q100",
+          "q150",
+          "q200",
+          "q250",
+          "q300",
+          "q400",
+          "q500",
+          "q600",
+          "q700",
+          "q850",
+          "q925",
+          "q1000"
+        ],
+        "bindings": [
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "t50",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 5000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t100",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 10000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t150",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 15000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t200",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 20000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t250",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 25000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t300",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 30000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t400",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 40000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t500",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 50000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t600",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 60000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t700",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 70000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t850",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 85000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t925",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 92500,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t1000",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 100000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "z50",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 5000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z100",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 10000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z150",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 15000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z200",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 20000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z250",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 25000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z300",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 30000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z400",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 40000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z500",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 50000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z600",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 60000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z700",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 70000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z850",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 85000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z925",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 92500,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z1000",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 100000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "u50",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u100",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u150",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u200",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u250",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u300",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u400",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u500",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u600",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u700",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u850",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u925",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u1000",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v50",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v100",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v150",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v200",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v250",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v300",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v400",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v500",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v600",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v700",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v850",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v925",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v1000",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "w50",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w100",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w150",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w200",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w250",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w300",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w400",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w500",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w600",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w700",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w850",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w925",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w1000",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "q50",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 5000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q100",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 10000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q150",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 15000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q200",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 20000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q250",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 25000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q300",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 30000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q400",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 40000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q500",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 50000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q600",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 60000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q700",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 70000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q850",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 85000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q925",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 92500,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q1000",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 100000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          }
+        ],
+        "contract_source": "earth2studio/models/px/weathernext2_cyclones.py (0.19.0)",
+        "weights_revision": "1786019804033797",
+        "global_donor": {
+          "provider": "arco",
+          "acquisition_receipt": "era5-arco-acquisition.json",
+          "data_role": "physical_analysis_surface_data",
+          "area": [
+            -90,
+            -180,
+            90,
+            180
+          ]
+        },
+        "engine_minimum": "3.0.18"
+      },
+      "products": [],
+      "decode": {
+        "vtable": "vtables/Vtable.GFS",
+        "map_source": "ecmwf"
+      },
+      "first_guess": {
+        "nfglevels": 14,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "forecast": {
+        "interval_hours": 6,
+        "max_hours": 234
+      },
+      "grid": "0.25-degree global 721x1440",
+      "surface": {
+        "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
+      },
+      "status": "research-only",
+      "members": {
+        "control": {
+          "number": 0,
+          "tag": "m{member:04d}"
+        },
+        "perturbed": {
+          "first": 1,
+          "last": 999,
+          "tag": "m{member:04d}"
+        }
+      },
+      "map_credit": "\u00a9 Google LLC, CC BY 4.0; Copernicus C3S {year}; modified",
+      "attribution": "WeatherNext 2 Cyclones (c) Google LLC (Google DeepMind), weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_%3C2025_model1.npz). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of Google. It is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
+    },
+    {
+      "id": "earth2-weathernext-cyclones-mini",
+      "aliases": [],
+      "engine_source_id": "earth2-weathernext-cyclones-mini",
+      "display_name": "WeatherNext 2 Cyclones (Google DeepMind) 1 degree generated forecast, started from ERA5",
+      "role": "global generated initialization",
+      "license": {
+        "code": {
+          "name": "Apache-2.0",
+          "source": "https://github.com/NVIDIA/earth2studio/blob/main/LICENSE"
+        },
+        "weights": {
+          "name": "CC BY 4.0",
+          "source": "https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_Mini_%3C2024.npz"
+        },
+        "default_enabled": false
+      },
+      "generation": {
+        "backend": "earth2studio",
+        "model": "weathernext-cyclones-mini",
+        "profile": "earth2-pl13-q-netcdf-v1",
+        "ic_source": "era5",
+        "spinup_hours": 6,
+        "step_hours": 6,
+        "channels": [
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "tp06",
+          "t50",
+          "t100",
+          "t150",
+          "t200",
+          "t250",
+          "t300",
+          "t400",
+          "t500",
+          "t600",
+          "t700",
+          "t850",
+          "t925",
+          "t1000",
+          "z50",
+          "z100",
+          "z150",
+          "z200",
+          "z250",
+          "z300",
+          "z400",
+          "z500",
+          "z600",
+          "z700",
+          "z850",
+          "z925",
+          "z1000",
+          "u50",
+          "u100",
+          "u150",
+          "u200",
+          "u250",
+          "u300",
+          "u400",
+          "u500",
+          "u600",
+          "u700",
+          "u850",
+          "u925",
+          "u1000",
+          "v50",
+          "v100",
+          "v150",
+          "v200",
+          "v250",
+          "v300",
+          "v400",
+          "v500",
+          "v600",
+          "v700",
+          "v850",
+          "v925",
+          "v1000",
+          "w50",
+          "w100",
+          "w150",
+          "w200",
+          "w250",
+          "w300",
+          "w400",
+          "w500",
+          "w600",
+          "w700",
+          "w850",
+          "w925",
+          "w1000",
+          "q50",
+          "q100",
+          "q150",
+          "q200",
+          "q250",
+          "q300",
+          "q400",
+          "q500",
+          "q600",
+          "q700",
+          "q850",
+          "q925",
+          "q1000"
+        ],
+        "bindings": [
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "t50",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 5000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t100",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 10000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t150",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 15000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t200",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 20000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t250",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 25000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t300",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 30000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t400",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 40000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t500",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 50000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t600",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 60000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t700",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 70000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t850",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 85000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t925",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 92500,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t1000",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 100000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "z50",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 5000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z100",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 10000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z150",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 15000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z200",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 20000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z250",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 25000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z300",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 30000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z400",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 40000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z500",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 50000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z600",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 60000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z700",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 70000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z850",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 85000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z925",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 92500,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z1000",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 100000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "u50",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u100",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u150",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u200",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u250",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u300",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u400",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u500",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u600",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u700",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u850",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u925",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u1000",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v50",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v100",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v150",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v200",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v250",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v300",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v400",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v500",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v600",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v700",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v850",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v925",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v1000",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "w50",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w100",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w150",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w200",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w250",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w300",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w400",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w500",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w600",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w700",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w850",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w925",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w1000",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "q50",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 5000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q100",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 10000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q150",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 15000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q200",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 20000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q250",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 25000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q300",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 30000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q400",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 40000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q500",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 50000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q600",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 60000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q700",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 70000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q850",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 85000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q925",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 92500,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q1000",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 100000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          }
+        ],
+        "contract_source": "earth2studio/models/px/weathernext2_cyclones.py (0.19.0)",
+        "weights_revision": "1786019805013231",
+        "global_donor": {
+          "provider": "arco",
+          "acquisition_receipt": "era5-arco-acquisition.json",
+          "data_role": "physical_analysis_surface_data",
+          "area": [
+            -90,
+            -180,
+            90,
+            180
+          ]
+        },
+        "engine_minimum": "3.0.18"
+      },
+      "products": [],
+      "decode": {
+        "vtable": "vtables/Vtable.GFS",
+        "map_source": "ecmwf"
+      },
+      "first_guess": {
+        "nfglevels": 14,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "forecast": {
+        "interval_hours": 6,
+        "max_hours": 234
+      },
+      "grid": "1-degree global 181x360",
+      "surface": {
+        "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
+      },
+      "status": "research-only",
+      "members": {
+        "control": {
+          "number": 0,
+          "tag": "m{member:04d}"
+        },
+        "perturbed": {
+          "first": 1,
+          "last": 999,
+          "tag": "m{member:04d}"
+        }
+      },
+      "map_credit": "\u00a9 Google LLC, CC BY 4.0; Copernicus C3S {year}; modified",
+      "attribution": "WeatherNext 2 Cyclones Mini (c) Google LLC (Google DeepMind), weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/; https://storage.googleapis.com/storage/v1/b/dm_graphcast/o/weathernext2%2Fparams%2FWeatherNextCyclones_Mini_%3C2024.npz). This forecast is computed with gpuwm from those published weights (modified: started from ERA5 and interpolated to the model mesh); it is not a forecast of Google. It is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified Copernicus Climate Change Service information [year]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+      "gfs_v17_start": {
+        "row": "earth2"
+      }
+    },
+    {
+      "id": "earth2-weathernext2-model2",
+      "aliases": [],
+      "engine_source_id": "earth2-weathernext2-model2",
+      "display_name": "WeatherNext 2 (Google DeepMind, model 2) 0.25 degree generated forecast, started from ECMWF IFS open data",
+      "role": "global generated initialization",
+      "license": {
+        "code": {
+          "name": "Apache-2.0",
+          "source": "https://github.com/huggingface/transformers/blob/main/LICENSE"
+        },
+        "weights": {
+          "name": "CC BY 4.0",
+          "source": "https://huggingface.co/api/models/weathernext-community/weathernext2-model2/revision/d107de1a49211889245075de247b4bcc4d46e447"
+        },
+        "default_enabled": true
+      },
+      "generation": {
+        "backend": "earth2studio",
+        "model": "weathernext2-model2",
+        "profile": "earth2-pl13-q-netcdf-v1",
+        "ic_source": "ifs",
+        "spinup_hours": 6,
+        "step_hours": 6,
+        "channels": [
+          "t50",
+          "t100",
+          "t150",
+          "t200",
+          "t250",
+          "t300",
+          "t400",
+          "t500",
+          "t600",
+          "t700",
+          "t850",
+          "t925",
+          "t1000",
+          "z50",
+          "z100",
+          "z150",
+          "z200",
+          "z250",
+          "z300",
+          "z400",
+          "z500",
+          "z600",
+          "z700",
+          "z850",
+          "z925",
+          "z1000",
+          "u50",
+          "u100",
+          "u150",
+          "u200",
+          "u250",
+          "u300",
+          "u400",
+          "u500",
+          "u600",
+          "u700",
+          "u850",
+          "u925",
+          "u1000",
+          "v50",
+          "v100",
+          "v150",
+          "v200",
+          "v250",
+          "v300",
+          "v400",
+          "v500",
+          "v600",
+          "v700",
+          "v850",
+          "v925",
+          "v1000",
+          "w50",
+          "w100",
+          "w150",
+          "w200",
+          "w250",
+          "w300",
+          "w400",
+          "w500",
+          "w600",
+          "w700",
+          "w850",
+          "w925",
+          "w1000",
+          "q50",
+          "q100",
+          "q150",
+          "q200",
+          "q250",
+          "q300",
+          "q400",
+          "q500",
+          "q600",
+          "q700",
+          "q850",
+          "q925",
+          "q1000",
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "u100m",
+          "v100m",
+          "tp06"
+        ],
+        "bindings": [
+          {
+            "channel": "t50",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 5000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t100",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 10000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t150",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 15000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t200",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 20000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t250",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 25000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t300",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 30000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t400",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 40000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t500",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 50000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t600",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 60000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t700",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 70000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t850",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 85000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t925",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 92500,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t1000",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 100000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "z50",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 5000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z100",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 10000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z150",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 15000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z200",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 20000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z250",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 25000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z300",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 30000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z400",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 40000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z500",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 50000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z600",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 60000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z700",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 70000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z850",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 85000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z925",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 92500,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z1000",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 100000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "u50",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u100",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u150",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u200",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u250",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u300",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u400",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u500",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u600",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u700",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u850",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u925",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u1000",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v50",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v100",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v150",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v200",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v250",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v300",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v400",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v500",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v600",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v700",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v850",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v925",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v1000",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "w50",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w100",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w150",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w200",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w250",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w300",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w400",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w500",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w600",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w700",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w850",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w925",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w1000",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "q50",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 5000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q100",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 10000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q150",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 15000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q200",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 20000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q250",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 25000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q300",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 30000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q400",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 40000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q500",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 50000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q600",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 60000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q700",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 70000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q850",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 85000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q925",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 92500,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q1000",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 100000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "u100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "v100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          }
+        ],
+        "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+        "weights_revision": "d107de1a49211889245075de247b4bcc4d46e447",
+        "engine_minimum": "3.0.18"
+      },
+      "products": [],
+      "decode": {
+        "vtable": "vtables/Vtable.GFS",
+        "map_source": "ecmwf"
+      },
+      "first_guess": {
+        "nfglevels": 14,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "forecast": {
+        "interval_hours": 6,
+        "max_hours": 234
+      },
+      "grid": "0.25-degree global 721x1440",
+      "surface": {
+        "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
+      },
+      "status": "runnable",
+      "members": {
+        "control": {
+          "number": 0,
+          "tag": "m{member:04d}"
+        },
+        "perturbed": {
+          "first": 1,
+          "last": 999,
+          "tag": "m{member:04d}"
+        }
+      },
+      "upper_air_donor": {
+        "about": "WeatherNext 2's pressure ladder (the 13 levels of its IFS training data) tops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 starts on (25.9 km) and of the global rows (ztop 30 km); the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top. The column above comes from NCEP GFS 0.25 deg at the same valid time, from the GFS cycle at or before the WeatherNext 2 forecast's own issue time (gpuwm/ingest/upper_air_donor.py): its 40-1 hPa levels are appended, and from 100 hPa up to 50 hPa the model's levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa (as ifs-gfs-top). Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 120,
+        "levels_pa": [
+          4000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 10000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "attribution": "WeatherNext 2 (c) Google DeepMind, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). This forecast is computed with gpuwm from those published weights (modified: started from ECMWF open data and interpolated to the model mesh); it is not a forecast of Google or ECMWF. WeatherNext 2 is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use. Above 50 hPa: NCEP GFS 0.25 degree (US government work, public domain).",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified"
+    },
+    {
+      "id": "earth2-weathernext2-model3",
+      "aliases": [],
+      "engine_source_id": "earth2-weathernext2-model3",
+      "display_name": "WeatherNext 2 (Google DeepMind, model 3) 0.25 degree generated forecast, started from ECMWF IFS open data",
+      "role": "global generated initialization",
+      "license": {
+        "code": {
+          "name": "Apache-2.0",
+          "source": "https://github.com/huggingface/transformers/blob/main/LICENSE"
+        },
+        "weights": {
+          "name": "CC BY 4.0",
+          "source": "https://huggingface.co/api/models/weathernext-community/weathernext2-model3/revision/3f24fe4d6078b961660026b941065743adf34df4"
+        },
+        "default_enabled": true
+      },
+      "generation": {
+        "backend": "earth2studio",
+        "model": "weathernext2-model3",
+        "profile": "earth2-pl13-q-netcdf-v1",
+        "ic_source": "ifs",
+        "spinup_hours": 6,
+        "step_hours": 6,
+        "channels": [
+          "t50",
+          "t100",
+          "t150",
+          "t200",
+          "t250",
+          "t300",
+          "t400",
+          "t500",
+          "t600",
+          "t700",
+          "t850",
+          "t925",
+          "t1000",
+          "z50",
+          "z100",
+          "z150",
+          "z200",
+          "z250",
+          "z300",
+          "z400",
+          "z500",
+          "z600",
+          "z700",
+          "z850",
+          "z925",
+          "z1000",
+          "u50",
+          "u100",
+          "u150",
+          "u200",
+          "u250",
+          "u300",
+          "u400",
+          "u500",
+          "u600",
+          "u700",
+          "u850",
+          "u925",
+          "u1000",
+          "v50",
+          "v100",
+          "v150",
+          "v200",
+          "v250",
+          "v300",
+          "v400",
+          "v500",
+          "v600",
+          "v700",
+          "v850",
+          "v925",
+          "v1000",
+          "w50",
+          "w100",
+          "w150",
+          "w200",
+          "w250",
+          "w300",
+          "w400",
+          "w500",
+          "w600",
+          "w700",
+          "w850",
+          "w925",
+          "w1000",
+          "q50",
+          "q100",
+          "q150",
+          "q200",
+          "q250",
+          "q300",
+          "q400",
+          "q500",
+          "q600",
+          "q700",
+          "q850",
+          "q925",
+          "q1000",
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "u100m",
+          "v100m",
+          "tp06"
+        ],
+        "bindings": [
+          {
+            "channel": "t50",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 5000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t100",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 10000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t150",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 15000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t200",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 20000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t250",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 25000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t300",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 30000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t400",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 40000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t500",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 50000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t600",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 60000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t700",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 70000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t850",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 85000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t925",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 92500,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t1000",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 100000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "z50",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 5000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z100",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 10000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z150",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 15000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z200",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 20000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z250",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 25000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z300",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 30000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z400",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 40000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z500",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 50000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z600",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 60000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z700",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 70000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z850",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 85000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z925",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 92500,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z1000",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 100000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "u50",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u100",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u150",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u200",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u250",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u300",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u400",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u500",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u600",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u700",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u850",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u925",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u1000",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v50",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v100",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v150",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v200",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v250",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v300",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v400",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v500",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v600",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v700",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v850",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v925",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v1000",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "w50",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w100",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w150",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w200",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w250",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w300",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w400",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w500",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w600",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w700",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w850",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w925",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w1000",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "q50",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 5000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q100",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 10000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q150",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 15000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q200",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 20000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q250",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 25000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q300",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 30000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q400",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 40000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q500",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 50000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q600",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 60000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q700",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 70000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q850",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 85000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q925",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 92500,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q1000",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 100000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "u100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "v100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          }
+        ],
+        "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+        "weights_revision": "3f24fe4d6078b961660026b941065743adf34df4",
+        "engine_minimum": "3.0.18"
+      },
+      "products": [],
+      "decode": {
+        "vtable": "vtables/Vtable.GFS",
+        "map_source": "ecmwf"
+      },
+      "first_guess": {
+        "nfglevels": 14,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "forecast": {
+        "interval_hours": 6,
+        "max_hours": 234
+      },
+      "grid": "0.25-degree global 721x1440",
+      "surface": {
+        "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
+      },
+      "status": "runnable",
+      "members": {
+        "control": {
+          "number": 0,
+          "tag": "m{member:04d}"
+        },
+        "perturbed": {
+          "first": 1,
+          "last": 999,
+          "tag": "m{member:04d}"
+        }
+      },
+      "upper_air_donor": {
+        "about": "WeatherNext 2's pressure ladder (the 13 levels of its IFS training data) tops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 starts on (25.9 km) and of the global rows (ztop 30 km); the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top. The column above comes from NCEP GFS 0.25 deg at the same valid time, from the GFS cycle at or before the WeatherNext 2 forecast's own issue time (gpuwm/ingest/upper_air_donor.py): its 40-1 hPa levels are appended, and from 100 hPa up to 50 hPa the model's levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa (as ifs-gfs-top). Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 120,
+        "levels_pa": [
+          4000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 10000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "attribution": "WeatherNext 2 (c) Google DeepMind, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). This forecast is computed with gpuwm from those published weights (modified: started from ECMWF open data and interpolated to the model mesh); it is not a forecast of Google or ECMWF. WeatherNext 2 is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use. Above 50 hPa: NCEP GFS 0.25 degree (US government work, public domain).",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified"
+    },
+    {
+      "id": "earth2-weathernext2-model4",
+      "aliases": [],
+      "engine_source_id": "earth2-weathernext2-model4",
+      "display_name": "WeatherNext 2 (Google DeepMind, model 4) 0.25 degree generated forecast, started from ECMWF IFS open data",
+      "role": "global generated initialization",
+      "license": {
+        "code": {
+          "name": "Apache-2.0",
+          "source": "https://github.com/huggingface/transformers/blob/main/LICENSE"
+        },
+        "weights": {
+          "name": "CC BY 4.0",
+          "source": "https://huggingface.co/api/models/weathernext-community/weathernext2-model4/revision/af99b18a746a45e9f8fb3ea6ffe4451670e4f106"
+        },
+        "default_enabled": true
+      },
+      "generation": {
+        "backend": "earth2studio",
+        "model": "weathernext2-model4",
+        "profile": "earth2-pl13-q-netcdf-v1",
+        "ic_source": "ifs",
+        "spinup_hours": 6,
+        "step_hours": 6,
+        "channels": [
+          "t50",
+          "t100",
+          "t150",
+          "t200",
+          "t250",
+          "t300",
+          "t400",
+          "t500",
+          "t600",
+          "t700",
+          "t850",
+          "t925",
+          "t1000",
+          "z50",
+          "z100",
+          "z150",
+          "z200",
+          "z250",
+          "z300",
+          "z400",
+          "z500",
+          "z600",
+          "z700",
+          "z850",
+          "z925",
+          "z1000",
+          "u50",
+          "u100",
+          "u150",
+          "u200",
+          "u250",
+          "u300",
+          "u400",
+          "u500",
+          "u600",
+          "u700",
+          "u850",
+          "u925",
+          "u1000",
+          "v50",
+          "v100",
+          "v150",
+          "v200",
+          "v250",
+          "v300",
+          "v400",
+          "v500",
+          "v600",
+          "v700",
+          "v850",
+          "v925",
+          "v1000",
+          "w50",
+          "w100",
+          "w150",
+          "w200",
+          "w250",
+          "w300",
+          "w400",
+          "w500",
+          "w600",
+          "w700",
+          "w850",
+          "w925",
+          "w1000",
+          "q50",
+          "q100",
+          "q150",
+          "q200",
+          "q250",
+          "q300",
+          "q400",
+          "q500",
+          "q600",
+          "q700",
+          "q850",
+          "q925",
+          "q1000",
+          "t2m",
+          "msl",
+          "v10m",
+          "u10m",
+          "sst",
+          "u100m",
+          "v100m",
+          "tp06"
+        ],
+        "bindings": [
+          {
+            "channel": "t50",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 5000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t100",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 10000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t150",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 15000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t200",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 20000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t250",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 25000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t300",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 30000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t400",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 40000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t500",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 50000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t600",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 60000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t700",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 70000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t850",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 85000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t925",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 92500,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "t1000",
+            "source_field": "air_temperature",
+            "field": "TT",
+            "pressure_pa": 100000,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "z50",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 5000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z100",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 10000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z150",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 15000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z200",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 20000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z250",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 25000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z300",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 30000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z400",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 40000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z500",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 50000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z600",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 60000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z700",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 70000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z850",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 85000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z925",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 92500,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "z1000",
+            "source_field": "geopotential_height",
+            "field": "GHT",
+            "pressure_pa": 100000,
+            "units": "m",
+            "operation": "geopotential_divide_9.80665"
+          },
+          {
+            "channel": "u50",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u100",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u150",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u200",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u250",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u300",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u400",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u500",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u600",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u700",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u850",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u925",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u1000",
+            "source_field": "eastward_wind",
+            "field": "UU",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v50",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 5000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v100",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 10000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v150",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 15000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v200",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 20000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v250",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 25000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v300",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 30000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v400",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 40000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v500",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 50000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v600",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 60000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v700",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 70000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v850",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 85000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v925",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 92500,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "v1000",
+            "source_field": "northward_wind",
+            "field": "VV",
+            "pressure_pa": 100000,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "w50",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w100",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w150",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w200",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w250",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w300",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w400",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w500",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w600",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w700",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w850",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w925",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "w1000",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "q50",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 5000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q100",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 10000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q150",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 15000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q200",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 20000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q250",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 25000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q300",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 30000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q400",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 40000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q500",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 50000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q600",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 60000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q700",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 70000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q850",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 85000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q925",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 92500,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "q1000",
+            "source_field": "specific_humidity",
+            "field": "SPECHUMD",
+            "pressure_pa": 100000,
+            "units": "kg kg-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "t2m",
+            "source_field": "air_temperature_2m",
+            "field": "TT",
+            "wps_level": 200100,
+            "units": "K",
+            "operation": "identity"
+          },
+          {
+            "channel": "msl",
+            "source_field": "air_pressure_at_mean_sea_level",
+            "field": "PMSL",
+            "wps_level": 200100,
+            "units": "Pa",
+            "operation": "identity"
+          },
+          {
+            "channel": "v10m",
+            "source_field": "northward_wind_10m",
+            "field": "VV",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "u10m",
+            "source_field": "eastward_wind_10m",
+            "field": "UU",
+            "wps_level": 200100,
+            "units": "m s-1",
+            "operation": "identity"
+          },
+          {
+            "channel": "sst",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "u100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "v100m",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          },
+          {
+            "channel": "tp06",
+            "field": null,
+            "reason": "not consumed by the pressure-column hex initialization contract; surface and soil come from the declared physical donor"
+          }
+        ],
+        "contract_source": "transformers 5.27.1 models/weathernext2 (WeatherNext2ForWeatherForecasting, WeatherNext2FeatureExtractor) and the checkpoint's preprocessor_config.json",
+        "weights_revision": "af99b18a746a45e9f8fb3ea6ffe4451670e4f106",
+        "engine_minimum": "3.0.18"
+      },
+      "products": [],
+      "decode": {
+        "vtable": "vtables/Vtable.GFS",
+        "map_source": "ecmwf"
+      },
+      "first_guess": {
+        "nfglevels": 14,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "forecast": {
+        "interval_hours": 6,
+        "max_hours": 234
+      },
+      "grid": "0.25-degree global 721x1440",
+      "surface": {
+        "policy": "physical donor from the inference cycle, broadcast to forecast valid time by the engine composition; no learned surface/soil substitution"
+      },
+      "status": "runnable",
+      "members": {
+        "control": {
+          "number": 0,
+          "tag": "m{member:04d}"
+        },
+        "perturbed": {
+          "first": 1,
+          "last": 999,
+          "tag": "m{member:04d}"
+        }
+      },
+      "upper_air_donor": {
+        "about": "WeatherNext 2's pressure ladder (the 13 levels of its IFS training data) tops at 50 hPa, below the top of the RRFS v2 L60 grid hrrrv5 starts on (25.9 km) and of the global rows (ztop 30 km); the RRFS producer's lapse-rate case 7 refuses to extrapolate above the first-guess top. The column above comes from NCEP GFS 0.25 deg at the same valid time, from the GFS cycle at or before the WeatherNext 2 forecast's own issue time (gpuwm/ingest/upper_air_donor.py): its 40-1 hPa levels are appended, and from 100 hPa up to 50 hPa the model's levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa (as ifs-gfs-top). Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 120,
+        "levels_pa": [
+          4000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 10000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "attribution": "WeatherNext 2 (c) Google DeepMind, weights licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). This forecast is computed with gpuwm from those published weights (modified: started from ECMWF open data and interpolated to the model mesh); it is not a forecast of Google or ECMWF. WeatherNext 2 is not an officially supported Google product and is not produced with or endorsed by any government meteorological agency. Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use. Above 50 hPa: NCEP GFS 0.25 degree (US government work, public domain).",
+      "map_credit": "\u00a9 Google LLC, \u00a9 {year} ECMWF, CC BY 4.0, modified"
     }
   ]
 }

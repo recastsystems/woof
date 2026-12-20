@@ -1,0 +1,24 @@
+--- a/src/columns.F90
++++ b/src/columns.F90
+@@ -5,7 +5,7 @@
+ use lw_dump_state,only:dump_all_state
+ use lw_binio
+ implicit none
+-integer,parameter::nm=8,km=128,nz=7
++integer,parameter::nm=1,km=128,nz=7
+ real::p(1,km,1),pw(1,km,1),pi(1,km,1),t(1,km,1),tw(1,km,1),dz(1,km,1)
+ real::qv(1,km,1),qc(1,km,1),qi(1,km,1),qs(1,km,1),cf(1,km,1),rc(1,km,1),ri(1,km,1),rs(1,km,1)
+ real::skin(1,1),emiss(1,1),land(1,1),xice(1,1),snow(1,1),lat(1,1),pin(nz),ozn(1,nz,1)
+@@ -30,9 +30,9 @@
+  icloud=1;if(mod(scenario,13)==0)icloud=0
+  o3input=0;if(mod(scenario,2)==1)o3input=2
+  pw=0.;tw=0.
+- pw(1,1:nm+1,1)=[100000.,85000.,70000.,55000.,40000.,25000.,10000.,5000.,1100.]
+- pw(1,9,1)=real(1+mod(scenario,7))*200.+real(mod(scenario,3))*100.
+- tw(1,1:nm+1,1)=[290.,278.,267.,253.,240.,229.,218.,208.,202.]
++ pw(1,1:nm+1,1)=[100000.,100.]
++ pw(1,nm+1,1)=100.+real(mod(scenario,2))*500.
++ tw(1,1:nm+1,1)=[290.,202.]
+  do k=1,nm
+  p(1,k,1)=.5*(pw(1,k,1)+pw(1,k+1,1))+real(k)*.125
+  t(1,k,1)=285.-real(k)*10.+real(mod(k,3))*.3

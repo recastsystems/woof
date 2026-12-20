@@ -311,8 +311,11 @@ def donor_fill_plan(*, overlap_mask: np.ndarray,
     ny, nx = overlap_mask.shape
     if not overlap_mask.any():
         raise RelocationRefusal(
-            "donor fill requires a non-empty overlap; a disjoint move is "
-            "refused upstream and cannot reach here")
+            "donor fill requires a non-empty overlap: with no overlap "
+            "there is no donor column to fill from.  A move that shares no "
+            "cell is a new placement and takes its land state from the "
+            "parent (woof.ingest.relocation_continuation), so a caller "
+            "that reaches here with an empty mask skipped that branch")
     donor_flat = np.arange(ny * nx, dtype=np.int64).reshape(ny, nx)
     counts = {
         "strip_cells": int(np.count_nonzero(~overlap_mask)),
@@ -616,7 +619,8 @@ def real_relocation_initializer(*, catalog=None, vertical, child_config,
             statics_seconds=statics_seconds, shift_i=shift_i, shift_j=shift_j, drift=drift)
 
     def initialize(new_dc, parent_node, *, scratch_arena=None,
-                   dycore_state_workspace=None, window=None, footprint=None):
+                   dycore_state_workspace=None, window=None, footprint=None,
+                   column_mass_correction=False):
         from woof.ingest.nest_init import (_adjust_and_rederive, _as_like,
                                             _blend_terrain_triple,
                                             _capture_parent_blend_fields,
@@ -714,9 +718,17 @@ def real_relocation_initializer(*, catalog=None, vertical, child_config,
         # consistent; correcting them against a blend that only perturbs
         # `mub` in the frame injects an anomaly into fields that were
         # right.
+        #
+        # A NEW PLACEMENT IS AN INITIALIZATION.  A move that shares no
+        # cell with the old footprint keeps none of the child's columns:
+        # every one is the parent's, interpolated onto the child's own
+        # terrain, which is exactly the t = 0 case.  That build is
+        # `initialize.new_placement` below, the nest-birth lineage
+        # (adjust_tempqv + press_adj), as a spawned nest gets.
         _adjust_and_rederive(state, cfg, coord, save_mub,
                              static_fields["HGT_M"], blended=blended,
-                             column_mass_correction=False)
+                             column_mass_correction=bool(
+                                 column_mass_correction))
         undershoot = clamp_interpolation_undershoot(state)
         seed_rk_time_t_copies(state, preserve_thermal=True)
         del ht_int, mub_int, phb_int, save_mub, blended
@@ -739,6 +751,11 @@ def real_relocation_initializer(*, catalog=None, vertical, child_config,
                 "blend_terrain(ht/mub/phb) + adjust_tempqv + start_domain "
                 "base/EOS re-derivation + press_adj (t=0 lineage, "
                 f"spec_bdy_width={spec_width}, blend_width={blend_width})"),
+            # Absent on a move (the correction is off there, WRF's move
+            # lineage); present and true on a new placement.
+            **({"column_mass_correction": True,
+                "lineage": "nest birth (new placement, no overlap)"}
+               if column_mass_correction else {}),
         }
         from dataclasses import replace as _replace
 
@@ -747,6 +764,13 @@ def real_relocation_initializer(*, catalog=None, vertical, child_config,
                         preprocess_receipt=receipt)
 
     initialize.prepare_footprint = prepare_footprint
+
+    def new_placement(new_dc, parent_node, **kwargs):
+        """The build for a move with no overlap: the nest-birth lineage."""
+        return initialize(new_dc, parent_node, column_mass_correction=True,
+                          **kwargs)
+
+    initialize.new_placement = new_placement
 
     def post_transplant(*, source_state, target_state, plan):
         return rederive_after_transplant(

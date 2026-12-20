@@ -97,6 +97,157 @@ def memory_gate_override(enabled):
         else:
             os.environ[MEMORY_GATE_OVERRIDE_ENV] = previous
 
+
+#: The switch every door's ``--allow-shared-gpu`` sets, for the same reason
+#: as :data:`MEMORY_GATE_OVERRIDE_ENV`: the resident admission that reads it
+#: sits in the worker or the in-process runner below the door that was typed.
+SHARED_GPU_ENV = "WOOF_ALLOW_SHARED_GPU"
+
+
+TILE_BUDGET_ENV = "WOOF_TILE_BUDGET_BYTES"
+
+
+def shared_gpu_allowed() -> bool:
+    """Has the door that launched this process said ``--allow-shared-gpu``?"""
+    value = os.environ.get(SHARED_GPU_ENV, "")
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+@contextlib.contextmanager
+def shared_gpu_scope(enabled):
+    """Hold :data:`SHARED_GPU_ENV` on while a door runs, then put it back.
+
+    The twin of :func:`memory_gate_override`: ``enabled`` false changes
+    nothing, and the previous value is restored on the way out.
+    """
+    if not enabled:
+        yield
+        return
+    previous = os.environ.get(SHARED_GPU_ENV)
+    os.environ[SHARED_GPU_ENV] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(SHARED_GPU_ENV, None)
+        else:
+            os.environ[SHARED_GPU_ENV] = previous
+
+
+#: Seconds waited before each further resident admission when the card is
+#: shared on purpose (:func:`resident_retry_waits`): five tries over one
+#: minute.
+#:
+#: THE BREAKAGE THIS PREVENTS (12 Dec 2026, a 256 x 256 x 50 NSSL member on a
+#: card with another forecast and an idle worker on it): free card memory sat
+#: below the priced envelope for a few seconds while the other forecast ended,
+#: the one admission the run asked refused, and the WRF-input door streamed
+#: the whole six-hour forecast through host memory in four tiles at 700 to
+#: 850 ms a step, eight times its resident speed.  The other forecast had
+#: left the card five seconds later.
+RESIDENT_RETRY_WAITS_S = (5.0, 10.0, 15.0, 30.0)
+
+
+def resident_retry_waits() -> tuple:
+    """The waits before each further try, or ``()`` for one try only.
+
+    A door that shares its card on purpose (``--allow-shared-gpu``) or
+    overrides the envelope (``--no-memory-gate``) asks again over
+    :data:`RESIDENT_RETRY_WAITS_S` before it gives up the resident road;
+    every other run asks once, as it always did.  Under ``--no-memory-gate``
+    the envelope never refuses, so the waits are never spent there.
+    """
+    if memory_gate_overridden() or shared_gpu_allowed():
+        return RESIDENT_RETRY_WAITS_S
+    return ()
+
+
+def _sleep(seconds):
+    import time
+    time.sleep(seconds)
+
+
+def admit_resident_retrying(admit_on, machine, reread, *, what, log=print,
+                            sleep=None):
+    """``admit_on(machine)``, asked again on a fresh card reading while it refuses.
+
+    ``admit_on`` is the door's resident admission on one card reading (it
+    raises :class:`ResidentMemoryRefused`); ``reread()`` reads the card again.
+    Tries follow :func:`resident_retry_waits`, each refusal logged in one
+    line with the price, the free memory and the wait.  Returns
+    ``(record, tries)``; the last refusal is raised with the tries attached as
+    ``admission_tries`` (a list of ``{"try", "need_bytes", "free_bytes",
+    "waited_s"}``) once no try is left.  With no flag there is one try and
+    nothing is logged, so the default road is the one it always was.
+    """
+    sleep = _sleep if sleep is None else sleep
+    waits = resident_retry_waits()
+    flag = ("--no-memory-gate" if memory_gate_overridden()
+            else "--allow-shared-gpu")
+    tries, waited = [], 0.0
+    for index in range(len(waits) + 1):
+        try:
+            record = admit_on(machine)
+        except ResidentMemoryRefused as refusal:
+            tries.append({"try": index + 1,
+                          "need_bytes": (None if refusal.need_bytes is None
+                                         else int(refusal.need_bytes)),
+                          "free_bytes": (None if refusal.free_bytes is None
+                                         else int(refusal.free_bytes)),
+                          "waited_s": waited})
+            if index == len(waits):
+                refusal.admission_tries = tries
+                raise
+            wait = float(waits[index])
+            log(f"{what}: try {index + 1} of {len(waits) + 1} refused: priced "
+                f"at {_gib(refusal.need_bytes or 0)} and the card has "
+                f"{_gib(refusal.free_bytes or 0)} free; the card is shared "
+                f"({flag}), so the resident admission is asked again in "
+                f"{wait:g} s before the forecast leaves the GPU road")
+            sleep(wait)
+            waited += wait
+            machine = reread()
+            continue
+        if tries:
+            log(f"{what}: admitted resident on try {index + 1} after "
+                f"waiting {waited:g} s for card memory")
+        return record, tries
+    raise AssertionError("unreachable")
+
+
+def resident_fallback_receipt(refusal, *, road, tile_budget_bytes):
+    """The receipt field and the one loud line of a forecast that left the resident road.
+
+    ``road`` names what it fell back to (``"streamed through host memory in
+    tiles, [tiles] mode = 'auto'"``).  The line goes at the top of the run's
+    output, before its first step; the field goes in its receipt as
+    ``resident_fallback``.
+    """
+    tries = list(getattr(refusal, "admission_tries", None) or [])
+    waited = max((t["waited_s"] for t in tries), default=0.0)
+    over = (f" after {len(tries)} tries over {waited:g} s" if len(tries) > 1
+            else "")
+    line = (f"WARNING: this forecast left the resident GPU road and runs "
+            f"{road} for the whole run, several times slower a step: its "
+            f"priced peak envelope is {_gib(refusal.need_bytes or 0)} and the "
+            f"card had {_gib(refusal.free_bytes or 0)} free{over}.  Free the "
+            f"card, or run with --no-memory-gate when its true peak fits")
+    receipt = {
+        "road": road,
+        "reason": "resident envelope above the card's free memory",
+        "envelope_bytes": (None if refusal.need_bytes is None
+                           else int(refusal.need_bytes)),
+        "free_bytes": (None if refusal.free_bytes is None
+                       else int(refusal.free_bytes)),
+        "terms": {str(k): int(v) for k, v in dict(refusal.terms).items()},
+        "tile_vram_budget_bytes": int(tile_budget_bytes),
+        "tries": tries,
+        "memory_gate_overridden": memory_gate_overridden(),
+        "shared_gpu_allowed": shared_gpu_allowed(),
+        "line": line,
+    }
+    return line, receipt
+
 #: What a resident refusal offers, in the words of the settings that change
 #: the answer.  ``[tiles] mode = 'auto'`` is the road that exists for a
 #: domain the card cannot hold whole.
@@ -334,9 +485,11 @@ def admitted_slab_rows(cfg, rows: int, *, p_top: float, log=print,
 
 __all__ = [
     "MEMORY_GATE_OVERRIDE_ENV", "MEMORY_GATE_OVERRIDE_HINT",
-    "RESIDENT_REMEDY", "ResidentMemoryRefused", "admit",
-    "admit_construction", "admitted_slab_rows", "device_free_bytes",
+    "RESIDENT_REMEDY", "RESIDENT_RETRY_WAITS_S", "ResidentMemoryRefused",
+    "SHARED_GPU_ENV", "admit", "admit_construction",
+    "admit_resident_retrying", "admitted_slab_rows", "device_free_bytes",
     "memory_gate_override", "memory_gate_overridden",
-    "resident_forecast_terms", "slab_device_peak_bytes", "state_bytes",
-    "terms_text",
+    "resident_fallback_receipt", "resident_forecast_terms",
+    "resident_retry_waits", "shared_gpu_allowed", "shared_gpu_scope",
+    "slab_device_peak_bytes", "state_bytes", "terms_text",
 ]

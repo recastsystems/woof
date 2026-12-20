@@ -99,6 +99,13 @@ def _cli(*args):
                           cwd=ROOT, env=env, capture_output=True, text=True)
 
 
+#: Recast WOOF carries the hex model and both runners inside itself, so no hex package of another release can sit
+#: beside it: the cases about one run in the engine's tree, where hex is a package of its own.
+hex_is_its_own_package = pytest.mark.skipif(
+    (ROOT / "woof" / "hex" / "preset_prepare.py").is_file(),
+    reason="the hex model and its runners are part of this package")
+
+
 def _absent_hex(monkeypatch):
     from woof import model_presets
     monkeypatch.setattr(model_presets, "_distribution_version", lambda name: None)
@@ -119,7 +126,8 @@ def test_check_and_list_count_a_missing_runner_package_as_a_blocker(monkeypatch,
     assert document["launchable"] is False
     assert {r["id"] for r in document["blockers"]} == {
         "prepare-runner-importable", "run-runner-importable"}
-    assert all(r["remedy"] == 'pip install "recast-woof>=0.4.0,<0.5"'
+    paired = preset(NAME)["runtime"]["paired_package"]
+    assert all(r["remedy"] == f'pip install "recast-woof>={paired["minimum"]},<{paired["below"]}"'
                for r in document["blockers"])
     assert document["paired_package"]["installed"] is None
     assert model_presets.main(parser.parse_args(["preset", "list"])) == 0
@@ -142,6 +150,7 @@ def test_run_refuses_a_missing_runner_even_when_experimental(tmp_path, monkeypat
     assert "run-runner-importable" in capsys.readouterr().out
 
 
+@hex_is_its_own_package
 def test_an_installed_hex_without_runners_is_blocked_by_its_runners_alone(tmp_path_factory):
     # woof hex 0.3.3 ships neither runner: that is what blocks it.  Its
     # release number outside the measured range is one log line, not a blocker.
@@ -165,6 +174,7 @@ def test_an_installed_hex_without_runners_is_blocked_by_its_runners_alone(tmp_pa
     assert not (site / "out").exists()
 
 
+@hex_is_its_own_package
 def test_a_newer_hex_with_its_runners_is_launchable(tmp_path_factory):
     # woof hex 0.7.2 ships both runners; the 0.4-only range refused it before.
     site = _fake_hex(tmp_path_factory.mktemp("site") / "site", "0.7.2")

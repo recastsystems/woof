@@ -88,6 +88,20 @@ def _inputs(error: BaseException) -> list[str]:
     return found
 
 
+def engine_note(version: str) -> str | None:
+    """The engine CHANGELOG's section for ``version``, or ``None`` in a tree whose CHANGELOG is not the engine's.
+
+    Recast WOOF's CHANGELOG has sections for its own versions and links to the engine's for the rest, so a case
+    that splits it on an engine version found nothing there and stopped on an IndexError.
+    """
+    _, found, rest = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").partition(f"\n## {version}")
+    if not found:
+        if rules():
+            return None
+        raise AssertionError(f"CHANGELOG.md has no section for {version}")
+    return rest.split("\n## ", 1)[0]
+
+
 def left_out(rel: str) -> bool:
     """Is ``rel`` absent from this tree because a rule leaves it out?"""
     return not (ROOT / rel).exists() and rule_for(rel, rules()) is not None

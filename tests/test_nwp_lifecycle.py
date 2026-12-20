@@ -116,7 +116,7 @@ def _native_adaptive_reset(xtime_minutes, history_minutes, max_time_step):
 @pytest.mark.parametrize('dx,dy,value,expected', [
     (3000., 3000., -1, 24), (1000., 1000., -1, 8), (1000., 1500., -1, 8), (3000., 3000., 18, 18)])
 def test_adaptive_windows_read_wrf_filled_max_time_step(dx, dy, value, expected):
-    """THE BREAKAGE (2026-11-10, WOOF canary run_6048ab38808a0625, its 1 km nest):
+    """THE BREAKAGE (2026-11-10, WOOF a trial run, its 1 km nest):
     every adaptive run left max_time_step at WRF's -1, the kernel's reset test
     became `<= -0.0175 min`, and UP_HELI_MAX, WSPD10MAX, W_UP_MAX, REFD_MAX and the
     other windows held the maximum since the start of the run in every hourly

@@ -231,3 +231,11 @@ def test_open_boundary_ring_keeps_the_surface_fluxes():
         assert (got[key][0][ring] != 0).all(), key
         if _exact_diffusion_selected():
             assert np.array_equal(got[key][0][ring].view(np.uint32), want[ring].view(np.uint32)), key
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

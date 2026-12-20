@@ -6667,7 +6667,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[ZARR-090] sha256 f09714c44a5cbcd249cf9deb6b58cbef090d38798aafe41d507c384543f8cd5a
+[ZARR-090] sha256 3d0481923cc8f01eefd20f7688b56881033c4584137d2238933bac1b681f4bd7
 As carried by:
   licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt
 ------------------------------------------------------------------------------
@@ -6675,7 +6675,7 @@ THIRD-PARTY LICENCES FOR THE RECAST WOOF BRIDGE BUNDLE
 ==============================================================================
 
 This file is the binary-form notice for the compiled artefacts distributed
-in this bundle and staged into Recast WOOF platform wheels: 97 Rust executables and
+in this bundle and staged into Recast WOOF platform wheels: 98 Rust executables and
 libraries, plus the map assets beside it and two embedded fonts.
 
 Those binaries are built from two kinds of source, and both carry third-party

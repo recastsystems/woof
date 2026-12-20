@@ -20,6 +20,8 @@ SHEET_SCALES = {'2m-temperature': 5., 'precip-total-since-start': .25, 'mslp': .
                 'mslp-isobars-10m-wind': 5., '500hPa-height': .01,
                 '500hPa-height-contours-wind': 5., '10m-wind': 5.,
                 'composite-reflectivity': 10.}
+# RRFSx/MPAS-Model 1d6e370e GNU strict, built with the clean-room Noah-MP licence stub (see main()).
+PRIMARY_STRICT_FORK_BINARY_SHA256 = 'ee7e3f7a568053be68d2f18e3fad2a2c2f4fea51e5a7b3e0571d3bbf14177294'
 # The integrator's 21:40Z fixed fine-scale table; units are the renderer's.
 SHEET_TABLE_SHA256 = 'a180ca0b0939f44f166182e585d30cdd87ba4aea4ca7b68768e0ff1a7e4cbdbe'
 
@@ -121,8 +123,13 @@ def main():
         manifest = file_ref({'path':'MANIFEST.json', 'sha256':publication['files']['MANIFEST.json']},
                             native.parent)
         reference = json.loads(manifest.read_text())
-        require(reference['binary_sha256'] == '0b822cc7e2d76455a056f8914609cdc740b10ec5722fe0b7a22a3955f8087739',
-                'forecast reference must use the published primary strict fork binary')
+        # The primary strict fork binary is the clean-stub build: RRFSx/MPAS-Model 1d6e370e, GNU strict, single
+        # precision, the clean-room Noah-MP licence stub (backend/rrfs/licence_stub_noahmp.F90, sha256 2a59f66b),
+        # built by tools/hx11_referee/build_rrfs_model.sh.  The earlier key, 0b822cc7, compiled Noah-MP v5.0 and is
+        # retired (licences.md).  No forecast index for this reproducer was published under that key, so nothing is
+        # carried over: its native forecasts are made with this binary.
+        require(reference['binary_sha256'] == PRIMARY_STRICT_FORK_BINARY_SHA256,
+                'forecast reference must use the primary strict fork binary (clean-stub build)')
         sheets = deck.get('difference_sheets')
         require(sheets and sheets.get('leads', '6,12,24') == '6,12,24',
                 'forecast deck must render Rust difference sheets before output retirement')

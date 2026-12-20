@@ -128,7 +128,7 @@ def _set_name(table: Mapping[str, Any], option: str, key: str, value: Any) -> st
 
 
 def selection(explicit: Mapping[str, Any] | None = None, environ: Mapping[str, str] | None = None) -> dict | None:
-    """The run's closure from the door's ``--physics`` keys and the GPUWM_HEX_* words, or None (the plain model).
+    """The run's closure from the door's ``--physics`` keys and the WOOF_HEX_* words, or None (the plain model).
 
     Refusals, each by name: an unknown key or value; a door key and a word that name different sets; the dry-air
     gate without the neural boundary layer, or against an explicit v1; two options on at once."""

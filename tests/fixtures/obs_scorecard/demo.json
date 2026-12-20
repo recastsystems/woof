@@ -12,7 +12,7 @@
   "cases": [
     {"id": "cycle-12", "block": "event-20261003", "pairs": {
       "source": "asos",
-      "path": "cycle-12-pairs.csv", "sha256": "b010fa9957db0e137508ed2d92e943c206c327604ea8da0397e0ac8c1596c30a",
+      "path": "cycle-12-pairs.csv", "sha256": "0cffd42620471d5edb7eeae1420ff4b363e9f5a115d8ec2822b3c7a9798fa348",
       "station_column": "stationId", "time_column": "validTime", "quantity_column": "variable", "units_column": "units",
       "observed_column": "observed", "candidate_column": "woof", "reference_column": "baseline",
       "quantity_map": {"t2": "temperature_2m", "td2": "dewpoint_2m", "wind10": "wind_speed_10m"},
@@ -20,7 +20,7 @@
     }},
     {"id": "cycle-18", "block": "event-20261003", "pairs": {
       "source": "asos",
-      "path": "cycle-18-pairs.csv", "sha256": "db3dd92097d2a079a8c48f0da7cde61cbde38e4a4d12dba9cb90c3565fe7bf56",
+      "path": "cycle-18-pairs.csv", "sha256": "232eb7d035c5d30b07de3b818ff81101a74137876215b26f4aeb222e27035c73",
       "station_column": "stationId", "time_column": "validTime", "quantity_column": "variable", "units_column": "units",
       "observed_column": "observed", "candidate_column": "woof", "reference_column": "baseline",
       "quantity_map": {"t2": "temperature_2m", "td2": "dewpoint_2m", "wind10": "wind_speed_10m"},

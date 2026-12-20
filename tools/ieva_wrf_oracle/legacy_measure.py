@@ -47,7 +47,8 @@ def main() -> None:
     from test_zadvect_implicit import _kernel_results
 
     fixture = root / "tests/data/ieva_wrf_legacy.npz"
-    result = _kernel_results(cp, variant="wrf_legacy", fixture=fixture)
+    result = _kernel_results(cp, variant="wrf_legacy", fixture=fixture,
+                              flux_form=False)
     receipt = {"variant": "wrf_legacy", "fixture_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
                "fields": {}, "scope": "native operator chain on specified domain; forced outer w ring excluded"}
     with np.load(fixture) as packed:

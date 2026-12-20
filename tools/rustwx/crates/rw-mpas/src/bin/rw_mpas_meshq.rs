@@ -5,6 +5,18 @@
 //! usage: rw_mpas_meshq --grid GRID.nc --centre LAT LON [--core-km R]
 //!            [--label NAME] [--out QUALITY.json] [--profile PROFILE.tsv]
 //!            [--bin-km W]
+//!        rw_mpas_meshq --wind-test --grid GRID.nc [--grid GRID2.nc ...]
+//!            --centre LAT LON [--wind-dt SECONDS] [--edge-ratio-floor X]
+//!            [--wind-sites-from OTHER.nc] [--out WIND.json]
+//!
+//! `--wind-test` runs the grid file's own TRiSK operators on winds whose every
+//! derivative is known (`rw_mpas::mesh::windtest`) and prints the errors of
+//! each grid given. Grids given coarse to fine, each at half the spacing of
+//! the one before, also get the observed order of accuracy. `--wind-dt` is the
+//! time step the anticipated-vorticity term holds fixed over the family
+//! (default: the finest grid's 6 s per km). `--wind-sites-from` measures as
+//! well the places where another grid of the same request had its edges under
+//! the floor: what a repair did at the pinches it opened.
 //!
 //! Spacing of a cell is the across-flats width of the regular hexagon of its
 //! area, `sqrt(2 A / sqrt 3)`, the convention the generator uses. Distances
@@ -74,6 +86,9 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--wind-test") {
+        return wind_test(&args);
+    }
     let (mut grid, mut out, mut profile, mut label) = (None, None, None, String::new());
     let mut centre: Option<(f64, f64)> = None;
     let mut core_km = 0.0f64;
@@ -183,6 +198,7 @@ fn run() -> Result<(), String> {
     let (mut dcmin, mut dcmin_at) = (f64::INFINITY, 0usize);
     let (mut qmin, mut qmin_at) = (f64::INFINITY, 0usize);
     let mut below01 = 0usize;
+    let mut below_floor = 0usize;
     let mut growth: Vec<f64> = Vec::with_capacity(n_edges);
     let mut growth_d: Vec<f64> = Vec::with_capacity(n_edges);
     let mut gmax = (0.0f64, 0usize, 0usize);
@@ -206,6 +222,9 @@ fn run() -> Result<(), String> {
         }
         if q < 0.1 {
             below01 += 1;
+        }
+        if q < rw_mpas::mesh::pinch::DEFAULT_EDGE_RATIO_FLOOR {
+            below_floor += 1;
         }
         if interior[a] && interior[b] {
             let g = h[a].max(h[b]) / h[a].min(h[b]);
@@ -426,6 +445,7 @@ fn run() -> Result<(), String> {
         "smallest_dvEdge_over_dcEdge": qmin,
         "smallest_dvEdge_over_dcEdge_at": where_of(edge_cell(qmin_at)),
         "edges_dvEdge_over_dcEdge_below_0.1": below01,
+        "edges_dvEdge_over_dcEdge_below_0.15": below_floor,
         "rim": rim,
         "seconds": t0.elapsed().as_secs_f64(),
     });
@@ -433,6 +453,120 @@ fn run() -> Result<(), String> {
     println!("{text}");
     if let Some(o) = out {
         std::fs::write(&o, &text).map_err(|e| format!("{o}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// `--wind-test`: see the head of this file.
+fn wind_test(args: &[String]) -> Result<(), String> {
+    use rw_mpas::mesh::windtest::{ErrorNorms, FlowErrors, OperatorMesh, WindTest, run};
+    let mut grids: Vec<String> = Vec::new();
+    let (mut out, mut sites_from, mut dt, mut centre) = (None, None, None, None);
+    let mut floor = rw_mpas::mesh::pinch::DEFAULT_EDGE_RATIO_FLOOR;
+    let mut i = 0;
+    while i < args.len() {
+        let word = args[i].as_str();
+        let value = |k: usize| {
+            args.get(i + k).cloned().ok_or_else(|| format!("{word} needs {k} value(s)"))
+        };
+        let number = |k: usize| -> Result<f64, String> {
+            value(k)?.parse().map_err(|_| format!("{word}: \"{}\" is not a number", args[i + k]))
+        };
+        match word {
+            "--wind-test" => i += 1,
+            "--grid" => { grids.push(value(1)?); i += 2; }
+            "--out" => { out = Some(value(1)?); i += 2; }
+            "--wind-sites-from" => { sites_from = Some(value(1)?); i += 2; }
+            "--wind-dt" => { dt = Some(number(1)?); i += 2; }
+            "--edge-ratio-floor" => { floor = number(1)?; i += 2; }
+            "--centre" => { centre = Some((number(1)?, number(2)?)); i += 3; }
+            other => return Err(format!("unknown argument {other} beside --wind-test")),
+        }
+    }
+    if grids.is_empty() {
+        return Err("--wind-test needs at least one --grid".to_string());
+    }
+    let (la, lo) = centre.ok_or("--centre LAT LON is required")?;
+    let centre: V3 = {
+        let (la, lo) = (la.to_radians(), lo.to_radians());
+        [la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()]
+    };
+    let sites: Vec<V3> = match &sites_from {
+        Some(p) => {
+            let m = OperatorMesh::read(std::path::Path::new(p))?;
+            (0..m.dc.len()).filter(|&e| m.dv[e] / m.dc[e] < floor).map(|e| m.edge_xyz[e]).collect()
+        }
+        None => Vec::new(),
+    };
+    // One time step for the family is the finest grid's, so it is read first.
+    let dt = match dt {
+        Some(v) => v,
+        None => {
+            let mut shortest = f64::INFINITY;
+            for g in &grids {
+                let m = OperatorMesh::read(std::path::Path::new(g))?;
+                shortest = shortest.min(m.dc.iter().cloned().fold(f64::INFINITY, f64::min));
+            }
+            6.0 * shortest / 1000.0
+        }
+    };
+    let mut results: Vec<WindTest> = Vec::new();
+    for g in &grids {
+        let m = OperatorMesh::read(std::path::Path::new(g))?;
+        let t = run(&m, centre, floor, dt, &sites);
+        println!(
+            "{g}: {} columns, smallest dvEdge/dcEdge {:.4}, {} edges under {floor}",
+            t.columns, t.min_dv_over_dc, t.edges_under_floor
+        );
+        for (name, rows) in [("all edges", &t.all), ("at the pinches", &t.at_pinches), ("at the named places", &t.at_named_sites)] {
+            for r in rows.iter() {
+                let p = |e: &ErrorNorms| format!("{:.3e}/{:.3e}", e.l2, e.max);
+                println!(
+                    "  {name}, degree {:2}: wind {}  vorticity {}  its gradient {} (32-bit {})  rotational term {} apvm {} apvm dt~h {}",
+                    r.harmonic_degree,
+                    p(&r.tangential_wind),
+                    p(&r.corner_vorticity),
+                    p(&r.vorticity_gradient_along_edge),
+                    p(&r.vorticity_gradient_along_edge_f32),
+                    p(&r.rotational_term_no_apvm),
+                    p(&r.rotational_term_apvm_one_dt),
+                    p(&r.rotational_term_apvm_dt_with_spacing)
+                );
+            }
+        }
+        results.push(t);
+    }
+    let order = |a: f64, b: f64| ((a / b).log2() * 1000.0).round() / 1000.0;
+    let fields: [(&str, fn(&FlowErrors) -> ErrorNorms); 6] = [
+        ("tangential_wind", |r| r.tangential_wind),
+        ("corner_vorticity", |r| r.corner_vorticity),
+        ("vorticity_gradient_along_edge", |r| r.vorticity_gradient_along_edge),
+        ("rotational_term_no_apvm", |r| r.rotational_term_no_apvm),
+        ("rotational_term_apvm_one_dt", |r| r.rotational_term_apvm_one_dt),
+        ("rotational_term_apvm_dt_with_spacing", |r| r.rotational_term_apvm_dt_with_spacing),
+    ];
+    let mut orders = Vec::new();
+    for pair in results.windows(2) {
+        for (a, b) in pair[0].all.iter().zip(&pair[1].all) {
+            let mut row = serde_json::Map::new();
+            row.insert("from_columns".into(), pair[0].columns.into());
+            row.insert("to_columns".into(), pair[1].columns.into());
+            row.insert("harmonic_degree".into(), a.harmonic_degree.into());
+            for (name, get) in &fields {
+                let (x, y) = (get(a), get(b));
+                row.insert((*name).into(), serde_json::json!({"l2": order(x.l2, y.l2), "max": order(x.max, y.max)}));
+            }
+            orders.push(serde_json::Value::Object(row));
+        }
+    }
+    let report = serde_json::json!({
+        "grids": grids, "centre_deg": [la, lo], "edge_ratio_floor": floor, "sites_from": sites_from,
+        "errors_are": "area-weighted root mean square and largest absolute error, over the largest exact value",
+        "results": results, "observed_order_halving_the_spacing": orders,
+    });
+    if let Some(o) = out {
+        let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        std::fs::write(&o, text).map_err(|e| format!("{o}: {e}"))?;
     }
     Ok(())
 }

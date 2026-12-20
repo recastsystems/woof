@@ -403,8 +403,16 @@ pub fn materialize_frame(
         if !progress {
             if !pending.is_empty() {
                 let stuck: Vec<String> = pending.iter().cloned().collect();
+                let files = crate::assemble::reference_files(
+                    collection
+                        .direct
+                        .iter()
+                        .filter(|((time, member_value, _), _)| *time == valid_time && member_value == member)
+                        .flat_map(|(_, direct)| direct.references.iter()),
+                );
                 return Err(frame_invalid(format!(
-                    "derived fields have missing dependencies or a cycle: {}",
+                    "derived fields have missing dependencies or a cycle: {}; \
+                     the fields read for that time came from {files}",
                     stuck.join(", ")
                 )));
             }
@@ -436,8 +444,16 @@ pub fn materialize_frame(
         .collect();
     if !missing.is_empty() {
         let missing = crate::refusal::python_list_repr(&missing);
+        let files = crate::assemble::reference_files(
+            collection
+                .direct
+                .iter()
+                .filter(|((time, member_value, _), _)| *time == valid_time && member_value == member)
+                .flat_map(|(_, direct)| direct.references.iter()),
+        );
         return Err(frame_invalid(format!(
-            "mapped frame at {valid_time} lacks required fields {missing}"
+            "mapped frame at {valid_time} lacks required fields {missing}; \
+             the fields read for that time came from {files}"
         )));
     }
     for field in &ordered {
@@ -1154,8 +1170,16 @@ impl<'a> FieldMaterializer<'a> {
             }
             if !progress {
                 if !pending.is_empty() {
+                    let files = crate::assemble::reference_files(
+                        collection
+                            .direct
+                            .iter()
+                            .filter(|((time, member_value, _), _)| *time == key.0 && *member_value == key.1)
+                            .flat_map(|(_, direct)| direct.references.iter()),
+                    );
                     return Err(frame_invalid(format!(
-                        "derived fields have missing dependencies or a cycle: {}",
+                        "derived fields have missing dependencies or a cycle: {}; \
+                         the fields read for that time came from {files}",
                         pending.iter().cloned().collect::<Vec<_>>().join(", "))));
                 }
                 // A completion whose operands this source does not carry:
@@ -1166,8 +1190,16 @@ impl<'a> FieldMaterializer<'a> {
         let missing: Vec<&String> = plan.required_names.iter()
             .filter(|name| !versions.contains_key(*name)).collect();
         if !missing.is_empty() {
+            let files = crate::assemble::reference_files(
+                collection
+                    .direct
+                    .iter()
+                    .filter(|((time, member_value, _), _)| *time == key.0 && *member_value == key.1)
+                    .flat_map(|(_, direct)| direct.references.iter()),
+            );
             return Err(frame_invalid(format!(
-                "mapped frame at {} lacks required fields {}", key.0,
+                "mapped frame at {} lacks required fields {}; the fields read for that time came from {files}",
+                key.0,
                 crate::refusal::python_list_repr(&missing))));
         }
         let output: Vec<usize> = plan.declared_names.iter()

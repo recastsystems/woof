@@ -334,6 +334,12 @@ def test_go_executes_the_existing_staged_chain_and_carries_the_manifest(
 
     monkeypatch.setattr(capabilities, "require_for_command", lambda *a, **k: None)
     monkeypatch.setattr(capabilities, "require", lambda *a, **k: None)
+    # The stub config is an icon-eu (European) domain, which hrrr-native does not cover, so the before-download check
+    # of a separate start (woof.initial_blend.check_initial_source_domain, its own tests in test_initial_blend.py)
+    # refuses it by name.  This test is about the chain's wiring around the separate analysis fetch: the check is
+    # answered as for a covered domain.
+    import woof.initial_blend as initial_blend
+    monkeypatch.setattr(initial_blend, "check_initial_source_domain", lambda *a, **k: None)
     monkeypatch.setattr(runplan, "_run_fetch", fetch)
     monkeypatch.setattr(runplan, "_run_prep", prep)
     monkeypatch.setattr(runplan, "_staged_forecast", forecast)
@@ -351,7 +357,11 @@ def test_go_executes_the_existing_staged_chain_and_carries_the_manifest(
     assert "declared fallback" in terminal.err
     assert "internal digest" in (out / "launch.log").read_text()
     if with_initial == "recipe":
-        assert observed.pop(0)[0] == "initial-fetch"
+        # It runs on its own thread beside the source's fetch, so either of the two may be recorded first; both come
+        # before the preparation.
+        beside = [item for item in observed[:2] if item[0] == "initial-fetch"]
+        assert len(beside) == 1
+        observed.remove(beside[0])
         initial = out / "chain" / "initial-inputs.json"
         assert json.loads(initial.read_text())["source"] == "hrrr-native"
     assert [item[0] for item in observed] == ["fetch", "prepare", "binding",
@@ -606,6 +616,67 @@ def test_a_launch_relays_a_warning_every_stage_repeats_once(
     terminal = capsys.readouterr()
     assert (terminal.out + terminal.err).count(_ADVISORY) == 1
     assert (out / "launch.log").read_text().count(_ADVISORY) >= 2
+
+
+_UNDRAWN = {"undrawn_family_count": 2, "undrawn_families": [
+    {"name": "snow_nbm_window", "count": 2, "reasons": [
+        "the frames span 1 h and this window needs 6 h"]},
+    {"name": "cross_section", "count": 2, "reasons": [
+        "no section line is set"]}]}
+_UNDRAWN_REASONS = ("snow_nbm_window: the frames span 1 h and this window needs 6 h",
+                    "cross_section: no section line is set")
+
+
+def _reasons_follow_the_note(text):
+    """The note, then one line per product with its reason, as printed."""
+    lines = text.splitlines()
+    (at,) = [i for i, line in enumerate(lines)
+             if line.strip().startswith("note: 2 requested product(s) drew no picture")]
+    assert lines[at].endswith("Why:")
+    for line, reason in zip(lines[at + 1:at + 3], _UNDRAWN_REASONS, strict=True):
+        assert line.strip().startswith(reason), lines[at:at + 4]
+        assert len(line) - len(line.lstrip()) > len(lines[at]) - len(lines[at].lstrip())
+
+
+def test_the_terminal_shows_why_a_product_drew_no_picture(
+        tmp_path, monkeypatch, capsys):
+    """The whole door: the closing note's reasons reach the terminal.
+
+    The launch shows only the advisory lines of what its stages print, and
+    the note's reasons are the lines under it: the terminal ended at "Why:".
+    """
+    allow_launch_resources(monkeypatch)
+    config = emit(tmp_path)
+    out = tmp_path / "forecast"
+
+    def execute(plan, events):
+        go_cli._print_undrawn_note(_UNDRAWN, explain=False)
+        print("render: done\n  an indented line that belongs to no note")
+        return 0
+
+    monkeypatch.setattr(runplan, "execute_plan", execute)
+    capsys.readouterr()
+    assert main(["go", str(config), "--outdir", str(out), "--run-stamp", "off"]) == 0
+    terminal = capsys.readouterr()
+    _reasons_follow_the_note(terminal.err)
+    assert "belongs to no note" not in terminal.out + terminal.err
+    assert "belongs to no note" in (out / "launch.log").read_text()
+
+
+def test_a_passing_stage_keeps_the_lines_under_its_note(capsys):
+    """The stage relay shows the same reasons, once per launch."""
+    script = ("from woof import go_cli\n"
+              f"go_cli._print_undrawn_note({_UNDRAWN!r}, explain=False)\n"
+              "print('render: /png/t2.png')\n"
+              "print('  its size')\n")
+    with go_cli._each_advisory_once():
+        for label in ("render", "render again"):
+            go_cli.run_stage(label, [sys.executable, "-c", script], explain=False,
+                             heartbeat_seconds=60.0)
+    printed = capsys.readouterr().out
+    _reasons_follow_the_note(printed)
+    assert all(printed.count(reason) == 1 for reason in _UNDRAWN_REASONS)
+    assert "t2.png" not in printed and "its size" not in printed
 
 
 def test_go_log_failure_keeps_the_adapter_single_execution(tmp_path, monkeypatch, capsys):

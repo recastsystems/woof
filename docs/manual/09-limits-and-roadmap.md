@@ -9,12 +9,12 @@ hunt for them.
   certifies only the packaged mapping authorities by digest; a caller-supplied
   mapping is refused at the door with the limit named (section 5.4)
   [tests/test_stage_seams.py].
-- **29 of 92 registered sources have no one-command launch.** `woof go`
-  launches 62 sources on the prepared route and 1 (`era5`) on the experiment
+- **29 of 102 registered sources have no one-command launch.** `woof go`
+  launches 72 sources on the prepared route and 1 (`era5`) on the experiment
   chain; the other 29 rows, the generic `mapped` adapter among them, are refused
   at the door with their own reason (section 5.8).
 - **Certification is not uniform across sources.** 3 rows (`hrrr`, `gfs`,
-  `era5`) are `certified_stock_wrf`; the other 62 runnable rows are
+  `era5`) are `certified_stock_wrf`; the other 72 runnable rows are
   `runnable_mapping_not_stock_wrf_certified` (section 5.1).
 - **Only GRIB2 preparations are sliced per valid time.** The host-memory scale
   bound that stood here -- the 3 km CONUS 7-valid-time prep peaking near 107

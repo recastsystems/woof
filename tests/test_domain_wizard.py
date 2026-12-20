@@ -1130,6 +1130,10 @@ def test_native_source_keeps_explicit_geography_root(
     assert checked_roots == [geog.resolve()]
     assert "geography BLOCKER" not in capsys.readouterr().err
     checked_roots.clear()
+    # A dry run checks posting even for a named cycle. An unavailable
+    # upstream otherwise exits 75 before the geography assertion.
+    from woof import fetch
+    monkeypatch.setattr(fetch, "_head_answer", lambda url: True)
     assert cli_main([*shlex.split(command)[1:], "--dry-run"]) == 0
     assert checked_roots == [geog.resolve()]
     preview = capsys.readouterr()
@@ -2000,6 +2004,10 @@ def test_the_default_suite_states_its_physics_and_runs(
     reduced = physics_summary("thompson-mp8-ysu-mm5-noah-dudhia-daytime-v1")
     assert "longwave OFF, shortwave Dudhia" in reduced
     assert "NO cumulus parameterization" in reduced
+    # Selector 1 is RRTM on the longwave stream and Dudhia on the shortwave
+    # one; the SSiB suite's header read "longwave Dudhia" for its RRTM.
+    rrtm = physics_summary("wsm6-ysu-mm5-ssib-rrtm-dudhia-v1")
+    assert "longwave RRTM, shortwave Dudhia" in rrtm
 
     # The unnamed-suite catalog branch survives for direct callers and
     # still names what each candidate ACTUALLY runs.

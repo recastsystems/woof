@@ -565,6 +565,58 @@ extern "C" __global__ void rrtmgp_lw_flux_reduce(
   flux_dn[o] = sd;
 }
 
+
+// The PIFM (Zdunkowski) layer coefficients of RTE's sw_dif_and_source, in the
+// working precision T, written in h = 1 - ssa so that nothing cancels.
+//
+// THE BREAKAGE (3.0.16): the upstream binary32 form takes
+// k = sqrt(max((gamma1 - gamma2) * (gamma1 + gamma2), 1e4 * epsilon)).  For
+// a non-absorbing or nearly non-absorbing layer gamma1 - gamma2 is 2 * h and
+// cancels to zero, and the floor holds k at 0.0345 in binary32 (1.5e-6 in
+// binary64).  A thick water cloud then absorbs sunlight it cannot absorb: a
+// tau 40, ssa 1 deck at mu0 0.95 took 50.1 W/m2 of 1293 W/m2 and left the
+// surface 73.4 W/m2 where the float64 equations give 90.9 W/m2 (tau 120:
+// 110.5 W/m2 absorbed, surface 5.1 against 31.6).  gfs_rrtmgp.cu met the same
+// floor and runs its solver in binary64; here the same equations are written
+// so binary32 holds them: gamma1 = a + 2h, gamma2 = a, k = 2 sqrt(h (h + a)),
+// (1 - e^2) / 2k = H by expm1, and the direct-beam pair through
+// P = y e^{-x} (1 - e^{-delta}) / delta, which is finite at k mu0 = 1 where the
+// upstream form divides by its epsilon.  Against float64 of the upstream
+// equations: within 0.005 W/m2 over ssa 0.999 to 1, tau 2 to 120, mu0 0.25 to
+// 0.95 (tests/test_rrtmgp_sw_energy_closure_gpu.py).  The strict unit
+// (rrtmgp_rte.cu, wrf_exact) keeps the upstream binary32 build's arithmetic.
+//
+// Outputs: R, Tr the diffuse reflectance and transmittance; r, t the direct
+// beam's reflected and diffusely transmitted parts; b the unscattered beam.
+template<class T>
+__device__ __forceinline__ void rte_sw_pifm(T tau, T w, T g, T mu,
+    T& R, T& Tr, T& r, T& t, T& b) {
+  if (mu <= T(0)) mu = T(1);  // no beam: the diffuse pair does not use mu
+  // A delta-scaled or combined ssa can round one unit above 1; it is 1.
+  if (!(w < T(1))) w = T(1);
+  const T h = T(1) - w, a = T(.75) * w * (T(1) - g);
+  const T y = tau / mu;
+  b = exp(-y);
+  if (h == T(0)) {
+    const T u = a * tau, den = T(1) + u, q = -expm1(-y);
+    if (u <= T(1)) { R = u / den; Tr = T(1) - R; }
+    else           { Tr = T(1) / den; R = T(1) - Tr; }
+    r = (u + (T(.5) - T(.75) * mu) * q) / den;
+    t = ((T(.5) + T(.75) * mu) * q - u * b) / den;
+    return;
+  }
+  const T k = T(2) * sqrt(h * (h + a)), x = k * tau, e = exp(-x);
+  const T H = -expm1(-T(2) * x) / (T(2) * k), c = T(.5) * (T(1) + e * e);
+  const T den = c + (a + T(2) * h) * H;
+  R = a * H / den; Tr = e / den;
+  const T m = k * mu, delta = y * (T(1) - m), z = fabs(delta);
+  const T P = y * (delta >= T(0) ? e : b) * (z == T(0) ? T(1) : -expm1(-z) / z);
+  const T p = T(.5) - T(.75) * mu * g, l = T(1) - p;
+  const T a1 = a + T(2) * h * l, a2 = a + T(2) * h * p, s = w / ((T(1) + m) * den);
+  r = s * ((a2 + k * p) * H + (p - a2 * mu) * e * P);
+  t = s * ((l + a1 * mu) * P - (a1 - k * l) * H * b);
+}
+
 // Slim SW two-stream solver: same arithmetic, three fewer column arrays.
 //
 // The original buffers ten arrays -- 2688 B of LOCAL memory per thread.
@@ -600,9 +652,6 @@ extern "C" __global__ void rrtmgp_sw_2stream(
   const int top_lay = top_at_1 ? 0 : nlay - 1;
   const int sfc = top_at_1 ? nlay : 0;
   const int sfc_lay = top_at_1 ? nlay - 1 : 0;
-  const float eps = 1.1920928955078125e-7f;
-  const float min_k = 1.0e4f * eps;
-  const float min_mu = 3.4526698300124393e-4f;
   // Both adding passes read the coefficient quartet together. Use an
   // aligned local vector for it and a pair for albedo/source, preserving
   // every expression and the serial recurrence and g-point fold order.
@@ -660,36 +709,9 @@ extern "C" __global__ void rrtmgp_sw_2stream(
       ws = ssa[idx];
       gs = zero_g ? 0.0f : asym[idx];
     }
-    const float gamma1 = (8.0f - ws * (5.0f + 3.0f * gs)) * 0.25f;
-    const float gamma2 = 3.0f * ws * (1.0f - gs) * 0.25f;
-    const float kval = sqrtf(fmaxf((gamma1 - gamma2)
-                                   * (gamma1 + gamma2), min_k));
-    const float ex = expf(-ts * kval);
-    const float ex2 = ex * ex;
-    float rt = 1.0f / (kval * (1.0f + ex2) + gamma1 * (1.0f - ex2));
-    const float rdif_value = rt * gamma2 * (1.0f - ex2);
-    const float tdif_value = rt * 2.0f * kval * ex;
-    const float mu = fmaxf(min_mu, mu0[col * nlay + lay]);
-    const float kmu = kval * mu;
-    float dterm = 1.0f - kmu * kmu;
-    if (fabsf(dterm) < eps) dterm = eps;
-    rt = ws * rt / dterm;
-    const float gamma3 = (2.0f - 3.0f * mu * gs) * 0.25f;
-    const float gamma4 = 1.0f - gamma3;
-    const float alpha1 = gamma1 * gamma4 + gamma2 * gamma3;
-    const float alpha2 = gamma1 * gamma3 + gamma2 * gamma4;
-    const float kg3 = kval * gamma3, kg4 = kval * gamma4;
-    const float tnoscat = expf(-ts / mu);
-    float rdir = rt * (
-        (1.0f - kmu) * (alpha2 + kg3)
-      - (1.0f + kmu) * (alpha2 - kg3) * ex2
-      - 2.0f * (kg3 - alpha2 * kmu) * ex * tnoscat);
-    float tdir = -rt * (
-        (1.0f + kmu) * (alpha1 + kg4) * tnoscat
-      - (1.0f - kmu) * (alpha1 - kg4) * ex2 * tnoscat
-      - 2.0f * (kg4 + alpha1 * kmu) * ex);
-    rdir = fmaxf(0.0f, fminf(rdir, 1.0f - tnoscat));
-    tdir = fmaxf(0.0f, fminf(tdir, 1.0f - tnoscat - rdir));
+    float rdif_value, tdif_value, rdir, tdir, tnoscat;
+    rte_sw_pifm(ts, ws, gs, mu0[col * nlay + lay], rdif_value, tdif_value,
+                rdir, tdir, tnoscat);
     float src_up_value = rdir * direct[ilev_in];
     float src_dn_value = tdir * direct[ilev_in];
     direct[ilev_out] = tnoscat * direct[ilev_in];
@@ -842,39 +864,7 @@ __device__ __forceinline__ void rrtmgp_sw_pair_layer(
     float ts, float ws, float gs, float mu0_lay,
     float& rdif_value, float& tdif_value, float& rdir, float& tdir,
     float& tnoscat) {
-  const float eps = 1.1920928955078125e-7f;
-  const float min_k = 1.0e4f * eps;
-  const float min_mu = 3.4526698300124393e-4f;
-  const float gamma1 = (8.0f - ws * (5.0f + 3.0f * gs)) * 0.25f;
-  const float gamma2 = 3.0f * ws * (1.0f - gs) * 0.25f;
-  const float kval = sqrtf(fmaxf((gamma1 - gamma2)
-                                 * (gamma1 + gamma2), min_k));
-  const float ex = expf(-ts * kval);
-  const float ex2 = ex * ex;
-  float rt = 1.0f / (kval * (1.0f + ex2) + gamma1 * (1.0f - ex2));
-  rdif_value = rt * gamma2 * (1.0f - ex2);
-  tdif_value = rt * 2.0f * kval * ex;
-  const float mu = fmaxf(min_mu, mu0_lay);
-  const float kmu = kval * mu;
-  float dterm = 1.0f - kmu * kmu;
-  if (fabsf(dterm) < eps) dterm = eps;
-  rt = ws * rt / dterm;
-  const float gamma3 = (2.0f - 3.0f * mu * gs) * 0.25f;
-  const float gamma4 = 1.0f - gamma3;
-  const float alpha1 = gamma1 * gamma4 + gamma2 * gamma3;
-  const float alpha2 = gamma1 * gamma3 + gamma2 * gamma4;
-  const float kg3 = kval * gamma3, kg4 = kval * gamma4;
-  tnoscat = expf(-ts / mu);
-  rdir = rt * (
-      (1.0f - kmu) * (alpha2 + kg3)
-    - (1.0f + kmu) * (alpha2 - kg3) * ex2
-    - 2.0f * (kg3 - alpha2 * kmu) * ex * tnoscat);
-  tdir = -rt * (
-      (1.0f + kmu) * (alpha1 + kg4) * tnoscat
-    - (1.0f - kmu) * (alpha1 - kg4) * ex2 * tnoscat
-    - 2.0f * (kg4 + alpha1 * kmu) * ex);
-  rdir = fmaxf(0.0f, fminf(rdir, 1.0f - tnoscat));
-  tdir = fmaxf(0.0f, fminf(tdir, 1.0f - tnoscat - rdir));
+  rte_sw_pifm(ts, ws, gs, mu0_lay, rdif_value, tdif_value, rdir, tdir, tnoscat);
 }
 
 extern "C" __global__ void rrtmgp_sw_2stream_pair(

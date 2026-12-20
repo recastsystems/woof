@@ -89,19 +89,53 @@ class PassInterval:
                      for i in range(self.steps))
 
 
-class CompiledModelPass:
-    """Single-use graph with an owned allocator, ledger and model lifetime."""
+CAPTURE_ENV = 'WOOF_DFI_CAPTURE'
 
-    def __init__(self, state, graph, stream, pool, ledger, interval, checks):
+
+def capture_enabled() -> bool:
+    """Whether a DFI pass is captured whole and submitted once (opt-in).
+
+    THE DEFAULT RUNS EACH PASS AS IT GOES, on the filter's own stream, with
+    the same hooks in the same order and the forecast's own model step.
+    Breakage this closes: the captured pass needs every scheme of the step
+    to be capturable, and the HRRR and RRFS suites' are not -- legacy RRTMG's
+    first shortwave kernel waited on an event outside the capture, the
+    radiation's solar geometry uploads its latitudes each call, and RUC's
+    fused land surface uploads pointer tables and reads its flags back every
+    step -- so every digital-filter start on those suites stopped before its
+    first step (cudaErrorStreamCaptureIsolation; "the current stream is
+    capturing, so H2D transfers are disallowed").  ``WOOF_DFI_CAPTURE=1``
+    keeps the captured pass, experimental, for a suite whose schemes all
+    capture.
+    """
+    import os
+    return os.environ.get(CAPTURE_ENV, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+class CompiledModelPass:
+    """Single-use graph with an owned allocator, ledger and model lifetime.
+
+    ``executed`` is a pass that ran as it was built (the default, see
+    :func:`capture_enabled`): its work is already on its stream, so
+    submission only marks it, and :meth:`finish` is the same
+    synchronization and health readback.
+    """
+
+    def __init__(self, state, graph, stream, pool, ledger, interval, checks,
+                 *, executed=False):
         self.state, self.graph, self.stream = state, graph, stream
         self.pool, self.ledger, self.interval = pool, ledger, interval
         self.submitted = False
         self.completed = False
         self.checks = checks
+        self.executed = executed
 
     def submit(self):
         if self.submitted:
             raise RuntimeError('a compiled DFI pass may be submitted only once')
+        if self.executed:
+            self.submitted = True
+            return
         from woof.core.dfi_runtime import submit_compiled_pass
         # Mark before submission: a driver failure may leave partial writes.
         self.submitted = True
@@ -148,20 +182,27 @@ def capture_model_pass(state, cfg, interval, *, stream, pool=None,
     ledger = HealthLedger(label='compiled DFI model pass')
     from woof.core.deferred_device_checks import collecting
     checks = []
+    def run_pass():
+        for i, elapsed in enumerate(interval.times()):
+            state.elapsed_seconds = elapsed
+            if before_step is not None:
+                before_step(i)
+            step(state, cfg)
+            if after_step is not None:
+                after_step(i)
+        state.elapsed_seconds = interval.stop_ticks/interval.tick_den
+        if at_end is not None:
+            at_end()
+
     stream.synchronize()  # Setup boundary, before any integration.
     with cp.cuda.using_allocator(pool.malloc), stream, deferring(ledger), collecting(checks):
+        if not capture_enabled():
+            run_pass()
+            return CompiledModelPass(state, None, stream, pool, ledger, interval,
+                                     checks, executed=True)
         stream.begin_capture()
         try:
-            for i, elapsed in enumerate(interval.times()):
-                state.elapsed_seconds = elapsed
-                if before_step is not None:
-                    before_step(i)
-                step(state, cfg)
-                if after_step is not None:
-                    after_step(i)
-            state.elapsed_seconds = interval.stop_ticks/interval.tick_den
-            if at_end is not None:
-                at_end()
+            run_pass()
             graph = stream.end_capture()
         except BaseException:
             try:
@@ -225,20 +266,27 @@ def capture_tree_pass(model, configurations, bindings, coefficients, interval,
         if timing is not None:
             timing.endpoint(node,1)
 
+    def run_pass():
+        integrate(model.root,interval.stop_ticks)
+        for node in model.walk_parent_first():
+            if timing is not None:
+                timing.reset(node,0)
+            if reset:
+                binding = bindings[node.cfg.grid_id]
+                binding.native.reset(backward=backward)
+                binding.import_filtered()
+            if timing is not None:
+                timing.reset(node,1)
+
     stream.synchronize()
     with cp.cuda.using_allocator(pool.malloc), stream, deferring(ledger), collecting(checks):
+        if not capture_enabled():
+            run_pass()
+            return CompiledModelPass(model,None,stream,pool,ledger,interval,checks,
+                                     executed=True)
         stream.begin_capture()
         try:
-            integrate(model.root,interval.stop_ticks)
-            for node in model.walk_parent_first():
-                if timing is not None:
-                    timing.reset(node,0)
-                if reset:
-                    binding = bindings[node.cfg.grid_id]
-                    binding.native.reset(backward=backward)
-                    binding.import_filtered()
-                if timing is not None:
-                    timing.reset(node,1)
+            run_pass()
             graph = stream.end_capture()
         except BaseException:
             try:

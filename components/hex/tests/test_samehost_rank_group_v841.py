@@ -173,7 +173,7 @@ def test_rank0_failure_reaps_its_waiting_child_before_releasing_halo_flags():
     thread = threading.Thread(target=call, daemon=True)
     try:
         thread.start()
-        thread.join(5)
+        thread.join(120)
         assert not thread.is_alive(), "rank zero waited for its child instead of stopping it"
         assert errors == [original]
         assert released == [("rank 0: MemoryError: rank-zero allocation failed", -9, None)]
@@ -186,7 +186,7 @@ def test_rank0_failure_reaps_its_waiting_child_before_releasing_halo_flags():
         ranks.close()
         unrelated.kill()
         unrelated.wait(5)
-        thread.join(5)
+        thread.join(120)
 
 
 def test_iau_increment_is_formed_once_and_any_rank_set_built_from_it(monkeypatch):

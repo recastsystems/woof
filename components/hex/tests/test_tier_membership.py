@@ -102,6 +102,56 @@ ALL_ENTRIES = [(label, entry) for label, entries in sorted(MEMBERSHIP.items())
                for entry in entries]
 
 
+def test_extra_gpu_selection(tmp_path):
+    """The additional device gate must catch unlisted cases without repeating listed ones."""
+    import runpy
+    import subprocess
+    import sys
+
+    battery = BATTERY
+    selection = runpy.run_path(str(battery / "extra_gpu.py"))["selection"]
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_listed.py", "test_mixed.py"):
+        (tests / name).write_text(
+            "import pytest\n"
+            "def test_host(): pass\n"
+            "@pytest.mark.gpu\ndef test_device(): pass\n"
+            "@pytest.mark.gpu\n@pytest.mark.bigcard\ndef test_separate(): pass\n",
+            encoding="utf-8")
+    manifest = tmp_path / "files.txt"
+    manifest.write_text("# excluded here because it already has a route\ntests/test_listed.py\n",
+                        encoding="utf-8")
+    found = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "--disable-warnings",
+         *selection(manifest)], cwd=tmp_path, text=True, capture_output=True, check=True)
+    assert [line for line in found.stdout.splitlines() if "::" in line] == [
+        "tests/test_mixed.py::test_device"]
+
+
+def test_owned_card_cases_have_a_device_tier() -> None:
+    """A CUDA opt-in in a CPU-only file is skipped on every CPU run."""
+    device = set(_entries("gpu_gates.txt"))
+    missing = [name for name in ON_DISK if name not in device
+               and b"HEX_TEST_CUDA" in (ROOT / name).read_bytes()
+               and name != "tests/test_tier_membership.py"]
+    assert not missing, f"owned card tests outside tier 3: {missing}"
+
+
+def test_the_cuda_opt_in_marks_even_a_helper_based_device_test():
+    from conftest import _cupy_scope
+
+    source = """
+@pytest.mark.skipif(os.environ.get("HEX_TEST_CUDA") != "1", reason="owned CUDA card")
+def test_device():
+    cuda.launch()
+
+def test_host():
+    check_grid()
+"""
+    assert _cupy_scope(source) == (False, {"test_device"})
+
+
 def test_every_tier_list_is_here_and_parses() -> None:
     """A census over lists that do not exist passes and protects nothing."""
 
@@ -148,6 +198,10 @@ def test_every_test_file_on_disk_is_named_by_a_tier(test_file: str) -> None:
 #: purpose -- an entry silently gaining a second tier doubles a leg's cost and
 #: makes "which tier owns this file" unanswerable.
 DUAL_TIER_ALLOWED: dict[str, str] = {
+    "tests/test_fct_hoist_identity.py":
+        "tier 1 checks the dispatch threshold, tier 3 checks hoisted kernel words",
+    "tests/test_regional_density_check_no_host_wait.py":
+        "tier 1 checks for boolean indexing, tier 3 compares device flags with the reference",
     "tests/test_coupled_ocean_flux_contracts.py":
         "tier 1 takes the flux signs, units, ownership, gate and door checks; tier 3 takes the gfs_v17 publish on a card",
     "tests/test_ocean_coupled_lake_coast_mask.py":
@@ -242,6 +296,9 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
     "tests/test_ocean_coupled_gfs_v17.py":
         "tier 1 takes the gfs_v17 coupled-ocean hook's routing; tier 3 takes the step rain and the NSST reference "
         "write on the device",
+    "tests/test_ocean_coupled_gfs_v17_driver_untouched.py":
+        "tier 1 takes the icec row's read of the coupled ice from hex's seam; tier 3 takes the mEVP publication on "
+        "the device (nothing added to woof's driver) and the history xice against the gfs-sfcf icec",
     "tests/test_arwen_ngw.py":
         "tier 1 takes the non-orographic drag's switch, refusals, hook places and admission term; tier 3 takes its "
         "tendencies word for word against the native UGWP oracle on the device",
@@ -340,3 +397,62 @@ def test_collection_classifies_each_source_once_and_refreshes_between_calls(tmp_
     tiers.pytest_collection_modifyitems(None, [item])
     assert [m.name for m in item.markers] == ["gpu", "skip"]
     assert len(calls) == 2
+
+
+def test_g0_exports_the_bridges_requested_for_the_paired_engine(tmp_path):
+    """An empty bridge cache must not disable the paired engine's CPU paths."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    if sys.platform != "linux" or shutil.which("bash") is None:
+        pytest.skip("G0 builds Linux shared objects using the bash gate driver")
+
+    # Only the compiler is replaced. Produce exactly the requested binaries.
+    cargo = tmp_path / "cargo"
+    cargo.write_text("""#!/bin/bash
+set -eu
+case "$1" in
+    --version) echo 'compiler boundary check'; exit 0 ;;
+    build) shift ;;
+    *) exit 1 ;;
+esac
+out="$CARGO_TARGET_DIR/release"
+mkdir -p "$out"
+# A default build of grib1_bridge includes src/bin/met_intermediate.rs.
+if [ "${PWD##*/}" = grib1_bridge ]; then
+    touch "$out/met_intermediate"
+    chmod +x "$out/met_intermediate"
+fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --bin) shift; touch "$out/$1"; chmod +x "$out/$1" ;;
+        -p) shift; if [ "$1" = netcdf-writer ]; then touch "$out/libnetcdf_writer.so"; fi ;;
+    esac
+    shift
+done
+""", encoding="utf-8")
+    cargo.chmod(0o755)
+    engine = tmp_path / "engine"
+    for sub in ("rustwx", "grib1_bridge"):
+        (engine / "tools" / sub).mkdir(parents=True)
+    out = tmp_path / "build"
+    env = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], "HOME": str(tmp_path)}
+    subprocess.run(["bash", BATTERY / "rust_test_tools.sh", engine, out], check=True, env=env)
+    expected = {
+        "WOOF_MET_INTERMEDIATE": "met_intermediate",
+        "WOOF_HEX_MET_INTERMEDIATE": "met_intermediate",
+        "GPUWM_RW_FETCH": "rw_fetch",
+        "WOOF_RW_NETCDF": "rw_netcdf",
+        "WOOF_NCWRITE_BRIDGE": "libnetcdf_writer.so",
+        "WOOF_HEX_RW_MPAS_HOSTPREP": "rw_mpas_hostprep",
+        "WOOF_RW_MPAS_HOSTPREP": "rw_mpas_hostprep",
+    }
+    output = subprocess.check_output(
+        ["bash", "-ec", '. "$1"; env', "_", out / "g0-rust-env.sh"], text=True, env=env)
+    exports = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    for key, filename in expected.items():
+        path = out / "target" / "release" / filename
+        assert exports.get(key) == str(path)
+        assert path.is_file()

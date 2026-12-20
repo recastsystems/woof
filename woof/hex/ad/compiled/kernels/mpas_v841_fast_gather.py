@@ -297,7 +297,11 @@ class MeshTransposeCache:
         connectivity arrays at a new device pointer, so a pointer key missed each time and the cache kept new tables
         and their source arrays for the whole window: +25 MiB of card memory per adjoint at 240 km, and at 120 km a
         32 GB card ran out after 9 adjoints. Equal bytes give equal tables, so a restored copy now finds the tables
-        built from the first copy."""
+        built from the first copy.
+
+        A piece of a larger block is copied. With the dynamics reversed in parts the engine's tape is one slab on the
+        card: a table kept as a view of it held the whole slab (18 GB at 120 km) after the engine had closed, and the
+        next part writes other bytes at the same address."""
         if not isinstance(arr, cp.ndarray) or not arr.flags.c_contiguous or arr.size == 0:
             return arr
         dev = int(arr.device.id)
@@ -309,6 +313,11 @@ class MeshTransposeCache:
         for cand in self._canonical_by_layout.get(layout, ()):
             if bool(cp.array_equal(flat, cand.reshape(-1).view(cp.uint8))):
                 return cand
+        root = arr
+        while isinstance(root.base, cp.ndarray):
+            root = root.base
+        if int(root.nbytes) > int(arr.nbytes):   # a piece of the tape's slab, or of any block that others write
+            arr = arr.copy()
         self._canonical_by_layout.setdefault(layout, []).append(arr)
         self._canonical_by_ptr[(dev, int(arr.data.ptr))] = arr
         return arr

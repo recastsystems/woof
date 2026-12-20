@@ -144,7 +144,7 @@ struct Prologue {
     any_outside: bool,
 }
 
-fn run_rows<F>(ny: usize, nx: usize, workers: usize, body: F)
+pub(crate) fn run_rows<F>(ny: usize, nx: usize, workers: usize, body: F)
 where
     F: Fn(usize, usize) + Sync,
 {
@@ -158,10 +158,14 @@ where
         return;
     }
     std::thread::scope(|scope| {
-        for (start, stop) in crate::worker_ranges(ny, count) {
-            let body = &body;
-            scope.spawn(move || body(start * nx, stop * nx));
-        }
+        let handles: Vec<_> = crate::worker_ranges(ny, count)
+            .into_iter()
+            .map(|(start, stop)| {
+                let body = &body;
+                scope.spawn(move || body(start * nx, stop * nx))
+            })
+            .collect();
+        crate::parallel::join_all(handles);
     });
 }
 

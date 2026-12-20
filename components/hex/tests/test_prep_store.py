@@ -381,3 +381,24 @@ def test_the_native_static_flags_are_keyed(tmp_path):
     assert native[0] != plain[0]
     assert native[1]["options"]["native_init"] is True and native[1]["options"]["native_gwd_static"] is True
     assert "native_init" not in plain[1]["options"]  # keys built without the flags are unchanged
+
+
+def test_the_bundled_static_builder_keys_as_the_builder_it_reproduces(monkeypatch):
+    """hex 0.7.8: the wheel's rw_mpas_static (engine-bridges-v0.7.8) writes the 0.7.7 builder's statics byte for byte
+    (data/prep-store-engines.json names the evidence), so its keys are the 0.7.7 builder's and every stored static
+    still hits. Re-pinning the builder without a new attestation would rebuild every stored static on the box."""
+    monkeypatch.delenv(ps.ENV_ENGINES, raising=False)
+    pins = json.loads((Path(ps.__file__).parent / "data/engine-bridges.json").read_text(encoding="utf-8"))
+    bundled = pins["bridges"]["rw_mpas_static"]["sha256"]
+    registry = ps.engine_registry([])
+    assert registry[bundled]["class"] == "sha256:51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2"
+    assert "23ac45bc013bf6d1c3a58a8fe62f2a912ddf4c72a134352565a301466f97b505" in registry[bundled]["evidence"]
+    # A store's or the environment's attestation keeps the final word over the packaged one.
+    other = Path(ps.__file__).parent / "data/prep-store-engines.json"
+    data = json.loads(other.read_text(encoding="utf-8"))
+    data["engines"][bundled]["class"] = "rw-mpas@site"
+    override = Path(os.environ.get("TMPDIR", "/tmp")) / f"prep-engines-{os.getpid()}.json"
+    override.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setenv(ps.ENV_ENGINES, str(override))
+    assert ps.engine_registry([])[bundled]["class"] == "rw-mpas@site"
+    override.unlink()

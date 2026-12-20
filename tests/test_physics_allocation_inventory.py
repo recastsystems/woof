@@ -633,8 +633,18 @@ _PHYSICS_ALLOCATION_INVENTORY = {
     # WOOF_REGIONAL_MYNN_SCRATCH (3.0.12) holds the same four buffers per
     # (card, stream, ncol, nz, nup) in _DMP_AUX_SCRATCH instead: four more
     # sites, the same shapes, made once per key rather than per call.
+    # One more under the experimental WOOF_MYNN_W30=1 only (3.0.16): the
+    # plume ice flux s_awqi, (ncol, nz+1) float32 per DMP call.
     'woof/core/mynn_pbl_gpu.py': {
-        'mynn_dmp_mf_cuda': 8,
+        'mynn_dmp_mf_cuda': 9,
+    },
+    # A kernel module of this scan since 3.0.16, when its mass conversion
+    # (post_run_mass) began to load a kernel of mynn_pbl.cu; the sites are
+    # those it had: `buffer` serves a caller that brings no scratch, and
+    # `driver` makes ktop_plume, (ncol,) int32.  Neither is nest-persistent.
+    'woof/core/mynn471_gpu.py': {
+        'buffer': 1,
+        'driver': 1,
     },
     'woof/core/mynn_pbl_runtime.py': {
         # One growable int32 status block per (device, stream), not per step.
@@ -671,6 +681,9 @@ _PHYSICS_ALLOCATION_INVENTORY = {
     # The RUC soil-tier module allocates nothing; its columns come from
     # the caller's batch.
     'woof/core/ruc_tier.py': {},
+    # ArWen+'s GSD 4.1 driver (experimental, opt-in) allocates nothing: its rows are the ordinary driver's
+    # workspace (mynn_pbl_scratch) and the domain's scratch planes (arwen_plus.scratch_slots).
+    'woof/core/arwen_plus_mynn.py': {},
     'woof/core/mynn_sfclay.py': {
         '_allocate_result': 1,
         '_surface_array': 1,
@@ -1633,12 +1646,14 @@ def test_the_ast_gate_catches_a_raw_allocation():
         anchor, "    sneaky = cp.empty((ncol, nz), dtype=DTYPE)\n" + anchor, 1)
     sites = _allocation_sites(injected, "woof/core/mynn_pbl_gpu.py")
     assert sites, "the scanner did not see an injected cp.empty"
-    assert all(site[2] == "empty" for site in sites)
-    # And the same scanner over the real file sees exactly the recorded
-    # DMP-sibling buffers (4a0bb3f69) and their held twins under
-    # WOOF_REGIONAL_MYNN_SCRATCH (3.0.12), nothing more.
     real_sites = _allocation_sites(source, "woof/core/mynn_pbl_gpu.py")
-    assert len(real_sites) == 8
+    assert (sorted(site[2] for site in sites)
+            == sorted([*(site[2] for site in real_sites), "empty"]))
+    # And the same scanner over the real file sees exactly the recorded
+    # DMP-sibling buffers (4a0bb3f69), their held twins under
+    # WOOF_REGIONAL_MYNN_SCRATCH (3.0.12) and the plume ice flux of
+    # WOOF_MYNN_W30 (3.0.16), nothing more.
+    assert len(real_sites) == 9
     assert {site[1] for site in real_sites} == {"mynn_dmp_mf_cuda"}
 
     unconverted = ROOT / "woof/core/ysu.py"
@@ -1783,7 +1798,7 @@ def test_no_physics_gpu_module_allocates_outside_its_workspace():
     for rel in _CONVERTED:
         assert rel in live, rel
     assert live["woof/core/mynn_pbl_gpu.py"] == {
-        "mynn_dmp_mf_cuda": 8}
+        "mynn_dmp_mf_cuda": 9}
 
 
 def test_the_allocation_allowlist_has_not_rotted():
@@ -2053,7 +2068,7 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/grims.py'] = {'zero_raincv': 1, '__call
 # misc_diag_print: per update 14 float and 3 int partials per reduction
 # block plus their 14/3-word results; drain stacks the queued 14-word
 # vectors.  Bounded by the block count, independent of the level count.
-_PHYSICS_ALLOCATION_INVENTORY['woof/core/misc_diag_print.py'] = {'update': 4, 'drain': 1}
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/misc_diag_print.py'] = {'_reduce': 4, 'drain': 1}
 # Fractional sea ice: one (ny, nx) saturation plane per call.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/noah_fractional_seaice.py'] = {'qsat': 1}
 # Noah surface diagnostics refresh: three (ny, nx) output planes per call
@@ -2140,6 +2155,11 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/wind_fitch480.py'] = {}
 # - initialize_physics 78 -> 79: the Noah-MP wetland planes (noahmp_wetland=1 only;
 #   fold of fold/noahmp-clean fda9634eea), counted again after the absolute update.
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py'].update({'initialize_physics': 79})
+# 3.0.16, only under ruc_snow_closure: initialize_physics 79 -> 80, ruc_swe_lo,
+# one (ny, nx) float32 plane once per domain; ruc_snow_soil_step_cuda 11 -> 12,
+# one horizontal plane of ones on the per-leaf route.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py']['initialize_physics'] += 1
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/ruc_gpu.py']['ruc_snow_soil_step_cuda'] += 1
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/sfclay.py']['_dx_plane'] = 1
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/shinhong.py']['launch_shinhong_480'] = 4
 # - satmedmf (SA-TKE-EDMF, bl_pbl_physics = 901) fetches its kernels through get_kernel
@@ -2180,3 +2200,14 @@ _PHYSICS_ALLOCATION_INVENTORY["woof/core/mynn_pbl_runtime.py"]["_borrow_mynn_sca
 _PHYSICS_ALLOCATION_INVENTORY["woof/core/dycore.py"]["_cached_unit_msf"] = 1
 _PHYSICS_ALLOCATION_INVENTORY["woof/core/dycore.py"]["_cached_unit_msf_ready"] = 1
 _PHYSICS_ALLOCATION_INVENTORY["woof/core/physics.py"]["_prepare_atmosphere_fused"] = 9
+
+# 3.0.16, the opt-in physics options (docs/physics-options.md). Their field-sized work comes from named, priced
+# scratch slots (preflight.scratch_slot_registry); cloud_shadow_3d = 1 makes the two (ny, nx) fluxes it returns,
+# once a radiation call.
+_PHYSICS_ALLOCATION_INVENTORY["woof/core/cloud_shadow3d.py"] = {"redistribute": 2}
+_PHYSICS_ALLOCATION_INVENTORY["woof/core/pbl3d.py"] = {}
+_PHYSICS_ALLOCATION_INVENTORY["woof/core/p3_wet_ice.py"] = {}
+
+# 3.0.18, refusal audit row 26: the deeper Thompson fallout capacities are compiled (cp.RawModule) by their own
+# module, which allocates nothing on the card; its fallout arrays are per-thread locals sized by the capacity.
+_PHYSICS_ALLOCATION_INVENTORY["woof/core/thompson_deep.py"] = {}

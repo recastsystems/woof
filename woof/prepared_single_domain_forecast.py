@@ -44,6 +44,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from woof.core import streaming  # noqa: E402
+from woof.resume import (  # noqa: E402
+    add_retention_argument, apply_retention_argument, newest_set_by_default)
 from woof import __version__  # noqa: E402
 from woof.config import EPSSM_AUTO, radiation_scheme_ids  # noqa: E402
 from woof.core.nssl2_contract import (  # noqa: E402
@@ -740,7 +742,10 @@ MAPPED_OPTIONAL_PROOF_KEYS = frozenset({
     "statics_corridor", "source_vertical_ladder", "soil_temperature_repair",
     "soil_moisture_floor",
     "initial_perturbation", "posting", "initial_source", "source_pairing", "storm_merge",
-    "vortex_initialization"})
+    "vortex_initialization",
+    # A roster member's large-scale anomaly (woof.ensemble.roster_anomaly),
+    # bound to the cache identity below; absent for every other bundle.
+    "member_anomaly"})
 #: The two spellings of one preparation's forcing axis.  A mapped
 #: preparation whose forcing times are whole hours apart writes
 #: ``forcing_hours``; one whose times are not (a hex parent's 15-minute
@@ -1320,10 +1325,9 @@ def runner_capabilities() -> dict[str, object]:
             "physics_profile_ids_semantics": source_profile_ids_semantics,
             "limitations": [
                 "initialises from RAP's 32 km awip32 pressure-level "
-                "product; the 13 km CONUS products are not reachable as "
-                "tables (awp130pgrb has no soil state, and the native "
-                "wrfprs grid is rotated lat-lon GDT 32769, outside the "
-                "declared grid families)",
+                "product; RAP at 13 km is the rap13 (its own rotated grid, "
+                "pressure levels), rap-native-na (the same grid, hybrid "
+                "levels) and rap-native (CONUS, hybrid levels) sources",
                 "not yet accepted by unchanged stock WRF",
             ],
         },
@@ -1601,6 +1605,8 @@ def runner_capabilities() -> dict[str, object]:
                 "icon-d2": "uniform-positive-whole-hour",
                 "rap": "uniform-positive-whole-hour",
                 "rap-native": "uniform-positive-whole-hour",
+                "rap13": "uniform-positive-whole-hour",
+                "rap-native-na": "uniform-positive-whole-hour",
                 "rrfs": "uniform-positive-whole-hour",
             },
             "forcing_must_cover_run": True,
@@ -1830,6 +1836,36 @@ def _history_output_schedule(
         raise ValueError("history cadence produces duplicate WRF filenames")
     return tuple(record for record in records
                  if after_seconds is None or record[0] > after_seconds)
+
+
+def _root_output_schedule(exp, cadence_seconds, *, clock, restored_seconds,
+                          begin_seconds, end_seconds):
+    """The root's hash-bound history schedule, in model time.
+
+    A digital-filter launch (dfi_opt = 1) starts the forecast from the
+    filtered state at the window's midpoint, and WRF's history alarms follow
+    it: :meth:`woof.core.clock.DomainClock.history_due` counts from
+    ``dfi_start_ticks``, which a resume restores from its checkpoint.  The
+    schedule is laid from that instant.  Breakage this closes: a DFL run's
+    36 five-minute frames (06:03:45 onward) were held to the unshifted 37
+    and the finished run was failed ("history handoff published 36 frames,
+    expected 37").  Without the filter the shift is 0 and the schedule is
+    the one every run had.
+    """
+
+    shift = float(getattr(clock, "dfi_start_ticks", 0) or 0) / float(clock.tick_den)
+    schedule = _history_output_schedule(
+        start_time=exp.start_time + timedelta(seconds=shift),
+        run_seconds=float(exp.run_seconds) - shift,
+        cadence_seconds=cadence_seconds,
+        after_seconds=(None if restored_seconds is None
+                       else restored_seconds - shift),
+        begin_seconds=begin_seconds, end_seconds=end_seconds,
+        interval2_seconds=exp.root.run.history_interval2_s,
+        change_seconds=exp.root.run.history_interval_change_s)
+    if not shift:
+        return schedule
+    return tuple((offset + shift, valid, name) for offset, valid, name in schedule)
 
 
 def _root_history_window(exp) -> tuple[float, float | None]:
@@ -2918,7 +2954,8 @@ def _stability_diagnosis(sample: Mapping[str, object], state, run) -> str:
     )
 
 
-def _atomic_json(path: Path, payload, *, heartbeat: bool = False) -> None:
+def _atomic_json(path: Path, payload, *, heartbeat: bool = False,
+                 durable: bool = True) -> None:
     """Publish one JSON document atomically, via the supervisor's replace.
 
     ``heartbeat=True`` marks the progress publications a watcher is TOLD
@@ -2932,7 +2969,8 @@ def _atomic_json(path: Path, payload, *, heartbeat: bool = False) -> None:
     worker stays up.
     """
     atomic_write_json(Path(path), _strict_json(payload),
-                      _quarantine_on_permission_error=heartbeat)
+                      _quarantine_on_permission_error=heartbeat,
+                      durable=durable)
 
 
 def _duplicate_checked_object(pairs):
@@ -3438,6 +3476,37 @@ def _physics_update_count(component) -> int:
     if value < 0:
         raise ValueError("physics update count cannot be negative")
     return value
+
+
+def _domain_physics_activity(driver, bundle):
+    """Sample the domain clock, producer ledger and first global cell.
+
+    The store template never advances. A restored adapter counts calls
+    only since restore, while the driver clock includes the prefix.
+    """
+    if driver is None:
+        return {"radiation_update_count": 0, "microphysics_update_count": 0,
+                "surface_radiation_policy": "disabled", "surface_radiation_carriers": {}}
+    if bundle is None:
+        calls = driver.call_counts
+        updates = driver.microphysics_updates
+        ledger, fields = driver.carriers, driver.fields
+    else:
+        from woof.core.radiation_carriers import CarrierContract
+
+        clock = bundle.scalars
+        calls = clock["call_counts"]
+        updates = clock["microphysics_updates"]
+        ledger = CarrierContract(clock["surface_radiation_policy"])
+        ledger.restore(clock["carriers"])
+        fields = {name: bundle.store["fields/" + name] for name in ledger.records
+                  if "fields/" + name in bundle.store}
+    return {
+        "radiation_update_count": int(calls["radiation"]),
+        "microphysics_update_count": int(updates),
+        "surface_radiation_policy": str(ledger.policy),
+        "surface_radiation_carriers": _strict_json(ledger.report(fields=fields)),
+    }
 
 
 def _validate_restored_cache_receipt(
@@ -6188,6 +6257,11 @@ def _validate_source_identity(
                     or identity.get("initial_source") != proof["initial_source"]):
                 raise ValueError("prepared initial analysis differs from the proof's source evidence")
             allowed.add("initial_source")
+        if "member_anomaly" in proof or "member_anomaly" in identity:
+            if ("member_anomaly" not in proof
+                    or identity.get("member_anomaly") != proof["member_anomaly"]):
+                raise ValueError("prepared member anomaly differs from the proof's source evidence")
+            allowed.add("member_anomaly")
         if "static_highres" in identity:
             # Shared preflight below compares this owner-normalized block
             # with the exact experiment authority for every source family.
@@ -6211,6 +6285,13 @@ def _validate_source_identity(
             if identity["water_temperature_overlay"] != expected_overlay:
                 raise ValueError("mapped water-temperature overlay identity differs from its declared bytes")
             allowed.update(case_fields)
+            if "gfs_snow_convention" in identity:
+                from woof.case_data import gfs_preparation_policy_from_config
+                declared = gfs_preparation_policy_from_config(
+                    experiment_config, data, expected_sha256=experiment_config_sha256)
+                if identity["gfs_snow_convention"] != declared["gfs_snow_convention"]:
+                    raise ValueError("mapped gfs_snow_convention differs from experiment authority")
+                allowed.add("gfs_snow_convention")
         if layout == "mapped-hierarchy-d01-v1":
             allowed.update({
                 "target_contract", "nested_source_orography",
@@ -6437,6 +6518,59 @@ def _validate_cache_metadata(
     _refuse_stale_boundary(
         cfg, metadata, published=boundary_publication, source=source,
         prepared_root=prepared_root)
+
+
+def refuse_ring_without_numbers(cfg, reader, *, source: str,
+                                prepared_root: Path | None) -> None:
+    """Refuse to START on a preparation whose ring should hold numbers and does not.
+
+    Until 3.0.16 the lateral boundary of TEMPO and of Thompson graupel-hail
+    (woof.boundary_fields HANDOVER_SEEDED_NUMBERS), and until 3.0.17 that of
+    RCON (mp_physics = 29), brought the source's cloud, rain and ice in
+    without their numbers, and the scheme sized them at its limits for the
+    whole forecast; the same preparation's start lacks them too
+    (woof.boundary_fields RING_NUMBERS_SINCE names the release per scheme).
+    Only a start is refused here: a resume is judged against its
+    checkpoint's own identity.
+    """
+    from woof.boundary_fields import (RING_NUMBERS_SINCE,
+                                       cold_start_number_pairs)
+    since = RING_NUMBERS_SINCE.get(int(getattr(cfg, "mp_physics", 0) or 0))
+    if since is None:
+        return
+    header = getattr(reader, "header", None)
+    metadata = header.get("metadata") if isinstance(header, Mapping) else None
+    lbc = metadata.get("lbc") if isinstance(metadata, Mapping) else None
+    intervals = lbc.get("intervals") if isinstance(lbc, Mapping) else None
+    for interval in intervals if isinstance(intervals, (list, tuple)) else ():
+        fields = interval.get("fields") if isinstance(interval, Mapping) else None
+        held = set(fields) if isinstance(fields, (list, tuple)) else set()
+        lacking = [f"{number} (of {mass})" for mass, number
+                   in cold_start_number_pairs(cfg)
+                   if mass in held and number not in held]
+        if lacking:
+            raise ValueError(
+                ("this prepared cache" if prepared_root is None
+                 else f"the prepared cache under {prepared_root}")
+                + f" was made before {since}: its lateral boundary brings "
+                "cloud, rain and ice in with no number concentration "
+                f"({', '.join(lacking)}), and the scheme (mp_physics = "
+                f"{int(cfg.mp_physics)}) sizes such a mass at its limits.  "
+                f"Re-prepare it: {_reprepare_action(source, prepared_root)}")
+
+
+def refuse_start_without_ring_numbers(inputs) -> None:
+    """:func:`refuse_ring_without_numbers` on one forecast's bound inputs: a
+    single domain's, a tree's (its root), or one ensemble member's."""
+    from woof.boundary_fields import RING_NUMBERS_SINCE
+    root = getattr(getattr(inputs, "experiment", None), "root", None)
+    cfg = getattr(root, "run", None)
+    if int(getattr(cfg, "mp_physics", 0) or 0) not in RING_NUMBERS_SINCE:
+        return
+    domains = getattr(inputs, "domains", None)
+    refuse_ring_without_numbers(
+        cfg, getattr(domains[0] if domains else inputs, "cache_reader", None),
+        source=inputs.source, prepared_root=inputs.prepared_root)
 
 
 def _boundary_publication(source: str, mapped_paths) -> tuple[str, ...]:
@@ -7170,6 +7304,7 @@ def preflight_prepared_forecast(
         run_seconds: float, history_interval_seconds: float,
         domain_bundle: Path | None = None,
         tiles=None, devices: int | None = None, devices_options=None,
+        hosts: str | None = None,
         simulated_radar=None, radar_heating=None,
         runtime_run_overrides: Mapping[str, object] | None = None,
         runtime_history_variables: tuple[str, ...] | None = None,
@@ -7233,7 +7368,7 @@ def preflight_prepared_forecast(
         run_seconds=run_seconds,
         history_interval_seconds=history_interval_seconds,
         domain_bundle=domain_bundle, tiles=tiles, devices=devices,
-        devices_options=devices_options,
+        devices_options=devices_options, hosts=hosts,
         **({} if runtime_history_variables is None else
            {"runtime_history_variables": runtime_history_variables}),
         **({} if runtime_run_overrides is None else
@@ -7981,12 +8116,17 @@ def preflight_prepared_forecast(
                   f"declares (mode = '{declared.mode}'); the flag is the "
                   "later and more specific statement, and [tiles] binds "
                   "no identity either way", file=sys.stderr)
+        if declared is not None and tiles.enabled:
+            tiles = streaming.with_vram_budget(tiles, declared.vram_budget_bytes)
         exp = replace(exp, tiles=tiles)
     if devices_options is not None:
         exp = replace(exp, devices=devices_options)
     if devices is not None:
         from woof.core.devices import override_device_count
         exp = replace(exp, devices=override_device_count(exp.devices, devices))
+    if hosts is not None:
+        from woof.core.devices import override_hosts
+        exp = replace(exp, devices=override_hosts(exp.devices, hosts))
     from woof.free_threading import refuse_multi_card_under_gil
     refuse_multi_card_under_gil(exp.devices.count, "prepared forecast")
     from woof.simulated_radar_config import apply_execution_options
@@ -8821,7 +8961,7 @@ def _admit_devices_forecast(exp, cfg, *, geography, forcing_intervals,
     from woof.core.device_probe import cuda_device_identity
     from woof.core.device_inventory import DeviceLocalMemoryProfile
     from woof.core.preflight import read_compile_platform, device_free_and_total_bytes
-    for dev in set(exp.devices.device_ids()):
+    for dev in set(exp.devices.local_device_ids()):
         with cp.cuda.Device(dev):
             free, total = device_free_and_total_bytes(dev)
             measured["cards"][dev] = {"free_bytes": free, "total_bytes": total}
@@ -8878,7 +9018,7 @@ def _admit_devices_forecast(exp, cfg, *, geography, forcing_intervals,
         # template is already excluded from free memory and already included
         # in the price. Credit only its exact priced array spans, not every
         # allocation the process happens to hold.
-        first = exp.devices.device_ids()[0]
+        first = exp.devices.local_device_ids()[0]
         template_price = next(row["template_bytes"] for row in estimate["cards"]
                               if row["card"] == first)
         credit = min(template_price, priced_template_live_bytes(template, cfg, device=first))
@@ -8979,7 +9119,7 @@ def _devices_step_observer(node, stepper, options, history, peaks, observer=None
             if name in stepper.report:
                 row[name] = stepper.report[name]
         history.append(row)
-        for dev in set(options.device_ids()):
+        for dev in set(options.local_device_ids()):
             with cp.cuda.Device(dev):
                 pool = cp.get_default_memory_pool()
                 current = {"pool_used_bytes": int(pool.used_bytes()),
@@ -9078,7 +9218,7 @@ def _devices_output_road(run):
 
 
 def _choose_stream_init_road(mode: str, *, decision, reader, cfg=None,
-                             device_memory=None,
+                             device_memory=None, tile_budget_bytes=None,
                              resident_estimate=None) -> tuple[str, dict | None]:
     """Which road this forecast initializes on, and the numbers behind it.
 
@@ -9091,9 +9231,7 @@ def _choose_stream_init_road(mode: str, *, decision, reader, cfg=None,
     ``resident`` and ``store`` force a road.  ``store`` is forced by the
     bit-parity gate, which needs the store-direct road to run on a domain that
     WOULD have fitted so the two can be compared frame for frame; ``resident``
-    on a domain that cannot fit fails exactly where it fails today, inside the
-    allocation, rather than being silently rescued into a mode the caller
-    asked not to be in.
+    still honors an explicit tile budget before the resident allocation.
     """
 
     if mode not in STREAM_INIT_CHOICES:
@@ -9116,10 +9254,11 @@ def _choose_stream_init_road(mode: str, *, decision, reader, cfg=None,
 
     from woof.boundary_fields import source_boundary_species
 
+    free_bytes, total_bytes = device_memory or _free_device_bytes()
+    if tile_budget_bytes is not None:
+        free_bytes = min(free_bytes, tile_budget_bytes)
     pricing = _stream_init_pricing(
-        _prepared_state_manifest_bytes(reader),
-        *(device_memory if device_memory is not None
-          else _free_device_bytes()),
+        _prepared_state_manifest_bytes(reader), free_bytes, total_bytes,
         columns=(None if cfg is None else int(cfg.nx) * int(cfg.ny)),
         nz=(None if cfg is None else int(cfg.nz)),
         cfg=cfg, resident_estimate=resident_estimate,
@@ -9182,6 +9321,10 @@ def _choose_stream_init_road(mode: str, *, decision, reader, cfg=None,
             f"radiation transient, both on the card while the resident state "
             f"is), for a {peak:.2f} GiB peak")
     if mode == "resident":
+        if tile_budget_bytes is not None and pricing["resident_peak_bytes"] > free_bytes:
+            raise ValueError(
+                f"--stream-init resident needs {pricing['resident_peak_bytes']:,} bytes "
+                f"against a budget of {free_bytes:,} bytes. Use --stream-init store.")
         road = "resident"
         why = (f"--stream-init resident was asked for, so the resident state "
                f"is built whether or not it fits; {priced_as}")
@@ -9842,8 +9985,60 @@ from woof.hydro.runtime import forecast_scope as _hydro_forecast_scope
 from woof.ingest.lake_state import skips_analysis_on_resume as _skips_lake_analysis_on_resume
 
 
+def _dfi_resident_experiment(exp, *, stream_init: str = "auto"):
+    """The experiment a digital-filter start runs: the whole domain resident.
+
+    Breakage this closes: ``woof go`` on one domain with ``dfi_opt`` set
+    ran no filter and said nothing (rrfs-ens-hi m001 2026-12-08T06, 3 km
+    132 x 106: no DFI phase in progress.jsonl, history f00-f03 the same
+    bytes as the run without ``dfi_opt``).  This runner had no DFI call;
+    the tree and case-data routes call
+    :func:`woof.core.dfi_initialization.initialize_tree`, and so does this
+    one now.
+
+    The signed passes keep the complete state on one card, so, as on the
+    tree route, ``[tiles]`` is set aside for the run (and said, when a
+    table asked for it).  The two roads that cannot hold the domain on one
+    card are refused by name before anything is restored: ``[devices]``
+    and ``--stream-init store``.  ``exp`` is returned unchanged when no
+    ``[tiles]`` table is configured.
+    """
+
+    selector = int(exp.root.run.dfi_opt)
+    if getattr(getattr(exp, "devices", None), "enabled", False):
+        raise ValueError(
+            f"dfi_opt = {selector} (digital-filter initialization) needs the "
+            "whole domain resident on one card for its startup passes, and "
+            "[devices] splits it across cards.  The filter runs on one card: "
+            "drop [devices] for this run, or set dfi_opt = 0.")
+    if stream_init == "store":
+        raise ValueError(
+            "--stream-init store builds the domain straight into a pinned "
+            f"host store, and dfi_opt = {selector} (digital-filter "
+            "initialization) needs the whole domain resident on the card for "
+            "its startup passes.  Drop --stream-init store (the filter runs "
+            "on the resident road), or set dfi_opt = 0.")
+    tiles = getattr(exp, "tiles", None) or streaming.OFF
+    configured = [label for label, options in
+                  [("[tiles]", tiles)] + [(f"d{int(dc.grid_id):02d} tiles", dc.tiles)
+                                          for dc in exp.domains
+                                          if getattr(dc, "tiles", None) is not None]
+                  if getattr(options, "enabled", False)]
+    if configured:
+        print(f"prepared forecast: dfi_opt = {selector} runs its digital "
+              "filter on the whole domain resident on the card, so "
+              f"{', '.join(configured)} is set aside for this run (as on the "
+              "domain-tree route)", flush=True)
+    if not configured and all(getattr(dc, "tiles", None) is None
+                              for dc in exp.domains) and not tiles.enabled:
+        return exp
+    return replace(exp, tiles=streaming.OFF,
+                   domains=tuple(replace(dc, tiles=None) for dc in exp.domains))
+
+
 @_hydro_forecast_scope
 @_skips_lake_analysis_on_resume
+@streaming.tile_pool_scope()
 def run_prepared_forecast(
         inputs: PreparedForecastInputs, *, output_directory: Path,
         observer=None, first_products=None, stream_init: str = "auto",
@@ -9902,6 +10097,10 @@ def run_prepared_forecast(
     # (woof.core.regional_speed.arwen_door_scope).
     from woof.core import regional_speed as _regional_speed
     _regional_speed.arwen_door_scope()
+    # ARWEN_PLUS=1 (experimental, woof.core.arwen_plus): what it does not run is refused before the restore.
+    from woof.core import arwen_plus as _arwen_plus
+    _arwen_plus.activate()
+    _arwen_plus.validate_experiment(inputs.experiment)
     if restart is not None:
         # A resume continues its checkpoint's TEMPO generation.
         from dataclasses import replace as _replace_inputs
@@ -9921,6 +10120,17 @@ def run_prepared_forecast(
             **({"prestaged_boundaries": prestaged_boundaries}
                if prestaged_boundaries is not None else {}))
 
+    if restart is None:
+        refuse_start_without_ring_numbers(inputs)
+    # DIGITAL-FILTER INITIALIZATION (dfi_opt), on this route as on the tree
+    # and case-data routes: a fresh start only (a resume continues its
+    # checkpoint's filtered trajectory), on the resident road.
+    dfi_startup = bool(inputs.experiment.root.run.dfi_opt) and restart is None
+    if dfi_startup:
+        resident = _dfi_resident_experiment(inputs.experiment,
+                                            stream_init=stream_init)
+        if resident is not inputs.experiment:
+            inputs = replace(inputs, experiment=resident)
     # The single-domain regional route compiles the configuration's whole
     # recorded kernel set on every core now, the same call the domain-tree
     # runner makes (woof.kernel_plan).  Without it this route never bound a
@@ -9945,6 +10155,7 @@ def run_prepared_forecast(
     import cupy as cp
 
     from woof.core.clock import build_schedule, resolve_clock
+    from woof.core.multihost import cfl_source as _hosts_cfl
     from woof.core.dycore import (
         enable_wrf_cfl_recording, reset_wrf_cfl_recording,
         stability_gate_failed, take_wrf_cfl,
@@ -9966,7 +10177,7 @@ def run_prepared_forecast(
     from woof.io.wrfout import PerDomainWrfoutWriters
     from woof.state_digest import canonical_state_digest
 
-    from woof.progress_log import ProgressOptions
+    from woof.progress_log import ProgressOptions, StepLogResume
 
     outdir = Path(output_directory).resolve()
     progress_path = outdir / "progress.json"
@@ -10061,7 +10272,8 @@ def run_prepared_forecast(
         run_seconds=float(exp.run_seconds),
         # See the tree runner: scope-1 flag, read from the root, and it
         # decides both the `dt` field and the stream's schema string.
-        adaptive_dt=bool(exp.root.run.use_adaptive_time_step))
+        adaptive_dt=bool(exp.root.run.use_adaptive_time_step),
+        resume=StepLogResume.from_checkpoint(restart))
     timing = {}
     # The preflight ran BEFORE this function -- it is what decided this
     # function may run at all -- so its number is handed in rather than
@@ -10159,9 +10371,10 @@ def run_prepared_forecast(
         # that cannot fit stopped in a CUDA out-of-memory while being built.
         streaming.admit_pinned_road(cfg, tiles_options, stream_decision,
                                     machine=admission_machine)
+        streaming.limit_tile_pool(tiles_options, stream_decision)
         init_road, init_receipt = _choose_stream_init_road(
             stream_init, decision=stream_decision, reader=inputs.cache_reader,
-            cfg=cfg, resident_estimate=resident_estimate, device_memory=(
+            tile_budget_bytes=tiles_options.vram_budget_bytes, cfg=cfg, resident_estimate=resident_estimate, device_memory=(
                 None if admission_machine is None or
                 not _stream_producer_reserve(stream_head, identity=admission_identity) else
                 (int(admission_machine.vram_bytes), _free_device_bytes()[1])))
@@ -10228,7 +10441,7 @@ def run_prepared_forecast(
             }
             if block is not None:
                 payload["waiting"] = block
-            _atomic_json(progress_path, payload, heartbeat=True)
+            _atomic_json(progress_path, payload, heartbeat=True, durable=False)
 
         def say(line):
             print(line, file=sys.stderr, flush=True)
@@ -10299,7 +10512,7 @@ def run_prepared_forecast(
                                 step_log, kernel_cache_census)
         started = time.perf_counter()
         if getattr(getattr(exp, "devices", None), "enabled", False):
-            cp.cuda.Device(exp.devices.device_ids()[0]).use()
+            cp.cuda.Device(exp.devices.local_device_ids()[0]).use()
         loader_memory = streaming.radiation_footprint(
             cfg, tiles_options, resident_estimate=resident_estimate,
             machine=planning_machine).prepared_memory
@@ -10354,7 +10567,7 @@ def run_prepared_forecast(
         _validate_restored_source_adapter(
             inputs.cache_reader.metadata.get("user", {}), inputs.source)
         # The SLAB-HEIGHT template's driver.  Its scheme selection, its
-        # radiation carrier policy and its per-carrier provenance are
+        # radiation carrier policy and its static configuration are
         # properties of the configuration and identical at every height; its
         # ARRAYS are one slab's and are never read for a domain quantity (see
         # the receipt's swdown/rainnc reductions, which come off the store).
@@ -10472,6 +10685,10 @@ def run_prepared_forecast(
         1: SimpleNamespace(
             static_fields=inputs.static, geog_selection=None,
             streamed_store=bundle,
+            # The filtered start's wrfinput_initialized_d01 is written from
+            # this route's own prepared cache, static file and geometry
+            # receipt (woof.core.dfi_output.DfiOutput._initialized_prepared).
+            **({"dfi_prepared_bundle": inputs} if dfi_startup else {}),
             initial_result=(
                 restored.initial_result if bundle is None
                 else SimpleNamespace(coord=bundle.coord, base=bundle.base,
@@ -10480,6 +10697,27 @@ def run_prepared_forecast(
 
     from woof.ensemble.runtime_context import bind_current_member_model
     bind_current_member_model(model)
+
+    dfi_receipt = None
+    if dfi_startup:
+        # Before the initial health gate and the history writers, as on the
+        # tree route: the gate reads, and f00 is written from, the filtered
+        # start.  The filter's phase goes into this run's progress.jsonl.
+        from woof.core.dfi_initialization import initialize_tree
+        from woof.progress_log import publish_step_log
+        publish_step_log(model, step_log)
+        started = time.perf_counter()
+        dfi_passes = initialize_tree(model, start_time=exp.start_time,
+                                     output_directory=outdir)
+        timing["dfi_initialization"] = time.perf_counter() - started
+        dfi_receipt = {
+            "dfi_opt": int(cfg.dfi_opt), "dfi_nfilter": int(cfg.dfi_nfilter),
+            "forecast_start_seconds": float(node.clock.ticks / node.clock.tick_den),
+            "passes": [{key: row.get(key) for key in
+                        ("backward", "start", "stop", "dt", "steps")}
+                       for row in dfi_passes],
+            "record": "dfi-initialization.json",
+        }
 
     if bundle is None:
         initial_health = _strict_json(vars(
@@ -10558,6 +10796,8 @@ def run_prepared_forecast(
     forecast_started = time.perf_counter()
 
     def history_handler(_model, current, ticks):
+        if print_token is not None:
+            native_print.drain(print_rows, outdir / "diagnostic-timeseries.json")
         # ASKED OF THE STEPPER.  ``steppers`` is bound below and read here at
         # CALL time, which is after ``streaming.steppers_for_tree`` has run.
         # It matters because the gate two lines down --
@@ -10571,34 +10811,17 @@ def run_prepared_forecast(
         # for a resident domain, so nothing changes for a run that
         # configures no [tiles].
         stepper = steppers.get(int(current.cfg.grid_id))
-        # THE ANALYSIS FRAME ON THE STORE-DIRECT ROAD.  Before the first
-        # sweep there is no fold, and ``StreamedStability`` answers that one
-        # instant from the resident state instead -- correct for a domain
-        # attached FROM a state, because attach copied it and neither has
-        # moved since.  Here the only state is the slab-height template, so
-        # that same branch would report the last slab's maxima as the
-        # domain's: a plausible number that is not this domain's, in the
-        # receipt, on the exact axis the fold exists to stop lying about.
-        # Refused by name instead, and the gate is skipped for this one frame
-        # rather than run on the wrong memory -- there is nothing to catch
-        # yet, because nothing has been integrated.
-        if bundle is not None and int(getattr(stepper, "steps", 0)) == 0:
-            report = {
-                "folded": False,
-                "why": ("the store-direct road has no domain-shaped state to "
-                        "reduce and the per-tile fold has no record before "
-                        "the first sweep, so the analysis frame carries no "
-                        "stability sample rather than the slab template's"),
-            }
-            gate_failed = False
-        else:
-            report = _gate_vertical_courant(
-                streaming.stability_observer(stepper)(
-                    current.state, current.cfg.run,
-                    boundary_width=current.cfg.run.spec_bdy_width),
-                take_wrf_cfl(int(current.cfg.grid_id)))
-            gate_failed = stability_gate_failed(
-                report, max_cfl=10.0, max_w_ms=150.0)
+        # At t=0 a store-direct domain only has a template on the
+        # state. Fold the initialized ranks just as for a nested grid.
+        initial_store = (bundle is not None and int(getattr(stepper, "steps", 0)) == 0)
+        report = _gate_vertical_courant(
+            streaming.stability_observer(stepper)(
+                current.state, current.cfg.run,
+                boundary_width=current.cfg.run.spec_bdy_width,
+                **({"store_owner": stepper} if initial_store else {})),
+            _hosts_cfl(take_wrf_cfl)(int(current.cfg.grid_id)))
+        gate_failed = stability_gate_failed(
+            report, max_cfl=10.0, max_w_ms=150.0)
         sample = {
             "ticks": int(ticks),
             "elapsed_seconds": float(current.clock.elapsed_seconds),
@@ -10669,7 +10892,7 @@ def run_prepared_forecast(
                 "last_durable_wrfout": (
                     None if not durable_paths
                     else str(durable_paths[-1].resolve())),
-            }, heartbeat=True)
+            }, heartbeat=True, durable=False)
         if seam_waits is not None and elapsed < float(exp.run_seconds):
             if clock_guard is not None:
                 from woof.ingest.boundary_stream import keep_interval_check
@@ -10887,6 +11110,7 @@ def run_prepared_forecast(
             # checkpoint inherits that label (A181).
             pending = write_tree_restart(
                 outdir, tree, valid, auto_epssm=exp.auto_epssm,
+                hydrometeor_ring=hydrometeor_ring_checkpoint(),
                 defer_publish=True,
                 # Strict mode writes a canonical archive, which is defined
                 # for one domain; a tree handed to this door keeps the
@@ -10954,10 +11178,14 @@ def run_prepared_forecast(
             node, steppers[int(node.cfg.grid_id)], exp.devices,
             devices_history, devices_peaks, committed_step_observer)
     history_frames: list = []
-    # What the ring serves is recorded interval by interval as it is held
-    # (lateral_bc._held_host_sides); this run's record starts empty.
-    from woof.ingest.lateral_bc import reset_hydrometeor_ring_ledger
-    reset_hydrometeor_ring_ledger()
+    # A resume continues the root's interval-weighted boundary diagnostic.
+    from woof.ingest.lateral_bc import (
+        hydrometeor_ring_checkpoint, reset_hydrometeor_ring_ledger)
+    reset_hydrometeor_ring_ledger(
+        None if restart_info is None else
+        restart_info.headers_by_grid_id.get(int(model.root.cfg.grid_id), {}).get("hydrometeor_ring"))
+    from woof.core import misc_diag_print as native_print
+    print_rows, print_token = native_print.begin() if getattr(cfg, "diag_print", 0) else ([], None)
     try:
         memory_watch.start()
         stall_watch.arm()
@@ -11051,6 +11279,8 @@ def run_prepared_forecast(
     finally:
         # A forecast that never reached step 1 must not leave a timer
         # thread waiting to announce a compile for a run that is over.
+        if print_token is not None:
+            native_print.end(print_token)
         stall_watch.disarm()
         memory_watch.stop()
         reset_wrf_cfl_recording()
@@ -11059,6 +11289,8 @@ def run_prepared_forecast(
             radar_heating_hook.detach()
         if nudging_hook is not None:
             nudging_hook.detach()
+    if print_rows:
+        native_print.drain(print_rows, outdir / "diagnostic-timeseries.json")
     # After the drain: every frame this run will ever commit is durable
     # and has its marker, so the run_end record is true when it is read.
     step_log.close(status="SUCCESS")
@@ -11068,12 +11300,10 @@ def run_prepared_forecast(
     cadence_receipt = _validate_hash_bound_history_cadence(
         exp, cadence_seconds)
     begin_s, end_s = _root_history_window(exp)
-    output_schedule = _history_output_schedule(
-        start_time=exp.start_time, run_seconds=exp.run_seconds,
-        cadence_seconds=cadence_seconds, after_seconds=restored_seconds,
-        begin_seconds=begin_s, end_seconds=end_s,
-        interval2_seconds=exp.root.run.history_interval2_s,
-        change_seconds=exp.root.run.history_interval_change_s)
+    output_schedule = _root_output_schedule(
+        exp, cadence_seconds, clock=node.clock,
+        restored_seconds=restored_seconds, begin_seconds=begin_s,
+        end_seconds=end_s)
     expected_frames = len(output_schedule)
     from woof.ensemble.runtime_context import current_capture
     capture = current_capture()
@@ -11137,7 +11367,9 @@ def run_prepared_forecast(
         # none, which is the behaviour a final gate must have.
         final_stability = (
             {"available": False, "reason": "checkpoint is already at the stop; no new sweep"}
-            if already_complete else _strict_json(stepper.health))
+            if already_complete else _strict_json(
+                stepper.stability(node.state, cfg, boundary_width=cfg.spec_bdy_width)
+                if stepper.stability is not None else stepper.health))
         # TWO INSTRUMENTS, BOTH ARMED, over the same store the sweep has been
         # writing.  The fold answers the question a run loop has to ask every
         # step and answers it cheaply; the descriptor gate answers the one the
@@ -11417,9 +11649,7 @@ def run_prepared_forecast(
             # or custom) and the generation keys themselves.
             **_wrf_reference_receipt(cfg),
             "resolved_lw_sw": list(radiation_scheme_ids(cfg)),
-            "radiation_update_count": _physics_update_count(
-                getattr(driver, "radiation_callable", None)),
-            "microphysics_update_count": int(getattr(driver, "microphysics_updates", 0)),
+            **_domain_physics_activity(driver, bundle),
             # READ WHERE THE DOMAIN IS.  On the resident road these are
             # reductions over the driver's own device fields, unchanged.  On
             # the store-direct road the driver is the SLAB template's, so the
@@ -11450,17 +11680,6 @@ def run_prepared_forecast(
                     key for key in ("fields/swdown", "scratch/mp_rainnc")
                     if key not in bundle.store),
             }),
-            # PER-CARRIER PROVENANCE (woof/core/radiation_carriers.py):
-            # one row per radiative carrier -- its source, the model
-            # second its producer last wrote it, and a representative
-            # element read from the live buffer at receipt time.  This is
-            # the run-receipt surface the contract promises: a reader
-            # asking "did this run integrate a sky nobody computed" gets
-            # the answer per carrier, at end of run.
-            "surface_radiation_policy": (
-                "disabled" if driver is None else str(driver.carriers.policy)),
-            "surface_radiation_carriers": {} if driver is None else _strict_json(
-                driver.carriers.report(fields=driver.fields)),
         },
         "memory": {
             "gpu_peak_used_bytes_observed": memory_watch.peak_bytes(
@@ -11566,6 +11785,10 @@ def run_prepared_forecast(
     if radar_heating_hook is not None:
         report["radar_heating"] = radar_heating_hook.receipt()
         radar_heating_hook.require_applied()
+    # Present only on a digital-filter start, so a run without dfi_opt
+    # writes the report it wrote before.
+    if dfi_receipt is not None:
+        report["dfi_initialization"] = dfi_receipt
     if nudging_hook is not None:
         report['nudging'] = nudging_hook.receipt()
     if getattr(getattr(exp, "devices", None), "enabled", False):
@@ -11676,8 +11899,7 @@ def run_prepared_forecast(
     if getattr(driver, "lake_initialization_receipt", None) is not None:
         report["lake_initialization"] = dict(
             driver.lake_initialization_receipt,
-            scope=("the store road's slab-height template, not the whole "
-                   "domain" if init_road == "store" else "the whole domain"))
+            scope="the whole domain")
     if getattr(driver, "wind_farm_detection", None) is not None:
         report["wind_farm_detection"] = driver.wind_farm_detection
     if getattr(driver, "wind_farm", None) is not None:
@@ -11919,11 +12141,23 @@ def build_parser() -> argparse.ArgumentParser:
         help=("history cadence; must equal the hash-bound experiment's d01 "
               "history_interval_s, and defaults to it when omitted"))
     parser.add_argument("--io-mode", choices=("history",), required=True)
+    from woof.core import arwen_plus
+    arwen_plus.add_argument(parser)
     parser.add_argument("--outdir", type=Path, required=True)
     parser.add_argument("--devices-table", default=None, metavar="JSON",
                         help=argparse.SUPPRESS)
     parser.add_argument("--devices", type=int, default=None, metavar="N",
                         help="resident slab count; replaces [devices] count")
+    parser.add_argument("--hosts", default=None, metavar="HOST:CARDS,...",
+                        help=("EXPERIMENTAL: run the split's ranks on several "
+                              "machines, e.g. hostA:0-7,hostB:0-7 (one rank per "
+                              "card listed; the first host is this one; the "
+                              "others are started over ssh with the same "
+                              "command and the same paths); replaces [devices] "
+                              "count and ids"))
+    from woof.cli_numbers import nonnegative_float
+    parser.add_argument("--edge-hold", type=nonnegative_float, metavar="KM",
+                        help="Root hydrometeor envelope in km. Zero keeps the linear table.")
     parser.add_argument(
         "--tiles", default=None, metavar="JSON",
         help=("the [tiles] table this forecast integrates under, as a "
@@ -11994,6 +12228,7 @@ def build_parser() -> argparse.ArgumentParser:
               "does: the envelope is an upper bound and the card's own "
               "allocation then decides; a model state too big to build at "
               "all is still refused"))
+    add_retention_argument(parser)
     # The per-step progress surface, registered from one place so this
     # door and the tree runner's cannot drift in spelling or in help.
     add_progress_arguments(parser)
@@ -12166,7 +12401,7 @@ def _rerun_on_seal(args, inputs: PreparedForecastInputs, reason: str, *,
 UNAVAILABLE_RECORD = "UNAVAILABLE.txt"
 
 
-def _route_owned_columns(*, outdir: Path, observer, experiment=None):
+def _route_owned_columns(*, outdir: Path, observer, experiment=None, restart=None):
     """The any-point column store (rw-store v2) of a run nobody hosts, or ``None``.
 
     THE BREAKAGE THIS CLOSES: ``woof go`` runs this runner (and the tree
@@ -12208,7 +12443,9 @@ def _route_owned_columns(*, outdir: Path, observer, experiment=None):
         except Exception as error:  # noqa: BLE001 - every frame on the cadence is tried instead
             warn("columns_frames_unknown", f"{type(error).__name__}: {error}")
     try:
-        return LiveColumns(Path(outdir) / "columns", warn=warn, frames=frames)
+        columns = LiveColumns(Path(outdir) / "columns", warn=warn, frames=frames)
+        columns.restart = restart
+        return columns
     except Exception as error:  # noqa: BLE001 - a store that cannot start never stops the run
         warn("columns_not_armed",
              f"no column store for this run: {type(error).__name__}: {error}")
@@ -12391,6 +12628,7 @@ def _route_owned_first_products(args, *, outdir: Path, observer,
                           warn=warn)
 
 
+@newest_set_by_default
 def main(argv=None, *, observer=None, prestaged_boundaries=None,
          runtime_run_overrides=None) -> int:
     """The runner's command line.
@@ -12439,6 +12677,9 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
     from woof.core import regional_speed
     try:
         if argv[:1] != ["--materialize-authorities"]:
+            from woof.core import arwen_plus
+            if arwen_plus.OPTION in argv:
+                os.environ[arwen_plus.ENV] = "1"
             regional_speed.door()
     except ValueError as error:
         print(f"prepared_single_domain_forecast: {error}", file=sys.stderr)
@@ -12500,6 +12741,14 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
                   "options", file=sys.stderr)
             return 2
     args = _parse_args(argv)
+    apply_retention_argument(args)
+    from woof.core import multihost as _multihost
+    if os.environ.get(_multihost.ENV_JOIN) and getattr(args, "restart", None) is not None:
+        # [devices] hosts: a joined host resumes from its own copy of the
+        # first host's checkpoint (written beside the first host's folder).
+        args.restart = _multihost.map_restart(args.restart, _multihost.host_index())
+    from woof.timeline.ledger import emit as _clock
+    _clock("boot.forecast.runner_checks", "begin")
     # THE capability preflight, from the same registry `woof run` and
     # `woof go` refuse with, so this documented `python -m` door cannot
     # drift from the subcommands.  It had no handler at all: a missing
@@ -12545,6 +12794,9 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
     # usage mistake, and refusing it after creating a run directory
     # leaves the caller a directory to clean up for a typo.
     try:
+        if args.edge_hold is not None:
+            runtime_run_overrides = dict(runtime_run_overrides or {},
+                                         lbc_hydrometeor_envelope_km=args.edge_hold)
         tiles = _streaming_options_argument(args.tiles)
         from woof.core.devices import DeviceOptions
         devices_options = (None if args.devices_table is None else
@@ -12610,7 +12862,10 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
     # Read before ANY of this runner's work, so it describes the cache
     # this run inherited rather than the cache this run has been
     # filling.  Pure filesystem; the device is not touched here.
+    _clock("boot.forecast.runner_checks", "end")
+    _clock("boot.forecast.kernel_cache_census", "begin")
     kernel_cache_census = scan_kernel_cache()
+    _clock("boot.forecast.kernel_cache_census", "end")
     preflight_complete = False
     columns = None
     try:
@@ -12634,10 +12889,27 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
             history_interval_seconds=args.history_interval_seconds,
             domain_bundle=args.domain_bundle,
             tiles=tiles, devices=args.devices, devices_options=devices_options,
+            hosts=getattr(args, "hosts", None) or os.environ.get("WOOF_HOSTS") or None,
             **({} if runtime_run_overrides is None else
                {"runtime_run_overrides": runtime_run_overrides}),
             **({} if simulated_radar is None else {"simulated_radar": simulated_radar}),
             **({} if radar_heating is None else {"radar_heating": radar_heating}))
+        if getattr(inputs, "stream_head", None) is not None:
+            # A head whose clock a later boundary interval could move: the
+            # forecast starts on the seal's clock instead of stepping on the
+            # head's and starting again (the tree runner's
+            # head_clock_could_move; StreamedClockGuard ends such an attempt).
+            from woof.prepared_domain_tree_forecast import head_clock_could_move
+
+            moving = head_clock_could_move(
+                getattr(inputs, "clock_basis", None),
+                dict(inputs.physics_receipt).get("terrain_clock"))
+            if moving is not None:
+                print(f"prepared forecast: the forecast starts after the "
+                      f"preparation seals: {moving}", file=sys.stderr,
+                      flush=True)
+                inputs = _sealed_binding(inputs, outdir=outdir,
+                                         observer=observer)
         preflight_seconds = time.perf_counter() - preflight_started
         preflight_complete = True
         verification = dict(inputs.physics_receipt).get("verification")
@@ -12667,8 +12939,13 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
                     **({"prestaged_boundaries": prestaged_boundaries}
                        if prestaged_boundaries is not None else {}))
 
-        columns = _route_owned_columns(outdir=outdir, observer=observer,
+        columns = _route_owned_columns(outdir=outdir, observer=observer, restart=args.restart,
                                        experiment=getattr(inputs, "experiment", None))
+        # [devices] hosts (EXPERIMENTAL): the first host starts the others
+        # with this command; a joined host connects to the first.  Nothing
+        # happens without hosts.
+        _multihost.begin(getattr(getattr(inputs, "experiment", None), "devices", None),
+                         runner_argv=argv, outdir=outdir)
         clock_changed = None
         try:
             report = run(inputs, first_products, args.restart)
@@ -12683,10 +12960,17 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
                 args, inputs, clock_changed, outdir=outdir,
                 observer=observer, first_products=first_products,
                 started=started)
-            columns = _route_owned_columns(outdir=outdir, observer=observer,
+            columns = _route_owned_columns(outdir=outdir, observer=observer, restart=restart,
                                            experiment=getattr(inputs, "experiment", None))
             report = run(inputs, first_products, restart)
+        if _multihost.session() is not None:
+            codes = _multihost.end()
+            failed_hosts = {host: code for host, code in codes.items() if code != 0}
+            if failed_hosts:
+                raise RuntimeError(f"[devices] hosts: other host(s) ended with {failed_hosts}")
     except BaseException as error:
+        # [devices] hosts: the other hosts stop with this one.
+        _multihost.end(failed=True)
         # A forecast that fails before its preparation seals leaves the
         # producer running: the sealed preparation is what a retry reuses
         # (woof.ingest.boundary_stream.run_chained stops it only on an

@@ -356,6 +356,63 @@ def physics_registry() -> dict[str, object]:
     return deepcopy(_REGISTRY)
 
 
+#: :func:`physics_registry` as defined here.  A test that replaces the
+#: module's ``physics_registry`` with one returning an edited document
+#: (tests/test_physics_compat.py does) must see that document from every
+#: reader, so the shared parse below serves only while this is the one in
+#: place.
+_PHYSICS_REGISTRY_AS_DEFINED = physics_registry
+
+
+#: One parse of ``_BUILTIN_REGISTRY_TEXT`` that is never handed to a caller
+#: that may mutate it, and the canonical hash of that text's parse.  Every
+#: fast-path :func:`physics_registry` call parses the same immutable text,
+#: so this document equals each copy it returns and the hash is each
+#: copy's hash.  Two callers needed only that: plan review hashed its
+#: fresh copy on every plan (about 12 ms), and the selector resolver every
+#: RunConfig passes through parsed a fresh copy per call (about 9 ms) only
+#: to read it.  On tests/test_physics_combination_matrix.py those were
+#: about half of every tuple.
+_BUILTIN_REGISTRY_READ_ONLY: dict[str, object] | None = None
+_BUILTIN_REGISTRY_COPY_SHA256: str | None = None
+
+
+def _physics_registry_for_reading() -> Mapping[str, object]:
+    """What :func:`physics_registry` returns, for a caller that only reads.
+
+    Equal to a fresh :func:`physics_registry` copy in every case: the one
+    shared parse of the built-in text on the fast path, a fresh copy
+    otherwise.  The caller must not mutate it, nor hand out any part of
+    it without copying that part.
+    """
+
+    global _BUILTIN_REGISTRY_READ_ONLY
+    if not _builtin_registry_in_place():
+        return physics_registry()
+    if _BUILTIN_REGISTRY_READ_ONLY is None:
+        _BUILTIN_REGISTRY_READ_ONLY = json.loads(
+            _BUILTIN_REGISTRY_TEXT, parse_constant=_reject_json_constant)
+    return _BUILTIN_REGISTRY_READ_ONLY
+
+
+def _builtin_registry_in_place() -> bool:
+    """Does :func:`physics_registry` return a parse of the built-in text?"""
+
+    return (_REGISTRY is _BUILTIN_REGISTRY
+            and physics_registry is _PHYSICS_REGISTRY_AS_DEFINED)
+
+
+def _builtin_registry_copy_sha256() -> str:
+    """``registry_sha256(physics_registry())`` on the fast path, hashed once."""
+
+    global _BUILTIN_REGISTRY_COPY_SHA256
+    if _BUILTIN_REGISTRY_COPY_SHA256 is None:
+        _BUILTIN_REGISTRY_COPY_SHA256 = canonical_sha256(
+            json.loads(_BUILTIN_REGISTRY_TEXT,
+                       parse_constant=_reject_json_constant))
+    return _BUILTIN_REGISTRY_COPY_SHA256
+
+
 def registry_sha256(registry: Mapping[str, object] | None = None) -> str:
     """Return the semantic hash of the selected registry document."""
 
@@ -696,6 +753,9 @@ def strip_registry_documentation(node: object) -> object:
                 continue
             if (key == "compatible_previous_forbidden_settings" and isinstance(value, list)
                     and all(isinstance(previous, Mapping) for previous in value)):
+                continue
+            if (key == "compatible_previous_vertical_level_bounds" and isinstance(value, list)
+                    and all(isinstance(previous, list) for previous in value)):
                 continue
             if (key in REGISTRY_EVIDENCE_RECORDS
                     and isinstance(value, Mapping)):
@@ -2368,7 +2428,8 @@ def _conditional_refusal_fires(
 
 
 def _empty_validation(
-    registry: Mapping[str, object], plan: object
+    registry: Mapping[str, object], plan: object,
+    registry_hash: str | None = None,
 ) -> dict[str, object]:
     try:
         plan_hash = canonical_sha256(plan)
@@ -2382,7 +2443,8 @@ def _empty_validation(
         # Machine questions, reported beside the plan's own verdict.
         # Every entry's code is in INSTALL_STATE_CODES.
         "install_state": [],
-        "registry_sha256": registry_sha256(registry),
+        "registry_sha256": (registry_sha256(registry) if registry_hash is None
+                            else registry_hash),
         "plan_sha256": plan_hash,
         "plan_id": None,
         "context": None,
@@ -2420,8 +2482,15 @@ def validate_physics_plan(
     ``launchable: true``, and its ``install_state`` is not empty.
     """
 
-    selected_registry = physics_registry() if registry is None else deepcopy(registry)
-    result = _empty_validation(selected_registry, plan)
+    if registry is None and _builtin_registry_in_place():
+        # A fresh parse of the built-in text, whose hash was taken once.
+        selected_registry = physics_registry()
+        result = _empty_validation(
+            selected_registry, plan, _builtin_registry_copy_sha256())
+    else:
+        selected_registry = (
+            physics_registry() if registry is None else deepcopy(registry))
+        result = _empty_validation(selected_registry, plan)
     errors: list[dict[str, str]] = result["errors"]  # type: ignore[assignment]
     warnings: list[dict[str, str]] = result["warnings"]  # type: ignore[assignment]
     install_state: list[dict[str, str]] = result[  # type: ignore[assignment]

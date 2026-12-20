@@ -1285,12 +1285,21 @@ def _prepare_child_input_on_grid_uncached(
         # Masked-field target cells classify by the child's static LANDMASK,
         # matching metgrid's model-landmask processing.
         child_landmask = static_fields.get("LANDMASK")
+        snow_statics = None
+        if getattr(source, "snow_placement", None) is not None:
+            # The child's own terrain, so a nest resolves the snow line its
+            # root could not.
+            from woof.ingest.snow_placement import SnowStatics
+            snow_statics = SnowStatics.for_route(
+                terrain=static_fields["HGT_M"], lu_index=static_fields["LU_INDEX"],
+                landuse_attrs=landuse_attrs)
         horizontal = interpolate_era5_to_lambert(
             source, grid,
             source_orography_catalog=(catalog if has_invariant else None),
             target_landmask=(None if child_landmask is None
                              else np.asarray(child_landmask) >= 0.5),
             water_temperature_statics=water_statics,
+            snow_statics=snow_statics,
             relative_humidity_convention=getattr(
                 catalog, "relative_humidity_convention", "era5_mixed"),
             inland_water_search=(

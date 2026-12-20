@@ -17,7 +17,6 @@ import math
 import os
 from pathlib import Path
 import time
-import urllib.request
 
 from .s2s_door import S2SError, cores, write_json
 
@@ -72,13 +71,10 @@ def window_distribution(xp, yearly):
 
 
 def _fetch(url):
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=60) as response:
-                return response.read()
-        except OSError:
-            if attempt == 2:
-                raise
+    # A transient failure (reset, timeout, body cut short, 408/429/5xx) is fetched again with a pause; a 404 stops at
+    # once (woof.hex.net_retry). Before: three tries with no pause, a 404 among them, and no length check.
+    from .net_retry import read_url
+    return read_url(url, timeout=60)
 
 
 @lru_cache(maxsize=1)

@@ -184,9 +184,8 @@ def prepare(source,out,reference,refresh=False,pin_set_name="mpas-v842"):
     manifest['strict_reference_binary_sha256']=ref['binary_sha256']
     manifest['reference_toolchain']=(reference/'toolchain.txt').read_text()
     paths=set(manifest['overlay_paths'])|{b['path'] for b in manifest['boundaries']}|{m['path'] for m in manifest['module_state']}
+    # Noah-MP v5 driver files are not read or hashed (licences.md; tests/test_no_tool_reads_noahmp.py).
     paths.update(['src/Makefile','src/core_atmosphere/physics/mpas_atmphys_init.F','src/core_atmosphere/Registry.xml',
-                  'src/core_atmosphere/physics/physics_noahmp/drivers/mpas/NoahmpIOVarType.F90',
-                  'src/core_atmosphere/physics/physics_noahmp/drivers/mpas/NoahmpIOVarInitMod.F90',
                   'src/framework/mpas_timekeeping_types.inc'])
     paths.update(str(p.relative_to(source)) for p in (source/'src/external/esmf_time_f90').glob('*.F90'))
     paths.update(owned_build_paths)

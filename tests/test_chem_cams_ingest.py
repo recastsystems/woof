@@ -108,15 +108,23 @@ def test_the_fixture_decodes_every_selected_variable_at_both_frames(frames):
         assert len(frame["specific_humidity"].coordinate_values) == 276
 
 
-def test_the_chain_equals_a_float64_transcription(frames):
+@pytest.mark.parametrize("mode, force, zap", [
+    # CAMS is on model levels: the default keeps every one above the surface,
+    # exact mode keeps real.exe's assembly (3.0.16).
+    ("correct", 0, 0.0), ("exact", 1, 500.0)])
+def test_the_chain_equals_a_float64_transcription(frames, mode, force, zap):
+    from types import SimpleNamespace
+    from woof import correct_mode
     from woof.verify.npref import np_wrf_real_vert_interp
     backend = _backend()
     table = _table()
     source = table.sources["cams-global"]
     target = _target(frames)
     when = CYCLE + timedelta(hours=1)
-    fields, receipt = boundary_fields_for_grid(table, source, frames, target,
-                                               when, backend=backend)
+    fields, receipt = boundary_fields_for_grid(
+        table, source, frames, target, when, backend=backend,
+        cfg=SimpleNamespace(**correct_mode.resolve(mode).settings))
+    assert receipt["vertical_column_assembly"]["zap_close_levels_pa"] == zap
     assert receipt["frames"] == [CYCLE.isoformat(),
                                  (CYCLE + timedelta(hours=3)).isoformat()]
     assert receipt["weights"] == pytest.approx([2.0 / 3.0, 1.0 / 3.0])
@@ -158,8 +166,8 @@ def test_the_chain_equals_a_float64_transcription(frames):
         expected = np_wrf_real_vert_interp(
             field_h[::-1], field_h[-1], bilinear(pf)[::-1], bilinear(ps),
             np.asarray(target.pressure, np.float64), interp_in_logp=True,
-            extrap="constant", force_sfc_in_vinterp=1,
-            zap_close_levels=500.0, vboundb=target.pressure.shape[0])
+            extrap="constant", force_sfc_in_vinterp=force,
+            zap_close_levels=zap, vboundb=target.pressure.shape[0])
         got = np.asarray(fields[row.name], np.float64)
         assert got.shape == target.pressure.shape
         np.testing.assert_allclose(got, expected, rtol=2e-5, atol=0,

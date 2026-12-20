@@ -16,8 +16,8 @@ WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.9
-carries gpuwm 3.0.14 and gpuwm-hex 0.7.6. In one environment install either
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.10
+carries gpuwm 3.0.18 and gpuwm-hex 0.7.13. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
 `rw-wps` command.
@@ -30,8 +30,7 @@ The WOOF site's API keeps its own values for the two models:
 | `hex` | WOOF-HEX-A |
 
 A plain WOOF-ArWen run takes the engine's fast defaults (gpuwm 3.0.13 and
-later). `WOOF_FAST_DEFAULTS=0` restores the 3.0.12 default path: every history
-variable word-identical, the files differing in the `GPUWM_VERSION` attribute.
+later). `WOOF_FAST_DEFAULTS=0` turns them off.
 
 WOOF-ArWen is the production model: its commands and their config and
 checkpoint formats are covered by the major-version promise. That is not a
@@ -85,12 +84,15 @@ woof doctor
 On Debian and Ubuntu, install the system package `python3-venv` first if
 `python3 -m venv` reports that it is missing.
 
-For WOOF-HEX-A, add the geography its meshes read, then check it:
+For WOOF-HEX-A, check the install:
 
 ```bash
-woof fetch-geog --datasets mesh
 woof hex doctor
 ```
+
+The first regional, country or global run fetches the geography its mesh reads
+(about 2.6 GB to download, 29 GB unpacked) and says so before it starts. To
+fetch it beforehand, run `woof fetch-geog --datasets mesh`.
 
 For a CUDA 13 setup use `all-cu13`. WOOF-HEX-A runs on either extra:
 `all-cu12` works on a CUDA 12 or CUDA 13 driver, `all-cu13` needs a CUDA 13
@@ -101,7 +103,9 @@ WPS-equivalent preprocessor, the renderer).
 
 `fetch-geog --datasets wrf` downloads the global geography every forecast
 builds its terrain, land use and soil from: about 2.6 GB, about 28 GB
-unpacked, once per computer. `fetch-tables` adds two Thompson microphysics tables (about 314 MiB).
+unpacked, once per computer. Without it, the first `woof go` fetches the datasets
+its configuration reads and says how large they are first; `WOOF_GEOG_FETCH=off`
+makes it stop instead. `fetch-tables` adds two Thompson microphysics tables (about 314 MiB).
 Reference tables and map assets arrive with the `recast-woof-data` package.
 `woof doctor` reports each remedy as a command or a `#` comment explaining
 the manual step.
@@ -145,9 +149,8 @@ name.
 
 `--source hrrr` covers the contiguous US; `woof sources` lists the others.
 
-WOOF-HEX-A, a 120 km global forecast in one command (with the mesh geography
-from `woof fetch-geog --datasets mesh` in place, it fetches its mesh, start
-and kernels itself):
+WOOF-HEX-A, a 120 km global forecast in one command (it fetches its mesh,
+geography, start and kernels itself):
 
 ```bash
 woof hex global --row global-120km --cycle 2026-10-11T12 --work-dir RUN
@@ -181,13 +184,11 @@ Since gpuwm-hex 0.7.6 a plain `gfs_v17` run holds the GFS physics state in
 binary32 (fast numerics; its first line says "binary32, the gfs_v17
 default"); `GPUWM_HEX_GFS_V17_FAST_DEFAULT=0` runs the binary64 state, which
 held 40,923 MiB at 60 km on 55 levels. Card memory of the binary32 default at
-60 km on 55 levels, measured on one card per run: the runs held 28,847 MiB,
-and one ran out of memory holding 31,940 MiB, so the run is admitted only
-with 35,134 MiB free. A 32 GB card is refused by name before the mesh and
-before any download: on this release's check the card had 31,643 MiB free of
-32,607 MiB and the 60 km command above stopped 0.8 s after it started,
-naming the remedies (more cards with `--devices`, a larger card, or MPAS-A's
-own physics with `--physics-row mpas`).
+60 km on 55 levels, measured on one card per run: two 24 h runs held 28,262
+and 28,306 MiB, and the run is admitted with 31,600 MiB free, which is a 32 GB
+card that nothing else uses. With less free it is refused by name before the
+mesh and before any download, naming the remedies (more cards with
+`--devices`, a larger card, or MPAS-A's own physics with `--physics-row mpas`).
 
 The runs behind these numbers are global, at 60 km on 55 levels, up to 5
 days long. GFS v17's own 127 levels are opt-in

@@ -105,7 +105,22 @@ def _dt_from_steps(steps: list[dict[str, Any]]) -> float | None:
 # ----------------------------------------------------------------------------------------- the statistics
 
 
-def _per_hour(a: dict[str, Any], z: dict[str, Any], spf: float) -> float:
+def _model_seconds(steps: list[dict[str, Any]]) -> bool:
+    """True when every root step record carries its model time (gpuwm.step-log/v4): the hours a stretch of steps
+    covers are then read from the records, not counted as steps x dt. On a fixed clock the two are the same number;
+    on the adaptive clock the step changes all run and only the records say how much model time passed.
+
+    THE BREAKAGE THIS PREVENTS (11 Dec 2026, a 3 -> 1 km HRRR-suite area on the adaptive clock, RTX 5090): the root's
+    first step is 15 s and its mean step 23.5 s, so counting steps at 3600/15 an hour told 52.9 s per forecast hour
+    where hour 2 took 33.6 s of wall, and --hours 2-2 refused ("the run's step records end at forecast hour 1")."""
+
+    return bool(steps) and all(isinstance(r.get("model_seconds"), (int, float)) for r in steps)
+
+
+def _per_hour(a: dict[str, Any], z: dict[str, Any], spf: float, *, model_time: bool = False) -> float:
+    if model_time:
+        return (z["emitted_unix_ms"] - a["emitted_unix_ms"]) / 1000 / (
+            (float(z["model_seconds"]) - float(a["model_seconds"])) / 3600.0)
     return (z["emitted_unix_ms"] - a["emitted_unix_ms"]) / 1000 / ((z["step"] - a["step"]) / spf)
 
 
@@ -117,12 +132,14 @@ def second_half(steps: list[dict[str, Any]], dt: float) -> dict[str, Any]:
     spf = 3600.0 / dt
     a, z = steps[len(steps) // 2], steps[-1]
     b = steps[1]
-    s = _per_hour(a, z, spf)
+    timed = _model_seconds(steps)
+    s = _per_hour(a, z, spf, model_time=timed)
     return {"statistic": "second-half", "s_per_fh": round(s, 3),
-            "s_per_fh_after_first_step": round(_per_hour(b, z, spf), 3),
+            "s_per_fh_after_first_step": round(_per_hour(b, z, spf, model_time=timed), 3),
             "x_real_time": round(3600 / round(s, 3), 2),
             "step_range": [a["step"], z["step"]],
-            "model_hours": round((z["step"] - a["step"]) / spf, 4),
+            "model_hours": round(((float(z["model_seconds"]) - float(a["model_seconds"])) / 3600.0) if timed
+                                 else (z["step"] - a["step"]) / spf, 4),
             "timed": f"wall from the middle step record (step {a['step']}) to the last (step {z['step']}), "
                      "per forecast hour"}
 
@@ -130,11 +147,13 @@ def second_half(steps: list[dict[str, Any]], dt: float) -> dict[str, Any]:
 def hour_window(steps: list[dict[str, Any]], dt: float, first: int, last: int) -> dict[str, Any]:
     """Wall from the last step of hour first-1 to the last step of hour last, / (last - first + 1)."""
 
+    if first < 1 or last < first:
+        raise BenchRefusal(f"--hours {first}-{last}: give A-B with 1 <= A <= B")
+    if _model_seconds(steps):
+        return _hour_window_by_model_time(steps, first, last)
     spf = round(3600 / dt)
     if abs(spf * dt - 3600) > 1e-6:
         raise BenchRefusal(f"--hours needs a time step that divides the hour; dt {dt:g} s does not")
-    if first < 1 or last < first:
-        raise BenchRefusal(f"--hours {first}-{last}: give A-B with 1 <= A <= B")
     at = {r["step"]: r["emitted_unix_ms"] for r in steps}
     run_hours = max(at) // spf
     if last > run_hours:
@@ -156,6 +175,34 @@ def hour_window(steps: list[dict[str, Any]], dt: float, first: int, last: int) -
             "per_hour": walls,
             "timed": f"wall from the last step of hour {first - 1} to the last step of hour {last}, "
                      "per forecast hour"}
+
+
+def _hour_window_by_model_time(steps: list[dict[str, Any]], first: int, last: int) -> dict[str, Any]:
+    """hour_window read from the records' model time: each hour ends at the root's first record at or past it (the
+    adaptive clock lands on every hour, so that record is the hour). Equal to the step count on a fixed clock."""
+
+    ends: dict[int, dict[str, Any]] = {}
+    for r in steps:
+        hour = int(float(r["model_seconds"]) // 3600 + 1e-9)
+        ends.setdefault(hour, r)
+    run_hours = max(ends)
+    if last > run_hours:
+        z = steps[-1]
+        raise BenchRefusal(f"--hours {first}-{last}: the run's step records end at forecast hour {run_hours} "
+                           f"(step {z['step']} at model second {float(z['model_seconds']):g})")
+    walls = []
+    for hour in range(first, last + 1):
+        if hour not in ends:
+            raise BenchRefusal(f"--hours {first}-{last}: progress.jsonl has no record at forecast hour {hour}")
+        t0 = ends[hour - 1] if hour - 1 in ends else steps[0]
+        walls.append({"hour": hour, "wall_s": round((ends[hour]["emitted_unix_ms"] - t0["emitted_unix_ms"]) / 1000, 3)})
+    start = ends[first - 1] if first - 1 in ends else steps[0]
+    s = (ends[last]["emitted_unix_ms"] - start["emitted_unix_ms"]) / 1000 / (last - first + 1)
+    return {"statistic": "hours", "s_per_fh": round(s, 3), "x_real_time": round(3600 / round(s, 3), 2),
+            "step_range": [start["step"], ends[last]["step"]], "hours": [first, last],
+            "per_hour": walls,
+            "timed": f"wall from the last step of hour {first - 1} to the last step of hour {last}, "
+                     "per forecast hour (hours read from the step records' model time)"}
 
 
 # ----------------------------------------------------------------------------------------- what the run recorded

@@ -204,15 +204,22 @@ def _hosted_producer(record, state, outer):
 
 # How long a watcher may wait for a wrapper that has already reaped its runner.
 # The wrapper's cleanup ladder is three three-second stages plus a one-second
-# child wait, so 15.0 s covers that ten-second arithmetic worst case. Measured
-# as the wall interval between the runner's last instruction and the wrapper's
-# publication of result.json, on one Linux x86-64 host under CPython 3.14, six
-# runs each: 0.092-0.115 s when the runner simply exits, and 6.375-6.477 s when
-# it leaves an owned descendant that ignores SIGINT and SIGTERM, which is the
-# case the ladder exists for. That measurement runs on the real clock in
-# tests/test_remote_completion_transition.py; every other test there fakes it,
-# so this budget is observed rather than asserted.
-COMPLETION_SECONDS = 15.0
+# child wait, but every pass of each stage also walks /proc for the job's
+# processes, and on a loaded node with thousands of processes one walk takes a
+# second or more: the 15 s this replaced covered only the ten-second
+# arithmetic, and a wrapper still finishing its ladder would have been taken
+# for one that never settles. It is the stop door's bound
+# (woof.remote_worker.STOP_CONFIRM_SECONDS), which waits on the same ladder.
+# Measured as the interval between the runner's last instruction and the
+# wrapper's publication of result.json, on one Linux x86-64 host under
+# CPython 3.14, six runs each: 0.092-0.115 s when the runner simply exits, and
+# 6.375-6.477 s when it leaves an owned descendant that ignores SIGINT and
+# SIGTERM, which is the case the ladder exists for; 6.7-7.2 s for that case
+# at load 55-86 on 20 cores. That measurement runs on the real clock in
+# tests/test_remote_completion_transition.py, with a third case whose walks
+# take 2 s each (over 16 s); every other test there fakes the clock, so this
+# budget is observed rather than asserted.
+COMPLETION_SECONDS = 60.0
 COMPLETION_POLL_SECONDS = 2.0
 
 # A job's record, its wrapper, its runner's manifest, its event stream and its

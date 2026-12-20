@@ -32,11 +32,12 @@ def _backend(*, gfs_group: bool, rad: bool = False):
                   tsk=np.full((1, N), 291.0, np.float32),
                   swdown=rng.uniform(0.0, 900.0, (1, N)).astype(np.float32),
                   glw=rng.uniform(250.0, 400.0, (1, N)).astype(np.float32))
-    drv = SimpleNamespace(fields=fields, olr=rng.uniform(80.0, 380.0, N).astype(np.float32), gfs_diagnostics={})
+    drv = SimpleNamespace(fields=fields, olr=rng.uniform(80.0, 380.0, N).astype(np.float32))
     if rad:
         drv.radiation_callable = SimpleNamespace(diagnostics=("LWUPT", "SWDNB"))
         drv.radiation_flux_diagnostics = np.zeros((2, N), dtype=np.float32)
-    seam = SimpleNamespace(gfs_physics_group=gfs_group, _driver=drv, accumulated_precipitation=lambda: {})
+    seam = SimpleNamespace(gfs_physics_group=gfs_group, _driver=drv, accumulated_precipitation=lambda: {},
+                           gfs_diagnostics={})
     return SimpleNamespace(_seam=seam), drv
 
 
@@ -68,8 +69,9 @@ def test_gfs_v17_rows_read_the_published_fluxes_not_the_placeholders():
 
 
 def test_gfs_v17_scheme_publication_still_fills_its_row():
-    backend, drv = _backend(gfs_group=True)
-    drv.gfs_diagnostics = {"shdmax": np.full(N, 61.0, np.float32), "grdflx": np.full(N, -12.0, np.float32)}
+    backend, _drv = _backend(gfs_group=True)
+    backend._seam.gfs_diagnostics = {"shdmax": np.full(N, 61.0, np.float32),
+                                     "grdflx": np.full(N, -12.0, np.float32)}
     _stream, rows = _frame(backend)
     np.testing.assert_allclose(rows["shdmax"], 61.0)
     np.testing.assert_allclose(rows["gflux"], -12.0)

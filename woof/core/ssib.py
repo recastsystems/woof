@@ -88,7 +88,13 @@ ERR_ICASE_UNSET = 8
 #: Default-arm fixes (kernels/ssib.cu SSIB_FIX_*); strict runs none.
 FIX_SEAICE_SNOW_UNITS = 1
 FIX_T2_CANOPY_AIR = 2
-FIXES_ALL = FIX_SEAICE_SNOW_UNITS
+#: The lowest model level is measured from the canopy top where it lies at or
+#: below it.  WRF's RASIT5 returns a negative friction velocity there (about
+#: -3.7 m/s in its own build, 35 m forest, level at 29 m), and a forecast
+#: whose lowest layer is thinner than its forests are tall stopped in the
+#: boundary-layer scheme with non-finite tendencies.
+FIX_CANOPY_LEVEL = 4
+FIXES_ALL = FIX_SEAICE_SNOW_UNITS | FIX_CANOPY_LEVEL
 # TA is canopy air, not a measured 2 m temperature. Keep WRF's T2 writer.
 
 _DATA = Path(__file__).resolve().parents[1] / "data" / "ssib"

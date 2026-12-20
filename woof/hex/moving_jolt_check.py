@@ -105,6 +105,7 @@ def build_family(folder: Path, *, members: int = 4, log=print) -> dict[str, Any]
 
     from . import engines
     from .moving_remap import ConservativeMap, SphericalCells
+    from .netcdf_lock import NETCDF
 
     tool = engines.resolve(engines.MESH)
     folder.mkdir(parents=True, exist_ok=True)
@@ -116,7 +117,7 @@ def build_family(folder: Path, *, members: int = 4, log=print) -> dict[str, Any]
     for i in range(members):
         centres = folder / f"refined-centres{i}.nc"
         shutil.copyfile(seed, centres)
-        with Dataset(centres, "r+") as ds:
+        with NETCDF, Dataset(centres, "r+") as ds:
             xyz = np.stack([ds[n + "Cell"][:] for n in "xyz"], axis=-1)
             radius = np.linalg.norm(xyz, axis=1)
             unit = xyz / radius[:, None]

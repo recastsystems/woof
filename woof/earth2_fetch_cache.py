@@ -135,14 +135,18 @@ def _verify(spec, path, *, explicit_input=False):
         raise ValueError("fetch cache cycle differs")
     legacy = receipt["schema"] == "gpuwm-earth2-fetch-v1"
     checks = {"model": spec["model"], "model_row": row,
-              "initial_condition_source": spec["ic_source"], "members": [0],
-              "forecast_start_hour": 0}
+              "initial_condition_source": spec["ic_source"], "forecast_start_hour": 0}
     if legacy:
-        checks = {key: value for key, value in checks.items()
+        checks = {key: value for key, value in dict(checks, members=[0]).items()
                   if key == "model" or (key != "model_row" and key in receipt)}
     for key, value in checks.items():
         if receipt.get(key) != value:
             raise ValueError(f"fetch cache {key} differs")
+    # A generated ensemble fetch supplies its member 0 to a single job; its other
+    # members stay for ensemble members. Named breakage: a completed global
+    # ensemble fetch was refused as "members differs" for a single regional run.
+    if not legacy and 0 not in receipt.get("members", ()):
+        raise ValueError("fetch cache members differs: the fetch holds no member 0")
     if receipt["hours"] < spec["hours"]:
         raise ValueError("fetch cache forecast is shorter than the requested window")
     request_path = path.parent / "earth2-request.json"
@@ -256,6 +260,8 @@ def reuse(spec, out, input_dir=None):
         if files is not None:
             receipt["runner"]["files"] = files
             receipt["forecast"] = [entry["path"] for entry in files]
+            # One trajectory: the handoff is the job's own, not one per member.
+            receipt["members"] = [0]
         else:
             receipt.update(source="earth2-" + spec["model"], members=[0], forecast_start_hour=0)
             receipt["donor"] = dict(source=spec["ic_source"], cycle=spec["cycle"],

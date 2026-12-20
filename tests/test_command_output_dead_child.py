@@ -168,7 +168,7 @@ def test_a_child_that_cannot_finish_exiting_does_not_hold_the_launcher(monkeypat
     pid = int(out.text.split()[1])
     try:
         assert result.returncode == 3
-        assert took < 20, took
+        assert took < 60, took      # half the 120 s the stuck thread holds the child; a loaded host has room
         assert f"(pid {pid}) exited with status 3 and has not finished exiting" in err.text
         assert "stayed open" in err.text
         assert leader_exit_state(pid)[0] == "Z"
@@ -204,7 +204,7 @@ def test_a_grandchild_holding_the_pipes_does_not_hold_the_launcher(monkeypatch):
     grandchild = int(out.text.split()[1])
     try:
         assert result.returncode == 0
-        assert took < 20, took
+        assert took < 60, took      # half the 120 s the grandchild holds the pipes; a loaded host has room
         assert "stdout and stderr stayed open 1 s longer" in err.text
     finally:
         os.kill(grandchild, signal.SIGKILL)

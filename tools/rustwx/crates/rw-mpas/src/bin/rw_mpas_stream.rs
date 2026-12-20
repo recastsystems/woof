@@ -287,6 +287,46 @@ fn prepare(v: &Variable, dims: &BTreeMap<String,usize>) -> Result<Vec<u64>> {
     permute(&raw,target,&out_shape,&strides,input_size,size,conv).map_err(|e| e.into()).map(|_| out)
 }
 
+// A prepared variable's bytes, handed to the compressed writer whole (netcdf_writer::Nc4Writer::write_var_owned).
+struct Words { buf: Vec<u64>, len: usize }
+impl AsRef<[u8]> for Words { fn as_ref(&self) -> &[u8] { bytes(&self.buf,self.len) } }
+
+// Whether the raw handoff file already holds the variable's bytes as the file stores them: the same primitive, no
+// connectivity offset, no text, the input axes in the output's order, and every output axis the input lacks (Time)
+// of extent 1. `permute` of such a variable is a copy.
+fn stored_as_handed_over(v: &Variable, dims: &BTreeMap<String,usize>) -> bool {
+    if !v.text.is_empty() || v.connectivity_offset!=0 || v.input_dimensions.is_empty() { return false; }
+    let (Ok(out_kind),Ok(input_kind))=(kind(&v.dtype),kind(v.input_dtype.as_deref().unwrap_or(&v.dtype))) else { return false; };
+    if out_kind!=input_kind { return false; }
+    let kept:Vec<&String>=v.dimensions.iter().filter(|d| v.input_dimensions.contains(d)).collect();
+    kept.len()==v.input_dimensions.len() && kept.iter().zip(&v.input_dimensions).all(|(a,b)| *a==b)
+        && v.dimensions.iter().filter(|d| !v.input_dimensions.contains(d)).all(|d| dims.get(d)==Some(&1))
+}
+
+// The handoff file itself, mapped, when it already holds the variable as stored (`stored_as_handed_over`), after
+// every check `prepare` makes of such a variable, in `prepare`'s order and words. None: `prepare` forms the bytes.
+fn handed_over(v: &Variable, dims: &BTreeMap<String,usize>) -> Result<Option<memmap2::Mmap>> {
+    if !stored_as_handed_over(v,dims) { return Ok(None); }
+    if v.dimensions.iter().collect::<std::collections::BTreeSet<_>>().len()!=v.dimensions.len() {
+        return Err(format!("{}: duplicate output axis",v.name).into());
+    }
+    let out_shape: Vec<_>=v.dimensions.iter().map(|d| dims.get(d).copied().ok_or_else(|| format!("{}: missing dimension {d}",v.name))).collect::<std::result::Result<_,_>>()?;
+    let count=product(&out_shape)?; let size=dtype(kind(&v.dtype)?)?.1;
+    count.checked_mul(size).ok_or("variable size overflow")?;
+    if v.input_dimensions.len()!=v.shape.len() { return Err("input dimensions/shape mismatch".into()); }
+    let mut unique=std::collections::BTreeSet::new();
+    for (d,n) in v.input_dimensions.iter().zip(&v.shape) {
+        if !unique.insert(d) || !v.dimensions.contains(d) || dims.get(d)!=Some(n) { return Err(format!("{}: incompatible input axis {d}",v.name).into()); }
+    }
+    if v.dimensions.iter().any(|d| d!="Time" && !unique.contains(d)) { return Err(format!("{}: missing input axis",v.name).into()); }
+    let input=fs::File::open(&v.filename)?;
+    let length=input.metadata()?.len() as usize;
+    if length!=product(&v.shape)?.checked_mul(size).ok_or("input size overflow")? { return Err(format!("{}: raw handoff byte count mismatch",v.name).into()); }
+    if count==0 || length==0 || length!=count*size { return Ok(None); }
+    // The caller owns immutable handoff files until this bridge exits.
+    Ok(Some(unsafe { memmap2::MmapOptions::new().map(&input)? }))
+}
+
 // One word conversion, fixed per variable (MPAS v8.4.2 mpas_io_streams.F:3254-3927 primitive semantics).
 #[derive(Clone,Copy)]
 enum Conv { Copy, Connectivity{wide:bool,offset:i64}, I64ToI32, U8ToI32, F32ToF64, F64ToF32 }
@@ -539,9 +579,15 @@ fn keep_fill() -> bool { KEEP_FILL.with(|k| k.get()) }
 fn keep_fill() -> bool { false }
 // MPAS v8.4.2 src/framework/mpas_io_streams.F:3254-3927: native primitive/layout semantics.
 fn write(req: &Request) -> Result<Value> {
+    // A compressed frame goes to its writer variable by variable, straight from the handoff (`CompressedWords`).
+    if let Some(compression)=&req.compression {
+        if std::env::var_os("RW_MPAS_STREAM_COMPRESSED_SPOOL").is_none() {
+            return write_compressed(req,compression,CompressedWords::Direct);
+        }
+    }
     // Validate and prepare every variable before touching the destination.
     let prepared=prepare_stream(req,PREPARE_BATCH_BYTES)?;
-    if let Some(compression)=&req.compression { return write_compressed(req,compression,prepared); }
+    if let Some(compression)=&req.compression { return write_compressed(req,compression,CompressedWords::Prepared(prepared)); }
     let nc=if req.append {Nc::open_for_write(&req.path)?} else {Nc::create(&req.path,&req.format)?};
     // Before nc_enddef, which is where a new file's fixed variables are filled.
     if !keep_fill() && puts_cover_the_fill(&nc,req)? {skip_fill(&nc)?;}
@@ -601,8 +647,25 @@ fn write(req: &Request) -> Result<Value> {
 /// history and diagnostics files only: native MPAS reads init, restart and LBC files through pnetcdf, which has no
 /// NetCDF-4 reader. A new file only: the writer cannot extend a file already on disk, so an append (a stream whose
 /// file holds several output times) or a record past the first is refused, naming why.
-fn write_compressed(req: &Request, compression: &Compression, prepared: Prepared) -> Result<Value> {
+///
+/// `CompressedWords::Direct` (the default) hands each variable to the writer as it is formed, in request order: a
+/// variable the handoff file already holds as stored is mapped and handed over as it is (`handed_over`), any other
+/// is permuted in memory (`prepare`) and handed over whole; nothing is spooled and nothing is copied again.
+/// THE COST THIS REMOVES (24 km globe, a 7.5 GB frame, 192 cores, 2026-11-26): every variable was permuted, written
+/// to a spool file beside the output (4.2 s), mapped back, and copied once more by the writer on the one thread
+/// that hands variables over while the compression pool waited (7.0 s): 11.6 s of encode for a frame the pool
+/// compresses in about a second. The request is not validated whole before the staged file is created: a variable
+/// whose words fail fails the write when its turn comes (a repeated name is refused first), the writer is aborted and the
+/// file has no root. `CompressedWords::Prepared` (RW_MPAS_STREAM_COMPRESSED_SPOOL set) is the path before, kept as
+/// the referee: the two write the same bytes.
+enum CompressedWords { Direct, Prepared(Prepared) }
+fn write_compressed(req: &Request, compression: &Compression, source: CompressedWords) -> Result<Value> {
     use netcdf_writer::{AttrValue, NcFormat, NcType, Nc4Options, Nc4Writer, Schema};
+    if matches!(source,CompressedWords::Direct) {
+        // The prepared path refuses a repeated name while it prepares; the direct path has no such pass.
+        let mut names=std::collections::BTreeSet::new();
+        if req.variables.iter().any(|v| !names.insert(&v.name)) { return Err("duplicate variable".into()); }
+    }
     if req.append || req.record_index.unwrap_or(0)!=0 {
         return Err("compressed write: a compressed file is written whole, so it cannot take an append or a record past the first (ask for the uncompressed format for a file that holds several output times)".into());
     }
@@ -653,6 +716,24 @@ fn write_compressed(req: &Request, compression: &Compression, prepared: Prepared
         for (index,(v,(id,ty,record))) in req.variables.iter().zip(&ids).enumerate() {
             let count:Vec<_>=v.dimensions.iter().map(|d|req.dimensions[d]).collect();
             let size=product(&count)?*dtype(kind(&v.dtype)?)?.1;
+            let CompressedWords::Prepared(prepared)=&source else {
+                let records=req.dimensions.get("Time").copied().unwrap_or(1);
+                let slab:netcdf_writer::netcdf4_stream::OwnedSlab=match handed_over(v,&req.dimensions)? {
+                    Some(mapped) => Box::new(mapped),
+                    None => Box::new(Words{buf:prepare(v,&req.dimensions)?,len:size}),
+                };
+                if !*record { writer.write_var_owned(*id,*ty,slab).map_err(wrap)?; }
+                else if records==1 { writer.write_record_owned(0,*id,*ty,slab).map_err(wrap)?; }
+                else if records>1 {
+                    // Each record is written whole; a file of several records copies them as before.
+                    let raw=&(*slab).as_ref()[..size];
+                    for (r,part) in raw.chunks_exact((size/records).max(1)).take(records).enumerate() {
+                        writer.write_record(r as u64,*id,*ty,part).map_err(wrap)?;
+                    }
+                }
+                bytes_written+=size;
+                continue;
+            };
             let data=prepared.get(index)?;
             let raw=&data.as_ref()[..size];
             if *record {
@@ -669,7 +750,7 @@ fn write_compressed(req: &Request, compression: &Compression, prepared: Prepared
         Ok(())
     })();
     if let Err(error)=outcome { writer.abort(); return Err(error); }
-    drop(prepared);
+    drop(source);
     writer.finish().map_err(wrap)?;
     Ok(json!({"schema":"mpas-native-stream/v1","variables":req.variables.len(),"bytes_written":bytes_written,"ordered_metadata":true,
         "container":"netcdf4-classic shuffle+deflate","deflate_level":compression.level,
@@ -1093,6 +1174,69 @@ mod tests {
         // A compressed file is written whole: no append, no record past the first.
         let mut append=request(&packed,json!({"level":4}))?; append.append=true;
         assert!(write(&append).unwrap_err().to_string().contains("compressed write"));
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_frame_straight_from_the_handoff_is_the_spooled_frame_byte_for_byte() -> Result<()> {
+        // The direct path (a variable mapped from its handoff file as stored, a permuted one, connectivity, a
+        // widened one, text, a scalar) against the spooled path it replaces; more than one spool batch.
+        let base=std::env::var_os("RW_MPAS_STREAM_TEST_DIRECTORY").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let root=base.join(format!("mpas-stream-direct-{}-{nonce}",std::process::id()));
+        fs::create_dir_all(&root)?;
+        let (nl,nc)=(55usize,70_000usize);
+        let field=|seed:u32,n:usize| -> Vec<u8> { (0..n).flat_map(|i| match i%11 {0=>0x80000000u32,1=>0x7fc12345,2=>0x00000001,
+            _=>(280.0f32+((i as u32).wrapping_mul(2654435761).wrapping_add(seed)%4001) as f32*0.01).to_bits()}.to_ne_bytes()).collect() };
+        let put=|name:&str,raw:&[u8]| -> Result<PathBuf> { let p=root.join(name); fs::write(&p,raw)?; Ok(p) };
+        let stored=put("theta.raw",&field(1,nc*nl))?;      // (nCells, nVertLevels): as the file stores it
+        let turned=put("w.raw",&field(2,nl*nc))?;          // (nVertLevels, nCells): permuted
+        let surface=put("ter.raw",&field(3,nc))?;
+        let ids:Vec<u8>=(0..nc as i64*2).flat_map(|i| (i%nc as i64).to_ne_bytes()).collect();
+        let edges=put("cellsOnEdge.raw",&ids)?;            // int64, zero-based: offset and narrowed
+        let scalar=put("isice.raw",&24i32.to_ne_bytes())?;
+        let request=|path:&Path| -> Result<Request> { Ok(serde_json::from_value(json!({
+            "operation":"write","path":path,"format":"pnetcdf,cdf5","header_alignment":0,"compression":{"level":4},
+            "dimensions":{"nCells":nc,"nVertLevels":nl,"TWO":2,"Time":1,"StrLen":64},
+            "dimension_order":["nVertLevels","nCells","TWO","Time","StrLen"],
+            "global_attrs":{"source":"MPAS","on_a_sphere":"YES"},"global_attribute_order":["source","on_a_sphere"],
+            "variables":[
+                {"name":"xtime","dtype":"S1","dimensions":["Time","StrLen"],"text":["2026-11-25_13:00:00"]},
+                {"name":"theta","dtype":"f4","dimensions":["Time","nCells","nVertLevels"],
+                 "input_dimensions":["nCells","nVertLevels"],"shape":[nc,nl],"filename":stored,
+                 "attrs":{"units":"K"},"attribute_order":["units"]},
+                {"name":"w","dtype":"f4","dimensions":["Time","nCells","nVertLevels"],
+                 "input_dimensions":["nVertLevels","nCells"],"shape":[nl,nc],"filename":turned},
+                {"name":"ter","dtype":"f4","dimensions":["nCells"],"input_dimensions":["nCells"],"shape":[nc],"filename":surface},
+                {"name":"ter8","dtype":"f8","input_dtype":"f4","dimensions":["nCells"],"input_dimensions":["nCells"],"shape":[nc],"filename":surface},
+                {"name":"cellsOnEdge","dtype":"i4","input_dtype":"i8","connectivity_offset":1,"dimensions":["nCells","TWO"],
+                 "input_dimensions":["nCells","TWO"],"shape":[nc,2],"filename":edges},
+                {"name":"isice_lu","dtype":"i4","dimensions":[],"input_dimensions":[],"shape":[],"filename":scalar}]}))?) };
+        let direct_request=request(&root.join("direct.nc"))?;
+        let vars=&direct_request.variables;
+        let direct:Vec<bool>=vars.iter().map(|v| handed_over(v,&direct_request.dimensions).map(|m| m.is_some())).collect::<Result<_>>()?;
+        assert_eq!(direct,[false,true,false,true,false,false,false],"xtime theta w ter ter8 cellsOnEdge isice_lu");
+        let level=Compression{level:4,threads:0};
+        let a=write_compressed(&direct_request,&level,CompressedWords::Direct)?;
+        let spooled_request=request(&root.join("spooled.nc"))?;
+        let prepared=prepare_stream(&spooled_request,1<<20)?;          // many batches: the spool
+        assert!(matches!(prepared,Prepared::Spool{..}));
+        let b=write_compressed(&spooled_request,&level,CompressedWords::Prepared(prepared))?;
+        let in_memory_request=request(&root.join("memory.nc"))?;
+        let prepared=prepare_stream(&in_memory_request,usize::MAX)?;
+        let c=write_compressed(&in_memory_request,&level,CompressedWords::Prepared(prepared))?;
+        let (x,y,z)=(fs::read(root.join("direct.nc"))?,fs::read(root.join("spooled.nc"))?,fs::read(root.join("memory.nc"))?);
+        assert!(x==y,"the direct frame differs from the spooled frame");
+        assert!(x==z,"the direct frame differs from the in-memory frame");
+        assert_eq!(a["bytes_written"],b["bytes_written"]); assert_eq!(a["file_bytes"],c["file_bytes"]);
+        // A repeated name and a short handoff file fail the write, and the file left behind has no root.
+        let mut twice=request(&root.join("twice.nc"))?; let again=twice.variables[1].clone(); twice.variables.push(again);
+        assert_eq!(write_compressed(&twice,&level,CompressedWords::Direct).unwrap_err().to_string(),"duplicate variable");
+        fs::write(&stored,&field(1,nc*nl)[..nc*nl*4-4])?;
+        let short=write_compressed(&request(&root.join("short.nc"))?,&level,CompressedWords::Direct).unwrap_err().to_string();
+        assert!(short.contains("raw handoff byte count mismatch"),"{short}");
+        assert_ne!(&fs::read(root.join("short.nc"))?[..4],b"\x89HDF");
         fs::remove_dir_all(&root)?;
         Ok(())
     }

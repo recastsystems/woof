@@ -315,7 +315,7 @@ def decide_lake_ice(observation: ObservedLakeIce, lat, lon, lake_mask, *,
         # No wall time here.  This receipt is bound into the prepared
         # cache's source identity (gfs_direct, nest_init), and a wall time
         # made that identity differ on every preparation of the same
-        # inputs.  THE BREAKAGE (run_515470d250a1060a, 2026-10-26): a
+        # inputs.  THE BREAKAGE (the recorded run, 2026-10-26): a
         # checkpoint resume's forcing continuation re-prepares the head and
         # requires the identical cache, so it always refused with
         # "continuation changes its immutable prepared head cache"

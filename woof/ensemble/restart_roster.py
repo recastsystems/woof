@@ -234,7 +234,7 @@ def _source_revision(path):
     a reader that hard-links a member's restart files changes their ctime
     without changing a byte, and counting it made every seal repeat its
     copy and then fail the member ("ensemble snapshot source changed during
-    copy", WoFS run_8dd42875d520e1d3, 2026-10-26).
+    copy", a WoFS run, 2026-10-26).
     """
     status = path.stat()
     return [status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns]
@@ -368,6 +368,27 @@ def get_checkpoint_member(path):
         "memberInputs": descriptors["members"]}
 
 
+def _declared_provenance(rows):
+    """Sealed provenance rows as their configuration declares them: without the resolved stochastic settings the
+    session binds at its start (lineage.bind_runtime_stochastic), and with the label computed again without them.
+
+    THE BREAKAGE THIS PREVENTS (restart check, 11 Dec 2026): a member-roster run whose members carry
+    stochastic physics could never be resumed. The sealed rows hold `perturbation_recipe.runtime_stochastic` (and a
+    label over it); the same configuration declares only `stochastic`, so this check refused every such restart
+    roster ("a different declared recipe request"). The resolved settings are still checked: the session binds them
+    again from the members' inputs and the full identity check (verify_roster) compares them."""
+    from copy import deepcopy
+    from woof.ensemble.lineage import provenance_label
+    out = []
+    for row in rows or ():
+        row = deepcopy(row)
+        recipe = row.get("perturbation_recipe") if isinstance(row, dict) else None
+        if isinstance(recipe, dict) and recipe.pop("runtime_stochastic", None) is not None:
+            row["label"] = provenance_label(row)
+        out.append(row)
+    return out
+
+
 def resume_recipe_request(request, identities):
     """Restore derived recipe labels after checking the declared request.
 
@@ -387,10 +408,22 @@ def resume_recipe_request(request, identities):
     supplied_weights = declared.pop("family_weights", None)
     canonical = lambda value: json.dumps(value, sort_keys=True, default=str)
     if (canonical(declared) != canonical(stored)
-            or (supplied_provenance and canonical(supplied_provenance) != canonical(provenance))
+            or (supplied_provenance and canonical(supplied_provenance) != canonical(_declared_provenance(provenance)))
             or (supplied_weights is not None and canonical(supplied_weights) != canonical(weights))):
         raise ValueError("ensemble restart roster has a different declared recipe request")
     return replace(request, provenance=tuple(provenance), family_weights=weights)
+
+
+def _configured_tiles(args, bundle):
+    """The original configuration's ``[tiles]`` for the resumed members, as the
+    first run's members had it (:func:`woof.ensemble.recipe_door.member_tiles`),
+    or None without a configuration file."""
+    from woof.ensemble.recipe_door import member_tiles
+    from woof.experiment import load_experiment
+    config = getattr(args, "config", None)
+    if config is None or not Path(config).is_file():
+        return None
+    return member_tiles(load_experiment(Path(config)), bundle)
 
 
 def resume_prepared_roster(args, request, *, observer=None):
@@ -432,6 +465,7 @@ def resume_prepared_roster(args, request, *, observer=None):
         wps_namelist=(Path(prepared[first]["wps_namelist"]) if prepared[first]["wps_namelist"] else None),
         outdir=root, physics_profile=None, progress_format="jsonl", render_products=None,
         **({"devices": args.devices} if getattr(args, "devices", None) is not None else {}),
+        tiles=_configured_tiles(args, bundle),
         memory_gate=not bool(getattr(args, "no_memory_gate", False)))
     if bundle["layout"] == "tree":
         from woof import prepared_domain_tree_forecast as runner
@@ -461,6 +495,70 @@ def seal(root, output=None, *, collector_files=(), collector=None):
         except FileNotFoundError:
             if attempt == SEAL_ATTEMPTS - 1:
                 raise
+
+
+#: Write-once sealed copies (hard links where the filesystem allows) kept
+#: across seals while a roster names them, at the file's own name in one
+#: tree. JSON authorities are still copied into each generation.
+KEPT = ".ensemble-resume/kept"
+#: Collector files a writer may retire mid-run and that the product worker
+#: re-checks by descriptor: copied when first sealed, as before.
+COPIED_PREFIXES = (".ensemble-diagnostics/",)
+# The roster this process last wrote, by path: the file's revision, the
+# record, and each file entry's encoded text. A seal reuses the previous
+# record instead of reading it back, and writes unchanged entries' text.
+_ROSTER_MEMO = {}
+
+
+def _roster_entry_text(entry, cache):
+    held = cache.get(id(entry))
+    if held is None or held[0] is not entry:
+        text = json.dumps(entry, sort_keys=True, indent=2, default=str).replace("\n", "\n    ")
+        held = cache[id(entry)] = (entry, text.encode("utf-8"))
+    return held[1]
+
+
+def _write_roster(path, record, cache):
+    """atomic_json(path, record), the same bytes, without encoding unchanged file entries again."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    slot = "gpuwm-roster-files-slot-" + os.urandom(12).hex()
+    text = json.dumps(dict(record, files=slot), sort_keys=True, indent=2, default=str) + "\n"
+    head, tail = text.split(json.dumps(slot), 1)
+    pending = path.with_suffix(path.suffix + ".pending")
+    with open(pending, "wb") as stream:
+        stream.write(head.encode("utf-8"))
+        if record["files"]:
+            stream.write(b"[")
+            for number, entry in enumerate(record["files"]):
+                stream.write(b",\n    " if number else b"\n    ")
+                stream.write(_roster_entry_text(entry, cache))
+            stream.write(b"\n  ]")
+        else:
+            stream.write(b"[]")
+        stream.write(tail.encode("utf-8"))
+    pending.replace(path)
+    return _source_revision(path)
+
+
+def _previous_roster(path):
+    path = Path(path)
+    memo = _ROSTER_MEMO.get(str(path))
+    try:
+        revision = _source_revision(path)
+    except FileNotFoundError:
+        return {}, {}
+    if memo is not None and memo[0] == revision:
+        return memo[1], memo[2]
+    return json.loads(path.read_text(encoding="utf-8")), {}
+
+
+def _under(root, name):
+    """A collector file name as its path in the run, refusing one that leaves it (no resolve per file)."""
+    parts = name.split("/")
+    if not name or name.startswith("/") or "\\" in name or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"ensemble collector file name leaves the run directory: {name!r}")
+    return root.joinpath(*parts)
 
 
 def _seal_once(root, output, *, collector_files, collector):
@@ -524,79 +622,162 @@ def _seal_once(root, output, *, collector_files, collector):
         rows.append(row)
         files.update(member_files)
         hashed.update(member_hashes)
-    with checkpoint_hold(collector):
-        if collector is not None:
-            collector.save_resume()
-        collector_manifest = root / ".ensemble-resume" / "collector.json"
-        if collector_manifest.is_file():
-            document = json.loads(collector_manifest.read_text(encoding="utf-8"))
-            files.add(collector_manifest)
-            files.update(resolve_file(root, name) for name in document.get("files", ()))
-        # Every file is copied (or hard-linked) into this seal's generation
-        # and the roster names those sealed copies, so the frames, ledger
-        # writes and checkpoint retirements that follow the seal cannot
-        # invalidate it. A member checkpoint retired during this pass raises
-        # FileNotFoundError and the pass repeats.
-        created = time.time_ns()
-        generation = root / GENERATIONS / f"{created:020d}"
-        previous_path = Path(output or root / ROSTER)
-        previous = (json.loads(previous_path.read_text(encoding="utf-8"))
-                    if previous_path.is_file() else {})
-        previous_files = {item["path"]: item for item in previous.get("files", ())}
-        try:
-            def snapshot_file(path):
-                name = relative_file(root, path)
+    # Only what must be one consistent state happens under the collector hold
+    # (members and the product consumer's commits wait on it): the
+    # collector's save, a stat of every file it names, a copy of the JSON
+    # authorities and of new diagnostic packs, and a hard link of every other
+    # file it names for the first time. A file sealed before keeps its entry
+    # and its kept copy; nothing is hashed under the hold; the hashes of new
+    # copies, the roster write and the removal of what the roster no longer
+    # names follow it.
+    # THE BREAKAGE THIS PREVENTS (WOOF 10-member 3 -> 1 km 48 h ensemble,
+    # 2026-11-17/18): every seal rebuilt a generation of every file the run
+    # had named (258 maps a frame, products, packs, kept histories: a 96 MB
+    # roster by the end), copying the new ones, hashing them all and
+    # resolving each path twice, and wrote that roster, all inside the
+    # hold: 34 to 53 s with all three running members stopped, at each
+    # member's hourly checkpoint, 39 min of the job; the copies were the
+    # 275 GB of resume copies beside the run.
+    previous_path = Path(output or root / ROSTER)
+    previous, entry_texts = _previous_roster(previous_path)
+    previous_files = {item["path"]: item for item in previous.get("files", ())}
+    kept_prefix = KEPT + "/"
+    created = time.time_ns()
+    generation = root / GENERATIONS / f"{created:020d}"
+    kept_root = root / KEPT
+
+    def kept(name):
+        # One kept tree for the run, so a seal makes no folders for files sealed
+        # before; a name whose older copy a roster still names gets a suffix.
+        target = kept_root / name
+        return target if not os.path.lexists(target) else kept_root / f"{name}.{created:020d}"
+    placed = []
+    try:
+        with checkpoint_hold(collector):
+            import inspect
+            deferring = (collector is not None and "defer_manifests" in
+                         inspect.signature(collector.save_resume).parameters)
+            document = (None if collector is None else collector.save_resume(defer_manifests=True) if deferring
+                        else collector.save_resume())
+            # Domain manifests the collector handed over as bytes: written
+            # into this generation after the hold, not copied under it.
+            deferred = dict(getattr(collector, "sealed_manifests", None) or {}) if deferring else {}
+            later, copies = [], []
+            named = {relative_file(root, path): path for path in files}
+            entries, fresh = {}, []
+            collector_manifest = root / ".ensemble-resume" / "collector.json"
+            if collector_manifest.is_file():
+                if not isinstance(document, dict) or "files" not in document:
+                    document = json.loads(collector_manifest.read_text(encoding="utf-8"))
+                named[relative_file(root, collector_manifest)] = collector_manifest
+                prefix = str(root) + os.sep
+                for name in document.get("files", ()):
+                    if name in named:
+                        continue
+                    old = previous_files.get(name)
+                    if (old is not None and not name.endswith(".json")
+                            and old.get("snapshot", "").startswith(kept_prefix)):
+                        # Sealed before and unchanged (one stat): its entry and kept copy stand.
+                        status = os.stat(prefix + name)
+                        if [status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns] ==                                 list(old.get("source_revision", ())):
+                            entries[name] = old
+                            continue
+                    named[name] = _under(root, name)
+            histories = ({row["path"] for row in document.get("member_files", ()) if isinstance(row, dict)}
+                         if isinstance(document, dict) else set())
+            for name, path in named.items():
                 revision = _source_revision(path)
-                old = previous_files.get(name, {})
-                retained = (resolve_file(root, old["snapshot"])
-                            if old.get("source_revision") == revision and "snapshot" in old else None)
-                if retained is not None and retained.is_file():
-                    # Link between sealed copies. Linking a live OUTPUT
-                    # changes its ctime while another member's writer hashes
-                    # it (four-member concurrent WoFS run, 2026-10-17).
-                    copy = _place(retained, generation / name, link=True)
-                    digest = _seal_digest(copy)
-                    if digest != old["sha256"]:
-                        raise ValueError(f"ensemble sealed copy changed: {name}")
-                elif path in hashed:
-                    # A member checkpoint set is write-once (published by
-                    # os.replace, retired by unlink, never rewritten in
-                    # place) and was just hashed against its committed owner
-                    # binding, so the seal links it instead of copying it.
-                    # The copy cost 44-59 GB of host disk per sealed set
-                    # (U-E10). No checkpoint reader counts ctime (E9).
-                    copy = _place(path, generation / name, link=True)
-                    digest = hashed[path]
-                else:
+                old = previous_files.get(name)
+                if name in deferred:
+                    later.append((name, deferred[name], revision))
+                    continue
+                if name.endswith(".json"):
                     copy = _place(path, generation / name, link=False)
-                    digest = _seal_digest(copy)
+                    placed.append(copy)
+                elif (old is not None and old.get("source_revision") == revision
+                        and old.get("snapshot", "").startswith(kept_prefix)):
+                    entries[name] = old
+                    continue
+                elif path in hashed:
+                    # A member checkpoint set is write-once and was just
+                    # hashed against its committed member binding.
+                    copy = _place(path, kept(name), link=True)
+                    placed.append(copy)
+                    entries[name] = {"path": name, "bytes": copy.stat().st_size, "sha256": hashed[path],
+                                     "source_revision": revision, "snapshot": relative_file(root, copy)}
+                    continue
+                elif name in histories:
+                    # A kept member history is copied, never linked, and
+                    # after the hold (it is write-once): its member's finish
+                    # checks the writer's proof of it again, ctime included,
+                    # and a link changes the ctime. THE BREAKAGE THIS
+                    # PREVENTS (slow2-check, 2026-11-18): linked, every kept
+                    # history was read whole again at its member's finish,
+                    # and a link made by another member's seal while that
+                    # read ran failed the member ("Output ... changed while
+                    # its receipt was hashed or after writer completion");
+                    # 2.9.13 copies outputs for the same reason (four-member
+                    # WoFS run, 2026-10-17).
+                    copies.append((name, path, revision))
+                    continue
+                else:
+                    copy = _place(path, kept(name), link=not name.startswith(COPIED_PREFIXES))
+                    placed.append(copy)
                 if _source_revision(path) != revision:
                     raise FileNotFoundError(f"ensemble snapshot source changed during copy: {name}")
-                return {"path": name, "bytes": copy.stat().st_size,
-                    "sha256": digest, "source_revision": revision,
-                    "snapshot": relative_file(root, copy)}
-
-            # A retained-history roster can name tens of GB. Hash independent
-            # files across the allowed host CPUs instead of stalling the GPU
-            # on one core at every checkpoint. hashlib releases the GIL for
-            # these blocks. Keep every hash, sorted publication, the collector
-            # hold and the whole-pass retirement retry unchanged. Joining the
-            # pool before cleanup also prevents failed workers recreating it.
-            entries = _parallel_file_map(snapshot_file, sorted(files))
-            missing = [path for path in hashed if not path.is_file()]
-            if missing:
-                raise FileNotFoundError(str(missing[0]))
-        except BaseException:
-            shutil.rmtree(generation, ignore_errors=True)
-            raise
-        record = {"schema": CONTRACT, "created_time_ns": created, "identities": identities, "members": rows,
-            "snapshot_generation": relative_file(root, generation), "files": entries}
-        atomic_json(output or root / ROSTER, record)
-        if output is None or Path(output).resolve() == root / ROSTER:
-            # Older generations are no longer named by the durable roster.
-            for older in (root / GENERATIONS).iterdir() if (root / GENERATIONS).is_dir() else ():
-                if older.name < generation.name:
-                    shutil.rmtree(older, ignore_errors=True)
+                fresh.append((name, copy, revision))
+        # Outside the hold: the copies and links are this seal's own.
+        def copy_history(item):
+            name, path, revision = item
+            copy = kept(name)
+            placed.append(copy)
+            _place(path, copy, link=False)
+            if _source_revision(path) != revision:
+                raise FileNotFoundError(f"ensemble snapshot source changed during copy: {name}")
+            return name, copy, revision
+        fresh.extend(_parallel_file_map(copy_history, copies))
+        for name, chunks, revision in later:
+            copy = generation / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            placed.append(copy)
+            with open(copy, "wb") as stream:
+                for chunk in chunks:
+                    stream.write(chunk if os.linesep == "\n" else chunk.replace(b"\n", os.linesep.encode("ascii")))
+            fresh.append((name, copy, revision))
+        digests = _parallel_file_map(lambda item: digest_file(item[1]), fresh)
+        for (name, copy, revision), digest in zip(fresh, digests):
+            entries[name] = {"path": name, "bytes": copy.stat().st_size, "sha256": digest,
+                             "source_revision": revision, "snapshot": relative_file(root, copy)}
+    except BaseException:
+        shutil.rmtree(generation, ignore_errors=True)
+        for copy in placed:
+            copy.unlink(missing_ok=True)
+        raise
+    record = {"schema": CONTRACT, "created_time_ns": created, "identities": identities, "members": rows,
+        "snapshot_generation": relative_file(root, generation),
+        "files": [entries[name] for name in sorted(entries, key=lambda name: name.split("/"))]}
+    destination = Path(output or root / ROSTER)
+    revision = _write_roster(destination, record, entry_texts)
+    _ROSTER_MEMO[str(destination)] = (revision, record,
+                                      {id(entry): entry_texts[id(entry)] for entry in record["files"]})
+    if output is None or Path(output).resolve() == root / ROSTER:
+        # Older generations and kept copies are no longer named by the durable roster.
+        for older in (root / GENERATIONS).iterdir() if (root / GENERATIONS).is_dir() else ():
+            if older.name < generation.name:
+                shutil.rmtree(older, ignore_errors=True)
+        current = {entry["snapshot"] for entry in record["files"]}
+        for item in previous_files.values():
+            snapshot = item.get("snapshot", "")
+            if snapshot.startswith(kept_prefix) and snapshot not in current:
+                stale = root / snapshot
+                stale.unlink(missing_ok=True)
+                for parent in stale.parents:
+                    if parent == root / KEPT:
+                        break
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
     return record
 
 

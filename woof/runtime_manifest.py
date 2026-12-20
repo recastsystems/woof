@@ -82,7 +82,7 @@ _EDITABLE_REMEDY = (
     "tree has been tried here: git on PATH, git at its default install "
     "location, a direct read of the tree's own .git files, and the file "
     "list pip install -e . writes into a source tree that has no .git "
-    "(gpuwm.egg-info/SOURCES.txt).  What is missing is one of those two "
+    "(recast_woof.egg-info/SOURCES.txt).  What is missing is one of those two "
     "beside the woof package: a readable .git, or that file list, which "
     "running pip install -e . in the source folder writes")
 
@@ -303,8 +303,10 @@ def _git(root: Path, *arguments: str) -> str:
     executable = _git_exe()
     if executable is None:
         raise OSError("git cannot be executed in this process")
+    # GIT_OPTIONAL_LOCKS=0: a status killed at the timeout leaves no
+    # .git/index.lock behind (woof.provenance.git_identity, the same rule).
     return subprocess.check_output(
-        [executable, "-C", str(root), *arguments], text=True,
+        [executable, "-C", str(root), *arguments], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}, text=True,
         stderr=subprocess.DEVNULL, timeout=_GIT_TIMEOUT_S).strip()
 
 
@@ -641,7 +643,7 @@ def source_content_identity(root: Path) -> dict[str, object] | None:
 
     An extracted source archive installed with ``pip install -e .`` has
     no commit to name and no RECORD to read, but setuptools leaves the
-    distribution's file list in ``gpuwm.egg-info/SOURCES.txt`` beside
+    distribution's file list in ``recast_woof.egg-info/SOURCES.txt`` beside
     it.  The identity is the SHA-256 over every listed file's current
     bytes: the source tree's counterpart of a wheel's RECORD, measured
     rather than trusted, because an editable tree exists to be edited and

@@ -1734,8 +1734,8 @@ def load_mapping(
         derived = isinstance(field.get("derivation"), str) and bool(field["derivation"])
         if not isinstance(field.get("optional", False), bool):
             raise ValueError(f"fields.{name}.optional must be true or false")
-        if field.get("optional") and (source_format != "netcdf" or not direct):
-            raise ValueError(f"fields.{name}.optional requires a directly selected NetCDF field")
+        if field.get("optional") and (source_format not in {"netcdf", "grib2"} or not direct):
+            raise ValueError(f"fields.{name}.optional requires a directly selected NetCDF or GRIB2 field")
         provider = field.get("provider")
         if provider is not None:
             # The third provider shape: the field's canonical contract is
@@ -3741,6 +3741,24 @@ def _decode_netcdf(mapping: Mapping[str, object], files: Sequence[Path]) -> _Dec
     )
 
 
+def _record_places(records) -> str:
+    """The messages a refusal is about: "field 12 of A and field 40 of B"."""
+
+    places = [f"field {record.index} of {record.source}" for record in records]
+    if not places:
+        return "no message"
+    if len(places) == 1:
+        return places[0]
+    return ", ".join(places[:-1]) + " and " + places[-1]
+
+
+def _reference_files(references) -> str:
+    """The distinct files ``<path>:<record index>`` references came from."""
+
+    files = sorted({str(reference).rsplit(":", 1)[0] for reference in references})
+    return ", ".join(files) if files else "no file"
+
+
 @dataclass(frozen=True)
 class _GribRecord:
     source: Path
@@ -4741,7 +4759,8 @@ def _grib2_inventory(source: Path, executable: Path) -> list[dict[str, str]]:
 
 
 def _regular_latlon_frame(
-    row: Mapping[str, str], raw: np.ndarray,
+    row: Mapping[str, str], raw: np.ndarray, *,
+    index: int | None = None, source: object = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One canonical ascending-latitude frame from a regular GDT-0 record.
 
@@ -4766,6 +4785,7 @@ def _regular_latlon_frame(
             "north-to-south, normalized at decode), or a mapping.grid "
             "declaration for a supported projected family; got GDT "
             f"{gdt} scan mode 0x{scan:02x}"
+            + (f" in field {index} of {source}" if source is not None else "")
         )
     nx = int(row["nx"])
     ny = int(row["ny"])
@@ -4902,13 +4922,17 @@ def _grib2_records(
                 values = np.fromfile(dump / detail["filename"], dtype="<f8")
                 if values.size != nx * ny:
                     raise ValueError(
-                        f"GRIB2 field {index} decoded count differs from grid")
+                        f"GRIB2 field {index} in {source} decoded count "
+                        f"{values.size} differs from grid {nx}x{ny}")
                 values = values.reshape(ny, nx).copy()
             else:
                 raw = np.fromfile(dump / detail["filename"], dtype="<f8")
                 if raw.size != nx * ny:
-                    raise ValueError(f"GRIB2 field {index} decoded count differs from grid")
-                latitude, longitude, values = _regular_latlon_frame(row, raw)
+                    raise ValueError(
+                        f"GRIB2 field {index} in {source} decoded count "
+                        f"{raw.size} differs from grid {nx}x{ny}")
+                latitude, longitude, values = _regular_latlon_frame(
+                    row, raw, index=index, source=source)
             second_type = int(row["second_level_type"])
             second_value = float(row["second_level_value"])
             reference = datetime.fromisoformat(row["reference_time"])
@@ -5449,7 +5473,9 @@ def _assemble_grib(
             if len(chosen) > 1 and repeated_last:
                 chosen = chosen[-1:]
             if len(chosen) != 1:
-                raise ValueError(f"duplicate GRIB messages for scalar field {field_name} at {valid_time}")
+                raise ValueError(
+                    f"duplicate GRIB messages for scalar field {field_name} at {valid_time}: "
+                    f"{_record_places(chosen)}")
             used = chosen
             values = scaled(chosen[0], best)
             materialized_axes = source_axes
@@ -5466,7 +5492,8 @@ def _assemble_grib(
                     continue
                 if record.level_value in by_level and not repeated_last:
                     raise ValueError(
-                        f"duplicate {field_name} GRIB level {record.level_value} at {valid_time}"
+                        f"duplicate {field_name} GRIB level {record.level_value} at {valid_time}: "
+                        f"{_record_places([by_level[record.level_value], record])}"
                     )
                 by_level[record.level_value] = record
                 level_rank[record.level_value] = rank
@@ -5495,8 +5522,10 @@ def _assemble_grib(
             # reject policy, whose NaN can mean nothing but "absent".
             completes = field_name in completed and policy["kind"] == "reject"
             if (missing and not completes) or extra:
+                files = ", ".join(sorted({str(record.source) for record in group}))
                 raise ValueError(
-                    f"{field_name} vertical coverage mismatch; missing={missing}, extra={extra}"
+                    f"{field_name} vertical coverage mismatch; missing={missing}, extra={extra}; "
+                    f"its records at {valid_time} come from {files}"
                 )
             absent_levels = len(missing)
             plane = next(iter(by_level.values())).values.shape
@@ -5534,7 +5563,8 @@ def _assemble_grib(
                 if selector_index in by_selector:
                     raise ValueError(
                         f"duplicate {field_name} GRIB soil selector "
-                        f"{selector_index} at {valid_time}"
+                        f"{selector_index} at {valid_time}: "
+                        f"{_record_places([by_selector[selector_index], record])}"
                     )
                 by_selector[selector_index] = record
             missing_selectors = sorted(set(range(len(selectors))) - set(by_selector))
@@ -5695,6 +5725,10 @@ def _apply_landmask_water_missing(
     Cells below the 0.5 land threshold become missing exactly as a
     bitmap would have made them, and the land/water-aware repair chain
     downstream runs unchanged.
+
+    ``landmask_zero_water`` is the other water rule: a water cell holds
+    zero (snow water over the sea), and a land cell with no value is
+    refused by name.
     """
 
     masked_names = sorted(
@@ -5729,15 +5763,23 @@ def _apply_landmask_water_missing(
         for name in present:
             value = result[by_name[name]]
             masked = np.asarray(value.values, dtype=np.float64).copy()
-            if mapping["fields"][name]["missing"]["kind"] == "landmask_zero_water":
-                raise ValueError("landmask_zero_water requires the native mapped engine")
-            masked[..., water] = np.nan
+            zero_water = (mapping["fields"][name]["missing"]["kind"]
+                          == "landmask_zero_water")
+            masked[..., water] = 0.0 if zero_water else np.nan
+            references = value.references
+            if zero_water:
+                if not np.isfinite(masked).all():
+                    raise ValueError(f"{name} has missing land values under "
+                                     "landmask_zero_water")
+                references = (*references,
+                              "missing_policy:landmask_zero_water:"
+                              "land_fraction_threshold_0.5")
             result[by_name[name]] = _DirectValue(
                 name=value.name, valid_time=value.valid_time,
                 member=value.member, source_cycle=value.source_cycle,
                 axes=value.axes, values=masked,
                 missing_count=int(np.isnan(masked).sum()),
-                references=value.references,
+                references=references,
             )
     return result
 
@@ -7025,9 +7067,16 @@ def _materialize_frames(
                         progress = True
             if not progress:
                 if pending:
+                    files = _reference_files(
+                        reference
+                        for (time_value, member_value, _), direct
+                        in collection.direct.items()
+                        if time_value == valid_time and member_value == member
+                        for reference in direct.references)
                     raise ValueError(
                         "derived fields have missing dependencies or a cycle: "
                         + ", ".join(sorted(pending))
+                        + f"; the fields read for that time came from {files}"
                     )
                 # What is left is a completion whose operands this source
                 # does not carry: the frame lacks that field, and says so
@@ -7047,7 +7096,14 @@ def _materialize_frames(
         }
         missing = sorted(required_names - set(available))
         if missing:
-            raise ValueError(f"mapped frame at {valid_time} lacks required fields {missing}")
+            files = _reference_files(
+                reference
+                for (time_value, member_value, _), direct in collection.direct.items()
+                if time_value == valid_time and member_value == member
+                for reference in direct.references)
+            raise ValueError(
+                f"mapped frame at {valid_time} lacks required fields {missing}; "
+                f"the fields read for that time came from {files}")
         for name in finite_required:
             if not np.isfinite(available[name].values).all():
                 raise ValueError(f"required mapped field {name} is not finite at {valid_time}")
@@ -8263,7 +8319,7 @@ def _admit_frame_land_fraction(frame, source_land):
         ) from None
 
 
-def _regular_snapshot_field_items(frame, pressure, *, soil_land_repair,
+def _regular_snapshot_field_items(frame, pressure, *, snow_water_factor=1.0, soil_land_repair,
                                   initialize_absent_hydrometeors):
     """Yield unchanged join arithmetic while retaining only its active inputs."""
     canonical = frame.fields
@@ -8299,8 +8355,20 @@ def _regular_snapshot_field_items(frame, pressure, *, soil_land_repair,
                   np.asarray(canonical[name].values, dtype=np.float64))
         if name == "air_pressure":
             pressure = None
+        elif name == "snow_water_equivalent" and snow_water_factor != 1.0:
+            values = values * snow_water_factor
         yield legacy, values
         del values
+    if ("snow_density" in canonical and "snow_depth" not in canonical
+            and "snow_water_equivalent" in canonical):
+        # ECMWF publishes snow water and snow density; their quotient is its
+        # own depth.  A source with neither depth nor density is left to
+        # real.exe's 200 kg m-3 (woof/ingest/soil.py).
+        from woof.ingest.snow_placement import snow_depth_from_density
+        if canonical["snow_density"].units != "kg m-3":
+            raise ValueError("snow_density must carry kg m-3")
+        yield "SNOWH", snow_depth_from_density(
+            canonical["snow_water_equivalent"].values, canonical["snow_density"].values)
     from woof.ingest.analyzed_numbers import CANONICAL_NUMBER_FIELDS
     for name, legacy in CANONICAL_NUMBER_FIELDS.items():
         if name in canonical:
@@ -8387,6 +8455,7 @@ def mapped_frames_to_regular_snapshots(
     initialize_absent_hydrometeors: bool = False,
     atmospheric_window=None,
     full_snapshot_factory=None,
+    snow_water_factor: float = 1.0,
 ) -> tuple[Era5Snapshot, ...]:
     """Translate canonical frames to the existing regular-source join ABI.
 
@@ -8415,6 +8484,10 @@ def mapped_frames_to_regular_snapshots(
     (VERTICAL_VELOCITY_LEGACY_NAMES); the initializer turns either into
     the start state's W.  A frame carrying neither leaves W to the
     initializer's zero policy.
+
+    ``snow_water_factor`` multiplies the snow water, and nothing else: 2 for
+    NCEP's global field (woof.ingest.snow_placement.gfs_snow_factor).  A
+    depth the source publishes beside it stays as published.
 
     A canonical field the regular join has no consumer for
     (REGULAR_JOIN_DROPPED_FIELDS, empty today) is not refused.  It is
@@ -8457,7 +8530,8 @@ def mapped_frames_to_regular_snapshots(
         else:
             levels_hpa = np.median(pressure, axis=(1, 2)) / 100.0
         field_items = _regular_snapshot_field_items(
-            frame, pressure, soil_land_repair=soil_land_repair,
+            frame, pressure, snow_water_factor=snow_water_factor,
+            soil_land_repair=soil_land_repair,
             initialize_absent_hydrometeors=initialize_absent_hydrometeors)
         del pressure
         grid_descriptor = frame.header.grid
@@ -8469,13 +8543,17 @@ def mapped_frames_to_regular_snapshots(
             }
         snapshot_class = Era5Snapshot
         snapshot_options = {}
+        from woof.ingest.snow_placement import placed_by_height
+        if ("snow_water_equivalent" in canonical
+                and placed_by_height(frame.header.initialization_policies)):
+            snapshot_options["snow_placement"] = str(frame.header.source_id)
         if atmospheric_window is not None:
             from woof.ingest.atmospheric_window import (
                 ATMOSPHERIC_FIELDS, WindowedAtmosphericSnapshot,
             )
             snapshot_class = WindowedAtmosphericSnapshot
-            snapshot_options = {"window": atmospheric_window,
-                                "full_factory": full_snapshot_factory}
+            snapshot_options.update(window=atmospheric_window,
+                                    full_factory=full_snapshot_factory)
 
             def windowed_items(items):
                 for name, values in items:

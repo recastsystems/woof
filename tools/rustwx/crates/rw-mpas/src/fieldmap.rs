@@ -95,6 +95,10 @@ pub static FIELD_MAP: &[FieldMapping] = &[
     f("QNSNOW", Some("ns"), Rank::Mass3d, "kg-1", "Snow number mixing ratio", FieldSource::History, ""),
     f("QNGRAUPEL", Some("ng"), Rank::Mass3d, "kg-1", "Graupel number mixing ratio", FieldSource::History, ""),
     f("QNHAIL", Some("nh"), Rank::Mass3d, "kg-1", "Hail number mixing ratio", FieldSource::History, ""),
+    // P3 (mp_p3) alone carries these. Its one ice has no density or shape without them, so a converted P3 frame
+    // without them can give no simulated radar field but REFL_10CM (gpuwm export-awips refuses it by name).
+    f("QIR", Some("qir"), Rank::Mass3d, "kg kg-1", "Rime ice mass mixing ratio", FieldSource::History, SCHEME_ONLY),
+    f("QIB", Some("qib"), Rank::Mass3d, "m3 kg-1", "Rime ice volume mixing ratio", FieldSource::History, SCHEME_ONLY),
     f("REFL_10CM", Some("refl10cm"), Rank::Mass3d, "dBZ", "Radar reflectivity (lambda = 10 cm)",
       FieldSource::History,
       "the model's own microphysics-time diagnostic; when the history carries it, reflectivity products read the model rather than the renderer's hydrometeor fallback"),
@@ -332,6 +336,16 @@ pub fn carrier_factor(wrf_name: &str, mpas_name: &str) -> f32 {
     }
 }
 
+/// The note that marks a row one microphysics scheme alone carries. A history of any other scheme is not short of
+/// it, so it is not named among the absent fields, and that history converts to the bytes it always did.
+pub const SCHEME_ONLY: &str = "one scheme's own";
+
+/// `absent` without the rows of schemes this history does not run.
+pub fn missed(mut absent: Vec<String>) -> Vec<String> {
+    absent.retain(|name| !FIELD_MAP.iter().any(|row| row.note == SCHEME_ONLY && row.wrf_name == name));
+    absent
+}
+
 /// The note that marks a row only the `mpassit` field set emits, so the
 /// `full` and `surface` render frames keep exactly the fields they had.
 pub const MPASSIT_ONLY: &str = "mpassit";
@@ -367,6 +381,10 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
     }
     if mapping.note == MPASSIT_ONLY {
         return field_set == "mpassit";
+    }
+    // MPASSIT's own field list has no such row.
+    if mapping.note == SCHEME_ONLY && field_set == "mpassit" {
+        return false;
     }
     // MPASSIT and NOAA's RRFS UPP read REFD_MAX as the hourly maximum 1 km reflectivity (`refl10cm_1km_max`, the
     // mpassit row; rrfs_upp MAX_REF_ON_SPEC_HGT_LVL_ABOVE_GRND_1km), and the instantaneous column maximum
@@ -410,6 +428,19 @@ pub const RECORD_FIELD_SET: &str = "record";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P3's rime fields ride the full set, never the surface or mpassit one, and their absence from another scheme's
+    /// history is not an absence.
+    #[test]
+    fn one_schemes_rows_are_carried_but_never_missed() {
+        for name in ["QIR", "QIB"] {
+            let row = mapping(name);
+            assert!(field_set_allows("full", row) && field_set_allows(RECORD_FIELD_SET, row));
+            assert!(!field_set_allows("surface", row) && !field_set_allows("mpassit", row));
+        }
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(missed(names(&["QIB", "QNHAIL", "QIR"])), names(&["QNHAIL"]));
+    }
 
     fn mapping(wrf_name: &str) -> &'static FieldMapping {
         FIELD_MAP
@@ -482,7 +513,7 @@ const NO_ECHO_DBZ: f64 = -30.0;
 /// as mm/h).  A cell the cumulus scheme does not rain on keeps its value exactly.  Returns how many
 /// cells changed.
 ///
-/// THE BREAKAGE THIS PREVENTS (WOOF Hex with Regional, run_9a0796b2e9c8e251, 2026-10-28 20Z): on a
+/// THE BREAKAGE THIS PREVENTS (WOOF Hex with Regional, the recorded run, 2026-10-28 20Z): on a
 /// 120 km mesh the storms are the cumulus scheme's, and its rain makes no hydrometeors, so the
 /// microphysics-only REFC drew nothing over Minnesota and Wisconsin while MRMS had a 55-65 dBZ
 /// line; the same frame with this term draws 20-30 dBZ there.  Post-processors add the same term

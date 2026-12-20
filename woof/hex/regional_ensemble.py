@@ -20,14 +20,20 @@ WHAT THIS DOES, composing doors that exist and changing none of them:
             in ``RUN/members/<key>`` (``--member``/``--lead-hours``/``--source-cache``), ``--init-jobs`` at a time;
   forecast  members resident on the card in groups through the forecast door's roster (``forecast --members``), the
             global ensemble's own group queue (:func:`woof.hex.global_ensemble.run_forecasts`, mesh kind ``point-cull``)
-            with ``WOOF_HEX_MESH_ROWS`` set; each member keeps its own init and boundary folder;
-  products  every member's maps (the products door), then ``ensemble-products`` (``products --ensemble RUN``) when this
-            build has it.
+            with ``WOOF_HEX_MESH_ROWS`` set; each member keeps its own init and boundary folder.  With
+            ``--prepare-ahead`` (experimental, off by default) the forecasts run beside the preparation: each member goes
+            on the group queue the moment its boundary receipt is written (:func:`_stage_prep_ahead`);
+            When the products stage follows, every member's hours are drawn while its group integrates (a first look
+            per member, global_ensemble.member_looks, into ``RUN/members/<key>/products`` with the full pass's case
+            and labels; its receipt ``RUN/members/<key>/live-frames.json`` is written before the first frame);
+  products  every member's maps (the products door; with the look's receipt, ``--live-frames``, it keeps the hours drawn
+            live and draws the rest), then ``ensemble-products`` (``products --ensemble RUN``) when this build has it.
 
 ``RUN/ensemble.json`` (schema ``gpuwm-hex.regional-ensemble/v1``) is written after every stage: every member's key, row,
 GRIB member, source cycle, lead, lag, boundaries, work folder, init, boundary folder, forecast folder, products, stochastic
-identity, group, card, outcome and stage times, and the missing members with their stage and reason.  A member that is
-refused or fails goes into ``missing`` and the others run; the door refuses only when every member is missing.
+identity, group, card, live look receipt (``live_frames``), outcome and stage times, and the missing members with
+their stage and reason.  A member that is refused or fails goes into ``missing`` and the others run; the door refuses
+only when every member is missing.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ PREP_STAGES = ("intermediate", "init", "lbc")
 STAGES = ("mesh", *PREP_STAGES, "recentre", "forecast", "products", "ensemble-products")
 #: Options that shape the ensemble and are never handed to a member's own door.
 ENSEMBLE_DESTS = frozenset({"members", "lagged", "members_per_card", "cards_per_member", "init_jobs", "stochastic",
-                            "stochastic_seed", "sppt", "skeb"})
+                            "stochastic_seed", "sppt", "skeb", "prepare_ahead"})
 #: Options the ensemble sets per member, or that would name one member's folder for all of them.
 MEMBER_DESTS = frozenset({"work_dir", "source", "member", "lead_hours", "cycle", "boundary_source", "boundary_cycle",
                           "boundary_member", "stage", "skip", "no_products", "source_cache", "recenter_on", "recenter_humidity",
@@ -87,7 +93,8 @@ def ensemble_requested(args: argparse.Namespace) -> bool:
                 getattr(args, "init_jobs", "auto") not in (None, "auto"),
                 getattr(args, "stochastic", None) is not None,
                 getattr(args, "stochastic_seed", 53) != 53,
-                getattr(args, "sppt", None) is not None, getattr(args, "skeb", None) is not None))
+                getattr(args, "sppt", None) is not None, getattr(args, "skeb", None) is not None,
+                bool(getattr(args, "prepare_ahead", False))))
 
 
 def regional_parser() -> argparse.ArgumentParser:
@@ -343,6 +350,12 @@ def plan_members(args: argparse.Namespace) -> dict[str, Any]:
         object_options(getattr(args, "stochastic", None))
     except ValueError as error:
         raise RegionalEnsembleRefusal(str(error)) from None
+    if getattr(args, "prepare_ahead", False) and getattr(args, "recenter_on", None) is not None:
+        # THE BREAKAGE THIS PREVENTS: the recentre stage reads every member's start at once, after the last
+        # preparation; a member whose forecast started beside the others' preparation would run unrecentred under a
+        # command that says it was recentred.
+        raise RegionalEnsembleRefusal("--prepare-ahead starts each member's forecast when its own preparation ends; "
+                                      "--recenter-on recentres every member after the last one is prepared; pass one")
     parser = regional_parser()
     base = namespace_argv(args, parser, ENSEMBLE_DESTS | MEMBER_DESTS)
     start_row, requests = member_requests(args, run)
@@ -465,7 +478,10 @@ class Record:
             before = held.get(request["key"])
             same = before is not None and all(before.get(k) == row[k] for k in ("row", "member", "source_cycle",
                                                                                  "lead_hours"))
-            for key in ("init", "lbc_dir", "forecast", "products", "stochastic", "group", "card", "stages", "outcome"):
+            # ``live_frames``: the member's live look receipt (RUN/members/<key>/live-frames.json), which a products
+            # stage run by a later invocation hands its full pass (--live-frames) so the hours drawn live are kept.
+            for key in ("init", "lbc_dir", "forecast", "products", "stochastic", "group", "card", "stages", "outcome",
+                        "live_frames"):
                 row[key] = (before or {}).get(key) if same else None
             row["stages"] = dict(row["stages"] or {})
             row["outcome"] = row["outcome"] or "missing"
@@ -559,9 +575,10 @@ def _stage_mesh(args, planned, record: Record, status) -> dict[str, Any]:
             "seconds": round(time.monotonic() - started, 2)}
 
 
-def prep_jobs(requested: Any, todo: int, host_bytes: int = PREP_HOST_BYTES) -> int:
+def prep_jobs(requested: Any, todo: int, host_bytes: int = PREP_HOST_BYTES, reserve_bytes: int = 0) -> int:
     """Members prepared at once: ``--init-jobs N``, or auto = one per four cores, bounded by host RAM at
-    ``host_bytes`` each (:data:`PREP_HOST_BYTES`, or :data:`PREP_HOST_BYTES_COMPANION` for companion condensate)."""
+    ``host_bytes`` each (:data:`PREP_HOST_BYTES`, or :data:`PREP_HOST_BYTES_COMPANION` for companion condensate),
+    after ``reserve_bytes`` held back for the forecasts that run beside the preparation (``--prepare-ahead``)."""
     from .global_ensemble import _available_host_bytes
 
     if requested not in (None, "", "auto"):
@@ -576,7 +593,7 @@ def prep_jobs(requested: Any, todo: int, host_bytes: int = PREP_HOST_BYTES) -> i
     jobs = max(1, min(todo, cores // 4))
     available = _available_host_bytes()
     if available is not None:
-        jobs = max(1, min(jobs, available // host_bytes))
+        jobs = max(1, min(jobs, max(0, available - int(reserve_bytes)) // host_bytes))
     return jobs
 
 
@@ -587,9 +604,15 @@ def _member_receipt(work: Path) -> dict[str, Any]:
         return {}
 
 
-def _stage_prep(args, planned, record: Record, stages: Sequence[str], status, env) -> dict[str, Any]:
-    """Each member's intermediate, init and boundaries by the regional door in its own folder, several at once."""
-    from .global_ensemble import _cli, _log_reason
+def _stage_prep(args, planned, record: Record, stages: Sequence[str], status, env, ready=None,
+                reserve_bytes: int = 0) -> dict[str, Any]:
+    """Each member's intermediate, init and boundaries by the regional door in its own folder, several at once.
+
+    ``ready`` (``--prepare-ahead``): called in this thread with each member's request the moment its start and its
+    boundary receipt are written (a member already prepared first), in the order the members finish, so its forecast
+    starts while the others are prepared; each member then records its ``clock`` (``prep_started_utc``,
+    ``prep_finished_utc``).  ``reserve_bytes``: host bytes held back from ``--init-jobs auto`` for those forecasts."""
+    from .global_ensemble import _cli, _log_reason, _utc_now
 
     # A member lost in an earlier preparation is tried again (a rerun of these stages is how a lost fetch recovers);
     # one lost to the plan or a later stage is not.
@@ -617,20 +640,30 @@ def _stage_prep(args, planned, record: Record, stages: Sequence[str], status, en
               for item in ("--skip", name)])
     jobs = prep_jobs(getattr(args, "init_jobs", "auto"), len(todo),
                      PREP_HOST_BYTES_COMPANION if getattr(args, "start_condensate", None) == "companion"
-                     else PREP_HOST_BYTES)
+                     else PREP_HOST_BYTES, reserve_bytes)
     status.stage(stages[0], step_count=len(todo))
     started = time.monotonic()
     done = [0]
+    clocks: dict[str, dict[str, str]] = {}
+    if ready is not None:
+        for request in held:
+            ready(request)
 
     def one(request):
         log = Path(request["work_dir"]) / "logs" / f"ensemble-{'-'.join(stages)}.log"
         began = time.monotonic()
+        began_utc = _utc_now()
         rc = _cli([*request["argv"][:], *words], log, env)
+        clocks[request["key"]] = {"prep_started_utc": began_utc, "prep_finished_utc": _utc_now()}
         return request, rc, round(time.monotonic() - began, 1), log
 
     rows = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for request, rc, seconds, log in pool.map(one, todo):
+        # With ``ready`` the members are taken as they finish; without, in plan order (as published).
+        finishing = (pool.map(one, todo) if ready is None else
+                     (future.result() for future in
+                      concurrent.futures.as_completed([pool.submit(one, request) for request in todo])))
+        for request, rc, seconds, log in finishing:
             done[0] += 1
             key = request["key"]
             member = record.member(key)
@@ -650,7 +683,11 @@ def _stage_prep(args, planned, record: Record, stages: Sequence[str], status, en
                 record.lose(key, failed, receipt.get("refused") or receipt.get("failed")
                             or _member_reason(log, Path(request["work_dir"])) or f"the {failed} stage exited {rc}")
             status.step(done[0], note=f"{key} {'+'.join(stages)} exited {rc} in {seconds} s")
+            if ready is not None:
+                member["clock"] = dict(clocks.get(key) or {})
             record.save()
+            if ready is not None and rc == 0 and _prepared(request):
+                ready(request)
     return {"jobs": jobs, "members": rows, "already_prepared": [request["key"] for request in held],
             "seconds": round(time.monotonic() - started, 1)}
 
@@ -838,12 +875,12 @@ def forecast_prefix(folder: Path) -> str:
     return prefix
 
 
-def _stage_forecast(args, planned, record: Record, status, env) -> dict[str, Any]:
-    from .global_ensemble import EnsembleDoorError, history_hours, run_forecasts, validate_member_bindings, _log_reason
-    from .mesh_rows import _dimensions
-    from .regional_door import _init_levels, _sync_mesh_rows_to_init
-
-    from .recentre import recentred_on, sha256 as file_sha256
+def _stage_forecast(args, planned, record: Record, status, env, live: bool = False) -> dict[str, Any]:
+    """Every prepared member's forecast on the group queue.  ``live`` (the products stage follows in this invocation):
+    each member's maps are drawn hour by hour while its group integrates, by a first look per member
+    (global_ensemble.member_looks) into the tree, case and labels of its full pass (:func:`_look_words`)."""
+    from .global_ensemble import EnsembleDoorError, run_forecasts, validate_member_bindings
+    from .recentre import sha256 as file_sha256
 
     run = Path(planned["run"])
     requests = {r["key"]: r for r in planned["members"] if r.get("plan")}
@@ -854,67 +891,233 @@ def _stage_forecast(args, planned, record: Record, status, env) -> dict[str, Any
         request = requests.get(member["key"])
         if request is None:
             continue
-        if not (member.get("init") and member.get("lbc_dir")):
-            _fill_paths(member, request)
-        lbc_receipt = Path(member["lbc_dir"] or "/nonexistent") / "lbc-door-receipt.json"
-        if not (member.get("init") and Path(member["init"]).is_file() and lbc_receipt.is_file()):
-            record.lose(member["key"], "lbc" if member.get("init") and Path(member["init"]).is_file() else "init",
-                        "its prepared start or boundaries are not in its folder; run the prep stages first")
+        argv = _member_forecast_argv(args, record, request, member, wanted, recentred)
+        if argv is None:
             continue
-        recentred[member["key"]] = recentred_on(member, wanted)
-        if wanted and recentred[member["key"]] is None:
-            record.lose(member["key"], "forecast", f"--recenter-on {args.recenter_on}: its start is not the one a "
-                        "recentre on that analysis wrote; run --stage recentre first")
-            continue
-        try:
-            argvs[member["key"]] = _capture_forecast_argv(args, request)
-        except (MpasPortError, OSError, ValueError) as error:
-            record.lose(member["key"], "forecast", str(error))
-            continue
+        argvs[member["key"]] = argv
         ready.append(member)
     if not ready:
-        record.save()
-        raise RegionalEnsembleRefusal("no member has a prepared start and boundaries; every member is missing: "
-                                      + "; ".join(f"{m['key']}: {m['reason']}" for m in record.data["missing"][:6]))
+        _refuse_no_member(record)
     first = argvs[ready[0]["key"]]
     shared = _shared_flags(first)
     for member in list(ready):
         if _shared_flags(argvs[member["key"]]) != shared:
-            record.lose(member["key"], "forecast", "its forecast flags differ from the ensemble's first member's "
-                        f"({' '.join(_shared_flags(argvs[member['key']]))})")
+            _lose_flags(record, member, argvs[member["key"]])
             ready.remove(member)
+    value, rows_file, levels = _group_value(args, planned, record, first, ready[0]["init"])
+    for member in list(ready):
+        if not _same_levels(record, member, levels):
+            ready.remove(member)
+    members = [_roster_member(member, argvs[member["key"]], recentred) for member in ready]
+    if live:
+        grid = _products_grid(planned)
+        for roster, member in zip(members, ready):
+            roster.update(_look_words(args, planned, record, member, grid))
+    ensemble_args = _ensemble_args(args)
+    _member_stochastic(args, members, members)
+    validate_member_bindings(members, RegionalEnsembleRefusal)
+    group_env = _group_env(env, rows_file)
+    prefix = forecast_prefix(run / "ensemble")
+    started = time.monotonic()
+    try:
+        # THE BREAKAGE THIS PREVENTS (a production run, woof hex 0.7.8, REFS 17 Dec 06Z m001-m003,
+        # 220 km region, 6 h): live=False here, so no member had a map until the forecast's last output time; the
+        # 2,006 maps came from a 330 s products stage after a 705 s run.
+        result = run_forecasts(value, members, ensemble_args, status, group_env, live=live, ensemble=members,
+                               prefix=prefix, mesh_kind="point-cull")
+    except EnsembleDoorError as error:
+        raise RegionalEnsembleRefusal(str(error)) from None
+    return _record_forecasts(value, members, ensemble_args, status, group_env, record, result, prefix, rows_file,
+                             levels, started, live=live)
+
+
+def prepare_ahead(args, stages: Sequence[str]) -> bool:
+    """Whether this invocation prepares the members and runs their forecasts at once (``--prepare-ahead``, experimental,
+    off by default): only when it runs both the preparation and the forecast, with no recentre between them."""
+    return (bool(getattr(args, "prepare_ahead", False)) and "forecast" in stages and "recentre" not in stages
+            and any(name in PREP_STAGES for name in stages))
+
+
+def _forecast_host_reserve(args, planned) -> int:
+    """Host bytes one forecast process per card holds (global_ensemble.member_host_bytes on the shared cull), held
+    back from the preparation's ``--init-jobs auto`` while forecasts run beside it; 0 when the cull cannot be read."""
+    from .global_ensemble import forecast_devices, member_host_bytes
+    from .mesh_rows import _dimensions
+
+    try:
+        grid = json.loads(_receipt_path(Path(planned["run"]) / "mesh").read_text(encoding="utf-8"))["cull"]["grid"]
+        cells = int(_dimensions(Path(grid))["nCells"])
+        forecast = ["forecast", *[str(item) for item in (planned.get("shape") or {}).get("forecast_args") or ()]]
+        cards = len(forecast_devices(getattr(args, "samehost_devices", None)))
+    except (OSError, ValueError, KeyError, TypeError, MpasPortError):
+        return 0
+    return member_host_bytes({"commands": {"forecast": forecast}, "mesh": {"cells": cells}}) * max(1, cards)
+
+
+def _stage_prep_ahead(args, planned, record: Record, prep: Sequence[str], status, env, live: bool = False):
+    """``--prepare-ahead`` (experimental, off by default): every member's preparation (:func:`_stage_prep`) and the
+    forecast group queue at once.  Each member goes on the queue (:class:`global_ensemble.ForecastsBeside`, which runs
+    :func:`global_ensemble.run_forecasts` on a member queue) the moment its start and boundary receipt are written, so
+    the first forecasts run while later members are still fetched, decoded and interpolated, instead of after the last
+    member's preparation.  The checks are the forecast stage's own, member by member: the first member that arrives
+    names the group's forecast flags, runtime rows and levels; a later member that differs is lost by name.  Each
+    member's stochastic identity is sized by every member planned to run (the forecast stage sizes it by those
+    prepared; the two agree whenever every member is prepared).  Host memory: the preparation's ``--init-jobs auto``
+    is priced at :data:`PREP_HOST_BYTES` as without the flag, after one forecast process per card is held back.
+
+    ``live`` (the products stage follows in this invocation): each member's maps are drawn while its group
+    integrates, as in :func:`_stage_forecast`.
+
+    Returns ``(the preparation's result, the forecast's result)``; every member records its ``clock``."""
+    from .global_ensemble import EnsembleDoorError, ForecastsBeside, LockedStatus, validate_member_bindings
+
+    run = Path(planned["run"])
+    status = LockedStatus(status)
+    record.retry(("forecast", "products"))
+    again = {m["key"] for m in record.data["missing"] if m.get("stage") in PREP_STAGES}
+    alive = {m["key"] for m in record.alive()} | again
+    expected = [{"run_id": request["key"], "member": record.member(request["key"])["member"],
+                 "provenance": _provenance(record.member(request["key"]))}
+                for request in planned["members"] if request.get("plan") and request["key"] in alive]
+    _member_stochastic(args, expected, expected)
+    validate_member_bindings(expected, RegionalEnsembleRefusal)    # before any download, not after the last one
+    ensemble_args = _ensemble_args(args)
+    prefix = forecast_prefix(run / "ensemble")
+    group: dict[str, Any] = {"beside": None}
+    members: list[dict[str, Any]] = []
+    recentred: dict[str, Any] = {}
+
+    def arrive(request) -> None:
+        member = record.member(request["key"])
+        argv = _member_forecast_argv(args, record, request, member, None, recentred)
+        if argv is None:
+            return
+        if group["beside"] is None:
+            value, rows_file, levels = _group_value(args, planned, record, argv, member["init"])
+            group.update(shared=_shared_flags(argv), value=value, rows_file=rows_file, levels=levels,
+                         env=_group_env(env, rows_file))
+            group["beside"] = ForecastsBeside(value, ensemble_args, status, group["env"], ensemble=expected,
+                                              live=live, mesh_kind="point-cull", prefix=prefix)
+        elif _shared_flags(argv) != group["shared"]:
+            _lose_flags(record, member, argv)
+            return
+        if not _same_levels(record, member, group["levels"]):
+            return
+        roster = _roster_member(member, argv, recentred)
+        if live:
+            roster.update(_look_words(args, planned, record, member, _products_grid(planned)))
+        _member_stochastic(args, [roster], expected)
+        members.append(roster)
+        group["beside"].put(roster)
+
+    try:
+        prepared = _stage_prep(args, planned, record, prep, status, env, ready=arrive,
+                               reserve_bytes=_forecast_host_reserve(args, planned))
+    finally:
+        if group["beside"] is not None:
+            group["beside"].close()
+    prepared["prepared_ahead"] = True
+    beside = group["beside"]
+    if beside is None:
+        _refuse_no_member(record)
+    try:
+        result = beside.join()
+    except EnsembleDoorError as error:
+        raise RegionalEnsembleRefusal(str(error)) from None
+    forecast = _record_forecasts(group["value"], members, ensemble_args, status, group["env"], record, result, prefix,
+                                 group["rows_file"], group["levels"], beside.began, sized_by=expected, live=live)
+    forecast["prepared_ahead"] = True
+    return prepared, forecast
+
+
+def _member_forecast_argv(args, record: Record, request, member, wanted, recentred) -> list[str] | None:
+    """One member's forecast-door words, or None when its start, boundaries or recentre are not there (the member is
+    then recorded as lost, with the stage and reason)."""
+    from .recentre import recentred_on
+
+    if not (member.get("init") and member.get("lbc_dir")):
+        _fill_paths(member, request)
+    lbc_receipt = Path(member["lbc_dir"] or "/nonexistent") / "lbc-door-receipt.json"
+    if not (member.get("init") and Path(member["init"]).is_file() and lbc_receipt.is_file()):
+        record.lose(member["key"], "lbc" if member.get("init") and Path(member["init"]).is_file() else "init",
+                    "its prepared start or boundaries are not in its folder; run the prep stages first")
+        return None
+    recentred[member["key"]] = recentred_on(member, wanted)
+    if wanted and recentred[member["key"]] is None:
+        record.lose(member["key"], "forecast", f"--recenter-on {args.recenter_on}: its start is not the one a "
+                    "recentre on that analysis wrote; run --stage recentre first")
+        return None
+    try:
+        return _capture_forecast_argv(args, request)
+    except (MpasPortError, OSError, ValueError) as error:
+        record.lose(member["key"], "forecast", str(error))
+        return None
+
+
+def _refuse_no_member(record: Record):
+    record.save()
+    raise RegionalEnsembleRefusal("no member has a prepared start and boundaries; every member is missing: "
+                                  + "; ".join(f"{m['key']}: {m['reason']}" for m in record.data["missing"][:6]))
+
+
+def _lose_flags(record: Record, member, argv) -> None:
+    record.lose(member["key"], "forecast", "its forecast flags differ from the ensemble's first member's "
+                f"({' '.join(_shared_flags(argv))})")
+
+
+def _same_levels(record: Record, member, levels: int) -> bool:
+    """Whether a member's start has the group's levels; a member whose start does not is recorded as lost."""
+    from .regional_door import _init_levels
+
+    own = _init_levels(Path(member["init"]))
+    if own is not None and own != levels:
+        record.lose(member["key"], "forecast", f"its start has {own} levels and the group's {levels}")
+        return False
+    return True
+
+
+def _group_value(args, planned, record: Record, first: Sequence[str], first_init) -> tuple[dict[str, Any], Path, int]:
+    """The forecast plan the group queue reads, from the first member's forecast words and start; the shared runtime
+    rows stamped from that start, and its levels."""
+    from .mesh_rows import _dimensions
+    from .regional_door import _init_levels, _sync_mesh_rows_to_init
+
+    run = Path(planned["run"])
     # One runtime row file for the group (the roster binds one mesh): the shared rows stamped from the first init;
     # every member's own stamped rows must say the same levels, or it cannot share the group's binding.
     rows_file = run / "mesh" / "mesh-rows.json"
-    stamped = _sync_mesh_rows_to_init(rows_file, Path(ready[0]["init"]))
-    levels = _init_levels(Path(ready[0]["init"])) or int(stamped.get("n_levels") or 55)
-    for member in list(ready):
-        own = _init_levels(Path(member["init"]))
-        if own is not None and own != levels:
-            record.lose(member["key"], "forecast", f"its start has {own} levels and the group's {levels}")
-            ready.remove(member)
+    stamped = _sync_mesh_rows_to_init(rows_file, Path(first_init))
+    levels = _init_levels(Path(first_init)) or int(stamped.get("n_levels") or 55)
     grid = _flag(first, "--grid")
     cull_row = _flag(first, "--mesh")
-    value = {"paths": {"work": str(run), "grid": grid}, "commands": {"forecast": first},
+    value = {"paths": {"work": str(run), "grid": grid}, "commands": {"forecast": list(first)},
              "mesh": {"cells": int(_dimensions(Path(grid))["nCells"]), "id": cull_row, "runtime_name": cull_row,
                       "kind": "point-cull"},
              "vertical": {"n_vert_levels": int(levels)}, "source": planned["start_row"],
              "cycle": getattr(args, "cycle", None), "row": {"id": record.data["region"].get("mesh")}}
-    members = []
-    for member in ready:
-        argv = argvs[member["key"]]
-        members.append({"run_id": member["key"], "member": member["member"], "init": member["init"],
-                        "lbc_dir": member["lbc_dir"],
-                        "init_source": _flag(argv, "--init-source") + (f"; recentred on {recentred[member['key']]}"
-                                                                       if recentred.get(member["key"]) else ""),
-                        "start_time": _flag(argv, "--start-time"), "hours": float(_flag(argv, "--hours")),
-                        "history_from_minutes": 0,
-                        "provenance": {"source": member["row"], "source_cycle": member["source_cycle"],
-                                       "source_member": member["member"], "lead_hours": member["lead_hours"],
-                                       "lag_hours": member["lag_hours"], "valid_time": member["valid_time"]}})
-    ensemble_args = _ensemble_args(args)
-    from .stochastic import member_number, member_options
-    from .stochastic import object_options
+    return value, rows_file, levels
+
+
+def _provenance(member) -> dict[str, Any]:
+    return {"source": member["row"], "source_cycle": member["source_cycle"], "source_member": member["member"],
+            "lead_hours": member["lead_hours"], "lag_hours": member["lag_hours"], "valid_time": member["valid_time"]}
+
+
+def _roster_member(member, argv, recentred) -> dict[str, Any]:
+    """A member as the group queue reads it: its own start, boundaries, clocks and provenance."""
+    return {"run_id": member["key"], "member": member["member"], "init": member["init"],
+            "lbc_dir": member["lbc_dir"],
+            "init_source": _flag(argv, "--init-source") + (f"; recentred on {recentred[member['key']]}"
+                                                           if recentred.get(member["key"]) else ""),
+            "start_time": _flag(argv, "--start-time"), "hours": float(_flag(argv, "--hours")),
+            "history_from_minutes": 0, "provenance": _provenance(member)}
+
+
+def _member_stochastic(args, members, sized_by) -> None:
+    """Each member's stochastic identity, sized by ``sized_by`` (the members that run; with --prepare-ahead every
+    member planned to run, since the first forecasts start before the last preparation ends)."""
+    from .stochastic import member_number, member_options, object_options
+
     try:
         options = object_options(getattr(args, "stochastic", None))
     except ValueError as error:
@@ -925,25 +1128,34 @@ def _stage_forecast(args, planned, record: Record, status, env) -> dict[str, Any
     for m in members:
         identity = (m["member"] if m["member"] is not None and not m["provenance"]["lag_hours"]
                     else member_number(m["run_id"]))
-        m["stochastic"] = member_options(identity, seed=seed, source_members=len({x["member"] for x in members}),
-                                         ensemble_size=len(members), **options)
-    validate_member_bindings(members, RegionalEnsembleRefusal)
-    group_env = {**env, "WOOF_HEX_MESH_ROWS": os.pathsep.join(filter(None, [str(rows_file),
-                                                                             os.environ.get("WOOF_HEX_MESH_ROWS")]))}
-    prefix = forecast_prefix(run / "ensemble")
-    started = time.monotonic()
+        m["stochastic"] = member_options(identity, seed=seed, source_members=len({x["member"] for x in sized_by}),
+                                         ensemble_size=len(sized_by), **options)
+
+
+def _group_env(env, rows_file: Path) -> dict[str, str]:
+    return {**env, "WOOF_HEX_MESH_ROWS": os.pathsep.join(filter(None, [str(rows_file),
+                                                                        os.environ.get("WOOF_HEX_MESH_ROWS")]))}
+
+
+def _record_forecasts(value, members, ensemble_args, status, group_env, record: Record, result, prefix: str,
+                      rows_file: Path, levels: int, started: float, sized_by=None, live: bool = False) -> dict[str, Any]:
+    """Each failed member again alone, then every member's forecast, group, card, outcome and live look receipt
+    (``live_frames``, None when no live draw rendered a frame) into the record.  ``sized_by``: the ensemble the
+    stochastic identities are sized by (default ``members``); ``live``: the retry draws live as the first try did."""
+    from .global_ensemble import EnsembleDoorError, history_hours, run_forecasts
+
     try:
-        result = run_forecasts(value, members, ensemble_args, status, group_env, live=False, ensemble=members,
-                               prefix=prefix, mesh_kind="point-cull")
         failed = [m for m in members if m.get("forecast_returncode") != 0]
         retry = None
         if failed:
             reasons = {m["run_id"]: _forecast_reason(m) for m in failed}
             for m in failed:
-                for key in ("forecast_returncode", "forecast_error", "group", "card", "forecast"):
+                for key in ("forecast_returncode", "forecast_error", "group", "card", "forecast", "live_frames",
+                            "first_look"):
                     m.pop(key, None)
             status.note("forecast retry, each member alone: " + ", ".join(m["run_id"] for m in failed))
-            retry = run_forecasts(value, failed, ensemble_args, status, group_env, live=False, ensemble=members,
+            retry = run_forecasts(value, failed, ensemble_args, status, group_env, live=live,
+                                  ensemble=members if sized_by is None else sized_by,
                                   group_size=1, prefix=f"{prefix}r1-", mesh_kind="point-cull")
             retry["first_reasons"] = reasons
     except EnsembleDoorError as error:
@@ -953,8 +1165,12 @@ def _stage_forecast(args, planned, record: Record, status, env) -> dict[str, Any
     for m in members:
         member = record.member(m["run_id"])
         member.update(forecast=m.get("forecast"), group=m.get("group"), card=m.get("card"),
-                      stochastic={key: m["stochastic"].get(key) for key in ("sppt", "skeb", "seed", "member")})
+                      stochastic={key: m["stochastic"].get(key) for key in ("sppt", "skeb", "seed", "member")},
+                      live_frames=m.get("live_frames"))
         member["stages"]["forecast"] = seconds.get(m.get("group"))
+        if m.get("forecast_started_utc"):     # --prepare-ahead: the member's group's own clock
+            member.setdefault("clock", {}).update(forecast_started_utc=m["forecast_started_utc"],
+                                                  forecast_finished_utc=m["forecast_finished_utc"])
         if m.get("forecast_returncode") == 0:
             member["outcome"] = "ran"
             record.keep(m["run_id"])
@@ -1013,26 +1229,63 @@ def _member_brand(args, value) -> list[str]:
     return ["--brand", text + (f" +{lead}h" if lead else "")]
 
 
+def _products_grid(planned) -> str:
+    """The grid every member's maps are drawn on: the shared cull's, as the first planned member's cull receipt
+    names it."""
+    first = next(m for m in planned["members"] if m.get("plan"))
+    return json.loads(_receipt_path(Path(first["work_dir"]) / "mesh").read_text(encoding="utf-8"))["cull"]["grid"]
+
+
+def member_products_case(record: Record, grid: str, member: Mapping[str, Any]) -> str:
+    """The case folder of one member's maps (the cull's registered row and the member's start), named by both its live
+    look beside the forecast and its full products pass, so the two write one tree (``RUN/members/<key>/products/
+    <case>``) and the full pass keeps the hours the look made."""
+    from .global_ensemble import member_case
+
+    mesh = record.data["region"]["mesh"]
+    return member_case({"paths": {"grid": grid}, "mesh": {"id": mesh, "runtime_name": mesh}},
+                       {"start_time": member["valid_time"]})
+
+
+def member_products_labels(args, planned, member: Mapping[str, Any]) -> list[str]:
+    """The label words of one member's maps, on its live look and its full pass alike: the door's own labels and the
+    member's brand (:func:`_member_brand`).
+
+    Each member's maps name its own start (``Init REFS m004 6 Dec 2026 18Z +6h``), as the one-member door's do.
+    THE BREAKAGE THIS PREVENTS (real case 2026-12-07): every member's maps, soundings and meteograms read
+    "Region 2.5 km · Init 7 Dec 2026 00Z", lagged members included, so the fourteen members could not be told apart and
+    the 18Z members named the wrong cycle."""
+    from .products_door import label_argv
+
+    plans = {r["key"]: r["plan"] for r in planned["members"] if r.get("plan")}
+    return label_argv(args) + (_member_brand(args, plans[member["key"]]) if member["key"] in plans else [])
+
+
+def _look_words(args, planned, record: Record, member: Mapping[str, Any], grid: str) -> dict[str, Any]:
+    """What a member's live look (global_ensemble.member_looks) draws with in place of the global door's words: the
+    case and labels of the member's full products pass.  Its tree is already the pass's: the look writes to
+    ``<paths.work>/members/<run_id>/products``, which for the group value is ``RUN/members/<key>/products``.
+    THE BREAKAGE THIS PREVENTS: a look drawn with the global words ("Hex forecast, member m001 of 3", the member's
+    start as the forecast flags write it) would title the live hours unlike the rest, and a case the pass does not name
+    would make the pass ignore the receipt and draw every hour again."""
+    return {"look_case": member_products_case(record, grid, member),
+            "look_labels": member_products_labels(args, planned, member)}
+
+
 def _stage_products(args, planned, record: Record, status, env) -> dict[str, Any]:
-    """Every member's maps through the products door, into ``RUN/members/<key>/products``."""
+    """Every member's maps through the products door, into ``RUN/members/<key>/products``.  A member whose forecast
+    made its hours live (``live_frames`` in the record) hands its receipt to the pass (``--live-frames``), which keeps
+    those hours' maps and draws the rest, the soundings and the whole-run maps."""
     from argparse import Namespace
 
     from .forecast_door import history_files, products_command_for_this_install
-    from .global_ensemble import _cli, _log_reason, member_case
-    from .products_door import label_argv
+    from .global_ensemble import _cli, _log_reason
 
-    from .regional_door import member_brand_argv
-
-    run = Path(planned["run"])
-    plans = {r["key"]: r["plan"] for r in planned["members"] if r.get("plan")}
     record.retry(("products",))
     todo = [m for m in record.alive() if m.get("forecast") and Path(m["forecast"]).is_dir()]
     if not todo:
         return {"skipped": "no member has a forecast"}
-    first = next(m for m in planned["members"] if m.get("plan"))
-    grid = json.loads(_receipt_path(Path(first["work_dir"]) / "mesh").read_text(encoding="utf-8"))["cull"]["grid"]
-    value = {"paths": {"grid": grid}, "mesh": {"id": record.data["region"]["mesh"],
-                                               "runtime_name": record.data["region"]["mesh"]}}
+    grid = _products_grid(planned)
     status.stage("products", step_count=len(todo))
 
     def one(member):
@@ -1040,14 +1293,12 @@ def _stage_products(args, planned, record: Record, status, env) -> dict[str, Any
         out = Path(member["work_dir"]) / "products"
         request = Namespace(out=forecast, grid=Path(grid), init=Path(member["init"]),
                             start_time=member["valid_time"])
-        # Each member's maps name its own start (``Init REFS m004 6 Dec 2026 18Z +6h``), as the one-member door's do.
-        # THE BREAKAGE THIS PREVENTS (real case 2026-12-07): every member's maps,
-        # soundings and meteograms read "Region 2.5 km · Init 7 Dec 2026 00Z", lagged members included, so the
-        # fourteen members could not be told apart and the 18Z members named the wrong cycle.
-        labels = label_argv(args) + (_member_brand(args, plans[member["key"]]) if member["key"] in plans else [])
+        labels = member_products_labels(args, planned, member)
         command = products_command_for_this_install(request, history_files(forecast), labels)[1:]
         command[command.index("--out") + 1] = str(out)
-        command += ["--case", member_case(value, {"start_time": member["valid_time"]})]
+        command += ["--case", member_products_case(record, grid, member)]
+        if member.get("live_frames") and Path(member["live_frames"]).is_file():
+            command += ["--live-frames", str(member["live_frames"])]
         log = Path(member["work_dir"]) / "logs" / "ensemble-products.log"
         began = time.monotonic()
         rc = _cli(command, log, env)
@@ -1073,7 +1324,7 @@ def _stage_products(args, planned, record: Record, status, env) -> dict[str, Any
 def _stage_ensemble_products(args, planned, record: Record, status, env) -> dict[str, Any]:
     """``products --ensemble RUN`` (the ensemble maps and scoring manifest), when this build's products door has it."""
     from .cli import build_parser
-    from .global_ensemble import _cli, _log_reason
+    from .global_ensemble import _cli, _log_reason, percentile_argv
 
     top = build_parser("products")
     sub = next(a for a in top._actions if isinstance(a, argparse._SubParsersAction)).choices["products"]
@@ -1083,7 +1334,7 @@ def _stage_ensemble_products(args, planned, record: Record, status, env) -> dict
     log = run / "logs" / "ensemble-products.log"
     began = time.monotonic()
     set_aside = _set_aside_stale_ensemble_products(run, record)
-    rc = _cli(["products", "--ensemble", str(run)], log, env)
+    rc = _cli(["products", "--ensemble", str(run), *percentile_argv(args)], log, env)
     manifests = sorted((run / "ensemble-products").glob("*/ensemble-manifest.json"))
     record.data["products"]["ensemble_manifest"] = str(manifests[0]) if manifests else None
     return {"returncode": rc, "log": str(log), "seconds": round(time.monotonic() - began, 1),
@@ -1144,7 +1395,8 @@ def run_regional_ensemble(args: argparse.Namespace) -> int:
                                        ("--init-jobs", args.init_jobs not in (None, "auto")),
                                        ("--stochastic, --sppt or --skeb", args.stochastic is not None
                                         or args.sppt is not None or args.skeb is not None),
-                                       ("--stochastic-seed", args.stochastic_seed != 53)) if on]
+                                       ("--stochastic-seed", args.stochastic_seed != 53),
+                                       ("--prepare-ahead", getattr(args, "prepare_ahead", False))) if on]
         raise RegionalEnsembleRefusal(
             f"{', '.join(given)} shape an ensemble and apply with --members SPEC; one member's stochastic physics is "
             "given to its forecast (--forecast-arg=--sppt)")
@@ -1172,26 +1424,44 @@ def run_regional_ensemble(args: argparse.Namespace) -> int:
     started = time.monotonic()
     try:
         prep = [name for name in stages if name in PREP_STAGES]
+        ahead = prepare_ahead(args, stages)
+        # The members' maps are drawn while their forecasts run when this invocation draws them at all, as the
+        # global ensemble door and the one-member regional door do.
+        live = "products" in stages
         for name in stages:
             if name in PREP_STAGES and name != prep[0]:
                 continue        # the prep stages run together, in one door process per member
+            if name == "forecast" and ahead:
+                continue        # --prepare-ahead: run beside the preparation
             began = time.monotonic()
             if name == "mesh":
                 result = _stage_mesh(args, planned, record, status)
+            elif name in PREP_STAGES and ahead:
+                result, forecast = _stage_prep_ahead(args, planned, record, prep, status, env, live=live)
+                record.data["stages"]["forecast"] = forecast["seconds"]
+                invocation["stages_run"]["forecast"] = forecast
+                name = "+".join(prep)
             elif name in PREP_STAGES:
                 result = _stage_prep(args, planned, record, prep, status, env)
                 name = "+".join(prep)
             elif name == "recentre":
                 result = _stage_recentre(args, record, status, env)
             elif name == "forecast":
-                result = _stage_forecast(args, planned, record, status, env)
+                result = _stage_forecast(args, planned, record, status, env, live=live)
             elif name == "products":
                 result = _stage_products(args, planned, record, status, env)
             else:
                 result = _stage_ensemble_products(args, planned, record, status, env)
             wall = round(time.monotonic() - began, 1)
-            record.data["stages"][name] = wall
-            invocation["stages_run"][name] = {**result, "seconds": wall}
+            if result.get("prepared_ahead"):
+                # The preparation's own wall (its last member's end), and the wall of preparation and forecasts
+                # together, the number --prepare-ahead shortens.
+                record.data["stages"][name] = result["seconds"]
+                record.data["stages"]["prepare_ahead"] = wall
+                invocation["stages_run"][name] = {**result, "wall_with_forecasts": wall}
+            else:
+                record.data["stages"][name] = wall
+                invocation["stages_run"][name] = {**result, "seconds": wall}
             if not record.alive():
                 raise RegionalEnsembleRefusal(
                     f"every member of --members '{args.members}' is missing after the {name} stage: "

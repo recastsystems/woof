@@ -1,5 +1,255 @@
 # Changelog
 
+## 1.2.10 (2026-12-20)
+
+WOOF 1.2.10 moves to newer engines, gpuwm 3.0.18 (1.2.9 carried 3.0.14) and
+gpuwm-hex 0.7.13 (1.2.9 carried 0.7.6), and fixes the maps named below.
+**Most default forecasts differ from 1.2.9's**: the first list says which, and
+why. `recast-woof-data` changes in nothing but its version. WOOF-RDA's method
+is 1.2.9's; its analyses can differ because the hex engine under it is newer.
+The GPU extras hold CuPy below 14.3 until the `woof hex` kernel packs serve it.
+The engines' own release pages list more:
+[gpuwm 3.0.18](https://github.com/recastsystems/arwen/releases/tag/v3.0.18),
+[gpuwm-hex 0.7.13](https://github.com/recastsystems/gpuwm-hex/releases/tag/v0.7.13).
+
+Default forecasts that change, WOOF-ArWen:
+
+- **The MYNN boundary layer** (`bl_pbl_physics = 5`, the HRRR recipes' scheme) counts the heat of its moisture repair
+  once. Where mixing leaves negative cloud water or ice, the repair fills it from the layer's vapour, and WRF 4.6.1
+  counts the latent heat of that fill twice. Every default MYNN run changes a little. `mynn_fill_heat_once = false`
+  keeps WRF's arithmetic.
+- **MYNN in the HRRR recipes** (`bl_mynn_version = "gsd_41"`) keeps the column's water. It lost 30 percent of the
+  surface evaporation in a 2 h run. `mynn_column_mass = false` keeps the old arithmetic.
+- **HRRR starts** keep HRRR's own lowest levels: the three lowest were up to 0.82 K too cool over land (median). They
+  also carry HRRR's vertical velocity and its cloud, ice and rain numbers in place of zeros; the download grows 8 to
+  16 percent (`woof fetch --native-extras none` leaves them out).
+- **HRRR starts' soil** can change: default fetches no longer download the BNU soil pair, whose licence no one states.
+  A nest finer than 3 km builds its soil on SoilGrids.
+- A hand-written HRRR configuration with RUC land and no `ruc_snow` takes HRRR's snow scheme (`ruc_snow = "wrf_45"`).
+- RUC land keeps the water a full canopy sheds over snow; WRF's RUC lost 19.5 percent of one 20 s step's rain.
+- HRRR's surface layer solves for its stability where the search gave up; there the heat flux jumped by 81 W/m2.
+- **TEMPO** no longer freezes out winter stratus: in a 3 km start from HRRR, cloud ice grew from 0.0024 to 0.220 kg m-2
+  in 30 minutes, and now reaches 0.0029. Its starts and boundaries give every ice and rain mass a number.
+- **Thompson** (`mp_physics` 8, 28 and 38) no longer creates water: a 3 km convective run made water equal to about 1.5
+  percent of its rain. `WOOF_THOMPSON_CLOSED=0` keeps WRF's limiter.
+- NSSL two-moment applies the minimum graupel intercept WRF applies. Very dilute graupel gave false weak echo.
+- **A lake the lake analysis has frozen runs as ice.** The Great Lakes analysis (NOAA GLSEA) is bound by default at a
+  start from met_em, HRRR, RRFS, GFS or ERA5 input and in `woof downscale`. Its ice was read after the land, water and
+  ice categories were set, so a frozen lake ran as open water. In a 3 km start of 15 Feb 2014, 15,886 lake cells showed
+  ice and ran as water; none do now, and an hour in the mean skin of the 15,681 cells that run as ice is 266.2 K in
+  place of 273.2. A lake at least half frozen runs as ice (2 percent with `fractional_seaice = 1`), any other as open
+  water, also where the input had ice. `--lake-state forcing` is unchanged.
+- **RTE-RRTMGP, the default radiation, has one longwave solve.** A whole domain under `woof run`, and every domain of a
+  nested tree, now run the solve of a tiled run and of `woof go`, so their output changes by a rounding. Whole and
+  tiled runs compared since, with no history variable differing: a 3 km Great Lakes start (294 x 296 x 49) and an HRRR
+  start with the HRRR suite, 6 h each. The radiation call of the whole domain is also shorter at that size, 136 ms in
+  place of 172 by night and 371 in place of 408 by day (a 16 GB card of compute capability 12.0). Tiled runs, `woof go`
+  and legacy RRTMG are unchanged.
+- **Starts from ECMWF (IFS, ENS, AIFS, ERA5) read ECMWF's soil water against ECMWF's own soil class.** The class was
+  guessed from the run's own soil texture, and wet soil could start saturated: on a 1 km Gulf Coast start (19 Dec 2026,
+  RUC) the top level of 1,603 of 10,083 land cells did. None does now, and the mean top level starts at 0.283 in place
+  of 0.343. Mean 2 m temperature and dew point errors against stations, before and after, one day each: New Mexico (26
+  stations) -1.4 to -0.5 F and +0.3 to -2.2 F; central France (45) +0.3 to -0.2 F and -2.6 to -1.7 F; Iowa and Illinois
+  (62) +4.2 to +4.5 F and -3.2 to -3.6 F; the Gulf Coast (13) -4.9 to -5.0 F and +6.5 to +6.7 F. The cold Gulf Coast
+  afternoon is therefore not cured. Starts from GFS, HRRR and RRFS convert as before, and so does a RUC run over the US
+  that takes HRRR's soil.
+- **Starts from ECMWF open data (IFS, its 0.1 degree feed, ENS), AIFS, GEFS and its reforecast, GDAS, AIGFS, AIGEFS and
+  20CRv3 (NetCDF) carry the snow on the ground.** It was not read, so a winter start from them began on bare ground;
+  only over the contiguous US an observed snow analysis (SNODAS) covered it. GDAS, AIGFS, AIGEFS and 20CRv3 starts take
+  their sea ice too, which had run as open water. AIFS takes the GFS analysis's snow. Snow from the ECMWF feeds and
+  AIFS is placed by height, so one glacier point no longer covers the valleys round it. NCEP's snow water, in HAFS and
+  Earth-2 starts too, is doubled as in a GFS start and in WPS. A start without snow or sea ice says so.
+- **The HRRR suite runs HRRR's snow scheme in RUC land from every start** (`ruc_snow = "wrf_45"`); only a start from
+  HRRR had it. WRF 4.6.1's scheme, which it ran from other starts, cools a cell with thin melting snow too much. `woof
+  domain`, `woof physics-catalog --into` and a `woof downscale` child write the setting. A stated value, other suites,
+  imported namelists and files written before are kept, and `ruc_snow = "wrf_461"` brings the old scheme back. Mean
+  absolute error of 2 m temperature at 18Z and 00Z, in 3 km cases of 19 Dec 2026 12Z: southern Quebec and Ontario from
+  the IFS (62 stations) 1.60 and 4.36 F with no snow in the start, 1.43 and 4.29 with it, 1.25 and 3.29 with it and
+  HRRR's scheme; southern Norway and Sweden from the IFS (49 stations) 2.29 and 1.74 F, then 2.76 and 2.25, then 2.53
+  and 1.98. There the forecast with snow is still the worse one. From GFS in Norway and Sweden, HRRR's scheme took 3.90
+  and 3.03 F to 3.20 and 2.41. The two starts from the IFS hold 79 and 77 percent of the observed snow cover, in place
+  of 3 and none.
+- CAM shortwave (`ra_sw_physics = 3`) gives cloud WRF's optics in every solar band, and evaluates the layers that could
+  give one column thousands of W/m2 too much sunlight in double precision. Every forecast with it and cloud changes.
+- The outer boundary lets the source's cloud and snow in, which changes runs near their edges: one 3 km domain got 10
+  percent of HRRR's cloud water there, and now 60. `lbc_hydrometeor_envelope_km = 0` keeps the old boundary.
+- RRFS starts carry RRFS's cloud water, cloud ice, rain, snow and graupel; they carried none.
+- Implicit vertical advection (`zadvect_implicit = 1`, in the HRRR recipes) keeps the vapour it moves.
+- After a health recovery the time step goes back up, in four steps after 30 minutes of model time. A recovered run
+  held the halved step to its end.
+- A run with a nest to be born (`spawn`, `--storm-nests`) follows its outer boundary; 2 m temperature was up to 1.5 K
+  off after 23 minutes.
+- An offline child of a fixed-step `woof run --met-em` or `woof go --met-em` is fed from a perimeter strip.
+  `--parent-strip off` returns to the parent's frames.
+
+Default forecasts that change, WOOF-HEX-A:
+
+- GFS v17 (`gfs_v17`, experimental): the land overheats less in full sun (at 60 km, the 2 m warm error over north-east
+  Brazil fell from 3.2 to 2.4 K), and the gravity-wave drag no longer depends on a mean over the whole mesh.
+- `woof hex mesh-plan --global-mesh --run` from GFS, IFS, GEFS, ERA5 or ICON runs `gfs_v17`, as `woof hex global` does;
+  it ran the convection-permitting suite.
+- P3 and ISHMAEL on a region finer than 4 km run no convection scheme by default, as HRRR and RRFS do at 3 km.
+  `--convection gf` runs it. Thompson, the default there, is unchanged by this.
+- P3 gives ice from convection, starts and boundaries a particle number; it had made false 25 to 30 dBZ echo.
+- **Starts from ECMWF fields** (IFS, ENS, the AIFS models, ERA5) on Noah land, and on the WOOF-ArWen route's Noah-MP,
+  begin with soil as wet as ECMWF's. ECMWF's land model keeps its water in other soils, and the amount was copied, so
+  the ground began too wet in most places. At 60 km from the IFS of 28 July 2026 00Z the top layer over the US Plains
+  holds 0.104 on average in place of 0.16. The start's receipt names the conversion, and `--soil-remap off` keeps
+  ECMWF's amounts. Starts from HRRR and RRFS are the same files as before.
+- **The `hrrrv5` suite and the other RUC suites** start with more water in the ground from GFS, GEFS, ECMWF and every
+  other source with four soil layers. The scaling that makes RUC's nine levels hold the source's water now counts all
+  nine, where it counted the last alone, and the deep-soil temperature sits at 3 m, where it took the third layer's
+  place. Water from ECMWF's land model is moved first to the soils RUC runs on. At 3 km over Iowa on 28 July 2026 12Z
+  the top metre holds 173 mm from GFS in place of 129, and 197 mm from the IFS in place of 145. `--ruc-soil-step
+  1d6e370e` on `woof hex init`, or `WOOF_HEX_RUC_SOIL_STEP=1d6e370e` for any start, runs the old scaling. Starts from
+  HRRR and RRFS are unchanged. Mean absolute error of 3 km `hrrrv5` forecasts against stations, old scaling and new,
+  one summer day in each of two regions: Iowa (28 July 2026, 15Z to 00Z, about 62 stations), from GFS 3.36 to 1.86 C in
+  2 m temperature and 7.12 to 5.11 C in dew point, from the IFS 5.98 to 4.17 C and 6.16 to 4.14 C; eastern France (7
+  July 2026, 09Z to 18Z, about 38 stations), from GFS 1.29 to 1.06 C and 4.33 to 3.07 C, from the IFS 3.69 to 2.13 C in
+  dew point, with temperature and wind slightly worse, 1.23 to 1.45 C and 1.0 to 1.1 m/s. What remains: over Iowa
+  forecasts from the IFS are 4 C too warm on average, and those from either start 4 to 5 C too dry in dew point; over
+  eastern France those from the IFS are 1.5 to 1.6 C too cool at 15Z and 18Z.
+- A start blended from HRRR or RRFS and GFS takes its lakes' surface temperature from GFS.
+- The first frame's 2 m temperature and humidity are held to the range of the start's skin and lowest level.
+- Generated meshes have no pinched cell edge, so a mesh built again differs a little from 1.2.9's.
+
+Fixed, maps (`woof render`, `woof hex render` and the maps a forecast draws; the items on streamflow, on differences of
+two runs and on `--list-products` are for `woof render`):
+
+- Height lines at 925, 850 and 700 hPa are drawn every 3 dam, heavier than coasts and borders, and labelled in dam:
+  every 1.5 dam on a map under 800 km on its shorter side, 0.75 under 350 km, and every 6 dam on a map over 4,500
+  km. The map's size sets the interval, so every hour of a run has the same lines.
+- A contour label with a decimal reads right: the line showed above the point, so 142.5 looked like 142:5.
+- Wind barbs south of the equator have their feathers on the southern side, on maps, point soundings and meteograms.
+- Isobars end at the map frame on a map drawn with `--bounds`.
+- A `--bounds` map spaces its wind barbs by the grid cells it shows.
+- The streamflow map (`--hydro on`) draws no channel lines across a lake. A lake of only a few grid cells keeps the
+  line of the river that runs through it. Discharge and hydrographs are unchanged.
+- The difference of two runs of a pressure or height map with wind (`mslp_10m_winds`, `500mb_height_winds`) is of
+  the pressure or the height; it was of the wind speed under it.
+- A difference map keeps its basemap where both runs are below the product's lowest level.
+- A difference map's colour bar is pointed at an end that values lie past.
+- A map of the difference of two runs takes its range and its title from the difference table at every output time. A
+  frame between whole hours, such as 01:15, had a bar fitted to itself.
+- The cells of a map drawn on the hex model's own mesh (`woof hex hillclimb edit`) have the colours of its colour bar;
+  some were drawn in shades that are not on it.
+- Maps drawn by variable name (`var:`) read in plain units: a surface pressure is in hPa, where it was labelled `1e3 Pa`,
+  and values from 0.01 to 10,000 are no longer scaled.
+- Layer-mean wind maps are drawn for `woof hex` regional forecasts, where they were left out.
+- Pressure-level maps of a `woof hex` region leave the area outside the region blank.
+- 10 m wind and each precipitation window have one colour scale on every map and run, and every hour of a `woof hex`
+  run is drawn on one scale per map.
+- Whole-globe maps of `woof hex` with blank low values (rain, snow, reflectivity) have the globe's edge.
+- A `woof hex` map step that makes no progress for 10 minutes is stopped and its view named, and the other views go on.
+- `woof hex` maps carry the credit line the licence of their start asks for.
+- `woof render --list-products` reads a sample of columns: 2.3 s in place of 21.5 s for one 560 x 557 x 59 frame at
+  3 km, with the same list.
+
+Fixed, forecasts:
+
+- **CAMMGMP (`mp_physics = 11`), Morrison with CESM aerosols (`40`) and NTU (`56`) no longer heat the air on every step
+  under moist theta** (`use_theta_m = 1`). WOOF 1.2.9 and earlier handed them moist theta as dry theta and counted the
+  difference as heating. On a 3 km Great Lakes start with no cloud the lowest level warmed 3.5 K in the first minute,
+  with CAMMGMP and with NTU. Scheme 40 has the same fault by the code and by a one-column test; no forecast was run to
+  measure it. **Forecasts made with any of the three and moist theta should be run again.** Moist theta is what `woof
+  run --met-em`, `woof run --wrfinput` and `woof import-namelist` take from a WRF 4 namelist that leaves `use_theta_m`
+  out, and what `use_theta_m = 1` sets. WOOF's named profiles, and a configuration without the key, are dry and were
+  right.
+- `woof-prepared-tree-forecast` refuses WOOF-ArWen+ (the fused fast paths, experimental) by name, as the other doors
+  do. It turned them on and did not check the run against what those kernels hold (one domain, dry theta).
+- Under `use_theta_m = 1` those releases also gave moist theta, about 3 K too warm at 10 g/kg of vapour, to radar latent
+  heating and latent heat nudging (which also lost the step's vapour change), observation nudging
+  (`obs_nudge_opt = 1`), surface analysis nudging (`grid_sfdda`), the `.TH` profiles of station output (`tslist`) and the
+  surface temperature behind assimilated surface pressure. All take dry theta now, as WRF does.
+- An analysis put into a forecast that carries moist theta (`woof run --wrfinput` with an analysis bundle and a WRF 4
+  namelist) moves dry theta by the analysis's own increment, at once or over the window. Each g/kg of vapour it added
+  had also cooled the air 0.48 K. Vapour perturbations of an ensemble member's start no longer move its temperature.
+- The mean sea-level pressure of `mean_diag` and the `T` and `THM` of trajectories add the run's own base temperature.
+  They took it as 300 K, which it is only on a start from a WRF input file.
+- `woof downscale` takes `--lake-state` and `--lake-state-path`, as `woof run` and `woof go` do. `--restart` no longer
+  fetches a lake analysis.
+- `woof hex regional`, `country`, `global` and `mesh-plan --generate` fetch the geography their mesh reads where the
+  machine has none, and say how large it is first (about 2.6 GB to download, 29 GB unpacked). They stopped until
+  `woof fetch-geog --datasets mesh` had been run.
+- `woof go` fetches the geography its configuration reads where the machine has none, and says how large it is first.
+  It stopped until `woof fetch-geog --config` had been run. `woof check` and `woof go --dry-run` download nothing and
+  say what the run would fetch; `woof check` exits 0 there in place of 6. `WOOF_GEOG_FETCH=off` keeps the stop, here
+  and for `woof hex`, and a folder named by the user is never written to. `woof run`, `woof downscale` and ensembles
+  still stop without it, and now name the one command that fetches what they lack.
+- `woof hex` checks a start's options before its first download. A blended start without `--vertical-spec` had fetched
+  1.4 GB before it said so.
+- `woof hex` downloads try again after a passing network fault.
+- `woof hex swath plan` and `cycle` end a storm's track where the storm is lost. A storm lost early could take
+  another one far away hours later, with its swath across the gap.
+- A `woof hex` region started from ERA5 reads its boundary hours around the region: 33 MB an hour in place of 2.3 GB on
+  disk, with the same values. The download is not smaller.
+- SSiB (`sf_surface_physics = 8`) prepares and runs: preparation stopped with `KeyError: 'wrf_reference'`, and a run
+  stopped where the lowest model level lies inside the forest canopy. Strict numerics keeps WRF's arithmetic there.
+- Kessler microphysics (`mp_physics = 1`) runs with `solar_diagnostics = 1`.
+- `[tiles]` claims the host memory its suite holds. Suites that hold more than the one figure used before prepared
+  their whole start and then stopped ("store needs 1.18 GiB but budget_bytes is 1.14 GiB"): P3 with RUC and a cumulus
+  scheme, and MYJ with Kain-Fritsch, at 294 x 296 x 49, and on larger domains others, among them Morrison and NSSL with
+  Kain-Fritsch.
+- `woof run --met-em` and `--wrfinput` refuse tiles the machine's memory cannot hold before they prepare anything, with
+  the sizes.
+- `[tiles]` runs Betts-Miller-Janjic (`cu_physics = 2`); such a run stopped at its first tile.
+- CAMMGMP (`mp_physics = 11`) and UW shallow convection (`shcu_physics = 2`) read the selected boundary layer's own
+  turbulence. With GBM (`bl_pbl_physics = 12`) they stopped at the first step, and with QNSE (4) and K-epsilon (17) they
+  read zero.
+- Pleim-Xiu land (`sf_surface_physics = 7`) from a forcing source or met_em files is refused before the download, with
+  the way to run it. It starts only from a WRF input file; the other starts stopped in preparation.
+- `woof go` accepts the named profiles with Grell-Devenyi cumulus, aerosol-aware Morrison (`mp_physics = 40`) and
+  Thompson graupel-hail (`mp_physics = 38`); preparation refused them.
+- `use_theta_m = 1` and `do_avgflx_em = 1` (experimental, opt-in) run with `source = "hrrr"`.
+- A run with lakes (`sf_lake_physics = 1`) repeats word for word; two identical runs could part when snow on a lake
+  grew a new layer.
+- `woof domain` with thin layers writes implicit vertical advection where a strong updraft would cross more than 1.3
+  layers in a step. Default 49-level files do not change.
+- A nested `woof sim` no longer waits for its progress file: a 12 h, 12 km and 3 km run spent 248 s in its forecast
+  loop against 320 s, with the same output (one case on a 32 GB compute 12.0 card).
+- `woof suite run` starts forecasts; its plans named commands that a WOOF installation does not have.
+- The adjoint of the `gfs_v17` suite (experimental, opt-in) no longer reads and hashes all its sources at every call.
+  Results do not change.
+- `woof go` and `woof check` read a `[hydro]` table in the forecast configuration: `enabled = true` couples hydrology
+  as `--hydro on` does. They refused the table.
+- A 60 km `gfs_v17` globe runs on one 32 GB card that nothing else uses; 1.2.9 refused it.
+
+New, experimental, opt-in:
+
+- `--quivers` and `--curved-quivers` on `woof render`, `woof hex render` and `woof hex products` draw the wind as
+  arrows scaled by speed, straight or bent along the flow, with a key; `--quiver-reference KT` sets the key's speed. An
+  arrow that would touch another is left out. A render theme can ask for them with
+  `"wind": {"arrows": "curved-quivers"}`.
+- `woof hex hillclimb`: edits of a forecast's start or physics, each drawn beside the unedited run, and `investigate`,
+  which plans and runs a question about a finished forecast. It plans the questions that have run from start to finish:
+  what caused this low or this rain, would another start have caught this low, and a forecast of a low. Any other is
+  refused while it is planned, with the reason and, where there is one, a command that works; `woof hex hillclimb
+  investigate templates` prints both lists. A "what caused this" answer gives the share of the run's error that its
+  edits moved, and names no cause. On the one case run, a low 10.9 hPa too deep, the share was 8 percent.
+- `investigate`, `sensitivity` and `param-grad` with `gfs_v17` offer the gradient windows that were run, all at 120 km on
+  a 32 GB card: pressure and water vapour over 3 h and temperature over 24 minutes for `sensitivity`, pressure over 1 h,
+  temperature and water vapour over 24 minutes for `param-grad`, and shorter ones. Any other is refused before card time,
+  with the longest that was run, and so is a "what caused this" question about temperature. The table is in
+  `components/hex/docs/hillclimb-investigate.md`.
+- `woof hex sensitivity --suite gfs_v17` gives each field its own verdict. A field that passed is written to
+  `sensitivity.nc`, and one that could not be judged to `sensitivity.UNCHECKED.nc`.
+- WeatherNext 2 starts for `woof hex` (`--source earth2-weathernext2` and four siblings), the two GraphCast starts, and
+  `gfs_v17` from a start an AI model made. `--earth2-input DIR` starts from a forecast that is already on disk.
+- `vinterp_ground_floor` keeps source levels below the ground out of the start and the boundaries of model levels above
+  it, on sources on pressure levels.
+
+Also fixed:
+
+- `woof doctor` checks `numcodecs` by import, and `woof-rda doctor` checks `eccodes` and reports the `torch` extra.
+- A download held by NOMADS's rate limit says so, with the minutes left; the hold was silent.
+- The note on products that drew no picture gives the reasons in the terminal; it stopped at "Why:".
+- WOOF-RDA's radar receipt names the wind that velocities were unfolded against, and an HRRR wind that could not be
+  read is reported in one line.
+- Geography comes from the mirror, with the same checksums, when NCAR's server refuses a file; the fetch stopped.
+- The coupled-ocean pages give an install that works: `gpuwm-hex[ocean]` in an environment of its own, because
+  `recast-woof` cannot share one with `gpuwm-global`.
+- The source package holds `docs/rda.md`.
+
 ## 1.2.9 (2026-12-19)
 
 WOOF 1.2.9 is a patch release on 1.2.8. `recast-woof` and `recast-woof-data`
@@ -914,9 +1164,11 @@ Changed:
 
 Known issues:
 
-- Maps drawn by `woof hex` still show one row of wind barbs above the edge of
-  a whole-globe map at upper levels; the fix is in the renderer the hex
-  helpers are built from and arrives with the next helper build.
+- Maps drawn by `woof hex` can still show wind barbs just past the edge of the
+  map's data: one row above a whole-globe map at upper levels, a few past its
+  left and right edges, and a few at the rim of a regional core; the fix is in
+  the renderer the hex helpers are built from and arrives with the next helper
+  build.
 
 ## 1.2.1 (2026-12-03)
 

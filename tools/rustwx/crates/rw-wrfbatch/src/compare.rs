@@ -747,7 +747,21 @@ pub struct SheetMetrics {
 /// at `12 + 4 (scale - 1)` px), and the band is tall enough for both lines
 /// with air above, between and below them.
 pub fn sheet_metrics(panel_width: u32) -> SheetMetrics {
-    let title_scale = (panel_width as f64 / 240.0).round().clamp(2.0, 9.0) as u32;
+    metrics_at_least(panel_width, 2)
+}
+
+/// [`sheet_metrics`] for finished panels. A panel on a canvas planned from its map carries a 20 px title however
+/// narrow a tall domain makes it, so the sheet's own title never drops below that.
+fn panel_metrics(panels: &[RgbaImage]) -> SheetMetrics {
+    let planned = panels
+        .iter()
+        .any(|panel| rustwx_render::canvas_plan_for(panel.width(), panel.height()).is_some());
+    let width = panels.first().map_or(0, RgbaImage::width);
+    metrics_at_least(width, if planned { 3 } else { 2 })
+}
+
+fn metrics_at_least(panel_width: u32, least_scale: u32) -> SheetMetrics {
+    let title_scale = (panel_width as f64 / 240.0).round().clamp(f64::from(least_scale), 9.0) as u32;
     let subtitle_scale = title_scale.saturating_sub(1).max(1);
     let title_px = 15 + 4 * (title_scale - 1);
     let subtitle_px = 12 + 4 * (subtitle_scale - 1);
@@ -773,11 +787,20 @@ pub fn sheet_layout(
     panel_height: u32,
     background: Color,
 ) -> Result<PanelGridLayout, String> {
+    row_layout(panels, panel_width, panel_height, background, sheet_metrics(panel_width))
+}
+
+fn row_layout(
+    panels: usize,
+    panel_width: u32,
+    panel_height: u32,
+    background: Color,
+    metrics: SheetMetrics,
+) -> Result<PanelGridLayout, String> {
     if panels == 0 {
         return Err("an empty panel row has no image to compose".to_string());
     }
     let columns = u32::try_from(panels).map_err(|_| "panel count exceeds image dimensions")?;
-    let metrics = sheet_metrics(panel_width);
     Ok(
         PanelGridLayout::new(1, columns, panel_width, panel_height)
             .map_err(|error| error.to_string())?
@@ -818,29 +841,59 @@ fn ink_for(background: Color) -> (rustwx_render::Rgba, rustwx_render::Rgba) {
     }
 }
 
+/// `panel` on a canvas `height` rows tall: the rows it lacks are added above it, in its own background (its top-left
+/// pixel), and its own pixels are kept as drawn.
+///
+/// THE BREAKAGE THIS PREVENTS (3.0.16 fold, 15 Dec 2026): the renderer lays out a header that its rows would cut on a
+/// taller canvas, with the map frame at its own size under it. Panels asked for at one size then came back at two
+/// heights: a family comparison sheet's 1000 x 700 panels came back 700 and 764 rows tall on a tall domain, and
+/// the sheet was refused. With the rows added above the shorter panels, every map in the sheet stands at one height.
+fn on_canvas_height(panel: &RgbaImage, height: u32) -> RgbaImage {
+    let mut tall = RgbaImage::from_pixel(panel.width(), height, *panel.get_pixel(0, 0));
+    image::imageops::replace(&mut tall, panel, 0, i64::from(height - panel.height()));
+    tall
+}
+
+/// `panels` on one canvas height (on_canvas_height), the tallest panel's, when they are not all one height already.
+fn on_one_canvas_height(panels: &[RgbaImage]) -> Option<Vec<RgbaImage>> {
+    let height = panels.iter().map(RgbaImage::height).max()?;
+    panels
+        .iter()
+        .any(|panel| panel.height() != height)
+        .then(|| panels.iter().map(|panel| on_canvas_height(panel, height)).collect())
+}
+
 /// Compose finished panels into one sheet and write the header band.
 ///
-/// The panels must already be the same size: a panel is never resized here,
-/// because a resampled map is no longer the map the renderer drew.  The
-/// sheet's background is the panels' own (their first pixel), so the band
-/// and the gutters belong to whatever theme drew the panels.
+/// The panels must be the same width: a panel is never resized here,
+/// because a resampled map is no longer the map the renderer drew.  Panels
+/// of one width and two heights (a header laid out whole on more rows) are
+/// composed at the tallest height, with rows added above the shorter ones
+/// (on_canvas_height).  The sheet's background is the panels' own (their
+/// first pixel), so the band and the gutters belong to whatever theme drew
+/// the panels.
 pub fn compose_sheet(panels: &[RgbaImage], header: &SheetHeader) -> Result<RgbaImage, String> {
     let first = panels.first().ok_or("a sheet needs at least one panel")?;
-    let (width, height) = (first.width(), first.height());
     for (index, panel) in panels.iter().enumerate() {
-        if panel.width() != width || panel.height() != height {
+        if panel.width() != first.width() {
             return Err(format!(
-                "panel {index} is {}x{} and panel 0 is {width}x{height}; panels of two sizes are not composed, because one of them would have to be resampled",
+                "panel {index} is {}x{} and panel 0 is {}x{}; panels of two sizes are not composed, because one of them would have to be resampled",
                 panel.width(),
-                panel.height()
+                panel.height(),
+                first.width(),
+                first.height()
             ));
         }
     }
+    let metrics = panel_metrics(panels);
+    let tall = on_one_canvas_height(panels);
+    let panels = tall.as_deref().unwrap_or(panels);
+    let (width, height) = (panels[0].width(), panels[0].height());
     let corner = first.get_pixel(0, 0).0;
     let background = Color::rgba(corner[0], corner[1], corner[2], 255);
-    let layout = sheet_layout(panels.len(), width, height, background)?;
+    let layout = row_layout(panels.len(), width, height, background, metrics)?;
     let mut sheet = compose_panel_images(&layout, panels).map_err(|error| error.to_string())?;
-    draw_sheet_header(&mut sheet, header, width, background);
+    draw_sheet_header(&mut sheet, header, metrics, background);
     Ok(sheet)
 }
 
@@ -850,9 +903,10 @@ pub fn compose_sheet(panels: &[RgbaImage], header: &SheetHeader) -> Result<RgbaI
 /// One row is [`compose_sheet`] exactly, so a one-row sheet is the same
 /// image whichever function drew it.  Several rows are stacked with the
 /// same gutter between rows as between columns.  Every row must hold the
-/// same number of panels and every panel must be one size: a short row
+/// same number of panels and every panel must be one width: a short row
 /// would leave a hole that reads as a missing panel, and a panel of another
-/// size would have to be resampled.
+/// width would have to be resampled.  Panels of two heights are composed
+/// at the tallest, as [`compose_sheet`] composes them.
 pub fn compose_sheet_rows(
     rows: &[Vec<RgbaImage>],
     header: &SheetHeader,
@@ -864,7 +918,6 @@ pub fn compose_sheet_rows(
         .first()
         .and_then(|row| row.first())
         .ok_or("a sheet needs at least one panel")?;
-    let (width, height) = (first.width(), first.height());
     let columns = rows[0].len();
     for (row_index, row) in rows.iter().enumerate() {
         if row.len() != columns {
@@ -875,19 +928,24 @@ pub fn compose_sheet_rows(
             ));
         }
         for (index, panel) in row.iter().enumerate() {
-            if panel.width() != width || panel.height() != height {
+            if panel.width() != first.width() {
                 return Err(format!(
                     "row {row_index} panel {index} is {}x{} and the first panel is \
-                     {width}x{height}; panels of two sizes are not composed",
+                     {}x{}; panels of two sizes are not composed",
                     panel.width(),
-                    panel.height()
+                    panel.height(),
+                    first.width(),
+                    first.height()
                 ));
             }
         }
     }
+    let panels: Vec<RgbaImage> = rows.iter().flat_map(|row| row.iter().cloned()).collect();
+    let metrics = panel_metrics(&panels);
+    let panels = on_one_canvas_height(&panels).unwrap_or(panels);
+    let (width, height) = (panels[0].width(), panels[0].height());
     let corner = first.get_pixel(0, 0).0;
     let background = Color::rgba(corner[0], corner[1], corner[2], 255);
-    let metrics = sheet_metrics(width);
     let row_count = u32::try_from(rows.len()).map_err(|_| "row count exceeds image dimensions")?;
     let column_count =
         u32::try_from(columns).map_err(|_| "panel count exceeds image dimensions")?;
@@ -901,14 +959,12 @@ pub fn compose_sheet_rows(
             left: 0,
         })
         .with_background(background);
-    let panels: Vec<RgbaImage> = rows.iter().flat_map(|row| row.iter().cloned()).collect();
     let mut sheet = compose_panel_images(&layout, &panels).map_err(|error| error.to_string())?;
-    draw_sheet_header(&mut sheet, header, width, background);
+    draw_sheet_header(&mut sheet, header, metrics, background);
     Ok(sheet)
 }
 
-fn draw_sheet_header(sheet: &mut RgbaImage, header: &SheetHeader, width: u32, background: Color) {
-    let metrics = sheet_metrics(width);
+fn draw_sheet_header(sheet: &mut RgbaImage, header: &SheetHeader, metrics: SheetMetrics, background: Color) {
     let (title_ink, subtitle_ink) = ink_for(background);
     rustwx_render::draw_text_bold(
         sheet,
@@ -1402,6 +1458,41 @@ mod tests {
         let small = RgbaImage::from_pixel(32, 48, image::Rgba([0, 0, 0, 255]));
         let error = compose_sheet(&[left, small], &header).expect_err("two sizes");
         assert!(error.contains("resampled"), "{error}");
+    }
+
+    #[test]
+    fn panels_of_one_width_and_two_heights_compose_at_the_tallest_with_rows_above_the_shorter() {
+        // 3.0.16 fold: a header laid out whole on more rows makes its panel taller than the size asked for, by rows
+        // above its map. The shorter panels take as many rows above theirs, so every map stands at one height.
+        let short = RgbaImage::from_fn(64, 48, |x, y| image::Rgba([10, (x % 7) as u8, (y % 5) as u8, 255]));
+        let tall = RgbaImage::from_fn(64, 60, |x, y| image::Rgba([200, (x % 3) as u8, (y % 11) as u8, 255]));
+        let header = SheetHeader { title: "Sheet".into(), subtitle: "12/12 06Z".into() };
+        let metrics = sheet_metrics(64);
+        let shows = |sheet: &RgbaImage, panel: &RgbaImage, (left, top): (u32, u32)| {
+            let added = 60 - panel.height();
+            (0..60).all(|y| (0..64).all(|x| {
+                let expected = if y < added { *panel.get_pixel(0, 0) } else { *panel.get_pixel(x, y - added) };
+                *sheet.get_pixel(left + x, top + y) == expected
+            }))
+        };
+        let row = compose_sheet(&[short.clone(), tall.clone()], &header).expect("one row of two heights");
+        assert_eq!((row.width(), row.height()), (2 * 64 + metrics.gap, 60 + metrics.header_height));
+        assert!(shows(&row, &short, (0, metrics.header_height)), "the short panel, under its added rows");
+        assert!(shows(&row, &tall, (64 + metrics.gap, metrics.header_height)), "the tall panel, as drawn");
+        let rows = [vec![short.clone(), tall.clone()], vec![tall.clone(), short.clone()]];
+        let grid = compose_sheet_rows(&rows, &header).expect("two rows of two heights");
+        for (r, row) in rows.iter().enumerate() {
+            for (c, panel) in row.iter().enumerate() {
+                let origin = sheet_panel_origin(r as u32, c as u32, 64, 60);
+                assert!(shows(&grid, panel, origin), "row {r} panel {c}");
+            }
+        }
+        // Panels of one size are composed as before, and two widths are still refused.
+        let same = compose_sheet_rows(&[vec![short.clone()], vec![short.clone()]], &header).expect("one size");
+        assert_eq!(same.height(), metrics.header_height + 2 * 48 + metrics.gap);
+        let narrow = RgbaImage::from_pixel(32, 60, image::Rgba([0, 0, 0, 255]));
+        let error = compose_sheet_rows(&[vec![short.clone()], vec![narrow]], &header).expect_err("two widths");
+        assert!(error.contains("panels of two sizes are not composed"), "{error}");
     }
 
     #[test]

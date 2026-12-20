@@ -3,6 +3,7 @@
 from __future__ import annotations
 from woof.core.ad_seams import seam as _ad_seam
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -244,6 +245,8 @@ class BoundaryInterval:
     start_seconds: float
     end_seconds: float
     fields: Mapping[str, FieldBoundary]
+    # An offline child can arrive with its scheme's whole ring already held.
+    ring_prepared: bool = field(default=False, kw_only=True, compare=False)
     #: The digest of the frame this interval's tendency was built toward
     #: (:func:`woof.state_serialization_contract.boundary_frame_sha256`),
     #: recorded by the builder that differenced the two frames
@@ -973,8 +976,8 @@ RING_CELL_SCALE_M = 25_000.0
 
 
 def ring_envelope_km(cfg) -> float:
-    """``cfg.lbc_hydrometeor_envelope_km``: the edge stretch, in km, a ring
-    hydrometeor mass must span in both bracketing frames to be served.
+    """``cfg.lbc_hydrometeor_envelope_km``: the edge stretch, in km, whose
+    median caps a ring hydrometeor mass.
 
     25 km (:data:`RING_CELL_SCALE_M`) for a config that predates the key; 0
     serves the prepared linear table as it is (no hold)."""
@@ -1003,61 +1006,88 @@ def ring_cell_radius(cfg) -> int:
     return max(1, int(np.ceil(0.5 * scale_m / dx)))
 
 
-def _erode_along_edge(a, side, radius, xp):
-    """Minimum over ``radius`` columns either way ALONG the edge.
+def _median_along_edge(a, side, radius, xp):
+    """Median over ``radius`` columns either way ALONG the edge.
 
     West/east tables are ``(..., nz, ny, width)``, south/north
-    ``(..., nz, width, nx)``; the window is clipped at the ends.
+    ``(..., nz, width, nx)``; the window is clipped at the ends, and the
+    median is that of the columns it holds (the mean of the middle two
+    where their number is even).  Rows with no mass are not searched.
+
+    The forecast waits for this at every new boundary interval, so the rows
+    are searched on the host's threads, a few MB of windows at a time: one
+    thread took 3 s an interval on a 1799 x 1059 x 50 domain at 3 km and
+    10 s on 1500 x 1500 x 60 at 1 km, with the card idle.
     """
     axis = a.ndim - 2 if side in ("west", "east") else a.ndim - 1
-    out = a.copy()
-    n = a.shape[axis]
-    for shift in range(1, min(int(radius), n - 1) + 1):
-        ahead = [slice(None)] * a.ndim
-        behind = [slice(None)] * a.ndim
-        ahead[axis], behind[axis] = slice(shift, None), slice(None, n - shift)
-        lo = out[tuple(behind)]
-        xp.minimum(lo, a[tuple(ahead)], out=lo)
-        hi = out[tuple(ahead)]
-        xp.minimum(hi, a[tuple(behind)], out=hi)
-    return out
+    last = xp.moveaxis(a, axis, -1)
+    n, radius = last.shape[-1], int(radius)
+    width = 2 * radius + 1
+    result = xp.zeros_like(last)
+    rows = xp.any(last > 0, axis=-1)
+
+    def medians(part):
+        out = xp.empty_like(part)
+        if n >= width:
+            windows = xp.lib.stride_tricks.sliding_window_view(part, width, axis=-1)
+            out[:, radius:n - radius] = xp.partition(windows, radius, axis=-1)[..., radius]
+        for j in (*range(min(radius, n)), *range(max(radius, n - radius), n)):
+            held = part[:, max(0, j - radius):j + radius + 1]
+            low, high = (held.shape[-1] - 1) // 2, held.shape[-1] // 2
+            held = xp.partition(held, sorted({low, high}), axis=-1)
+            out[:, j] = 0.5 * (held[:, low] + held[:, high])
+        return out
+
+    if bool(rows.any()):
+        from woof.ingest.host_parallel import map_ordered
+        searched = last[rows]
+        block = max(1, 2**22 // (n * width * searched.itemsize))
+        parts = [searched[k:k + block] for k in range(0, len(searched), block)]
+        result[rows] = xp.concatenate(map_ordered(
+            medians, parts, workers=None if xp is np else 1))
+    return xp.moveaxis(result, -1, axis)
 
 
 def hold_hydrometeor_ring_envelope(get, names, duration, radius, xp) -> int:
-    """Serve each ring hydrometeor mass only where the forcing resolves it.
+    """Serve each ring hydrometeor mass at no more than its stretch's median.
 
-    THE DEFECT.  A source's hydrometeor masses ride the root's specified
-    ring (:mod:`woof.boundary_fields`), linear in time between forcing
-    frames an hour apart.  A convective cell is at a given boundary point
-    for minutes: in hourly frames it is there in one frame and gone in the
-    next, and the linear interval turned it into a source fixed at that
+    THE DEFECT IT PREVENTS.  A source's hydrometeor masses ride the root's
+    specified ring (:mod:`woof.boundary_fields`), linear in time between
+    forcing frames an hour apart.  A convective cell is at a given boundary
+    point for minutes: in hourly frames it is there in one frame and gone in
+    the next, and the linear interval turned it into a source fixed at that
     point that poured its snow and rain into the domain for the whole hour.
     The relaxation zone resupplied it every step with no updraft under it,
     and the mass streamed downwind as a straight band at full strength from
     the edge.  On the HRRR-forced Toronto 2.25 km parent of 29 Oct 12Z the
     west ring's column-maximum snow ramped from 0.78 to 2.21 g/kg between
-    20Z and 21Z at one row and fed a 40-46 dBZ band (melting snow at
-    2.7 km, carried by the 24 m/s westerly) running 150-250 km due east;
-    five to seven such bands stood at fixed latitudes where HRRR and MRMS
-    had separate cells.
+    20Z and 21Z at one row and fed a 40-46 dBZ band running 150-250 km due
+    east; five to seven such bands stood at fixed latitudes where HRRR and
+    MRMS had separate cells.
 
-    THE RULE.  The ring serves, for the whole interval, a mass that BOTH
-    frames bracketing it carry, over a stretch of the edge at least a
-    convective cell wide (``RunConfig.lbc_hydrometeor_envelope_km``,
-    default :data:`RING_CELL_SCALE_M`; 0 skips this function and serves
-    the linear table): the smaller of the two
-    frames at each point (persists across the hour), then the minimum over
-    ``radius`` columns either way along the edge (wider than a cell),
-    with zero tendency.  The holding by time alone left dense convection
-    feeding the bands (1.54 g/kg where cells of the two frames overlapped);
-    the two together serve 0.12.  Snow organised wider than a cell and
-    lasting the hour -- the analysed stratiform snow this ring exists to
-    supply (a three-hour HRRR mountain winter case held 12.8 million t of
-    snow after two hours without it, 26.9 with it) -- is served, less the
-    part that changes over the hour and a cell's half-width at its edges.
-    Each paired number moment keeps the mean particle mass of the frame its
-    mass was held from, so the ring's sizes stay the ones the cold start
-    gave.
+    THE RULE.  Each of the two frames is served at the smaller of its own
+    value and one cap per interval: the median, along the stretch of edge
+    around the point (``radius`` columns either way,
+    ``RunConfig.lbc_hydrometeor_envelope_km``, default
+    :data:`RING_CELL_SCALE_M`, a convective cell's diameter; 0 skips this
+    function and serves the linear table), of the two frames' mean.  The ring
+    is linear in time between the two capped frames.  A cloud deck or a snow
+    band that covers most of the stretch comes in, clear columns and all,
+    and changes over the hour as the source's does.  A cell that covers less
+    than half of it, which the frames cannot place between their times, is
+    not served.  No mass is added: the served value is never above the
+    source's.
+
+    The rule this replaced (3.0.2 to 3.0.15) served the smaller frame eroded
+    by the minimum over the same stretch, with zero tendency.  One clear
+    column within 12.5 km, or one clear hour, then emptied a point, and
+    natural cloud has such columns nearly everywhere: a winter stratus
+    domain over the Ohio Valley (3 km, HRRR hourly, 10 Dec 2025 14Z) was fed
+    10% of the source's cloud water and 24% of its cloud ice over four
+    hours, and 0.4% of the cloud water on the inflow side.
+
+    Each paired number moment is scaled as its mass is in the same frame, so
+    the ring's particle sizes stay the ones the cold start gave.
 
     ``get(name, side, item)`` returns the writable served table
     (``item`` ``"value"`` or ``"tendency"``, the value at the interval
@@ -1074,6 +1104,7 @@ def hold_hydrometeor_ring_envelope(get, names, duration, radius, xp) -> int:
         return 0
     names = set(names)
     span = np.float32(duration)
+    graupel = _unheld_graupel(get, names, span, xp)
     held = 0
     for mass in BOUNDARY_HYDROMETEOR_MASSES:
         if mass not in names:
@@ -1083,30 +1114,70 @@ def hold_hydrometeor_ring_envelope(get, names, duration, radius, xp) -> int:
             number = None
         for side in ("west", "east", "south", "north"):
             value, tendency = get(mass, side, "value"), get(mass, side, "tendency")
-            end = value + tendency * span
-            later = end < value
-            frame = xp.maximum(xp.where(later, end, value), 0)
-            served = _erode_along_edge(frame, side, radius, xp)
+            frames = (xp.maximum(value, 0), xp.maximum(value + tendency * span, 0))
+            cap = _median_along_edge(
+                0.5 * (frames[0].astype(xp.float64) + frames[1]), side, radius,
+                xp).astype(value.dtype)
+            served = tuple(xp.minimum(frame, cap) for frame in frames)
             if number is not None:
                 n_value = get(number, side, "value")
                 n_tendency = get(number, side, "tendency")
-                n_frame = xp.maximum(
-                    xp.where(later, n_value + n_tendency * span, n_value), 0)
-                positive = frame > 0
-                n_value[...] = xp.where(
-                    positive, n_frame * (served / xp.where(positive, frame, 1)), 0)
-                n_tendency[...] = 0
-            value[...] = served
-            tendency[...] = 0
+                numbers = (n_value, n_value + n_tendency * span)
+                n_served = tuple(
+                    xp.where(frame > 0, xp.maximum(count, 0)
+                             * (kept / xp.where(frame > 0, frame, 1)), 0)
+                    for count, kept, frame in zip(numbers, served, frames))
+                n_tendency[...] = (n_served[1] - n_served[0]) / span
+                n_value[...] = n_served[0]
+            tendency[...] = (served[1] - served[0]) / span
+            value[...] = served[0]
         held += 1
+    _hold_graupel_volume(get, graupel, _ring_graupel_volume(names), span, xp)
     return held
+
+
+def _ring_graupel_volume(names) -> str | None:
+    """The graupel volume a ring carries beside ``qg`` and ``ng`` (TEMPO's
+    ``volg``, graupel-hail's ``qvolg``), or None.  NSSL's ``qvolg`` goes with
+    its own ``qng`` and is left to its tendency, as it was."""
+    if not {"qg", "ng"} <= set(names):
+        return None
+    return next((name for name in ("volg", "qvolg") if name in names), None)
+
+
+def _unheld_graupel(get, names, span, xp) -> dict:
+    """The two frames of ring graupel mass before the hold, by side, where
+    the ring also carries its volume."""
+    if _ring_graupel_volume(names) is None:
+        return {}
+    frames = {}
+    for side in ("west", "east", "south", "north"):
+        value, tendency = get("qg", side, "value"), get("qg", side, "tendency")
+        frames[side] = (xp.maximum(value, 0), xp.maximum(value + tendency * span, 0))
+    return frames
+
+
+def _hold_graupel_volume(get, graupel, name, span, xp) -> None:
+    """Graupel volume served at its own frame's density: in each frame the
+    volume is cut as its mass was, so the hold cannot make graupel lighter."""
+    for side, before in graupel.items():
+        value, tendency = get("qg", side, "value"), get("qg", side, "tendency")
+        after = (value, value + tendency * span)
+        volume, volume_tendency = get(name, side, "value"), get(name, side, "tendency")
+        served = tuple(
+            xp.where(mass > 0, xp.maximum(own, 0)
+                     * (kept / xp.where(mass > 0, mass, 1)), 0)
+            for own, kept, mass in zip(
+                (volume, volume + volume_tendency * span), after, before))
+        volume_tendency[...] = (served[1] - served[0]) / span
+        volume[...] = served[0]
 
 
 #: Every table :func:`hold_hydrometeor_ring_envelope` may rewrite: the five
 #: masses and the number moment paired with each
 #: (``woof.ingest.handover_numbers.PAIRED_NUMBER_OF_MASS``).
 _HYDROMETEOR_RING_FIELDS = frozenset(
-    ("qc", "qr", "qi", "qs", "qg", "nc", "nr", "ni", "ns", "ng"))
+    ("qc", "qr", "qi", "qs", "qg", "nc", "nr", "ni", "ns", "ng", "volg", "qvolg"))
 
 
 #: The last domain interval :func:`_held_host_sides` held, and its tables:
@@ -1119,10 +1190,11 @@ def _outermost_row(table, side):
     return table[..., 0] if side in ("west", "east") else table[..., 0, :]
 
 
-def hold_ring_tables(tables, names, duration, radius):
+def hold_ring_tables(tables, names, duration, radius, *, include_sides=False):
     """Hold ``tables`` (``{(name, side, item): float32 array}``, the
     linear ring tables of one interval) in place, as the forecast serves
-    them, and return ``{mass: (served, parent)}``.
+    them, and return ``{mass: (served, parent)}``. The ledger additionally
+    requests the same pairs keyed by ``(mass, side)``.
 
     The one entry point every holder uses -- the run's ring
     (:func:`_held_host_sides`), an ensemble member's
@@ -1140,6 +1212,7 @@ def hold_ring_tables(tables, names, duration, radius):
 
     span = np.float32(duration)
     parent = {}
+    source_rows = {}
     for mass in BOUNDARY_HYDROMETEOR_MASSES:
         if mass not in names:
             continue
@@ -1147,8 +1220,10 @@ def hold_ring_tables(tables, names, duration, radius):
         for side in ("west", "east", "south", "north"):
             value = _outermost_row(tables[(mass, side, "value")], side)
             end = value + _outermost_row(tables[(mass, side, "tendency")], side) * span
-            total += 0.5 * float(np.maximum(value, 0).sum(dtype=np.float64)
-                                 + np.maximum(end, 0).sum(dtype=np.float64))
+            source_rows[mass, side] = 0.5 * float(
+                np.maximum(value, 0).sum(dtype=np.float64)
+                + np.maximum(end, 0).sum(dtype=np.float64))
+            total += source_rows[mass, side]
         parent[mass] = total
     if int(radius) > 0:
         hold_hydrometeor_ring_envelope(
@@ -1158,28 +1233,106 @@ def hold_ring_tables(tables, names, duration, radius):
     for mass, source in parent.items():
         served = 0.0
         for side in ("west", "east", "south", "north"):
-            value = _outermost_row(tables[(mass, side, "value")], side)
+            row = source_rows[mass, side]
             if int(radius) > 0:
-                served += float(np.maximum(value, 0).sum(dtype=np.float64))
-            else:
+                value = _outermost_row(tables[(mass, side, "value")], side)
                 end = value + _outermost_row(tables[(mass, side, "tendency")], side) * span
-                served += 0.5 * float(np.maximum(value, 0).sum(dtype=np.float64)
-                                      + np.maximum(end, 0).sum(dtype=np.float64))
+                row = 0.5 * float(np.maximum(value, 0).sum(dtype=np.float64)
+                                  + np.maximum(end, 0).sum(dtype=np.float64))
+            if include_sides:
+                result[mass, side] = (row, source_rows[mass, side])
+            served += row
         result[mass] = (served, source)
     return result
 
 
-#: What the ring served this process, interval by interval:
+#: What the ring served this forecast, interval by interval:
 #: ``{(start_seconds, end_seconds): {mass: (served, parent)}}``, written by
 #: :func:`_held_host_sides` (every tile and rank of one domain holds the same
 #: domain interval, so one entry per interval) and read into the run record
 #: by :func:`hydrometeor_ring_receipt`.  A forecast clears it before it steps
 #: (:func:`reset_hydrometeor_ring_ledger`).
-_RING_LEDGER: dict = {}
+_RING_LEDGER: ContextVar[dict] = ContextVar("hydrometeor_ring_ledger")
 
 
-def reset_hydrometeor_ring_ledger() -> None:
-    _RING_LEDGER.clear()
+def hydrometeor_ring_checkpoint() -> list:
+    """Snapshot each served interval before handing a restart to the writer.
+
+    Keeping rows, not a running sum, lets a resume inside an interval
+    replace its contribution and preserves the receipt's summation order.
+    """
+    return [[start, end, {_ring_row_name(name): list(pair)
+                          for name, pair in sorted(row.items(), key=_ring_row_order)}]
+            for (start, end), row in sorted(_RING_LEDGER.get({}).items())]
+
+
+#: The ring's four edges, as a ledger row keys a mass on one of them.
+_RING_SIDES = ("west", "east", "south", "north")
+
+
+def _ring_row_name(name) -> str:
+    """A ledger row key as a restart header writes it: a mass is its own name,
+    a mass on one edge (``(mass, side)``, the row the receipt's by-side
+    fractions read) is ``"mass/side"``, the receipt's own spelling."""
+    return name if isinstance(name, str) else "/".join(name)
+
+
+def _ring_row_order(item):
+    """Masses and per-edge rows hold different key types; order by spelling."""
+    return _ring_row_name(item[0])
+
+
+def _ring_row_key(name):
+    """:func:`_ring_row_name` read back; ``ValueError`` for anything else."""
+    from woof.boundary_fields import BOUNDARY_HYDROMETEOR_MASSES
+
+    if not isinstance(name, str):
+        raise ValueError
+    mass, slash, side = name.partition("/")
+    if mass not in BOUNDARY_HYDROMETEOR_MASSES or (slash and side not in _RING_SIDES):
+        raise ValueError
+    return (mass, side) if slash else mass
+
+
+def reset_hydrometeor_ring_ledger(checkpoint=None) -> None:
+    """Start empty on a cold start or an older checkpoint without a ledger.
+
+    Concurrent ordinary ensemble members share a process and interval
+    clocks, so the ledger is rebound in this context even when it inherited
+    a previous forecast's, never cleared in place.
+    """
+    restored = {}
+    if checkpoint is not None:
+        try:
+            for start, end, row in checkpoint:
+                if not (np.isfinite(start) and np.isfinite(end) and start < end
+                        and (start, end) not in restored and isinstance(row, dict)):
+                    raise ValueError
+                masses = {}
+                for name, (served, parent) in row.items():
+                    if not (np.isfinite(served) and served >= 0
+                            and np.isfinite(parent) and parent >= 0):
+                        raise ValueError
+                    masses[_ring_row_key(name)] = (served, parent)
+                restored[start, end] = masses
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid hydrometeor ring checkpoint") from exc
+    _RING_LEDGER.set(restored)
+
+
+def _record_ring_interval(interval, served):
+    ledger = _RING_LEDGER.get(None)
+    if ledger is None:
+        ledger = {}
+        _RING_LEDGER.set(ledger)
+    if not ledger:
+        lost = [f"{key[0]}/{key[1]}" for key, (total, source) in served.items()
+                if isinstance(key, tuple) and source > 0 and total < .05 * source]
+        if lost:
+            import sys
+            print("WARNING: first boundary interval serves less than 5% of the source for "
+                  + ", ".join(lost), file=sys.stderr, flush=True)
+    ledger[(float(interval.start_seconds), float(interval.end_seconds))] = served
 
 
 def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | None:
@@ -1192,7 +1345,7 @@ def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | 
     :data:`_RING_LEDGER`), per mass and for the masses together, so a reader
     sees how much of the parent's cloud and precipitation came in.
     ``ledger`` is one member's own ``{interval: served}`` in place of the
-    process ledger (:func:`ensemble_hydrometeor_ring_receipt`).
+    forecast ledger (:func:`ensemble_hydrometeor_ring_receipt`).
 
     The masses are those ``boundary_fields`` names and those the ring
     actually held (the ledger's rows): a prepared forecast restores its
@@ -1202,7 +1355,7 @@ def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | 
     """
     from woof.boundary_fields import BOUNDARY_HYDROMETEOR_MASSES
 
-    rows = sorted((_RING_LEDGER if ledger is None else ledger).items())
+    rows = sorted((_RING_LEDGER.get({}) if ledger is None else ledger).items())
     held = {mass for _, entry in rows for mass in (entry or {})}
     masses = [name for name in BOUNDARY_HYDROMETEOR_MASSES
               if name in set(boundary_fields) or name in held]
@@ -1211,12 +1364,20 @@ def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | 
     km = ring_envelope_km(cfg)
     radius = ring_cell_radius(cfg)
     sums = {mass: [0.0, 0.0] for mass in masses}
+    sides = ("west", "east", "south", "north")
+    side_sums = {(m, s): [0., 0.] for m in masses for s in sides}
     for (start, end), entry in rows:
         weight = float(end) - float(start)
         for mass, (served, parent) in entry.items():
             if mass in sums:
                 sums[mass][0] += weight * served
                 sums[mass][1] += weight * parent
+            elif mass in side_sums:
+                side_sums[mass][0] += weight * served
+                side_sums[mass][1] += weight * parent
+    fractions = {m: {} for m in masses}
+    for (m, s), (total, source) in side_sums.items():
+        fractions[m][s] = total / source if source else None
     served_total = sum(value[0] for value in sums.values())
     parent_total = sum(value[1] for value in sums.values())
     return {
@@ -1224,10 +1385,14 @@ def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | 
         "envelope_km": km,
         "radius_columns": radius,
         "rule": ("linear table as prepared (envelope 0)" if radius == 0 else
-                 "smaller of the two bracketing frames, then the minimum over "
-                 f"{radius} columns either way along the edge, zero tendency"),
+                 "each bracketing frame capped at the median, over "
+                 f"{radius} columns either way along the edge, of the two frames' "
+                 "mean; linear between them"),
         "masses": masses,
         "intervals_served": len(rows),
+        "served_fraction_of_source_by_side": fractions,
+        "near_zero": [f"{m}/{s}" for m, values in fractions.items()
+                      for s, f in values.items() if f is not None and f < .05],
         "served_fraction_of_source": {
             mass: (None if parent == 0.0 else served / parent)
             for mass, (served, parent) in sums.items()},
@@ -1242,6 +1407,7 @@ def hydrometeor_ring_receipt(cfg, boundary_fields=(), *, ledger=None) -> dict | 
 #: The members' share of :func:`hydrometeor_ring_receipt`: the rest of
 #: the block is the same for every member of one batch.
 _MEMBER_RING_KEYS = ("intervals_served", "served_fraction_of_source",
+                     "served_fraction_of_source_by_side", "near_zero",
                      "served_fraction_of_source_all_masses")
 
 
@@ -1301,9 +1467,9 @@ def hydrometeor_ring_plan(cfg, species, interval_seconds=None) -> dict | None:
                     "(lbc_hydrometeor_envelope_km = 0)")
     else:
         sentence = (f"boundary hydrometeors ({' '.join(species)}): the ring is "
-                    f"fed only what both bracketing forcing frames{cadence} hold over "
-                    f"{km:g} km of edge (lbc_hydrometeor_envelope_km = {km:g}, "
-                    f"{radius} columns either way, zero tendency); 0 feeds the "
+                    f"fed its bracketing forcing frames{cadence}, each capped at their "
+                    f"median over {km:g} km of edge (lbc_hydrometeor_envelope_km = {km:g}, "
+                    f"{radius} columns either way); 0 feeds the "
                     "linear table; the run record states the fraction served")
     return {"key": "lbc_hydrometeor_envelope_km", "envelope_km": km,
             "radius_columns": radius, "masses": species, "sentence": sentence}
@@ -1332,8 +1498,7 @@ def _held_host_sides_served(interval, radius):
     if entry is not None and entry[0] == key and entry[1] is interval:
         # A forecast that cleared the ledger and meets the interval it held
         # last still records what it serves.
-        _RING_LEDGER[(float(interval.start_seconds),
-                      float(interval.end_seconds))] = entry[3]
+        _record_ring_interval(interval, entry[3])
         return entry[2], entry[3]
     names = [name for name in interval.fields if name in _HYDROMETEOR_RING_FIELDS]
     if any(getattr(interval.fields[name], side).time_law is not None
@@ -1349,8 +1514,8 @@ def _held_host_sides_served(interval, radius):
               for item in ("value", "tendency")}
     served = hold_ring_tables(
         tables, names,
-        float(interval.end_seconds) - float(interval.start_seconds), radius)
-    _RING_LEDGER[(float(interval.start_seconds), float(interval.end_seconds))] = served
+        float(interval.end_seconds) - float(interval.start_seconds), radius, include_sides=True)
+    _record_ring_interval(interval, served)
     _HELD_HOST_CACHE["entry"] = (key, interval, tables, served)
     return tables, served
 
@@ -1373,6 +1538,8 @@ def _held_resident_interval(state, cfg, interval):
         return device
     window = getattr(interval, "ring_window", None)
     source, owned = (interval, None) if window is None else window
+    if getattr(source, "ring_prepared", False):
+        return device
     radius = ring_cell_radius(cfg)
     held = _held_host_sides(source, radius)
     if radius == 0:
@@ -1808,6 +1975,58 @@ def _add_interior_zero(tendency, active_width) -> None:
                         active_width:nx - active_width]
     if interior.size:
         cp.add(interior, cp.float32(0.0), out=interior)
+
+
+def keep_outflow_theta_unrelaxed(state, cfg, tendency, before) -> None:
+    """``relax_theta_inflow_only``: outflow cells of the relaxed rows keep their unrelaxed theta word.
+
+    Called after the ordinary one-pass relaxation of theta has written ``tendency`` from ``before``.
+    A relaxed cell (``spec_zone`` .. ``relax_zone - 1`` from its side, south and north owning the
+    corners, as the relaxation kernel assigns them) whose normal wind at its own level leaves the
+    domain takes ``before + 0``: the word the one pass writes for a cell it does not relax.  Every
+    other word stays the kernel's.  Array operations only, so no kernel source, pin or first-run
+    pack moves; WRF's zone is the key off.
+    """
+    import cupy as cp
+
+    nz, ny, nx = tendency.shape
+    u, v = state.u, state.v
+    plain = before + cp.float32(0.0)
+    for d in range(int(cfg.spec_zone), int(cfg.relax_zone)):
+        cols = slice(d, nx - d)
+        rows = slice(d + 1, ny - d - 1)
+        for row, low, high, outward_sign in ((d, d, d + 1, -1), (ny - 1 - d, ny - 1 - d, ny - d, 1)):
+            flow = v[:, low, cols] + v[:, high, cols]
+            leaving = flow < 0 if outward_sign < 0 else flow > 0
+            cp.copyto(tendency[:, row, cols], plain[:, row, cols], where=leaving)
+        for col, low, high, outward_sign in ((d, d, d + 1, -1), (nx - 1 - d, nx - 1 - d, nx - d, 1)):
+            flow = u[:, rows, low] + u[:, rows, high]
+            leaving = flow < 0 if outward_sign < 0 else flow > 0
+            cp.copyto(tendency[:, rows, col], plain[:, rows, col], where=leaving)
+
+
+def _inflow_only_theta(state, cfg) -> bool:
+    """Whether this boundary application relaxes theta on inflow cells only (and may)."""
+    if not (cfg.specified and not cfg.nested
+            and getattr(cfg, "relax_theta_inflow_only", False)):
+        return False
+    import os
+    if os.environ.get("WOOF_RK3_GRAPH", "").strip().lower() in {"1", "true", "yes", "on"}:
+        # Named breakage: the RK3 CUDA graph replays its captured kernels
+        # without the array operations that keep the outflow cells, so the
+        # run would say inflow-only and do WRF's zone.  Read from the
+        # environment, as woof.core.rk3_graph.enabled reads it: this module
+        # ships in the standalone preparation wheel, which carries no
+        # executor module to import.
+        raise RuntimeError(
+            "relax_theta_inflow_only = true does not run inside the RK3 CUDA "
+            "graph (WOOF_RK3_GRAPH=1).  Unset it, or set the key false.")
+    if _relax_side_mask(getattr(state, "lateral_boundaries", None)) != _ALL_RELAX_SIDES:
+        raise RuntimeError(
+            "relax_theta_inflow_only = true runs on whole domains; a streamed "
+            "tile's seams carry no relaxation rule for it.  Run untiled, or "
+            "set the key false.")
+    return True
 
 
 def fused_relaxation_enabled() -> bool:
@@ -2796,10 +3015,10 @@ def attach_streaming_lateral_boundaries(
         reference = None
 
         def validate(interval):
-            # The per-interval checks the eager loops below make, made as
-            # each interval is first read: against this state, and the
-            # same inventory and side layout as interval 0.
-            _validate_lateral_interval(state, boundaries, interval)
+            # Interval zero already passed the target shape checks. Requiring
+            # exactly its layout below checks those same shapes without
+            # retaining the device snapshot after a host-store handoff.
+            _validate_lateral_interval(None, boundaries, interval)
             if (tuple(interval.fields) != inventory
                     or layout(interval) != reference):
                 raise ValueError(
@@ -3139,13 +3358,26 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
         time_t = {"u": getattr(state, "u0", None), "v": getattr(state, "v0", None),
                   "w": getattr(state, "w0", None), "theta": getattr(state, "thp0", None),
                   "phi": getattr(state, "php0", None)}
-        if (fused_relaxation_enabled() and getattr(state, "mup0", None) is not None
-                and all(time_t[name] is not None for name, _ in held_rows)):
+        fused = (fused_relaxation_enabled() and getattr(state, "mup0", None) is not None
+                 and all(time_t[name] is not None for name, _ in held_rows))
+        inflow_only = _inflow_only_theta(state, cfg)
+        if inflow_only and not fused:
+            # Named breakage: the held two-call form (an attached tape's)
+            # runs the sealed ordinary kernel, which relaxes every cell; the
+            # run would say inflow-only and do WRF's zone.
+            raise RuntimeError(
+                "relax_theta_inflow_only = true runs on the fused relaxation "
+                "of fast numerics; this step takes the held two-call form "
+                "(an attached tape, or no RK time-t copies), which relaxes "
+                "theta on every cell.  Set it false for this run.")
+        if fused:
             # The held increment is the stage-1 relaxation of the time-t
             # state; the RK time-t copies hold that state on every stage, so
             # each stage forms it again from them in the same pass that
             # applies it (clear_specified == 2), with no held buffer.
             for name, tendency in held_rows:
+                before = (tendency.copy() if inflow_only and name == "theta"
+                          else None)
                 apply_specified_relaxation(
                     getattr(state, {"theta": "thp", "phi": "php"}.get(
                         name, name)), tendency, device_interval.fields[name],
@@ -3153,6 +3385,8 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
                     weights=weights, source_field=time_t[name],
                     source_mup=state.mup0, clear_specified=2,
                     divide_msf=(state.has_msf and name in ("theta", "phi")))
+                if before is not None:
+                    keep_outflow_theta_unrelaxed(state, cfg, tendency, before)
             held_rows = []
         for name, tendency in held_rows:
             held = state.scratch(tendency.shape, "lbc_relax_" + name)
@@ -3222,6 +3456,19 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
         weights=weights)
 
 
+def specified_vapor_source(state, cfg, name):
+    """Select the saved vapor field for a coupled step-start capture.
+
+    By the first scalar update the acoustic steps have advanced live mup.
+    Pair the saved mixing ratio with mup0 so this mass change alone cannot
+    create a relaxation source. Other scalars keep their own capture rules.
+    """
+    if (name == "qv" and cfg.specified
+            and getattr(cfg, "qv_relaxation_mass", "standard") == "step_start"):
+        return state.qv0
+    return None
+
+
 @_ad_seam('lateral_bc.apply_state_scalar_lateral_boundary')
 def apply_state_scalar_lateral_boundary(state, cfg, field_name, tendency, *,
                                         apply_relax=True,
@@ -3231,14 +3478,16 @@ def apply_state_scalar_lateral_boundary(state, cfg, field_name, tendency, *,
     ``source_field`` is the RK time-t copy; with it the coupled scalar is
     formed at the time-t mass ``mup0``, so a tendency evaluated on a later
     stage is WRF's rk_step-1 capture (solve_em.F:2265-2292) without a held
-    array.  Without it, the live field and live mass, which ARE the
-    time-t values on the capture stage.
+    array. Without it, the standard specified path uses the live field
+    and mass. The experimental vapor option selects the saved pair.
     """
     if state.lateral_boundaries is None:
         raise RuntimeError("boundary-forced state has no lateral forcing")
     device_interval, dtbc, dt, spec_exp = _active_device_interval(state, cfg)
     if field_name not in device_interval.fields:
         return
+    if source_field is None:
+        source_field = specified_vapor_source(state, cfg, field_name)
     timescale_s = relax_timescale_seconds(cfg)
     weights = _resident_weights(
         state, device_interval.fields[field_name].west.value.shape[-1],
@@ -3410,6 +3659,9 @@ def apply_state_boundary_values(state, cfg, elapsed_seconds=None) -> None:
             number for mass, number in PAIRED_NUMBER_OF_MASS.items()
             if mass in device_interval.fields
             and number in device_interval.fields and number not in scalars)
+        volume = _ring_graupel_volume(device_interval.fields)
+        if volume is not None and volume not in scalars:
+            scalars += (volume,)    # graupel's volume, with its mass
     # ``w`` joins a specified domain's list when it relaxes w
     # (``specified_relaxes_w``): the table's w is then forced back on the
     # specified rows, as on a nest, instead of the zero-gradient copy.
@@ -3462,6 +3714,7 @@ def close_ring_numbers(state, cfg, pairs) -> int:
     handover_numbers.close_numbers`: the number the parent frame's own
     closure gives that mass).  Returns the number of cells written.
     """
+    from woof.boundary_fields import graupel_volume_field
     from woof.ingest.handover_numbers import close_numbers
 
     sz = int(cfg.spec_zone)
@@ -3478,6 +3731,9 @@ def close_ring_numbers(state, cfg, pairs) -> int:
     for strip in strips:
         masses = {mass: getattr(state, mass)[strip] for mass, _ in pairs}
         numbers = {number: getattr(state, number)[strip] for _, number in pairs}
+        volume = graupel_volume_field(cfg.mp_physics)
+        if "ng" in numbers and getattr(state, volume or "", None) is not None:
+            numbers[volume] = getattr(state, volume)[strip]
         alt = state.alt[strip]
         p = state.p[strip]
         theta = state.thp[strip] + (thb[strip] if thb.shape[1] > 1 else thb)
@@ -3648,5 +3904,6 @@ __all__ = ["BoundaryInterval", "FieldBoundary", "LateralBoundaries",
            "relax_timescale_seconds",
            "ring_envelope_km", "ring_cell_radius", "hold_ring_tables",
            "hydrometeor_ring_receipt", "reset_hydrometeor_ring_ledger",
+           "hydrometeor_ring_checkpoint",
            "hydrometeor_ring_plan",
            "specified_relaxes_w", "start_last_forcing_order"]

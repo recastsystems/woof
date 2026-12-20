@@ -82,7 +82,9 @@ from woof.core.mynn_radiation import (
     merge_mynn_bl_clouds,
     mynn_bl_cloud_active,
     mynn_bl_cloud_supplied,
+    preserve_resolved_cloud,
     wrf_itimestep,
+    phase_elapsed,
 )
 
 #: The k-distribution and cloud-optics NetCDFs and the trace-gas
@@ -2315,7 +2317,7 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
                       effc=None, effr=None, effi=None,
                       effs=None, cldfra=None,
                       snow_treatment=SNOW_TREATMENT_FULL_MASS,
-                      radii_written=None,
+                      radii_written=None, exact_fraction=False,
                       validate=True) -> HydrometeorPaths:
     """Convert hydrometeor mixing ratios to cloud-optics inputs on device.
 
@@ -2325,7 +2327,7 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
     (module_ra_rrtmg_sw.F:11029-11034, module_ra_rrtmg_lw.F:12488-12493:
     ``gliqwp = qc1d(k) * pdel*100/gravmks*1000``).  When ``cldfra`` is
     given the grid-box paths become in-cloud paths through WRF's
-    ``max(0.01, cldfrac)`` division (same lines).
+    default 1% floor or the actual positive support with exact_fraction.
     Kessler uses a 10 micron liquid radius and 50 micron ice diameter.
     WSM6, Thompson, and NSSL consume their scheme-native cloud/ice/snow
     effective radii (MICRONS, the state contract) and merge ice plus snow
@@ -2415,7 +2417,8 @@ def hydrometeor_paths(plev, qc, qr=None, qi=None, qs=None, *,
                          or bool(cp.any(cldfra < 0.0))
                          or bool(cp.any(cldfra > 1.0))):
             raise ValueError("cldfra must be finite and within [0, 1]")
-        incloud = cp.maximum(DTYPE(0.01), cldfra)
+        incloud = (cp.where(cldfra == 0, DTYPE(1), cldfra) if exact_fraction
+                   else cp.maximum(DTYPE(0.01), cldfra))
         clwp = clwp / incloud
         ciwp = ciwp / incloud
     clwp = cp.ascontiguousarray(clwp)
@@ -2772,7 +2775,7 @@ def _host_powf(x, y):
 
 @_ad_seam('rrtmgp.cal_cldfra1')
 def cal_cldfra1(qv, qc, qi, qs, tlay, play, *, f_qc=True, f_qi=True,
-                f_qs=True, mp_physics=None, f_ice_phy=None, return_flags=False):
+                f_qs=True, mp_physics=None, f_ice_phy=None, return_flags=False, continuous=False):
     """WRF icloud=1 Xu-Randall cloud fraction on device (FP32).
 
     Exact transcription of WRF v4.6.1 ``module_radiation_driver.F``
@@ -2886,12 +2889,15 @@ def cal_cldfra1(qv, qc, qi, qs, tlay, play, *, f_qc=True, f_qi=True,
                      DTYPE(-100.0) * qcld / slab_powf(subsat, DTYPE(0.49)))
     fraction = slab_powf(cp.maximum(DTYPE(1.0e-10), rhum), DTYPE(0.25)) \
         * (DTYPE(1.0) - slab_expf(arg))
-    fraction = cp.where(fraction < DTYPE(0.01), DTYPE(0.0), fraction)
+    if continuous:
+        fraction = slab_powf(cp.maximum(DTYPE(1.e-10), rhum), DTYPE(.25)) * (-cp.expm1(arg))
+    else:
+        fraction = cp.where(fraction < DTYPE(.01), DTYPE(0), fraction)
     result = cp.ascontiguousarray(
-        cp.where(qcld < qcldmin, DTYPE(0.0),
+        cp.where((qcld <= 0) if continuous else (qcld < qcldmin), DTYPE(0),
                  cp.where(rhum >= DTYPE(1.0), DTYPE(1.0), fraction)))
     if return_flags:
-        flags = cp.ascontiguousarray(cp.where(qcld < qcldmin, 1,
+        flags = cp.ascontiguousarray(cp.where((qcld <= 0) if continuous else (qcld < qcldmin), 1,
             cp.where(rhum >= DTYPE(1.0), 2, 3)), dtype=cp.int32)
         return result, flags
     return result
@@ -3798,7 +3804,10 @@ def _get_fused_tables(tables: GasTables, is_lw: bool) -> dict:
             }
             tables._fused_device[cache_key] = cached
     current = cp.cuda.get_current_stream()
-    if current.ptr != cached["_upload_stream"]:
+    # As _upload_once: a finished upload needs no wait, and a stream
+    # being captured (the digital filter's passes) may not wait on one
+    # recorded outside its capture (cudaErrorStreamCaptureIsolation).
+    if current.ptr != cached["_upload_stream"] and not cached["_upload_ready"].done:
         current.wait_event(cached["_upload_ready"])
     return cached
 
@@ -4606,7 +4615,11 @@ class RRTMGPRadiation:
         # WRF radiation driver, icloud=1 default: CLDFRA from cal_cldfra1
         # (module_radiation_driver.F:1320-1332), grid-box paths divided by
         # max(0.01, CLDFRA) into in-cloud paths, and McICA subcolumn masks
-        # per g-point in the chunk loops below.
+        # per g-point in the chunk loops below.  EXPERIMENTAL, opt-in
+        # (GPUWM_MYNN_RADIATION_CLOUD=preserve, mynn_radiation.py): with
+        # MYNN subgrid cloud active the fraction is continuous, the paths
+        # are divided by the fraction itself, and the merged cloud keeps
+        # the resolved cloud (see preserve_resolved_cloud).
         # F_QI and F_QS are read separately because P3 separates them:
         # mp=50 is ice-active with no snow species at all
         # (Registry.EM_COMMON:3043), which is what selects cal_cldfra1's
@@ -4617,6 +4630,9 @@ class RRTMGPRadiation:
         snow_species = scheme_has_snow_species(scheme)
         icloud = int(getattr(cfg, "icloud", 1))
         cup_active = int(getattr(cfg, "cu_physics", 0)) == 10
+        active_bl = icloud == 1 and mynn_bl_cloud_active(
+            getattr(cfg, "bl_pbl_physics", 0), getattr(cfg, "icloud_bl", 0))
+        pres = active_bl and preserve_resolved_cloud()
         flags = None
         if "radiation_cldfra3" in fields:
             cldfra = self._columns(fields["radiation_cldfra3"])
@@ -4626,11 +4642,11 @@ class RRTMGPRadiation:
         elif cup_active and icloud == 1:
             cldfra, flags = cal_cldfra1(qv, qc_cols, qi_cols, qs_cols, tlay, play,
                 f_qc=True, f_qi=ice_active, f_qs=snow_species,
-                mp_physics=int(cfg.mp_physics), return_flags=True)
+                mp_physics=int(cfg.mp_physics), return_flags=True, continuous=pres)
         else:
             cldfra = cal_cldfra1(qv, qc_cols, qi_cols, qs_cols, tlay, play,
                                  f_qc=True, f_qi=ice_active, f_qs=snow_species,
-                                 mp_physics=int(getattr(cfg, "mp_physics", 0)))
+                                 continuous=pres, mp_physics=int(getattr(cfg, "mp_physics", 0)))
         if cup_active:
             # CuP needs the branch flag, including fractions truncated to zero.
             from woof.core.kfcup_radiation import merge_kfcup_clouds
@@ -4644,8 +4660,9 @@ class RRTMGPRadiation:
             qs_cols = cp.ascontiguousarray(cp.where(frozen, qr_cols, DTYPE(0.0)))
             qc_cols = cp.ascontiguousarray(cp.where(frozen, DTYPE(0.0), qc_cols))
             qr_cols = cp.ascontiguousarray(cp.where(frozen, DTYPE(0.0), qr_cols))
-        active_bl = icloud == 1 and mynn_bl_cloud_active(
-            getattr(cfg, "bl_pbl_physics", 0), getattr(cfg, "icloud_bl", 0))
+        if pres:
+            qc_cols, qi_cols, cldfra = qc_cols.copy(), qi_cols.copy(), cldfra.copy()
+            resolved_c, resolved_i = qc_cols.copy(), qi_cols.copy()
         qc_bl = self._columns(fields["qc_bl"]) if active_bl else None
         qi_bl = self._columns(fields["qi_bl"]) if active_bl else None
         cldfra_bl = (
@@ -4663,11 +4680,14 @@ class RRTMGPRadiation:
             cldfra_bl=cldfra_bl,
             bl_pbl_physics=getattr(cfg, "bl_pbl_physics", 0),
             icloud_bl=(getattr(cfg, "icloud_bl", 0) if icloud == 1 else 0),
-            itimestep=(wrf_itimestep(state.elapsed_seconds, cfg.dt)
+            itimestep=(wrf_itimestep(phase_elapsed(state), cfg.dt)
                        if active_bl else 1),
             bl_mynn_version=getattr(cfg, "bl_mynn_version", "wrf_461"),
             temperature=tlay if active_bl else None,
         )
+        if pres:
+            extra_c, extra_i = qc_cols-resolved_c, qi_cols-resolved_i
+            qv = qv - (extra_c+extra_i)  # local optics view only, validated below
         from woof.core.column_cumulus import merge_column_cumulus_clouds
         unmerged_qc, unmerged_qi = qc_cols, qi_cols
         qc_cols, qi_cols, cldfra = merge_column_cumulus_clouds(
@@ -4676,9 +4696,10 @@ class RRTMGPRadiation:
         if qc_cols is not unmerged_qc or qi_cols is not unmerged_qi:
             qc_cols, qi_cols = _cumulus_merged_reads_nonnegative(qc_cols, qi_cols)
 
-        if scheme == "cam-mg" and wrf_itimestep(state.elapsed_seconds, cfg.dt) != 1:
-            cldfra = self._columns(state.cldfra_mp_all)
-            cldfra = cp.where(cldfra < DTYPE(0.01), DTYPE(0.), cldfra)
+        if scheme == "cam-mg" and wrf_itimestep(phase_elapsed(state), cfg.dt) != 1:
+            mp_cf = self._columns(state.cldfra_mp_all)
+            cldfra = (cp.maximum(cldfra, mp_cf) if pres else
+                      cp.where(mp_cf < DTYPE(.01), DTYPE(0.), mp_cf))
 
         feedback=atmosphere.get("cumulus_feedback")
         if feedback is not None:
@@ -4708,6 +4729,17 @@ class RRTMGPRadiation:
                 kwargs["effc"], kwargs["effi"], cldfra, tlay,
                 fields["xland"], scheme=scheme,
                 supplied_liquid=supplied_liquid, supplied_ice=supplied_ice)
+            if pres:
+                rc, ri = cloudy_background_radii(kwargs["effc"], kwargs["effi"],
+                    cldfra, tlay, fields["xland"], scheme=scheme)
+                def area_radius(r, b, m, dm):
+                    # Preserve sum of projected areas at fixed phase density.
+                    den = m*b + dm*r
+                    return cp.where((dm>0) & (m>0) & (r>0) & (b>0),
+                        (m+dm)*r*b/cp.where(den>0, den, DTYPE(1)), b)
+                effc_cols = area_radius(rc, effc_cols, resolved_c, extra_c)
+                if scheme != "p3":
+                    effi_cols = area_radius(ri, effi_cols, resolved_i, extra_i)
             kwargs["effc"] = effc_cols
             kwargs["effi"] = effi_cols
             effective_fields["effc"] = effc_cols
@@ -4760,7 +4792,7 @@ class RRTMGPRadiation:
                 radii_bands=effective_radius_bands(radius_scheme))
             paths = hydrometeor_paths(
                 plev, qc_cols, qr_cols, qi_cols, qs_cols,
-                microphysics=scheme, cldfra=cldfra, validate=False,
+                microphysics=scheme, cldfra=cldfra, validate=False, exact_fraction=pres,
                 **kwargs)
         else:
             emiss_bands = _surface_emissivity_bands(
@@ -4785,7 +4817,7 @@ class RRTMGPRadiation:
             # allocations and arithmetic.
             paths = hydrometeor_paths(
                 plev, qc_cols, qr_cols, qi_cols, qs_cols,
-                microphysics=scheme, cldfra=cldfra, validate=False, **kwargs)
+                microphysics=scheme, cldfra=cldfra, validate=False, exact_fraction=pres, **kwargs)
 
         workspace = getattr(self, "chunk_workspace", None)
         if workspace is not None and not workspace_matches(
@@ -4989,8 +5021,6 @@ class RRTMGPRadiation:
                 emiss = _expand_band_to_gpoint(
                     emiss_bands[sl], self.lw_tables, "surface emissivity",
                     out=work["emiss_gpt"])
-                # Clear sky first, on fresh outputs: gas tau alone, the
-                # same solver-derived Planck sources.
                 if chem_aerosols is not None:
                     flux, clear = solve_lw(
                         chem_aerosols, sl, self.lw_tables, gas_lw,
@@ -4998,16 +5028,23 @@ class RRTMGPRadiation:
                         out=(work["flux_up"], work["flux_dn"]),
                         incident_out=work["incident"])
                 else:
-                    clear = _lw_rte(
-                        gas_lw.tau, None, None, None, emiss, top_at_1=False,
-                        out=None, incident_out=None, planck=planck_in)
-                    flux = _lw_rte(
+                    # The paired solve of the workspace-less branch, at the
+                    # same Planck rounding.  A whole domain under `woof
+                    # run` and every nested tree run here; tiles and the
+                    # prepared single domain run there.  Two solves at the
+                    # other in-solver rounding (pk_on 1) gave LW fluxes a
+                    # last bit away, and a tiled run was not the whole run.
+                    # The strict unit has one Planck rounding, and asking it
+                    # for the staged cubes would allocate them outside the
+                    # workspace.
+                    flux, clear = _lw_rte(
                         gas_lw.tau, None, None, None, emiss, top_at_1=False,
                         out=(work["flux_up"], work["flux_dn"]),
                         incident_out=work["incident"],
                         fused_cloud=FusedCloudOptics(
                             tables=self.lw_tables, cloud=cld_lw, mask=mask_lw),
-                        planck=planck_in)
+                        planck=planck_in, planck_staged=not WRF_EXACT,
+                        with_clear=True)
                 del mask_lw, planck_in
             _store_model_flux_pair(
                 flux.flux_up, flux.flux_dn, nz, lw_up[sl], lw_dn[sl], xp=cp)
@@ -5410,6 +5447,7 @@ def _gas_table_bounds(tables):
     return inside(pmin, True), inside(pmax, False), inside(tmin, True), inside(tmax, False)
 
 
+@_ad_seam('rrtmgp._bound_to_gas_tables')
 def _bound_to_gas_tables(play, temperature, tables):
     """GFS's bound of the radiation column to the gas tables' range (ccpp-physics GFS_rrtmgp_pre.F90, lines 236-261).
 

@@ -1,0 +1,454 @@
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+index a2ced770cf4b1b14dfc00692dc2bc75edc2b156b..daf55be88c97442e94c9438f2414f04da35e4c10 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
++++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+@@ -1 +1 @@
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"4866963aa40eee88ec9e050c1817e065ffebf8f81f19f9afb3c4acaf12d18e61","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"0d5d963554cb65f36e43b8934e99414122d033bc4b78ed113228040084d50883","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"4017d3dc9e80beec33faee4d51f03c130e1d0a36f1a2e13dd4c46f0e8b18b2fd","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/hdf5_reader.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/hdf5_reader.rs
+index cfe60d03825a6d8f9fcae47576094f3e06b42df5..5a77bb45aa893c06ff955d260a405875f1f5c0b1 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/hdf5_reader.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/hdf5_reader.rs
+@@ -2568,27 +2568,92 @@ fn enumerate_btree_v2_node(
+ // ---------------------------------------------------------------------------
+ 
+ fn decompress_chunk(data: &[u8], filters: &[Filter], expected_size: usize) -> WrfResult<Vec<u8>> {
+-    let mut buf = data.to_vec();
+-
+-    // Apply filters in reverse pipeline order
++    // Apply filters in reverse pipeline order (the input of the first filter
++    // is the chunk itself: no copy of it is made first)
++    let mut buf: Option<Vec<u8>> = None;
+     for filter in filters.iter().rev() {
+-        match filter {
++        let input: &[u8] = buf.as_deref().unwrap_or(data);
++        let next = match filter {
+             Filter::Deflate { .. } => {
+-                let mut decoder = ZlibDecoder::new(&buf[..]);
++                let mut decoder = ZlibDecoder::new(input);
+                 let mut decompressed = Vec::with_capacity(expected_size);
+                 decoder.read_to_end(&mut decompressed).map_err(io_err)?;
+-                buf = decompressed;
++                // A chunk always inflates to the whole chunk. A stream cut short
++                // (a chunk truncated or overwritten at its end) gives fewer bytes
++                // without an error from the decoder; v0.2.50 then left the rest
++                // of the chunk zero in the returned array. It is an error.
++                if decompressed.len() != expected_size {
++                    return Err(WrfError::NetCdf(format!(
++                        "corrupt deflate stream: a chunk inflated to {} bytes, it holds {}",
++                        decompressed.len(),
++                        expected_size
++                    )));
++                }
++                decompressed
++            }
++            Filter::Shuffle { element_size } => unshuffle(input, *element_size as usize),
++        };
++        buf = Some(next);
++    }
++
++    Ok(buf.unwrap_or_else(|| data.to_vec()))
++}
++
++/// Same bytes as [`unshuffle_reference`]: output byte `i * element_size + b`
++/// is input byte `b * num_elements + i`. For 4- and 8-byte elements the
++/// element-major loop reads the byte planes side by side.
++fn unshuffle(data: &[u8], element_size: usize) -> Vec<u8> {
++    if element_size <= 1 || data.is_empty() {
++        return data.to_vec();
++    }
++    let n = data.len();
++    let num_elements = n / element_size;
++    let mut output = vec![0u8; n];
++
++    match element_size {
++        4 => {
++            let (p0, rest) = data.split_at(num_elements);
++            let (p1, rest) = rest.split_at(num_elements);
++            let (p2, rest) = rest.split_at(num_elements);
++            let p3 = &rest[..num_elements];
++            for (i, out) in output[..num_elements * 4].chunks_exact_mut(4).enumerate() {
++                out[0] = p0[i];
++                out[1] = p1[i];
++                out[2] = p2[i];
++                out[3] = p3[i];
+             }
+-            Filter::Shuffle { element_size } => {
+-                buf = unshuffle(&buf, *element_size as usize);
++        }
++        8 => {
++            let planes: Vec<&[u8]> = (0..8)
++                .map(|b| &data[b * num_elements..(b + 1) * num_elements])
++                .collect();
++            for (i, out) in output[..num_elements * 8].chunks_exact_mut(8).enumerate() {
++                for b in 0..8 {
++                    out[b] = planes[b][i];
++                }
++            }
++        }
++        _ => {
++            for i in 0..num_elements {
++                for b in 0..element_size {
++                    output[i * element_size + b] = data[b * num_elements + i];
++                }
+             }
+         }
+     }
+ 
+-    Ok(buf)
++    // Copy any trailing bytes that don't fill a complete element
++    let complete = num_elements * element_size;
++    if complete < n {
++        output[complete..].copy_from_slice(&data[complete..]);
++    }
++
++    output
+ }
+ 
+-fn unshuffle(data: &[u8], element_size: usize) -> Vec<u8> {
++/// The v0.2.50 unshuffle, unchanged; the oracle of the tests for [`unshuffle`].
++#[cfg(test)]
++fn unshuffle_reference(data: &[u8], element_size: usize) -> Vec<u8> {
+     if element_size <= 1 || data.is_empty() {
+         return data.to_vec();
+     }
+@@ -2679,6 +2744,15 @@ fn copy_chunk_to_output(
+ ///
+ /// `shape` is the full dataset shape `[T, nz, ny, nx]`.
+ /// `output` has the spatial shape `shape[1..]` (time dimension removed).
++///
++/// Writes exactly the bytes [`copy_chunk_to_output_slice_reference`] writes
++/// (the v0.2.50 element-by-element loop, kept for the tests): along the last
++/// dimension the in-bounds elements of a chunk row are one contiguous run in
++/// the chunk and in the output, so each run is copied with one `copy_from_slice`.
++/// The per-element guard of the reference (`src_start + elem_size <=
++/// chunk_data.len() && dst_start + elem_size <= output.len()`) holds for a
++/// prefix of each run (both offsets increase along it), so the run is cut to
++/// that prefix.
+ fn copy_chunk_to_output_slice(
+     chunk_data: &[u8],
+     output: &mut [u8],
+@@ -2687,6 +2761,87 @@ fn copy_chunk_to_output_slice(
+     chunk_offsets: &[usize],
+     elem_size: usize,
+     time_index: usize,
++) {
++    let ndim = shape.len();
++    if ndim < 2 || elem_size == 0 {
++        if ndim >= 2 {
++            copy_chunk_to_output_slice_reference(
++                chunk_data, output, shape, chunk_shape, chunk_offsets, elem_size, time_index,
++            );
++        }
++        return;
++    }
++
++    let spatial_ndim = ndim - 1;
++    let local_time = time_index - chunk_offsets[0];
++    let out_shape = &shape[1..];
++    let spatial_chunk_shape = &chunk_shape[1..];
++    let last = spatial_ndim - 1;
++
++    let mut out_strides = vec![1usize; spatial_ndim];
++    for d in (0..spatial_ndim - 1).rev() {
++        out_strides[d] = out_strides[d + 1] * out_shape[d + 1];
++    }
++    let mut chunk_strides = vec![1usize; ndim];
++    for d in (0..ndim - 1).rev() {
++        chunk_strides[d] = chunk_strides[d + 1] * chunk_shape[d + 1];
++    }
++
++    let row_len = spatial_chunk_shape[last];
++    let first_last = chunk_offsets[ndim - 1];
++    if row_len == 0 || first_last >= out_shape[last] {
++        return; // no element of the chunk is in bounds along the last dimension
++    }
++    let run = row_len.min(out_shape[last] - first_last);
++    let rows: usize = spatial_chunk_shape[..last].iter().product();
++
++    let mut indices = vec![0usize; last];
++    for r in 0..rows {
++        // index of this row within the chunk's leading spatial dims (row-major)
++        let mut rem = r;
++        for d in (0..last).rev() {
++            indices[d] = rem % spatial_chunk_shape[d];
++            rem /= spatial_chunk_shape[d];
++        }
++        let mut in_bounds = true;
++        let mut out_linear = 0usize;
++        for d in 0..last {
++            let global = chunk_offsets[d + 1] + indices[d];
++            if global >= out_shape[d] {
++                in_bounds = false;
++                break;
++            }
++            out_linear += global * out_strides[d];
++        }
++        if !in_bounds {
++            continue;
++        }
++        out_linear += first_last; // out_strides[last] == 1
++
++        let src_idx = local_time * chunk_strides[0] + r * row_len;
++        let src_start = src_idx * elem_size;
++        let dst_start = out_linear * elem_size;
++        let src_room = chunk_data.len().saturating_sub(src_start) / elem_size;
++        let dst_room = output.len().saturating_sub(dst_start) / elem_size;
++        let n = run.min(src_room).min(dst_room);
++        if n > 0 {
++            let bytes = n * elem_size;
++            output[dst_start..dst_start + bytes]
++                .copy_from_slice(&chunk_data[src_start..src_start + bytes]);
++        }
++    }
++}
++
++/// The v0.2.50 element-by-element chunk copy, unchanged; the oracle of the
++/// tests for [`copy_chunk_to_output_slice`].
++fn copy_chunk_to_output_slice_reference(
++    chunk_data: &[u8],
++    output: &mut [u8],
++    shape: &[usize],
++    chunk_shape: &[usize],
++    chunk_offsets: &[usize],
++    elem_size: usize,
++    time_index: usize,
+ ) {
+     let ndim = shape.len();
+     if ndim < 2 {
+@@ -2799,6 +2954,134 @@ mod tests {
+         assert_eq!(unshuffle(&shuffled, 4), original);
+     }
+ 
++    struct Lcg(u64);
++    impl Lcg {
++        fn next(&mut self) -> u64 {
++            self.0 = self
++                .0
++                .wrapping_mul(6364136223846793005)
++                .wrapping_add(1442695040888963407);
++            self.0 >> 33
++        }
++        fn below(&mut self, n: usize) -> usize {
++            (self.next() % n as u64) as usize
++        }
++    }
++
++    fn zlib(bytes: &[u8], level: u32) -> Vec<u8> {
++        use std::io::Write;
++        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
++        e.write_all(bytes).unwrap();
++        e.finish().unwrap()
++    }
++
++    #[test]
++    fn a_chunk_cut_short_is_an_error_not_a_zero_filled_chunk() {
++        let mut rng = Lcg(3);
++        let chunk: Vec<u8> = (0..4 * 3 * 9 * 11).map(|_| (rng.next() % 7) as u8).collect();
++        let shuffled = {
++            // the shuffle filter's write side: byte planes
++            let n = chunk.len() / 4;
++            let mut s = vec![0u8; chunk.len()];
++            for i in 0..n {
++                for b in 0..4 {
++                    s[b * n + i] = chunk[i * 4 + b];
++                }
++            }
++            s
++        };
++        let filters = [Filter::Shuffle { element_size: 4 }, Filter::Deflate { level: 4 }];
++        for level in [0, 1, 4, 9] {
++            let stream = zlib(&shuffled, level);
++            // whole stream: the chunk, as before
++            assert_eq!(decompress_chunk(&stream, &filters, chunk.len()).unwrap(), chunk);
++            assert_eq!(
++                decompress_chunk(&stream, &filters[1..], chunk.len()).unwrap(),
++                shuffled
++            );
++            // the stream cut short or its end zeroed: an error, never the bytes so far
++            for cut in [stream.len() / 2, stream.len() * 3 / 4] {
++                assert!(decompress_chunk(&stream[..cut], &filters, chunk.len()).is_err(), "level {level} cut {cut}");
++                let mut zeroed = stream.clone();
++                for b in &mut zeroed[cut..] {
++                    *b = 0;
++                }
++                assert!(decompress_chunk(&zeroed, &filters, chunk.len()).is_err(), "level {level} zeroed from {cut}");
++            }
++        }
++    }
++
++    #[test]
++    fn unshuffle_matches_v0_2_50_bytes() {
++        let mut rng = Lcg(7);
++        for len in [0usize, 1, 3, 4, 7, 8, 9, 16, 17, 31, 64, 65, 1000, 4099] {
++            let data: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
++            for es in 0..10 {
++                assert_eq!(
++                    unshuffle(&data, es),
++                    unshuffle_reference(&data, es),
++                    "len {len} element size {es}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn chunk_copy_matches_v0_2_50_bytes() {
++        let mut rng = Lcg(11);
++        for case in 0..3000 {
++            let ndim = 2 + rng.below(3); // [T] + 1..3 spatial dims
++            let elem_size = [1usize, 2, 4, 8][rng.below(4)];
++            let nt = 1 + rng.below(3);
++            let mut shape = vec![nt];
++            let mut chunk_shape = vec![1 + rng.below(nt)];
++            for _ in 1..ndim {
++                shape.push(1 + rng.below(9));
++                chunk_shape.push(1 + rng.below(6));
++            }
++            let time_index = rng.below(nt);
++            let mut offsets = vec![(time_index / chunk_shape[0]) * chunk_shape[0]];
++            for d in 1..ndim {
++                // chunk origins on the chunk grid, sometimes past the edge
++                let nchunks = (shape[d] + chunk_shape[d] - 1) / chunk_shape[d] + 1;
++                offsets.push(rng.below(nchunks) * chunk_shape[d]);
++            }
++            let chunk_elems: usize = chunk_shape.iter().product();
++            // sometimes a short chunk or a short output (the per-element guard)
++            let chunk_len = if case % 7 == 0 {
++                rng.below(chunk_elems * elem_size + 1)
++            } else {
++                chunk_elems * elem_size
++            };
++            let out_elems: usize = shape[1..].iter().product();
++            let out_len = if case % 11 == 0 {
++                rng.below(out_elems * elem_size + 1)
++            } else {
++                out_elems * elem_size
++            };
++            let chunk: Vec<u8> = (0..chunk_len).map(|_| rng.next() as u8).collect();
++            let init: Vec<u8> = (0..out_len).map(|_| rng.next() as u8).collect();
++            let mut fast = init.clone();
++            let mut reference = init.clone();
++            copy_chunk_to_output_slice(
++                &chunk, &mut fast, &shape, &chunk_shape, &offsets, elem_size, time_index,
++            );
++            copy_chunk_to_output_slice_reference(
++                &chunk,
++                &mut reference,
++                &shape,
++                &chunk_shape,
++                &offsets,
++                elem_size,
++                time_index,
++            );
++            assert_eq!(
++                fast, reference,
++                "case {case}: shape {shape:?} chunk {chunk_shape:?} offsets {offsets:?} es {elem_size} t {time_index}"
++            );
++        }
++    }
++
+     #[test]
+     fn test_le_helpers() {
+         assert_eq!(le_u16(&[0x01, 0x02]), 0x0201);
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+index 0fcbe2a2b60e1b210bae86bdfabc394d0bc8401e..1940c4def829701546a4713f9537413c8e961860 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+@@ -666,6 +666,21 @@ mod sharppy {
+             }
+         }
+ 
++        /// [`Self::interp`] with `ln_p = p.ln()` given, for several fields at one pressure: each call still searches
++        /// its own bracket (the search moves the hint exactly as `interp` does), only the logarithm is shared, so
++        /// every value is the same bits.
++        #[inline]
++        fn interp_ln(&self, p: f64, ln_p: f64, field: &[f64]) -> f64 {
++            match self.bracket(p) {
++                Some(i) => {
++                    let (f0, f1) = (field[i], field[i + 1]);
++                    let frac = (ln_p - self.lnp[i]) / (self.lnp[i + 1] - self.lnp[i]);
++                    f0 + (f1 - f0) * frac
++                }
++                None => f64::NAN,
++            }
++        }
++
+         fn interp_pres_from_hght(&self, h: f64) -> f64 {
+             if h.is_nan() {
+                 return f64::NAN;
+@@ -687,8 +702,9 @@ mod sharppy {
+             let mut best_val = f64::NEG_INFINITY;
+             let mut p = pbot;
+             while p >= ptop {
+-                let t = self.interp(p, &self.tmpc);
+-                let td = self.interp(p, &self.dwpc);
++                let ln_p = p.ln();
++                let t = self.interp_ln(p, ln_p, &self.tmpc);
++                let td = self.interp_ln(p, ln_p, &self.dwpc);
+                 if !t.is_nan() && !td.is_nan() {
+                     let (p2, t2) = drylift(p, t, td);
+                     let mt = wetlift(p2, t2, 1000.0);
+@@ -732,9 +748,10 @@ mod sharppy {
+                 let mut prev_tdef = f64::NAN;
+                 let mut prev_h = f64::NAN;
+                 while p >= lcl_pres - 1.0 {
+-                    let h = self.interp(p, &self.hght);
+-                    let env_theta = theta(p, self.interp(p, &self.tmpc), 1000.0);
+-                    let env_dwpt = self.interp(p, &self.dwpc);
++                    let ln_p = p.ln();
++                    let h = self.interp_ln(p, ln_p, &self.hght);
++                    let env_theta = theta(p, self.interp_ln(p, ln_p, &self.tmpc), 1000.0);
++                    let env_dwpt = self.interp_ln(p, ln_p, &self.dwpc);
+                     let tv_env = if !env_dwpt.is_nan() { virtemp(p, env_theta, env_dwpt) } else { env_theta };
+                     let pcl_t = virtemp(p, theta_parcel, temp_at_mixrat(blmr, p));
+                     let tdef = (pcl_t - tv_env) / ctok(tv_env);
+@@ -892,6 +909,46 @@ mod sharppy {
+             }
+         }
+     }
++
++    #[cfg(test)]
++    mod tests_shared_log {
++        use super::Column;
++
++        /// The shared-log interpolation gives the same bits as `interp`, call for call, on the same sequence of
++        /// pressures (the 1 hPa sweeps of the MU search and the sub-LCL CIN, levels hit exactly included), from two
++        /// columns whose bracket hints move the same way.
++        #[test]
++        fn interp_ln_is_interp_bit_for_bit() {
++            let mut seed = 12345u64;
++            let mut next = move || {
++                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++                (seed >> 11) as f64 / (1u64 << 53) as f64
++            };
++            for _ in 0..200 {
++                let n = 10 + (next() * 50.0) as usize;
++                let mut pres = vec![950.0 + next() * 80.0];
++                for _ in 1..n {
++                    let last = *pres.last().unwrap();
++                    pres.push(last - 1.0 - (next() * 40.0).floor() - if next() < 0.3 { 0.0 } else { next() });
++                }
++                let field = |s: f64| -> Vec<f64> { (0..n).map(|i| s - i as f64 * 0.7 + (i as f64 * 1.3).sin()).collect() };
++                let (h, t, d) = (field(10.0), field(25.0), field(15.0));
++                let a = Column::new(pres.clone(), h.clone(), t.clone(), d.clone());
++                let b = Column::new(pres.clone(), h, t, d);
++                let mut p = pres[0] + 2.0;
++                while p >= pres[n - 1] - 2.0 {
++                    let ln_p = p.ln();
++                    for f in [&a.hght, &a.tmpc, &a.dwpc] {
++                        let fb: &Vec<f64> = if std::ptr::eq(f, &a.hght) { &b.hght } else if std::ptr::eq(f, &a.tmpc) { &b.tmpc } else { &b.dwpc };
++                        assert_eq!(a.interp(p, f).to_bits(), b.interp_ln(p, ln_p, fb).to_bits(), "p {p}");
++                    }
++                    p -= 1.0;
++                }
++                assert_eq!(a.most_unstable_level(a.pres[0], a.pres[0] - 300.0).to_bits(),
++                           b.most_unstable_level(b.pres[0], b.pres[0] - 300.0).to_bits());
++            }
++        }
++    }
+ }
+ 
+ // =============================================================================

@@ -3,8 +3,10 @@
 A run with `restart_interval_s` set writes a checkpoint
 (`gpuwmrst_d<NN>_<time>__<id>.npz`) for every domain at that interval.
 `woof run CONFIG --restart <d01 checkpoint>` (or `woof resume CONFIG`)
-continues from it. This page says what may change at that point and what
-may not.
+continues from it. A downscaled child continues from its own checkpoint
+with `woof downscale ... --out CHILD --restart latest` (DOWNSCALE.md,
+"Continuing a stopped child"), under the same rules. This page says what
+may change at that point and what may not.
 
 ## May change at a restart
 

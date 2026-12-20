@@ -299,24 +299,28 @@ def spec_order(regions: list[dict[str, Any]], spec: dict[str, Any] | None) -> li
             continue
         centre = _shape_centre(zone["shape"])
         if centre is not None and zone.get("spacing_km") is not None:
-            zones.append((index, float(zone["spacing_km"]), centre, zone.get("name")))
+            # A moving case's regions about its centre are marked "moving" (woof.hex.moving_case.spec): its first view is
+            # the moving core whatever place the spec gives it, the static zones after it (a spec written before
+            # 0.7.7's order listed the static zones first).
+            zones.append((0 if zone.get("moving") else 1, index, float(zone["spacing_km"]), centre, zone.get("name")))
     if not zones:
         return regions
-    finest = min(z[1] for z in zones)
-    fine = [z for z in zones if z[1] <= CORE_FACTOR * finest]
+    finest = min(z[2] for z in zones)
+    fine = [z for z in zones if z[2] <= CORE_FACTOR * finest]
 
     def matched(region):
-        best = min(fine, key=lambda z: _arc_km(region["lat"], region["lon"], *z[2]))
-        reach = _arc_km(region["lat"], region["lon"], *best[2])
+        best = min(fine, key=lambda z: _arc_km(region["lat"], region["lon"], *z[3]))
+        reach = _arc_km(region["lat"], region["lon"], *best[3])
         return best if reach <= max(region["width_km"], region["height_km"]) else None
 
     keyed = []
     for rank, region in enumerate(regions):
         zone = matched(region)
         out = dict(region)
-        if zone is not None and zone[3]:
-            out["name"] = str(zone[3])
-        keyed.append(((zone[0] if zone is not None else len(zones) + rank, rank), out))
+        if zone is not None and zone[4]:
+            out["name"] = str(zone[4])
+        key = (zone[0], zone[1]) if zone is not None else (1, len(zones) + rank)
+        keyed.append(((key, rank), out))
     return [region for _, region in sorted(keyed, key=lambda item: item[0])]
 
 
@@ -332,13 +336,23 @@ def mesh_regions(mesh: str | Path | None) -> list[dict[str, Any]] | None:
             regions = [dict(r) for r in _regions_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)]
     except (OSError, KeyError, IndexError, ValueError, ImportError, RuntimeError):
         return None
-    spec_path = Path(mesh).resolve().parent / SPEC_BESIDE_GRID
-    try:
-        import json
+    grid = Path(mesh).resolve()
+    # The spec named for the grid (NAME.spec.json beside NAME.grid.nc: a moving case's start and every member, which
+    # share one folder), else the one mesh-plan --generate writes. THE BREAKAGE THIS PREVENTS (E4 6 h moving case with
+    # a static zone, 17 Dec 2026): the moving members' specs list the moving core first and name the static
+    # zone, but no resolution-spec.json is beside them, so the views came largest first and every segment showed the
+    # Nova Scotia zone titled "Moving core" and the Labrador core "Core zoom 2".
+    named = [grid.with_name(grid.name[:-len(".grid.nc")] + ".spec.json")] if grid.name.endswith(".grid.nc") else []
+    spec = None
+    for spec_path in (*named, grid.parent / SPEC_BESIDE_GRID):
+        try:
+            import json
 
-        spec = json.loads(spec_path.read_text(encoding="utf-8")) if spec_path.is_file() else None
-    except (OSError, ValueError):
-        spec = None
+            spec = json.loads(spec_path.read_text(encoding="utf-8")) if spec_path.is_file() else None
+        except (OSError, ValueError):
+            spec = None
+        if isinstance(spec, dict):
+            break
     return spec_order(regions, spec if isinstance(spec, dict) else None)
 
 
@@ -351,13 +365,138 @@ def separate_regions(mesh: str | Path | None) -> list[dict[str, Any]] | None:
     return regions if regions is not None and len(regions) > 1 else None
 
 
+#: The converter's 'mesh' window (rw_mpas_convert --help): its refined region is every cell within this factor of the
+#: finest spacing, centred on their unit-vector mean, and a region reaching past CONVERTER_HORIZON_DEG of arc from
+#: that centre is refused ("past the 90.00 degree horizon a projected window has": a Lambert cone sends the antipode
+#: to infinity). Measured against it on a 120 km globe with a 60 km box 100 x 156 degrees: 102.76 degrees here, 102.76
+#: in the converter's refusal.
+CONVERTER_REFINED_FACTOR = 2.0
+CONVERTER_HORIZON_DEG = 90.0
+#: A region reaching past this is framed by the door on lat-lon, a degree before the converter's horizon.
+WIDE_REACH_DEG = CONVERTER_HORIZON_DEG - 1.0
+#: The most points a side of a window the door lays down (render_door._WINDOW_MAX_POINTS, the converter's ceiling).
+WIDE_MAX_POINTS = 2000
+#: A fine region whose lat-lon frame spans this much longitude, or reaches past this latitude, is the globe's for a
+#: picture: wide_window answers 'global-mesh' (the whole sphere at the mesh's spacing), and the products door draws it
+#: as it draws a uniform globe (the global view and the default regions). MEASURED (woof hex 0.7.12, a 60 km box
+#: 150 x 240 degrees in a 120 km globe, 18 Dec 2026): its frame, 89.8 S to 88.6 N over 289 degrees from 156.5 E, was
+#: drawn as a whole-globe picture with a blank lens where its 71 degree gap fell; a frame 85 S-85 N was drawn on a
+#: Mercator stretched toward the poles, and 61 S-63 N over 188 degrees (price-cliff leg B) rendered well.
+WIDE_GLOBAL_SPAN_DEG = 270.0
+WIDE_POLAR_LAT_DEG = 75.0
+
+
+def wide_window_from_arrays(lat, lon, spacing_km) -> tuple[str, str] | None:
+    """A lat-lon window over a mesh's fine region when the converter's projected 'mesh' window cannot hold it, and why;
+    None when it can (``lat``/``lon`` in radians, spacing in km).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.12 price-cliff leg B, 18 Dec 2026): a 120 km globe with a 60 km box
+    50 S-50 N, 160 W-4 W forecast, then its refined-core view was refused ("the refined region reaches 102.76
+    degrees of arc from its own centre, past the 90.00 degree horizon a projected window has"), the products exited 1
+    and `mesh-plan --global-mesh --generate --run` returned 2 with 51 global maps drawn. Such a region is framed on a
+    regular lat-lon grid, which has no horizon: its plateau (every cell within CORE_FACTOR of the finest, the cells
+    separate_regions frames) with MARGIN_FRACTION of each half-extent around it, at the plateau's median spacing,
+    every extent a whole number of steps, at most WIDE_MAX_POINTS a side."""
+    import numpy as np
+
+    spacing_km = np.asarray(spacing_km, dtype=np.float64)
+    lat, lon = np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64)
+    if spacing_km.size == 0:
+        return None
+    finest = float(spacing_km.min())
+    if not finest > 0.0 or float(spacing_km.max()) <= UNIFORM_FACTOR * finest:
+        return None  # a quasi-uniform globe has no refined region (products door: no refined-core view)
+    xyz = _unit(lat, lon)
+    refined = spacing_km <= CONVERTER_REFINED_FACTOR * finest
+    mean = xyz[refined].mean(axis=0)
+    norm = float(np.linalg.norm(mean))
+    reach = 180.0 if norm < 1e-9 else math.degrees(math.acos(max(-1.0, min(1.0, float((xyz[refined] @ (mean / norm)).min())))))
+    if reach <= WIDE_REACH_DEG:
+        return None
+    plateau = spacing_km <= CORE_FACTOR * finest
+    core = float(np.median(spacing_km[plateau]))
+    lat_d = np.degrees(lat[plateau])
+    lon_d = np.sort((np.degrees(lon[plateau]) + 360.0) % 360.0)
+    step = math.degrees(core / _EARTH_KM)
+    # The shortest run of longitude holding every plateau cell: the circle less its widest gap between cells.
+    gaps = np.diff(np.append(lon_d, lon_d[0] + 360.0))
+    widest = int(np.argmax(gaps))
+    span = 360.0 - float(gaps[widest])
+    south, north = float(lat_d.min()), float(lat_d.max())
+    if span >= WIDE_GLOBAL_SPAN_DEG or south < -WIDE_POLAR_LAT_DEG or north > WIDE_POLAR_LAT_DEG:
+        return "global-mesh", (
+            f"the refined region reaches {reach:.2f} degrees of arc from its centre, and its fine cells span "
+            f"{span:.0f} degrees of longitude, {south:.1f} to {north:.1f} N, where a lat-lon picture wraps the planet "
+            f"or stretches toward a pole: the fine region is the globe's, drawn whole at the mesh's own spacing")
+    pad_lat = MARGIN_FRACTION * 0.5 * (north - south) + step
+    pad_lon = MARGIN_FRACTION * 0.5 * span + step
+    if span + 2.0 * pad_lon >= 360.0 - step:
+        west, span = -180.0, 360.0  # the whole circle of longitude (a region around a pole, or all the way round)
+    else:  # from the cell after the widest gap; east runs past 180 when the region crosses the antimeridian
+        west = (float(lon_d[(widest + 1) % lon_d.size]) - pad_lon + 180.0) % 360.0 - 180.0
+        span = span + 2.0 * pad_lon
+    # The margin stops at WIDE_POLAR_LAT_DEG: past it the picture's lat-lon cone stretches toward the pole.
+    south, north = max(-WIDE_POLAR_LAT_DEG, south - pad_lat), min(WIDE_POLAR_LAT_DEG, north + pad_lat)
+    step = max(step, span / (WIDE_MAX_POINTS - 1), (north - south) / (WIDE_MAX_POINTS - 1))
+    nx = math.ceil(span / step - 1e-9) + 1
+    if span >= 360.0:
+        nx = math.floor(360.0 / step + 1e-9) + 1
+        step = 360.0 / (nx - 1)  # the whole circle, exactly
+    ny = math.floor((north - south) / step + 1e-9) + 1  # whole steps inside the clipped band
+    north = south + (ny - 1) * step
+    east = west + (nx - 1) * step
+    window = f"latlon:{south!r},{north!r},{west!r},{east!r},{step!r}"
+    why = (f"the refined region (every cell within {CONVERTER_REFINED_FACTOR:g} x the finest {finest:.1f} km) reaches "
+           f"{reach:.2f} degrees of arc from its centre, past the {CONVERTER_HORIZON_DEG:.0f} degree horizon of the "
+           f"converter's projected 'mesh' window; its fine cells ({int(plateau.sum())} within {CORE_FACTOR:g} x the "
+           f"finest) are framed on lat-lon at their median {core:.1f} km, {south:.1f} to {north:.1f} N, {west:.1f} to "
+           f"{east:.1f} E ({nx} x {ny} points)")
+    return window, why
+
+
+@lru_cache(maxsize=8)
+def _wide_cached(path: str, size: int, mtime_ns: int) -> tuple[str, str] | None:
+    import numpy as np
+    from netCDF4 import Dataset
+
+    from .netcdf_lock import NETCDF
+
+    with NETCDF, Dataset(path) as grid:
+        if "bdyMaskCell" in grid.variables and np.any(np.asarray(grid["bdyMaskCell"][:]) > 0):
+            return None  # a limited-area mesh: render_door.limited_area_window frames it
+        lat = np.asarray(grid["latCell"][:], dtype=np.float64)
+        lon = np.asarray(grid["lonCell"][:], dtype=np.float64)
+        area = np.asarray(grid["areaCell"][:], dtype=np.float64)
+        try:
+            radius = float(grid.getncattr("sphere_radius"))
+        except AttributeError:
+            radius = 1.0
+    if not (radius > 0.0):
+        radius = 1.0
+    return wide_window_from_arrays(lat, lon, np.sqrt(2.0 * (area / (radius * radius)) / math.sqrt(3.0)) * _EARTH_KM)
+
+
+def wide_window(mesh: str | Path | None) -> tuple[str, str] | None:
+    """wide_window_from_arrays over the mesh file ``mesh`` (None when it cannot be read: the converter decides)."""
+    if mesh is None:
+        return None
+    try:
+        stat = os.stat(mesh)
+        with _REGIONS_LOCK:
+            return _wide_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)
+    except (OSError, KeyError, IndexError, ValueError, ImportError, RuntimeError):
+        return None
+
+
 def mesh_window(mesh: str | Path | None) -> tuple[str, str | None]:
     """The converter window the door window ``mesh`` asks for on ``mesh``, with the reason when it is not ``mesh``.
 
-    A mesh with separate fine regions frames its largest; the others are views of their own (products door)."""
+    A mesh with separate fine regions frames its largest; the others are views of their own (products door). One
+    fine region too wide for the converter's projected window is framed on lat-lon (wide_window)."""
     regions = separate_regions(mesh)
     if regions is None:
-        return "mesh", None
+        wide = wide_window(mesh)
+        return wide if wide is not None else ("mesh", None)
     first = regions[0]
     return first["window"], (
         f"the mesh has {len(regions)} separate fine regions; 'mesh' frames the first its spec lists, else the "

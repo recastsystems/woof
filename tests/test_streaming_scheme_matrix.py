@@ -262,3 +262,44 @@ def test_the_default_suites_radiation_is_the_one_that_needed_a_recipe():
         f"recipes now cover {sorted(by_recipe)}; every other shipped adapter "
         "is a dataclass or empty-constructible, and a new entry here is a "
         "new scheme that could not be rebuilt without one")
+
+
+def _cumulus_classes():
+    from woof.physics_registry import consumer_rows_by_selector
+    # Selector 0 is "no cumulus" and names no class.
+    return sorted((int(value), dotted) for value, dotted in
+                  consumer_rows_by_selector("cumulus", "stock_callable_class").items()
+                  if int(value))
+
+
+@pytest.mark.parametrize("selector,dotted", _cumulus_classes())
+def test_every_cumulus_scheme_a_namelist_can_select_can_be_tiled(selector, dotted):
+    """The template walk above sees only the schemes a named suite uses.
+    Betts-Miller-Janjic (cu_physics = 2) is in none, and every tiled run of it
+    stopped with "its constructor requires ['spec']"."""
+    module_name, _, class_name = dotted.rpartition(".")
+    try:
+        resolved = getattr(importlib.import_module(module_name), class_name)
+    except ModuleNotFoundError as exc:          # pragma: no cover
+        pytest.skip(f"{module_name} needs {exc.name}; audited where it imports")
+    assert streaming.twin_support(resolved) is not None, (
+        f"cu_physics={selector}: {class_name} has no per-buffer twin route")
+
+
+def test_the_cumulus_audit_reads_every_selector_the_registry_offers():
+    from woof.physics_registry import implemented_selector_values
+    offered = {int(v) for v, name in implemented_selector_values("cumulus").items() if int(v)}
+    assert offered == {value for value, _ in _cumulus_classes()}
+    assert all(dotted for _, dotted in _cumulus_classes())
+
+
+def test_a_registry_column_cumulus_twin_keeps_its_row(monkeypatch):
+    """The twin is a new object on the same row, so a tile runs the domain's scheme."""
+    column_cumulus = pytest.importorskip("woof.core.column_cumulus")
+    monkeypatch.setattr(column_cumulus, "column_tables", lambda spec: None)
+    domain = column_cumulus.RegistryColumnCumulus.for_scheme(2)
+    domain.bind_driver(object())
+    twin = streaming._tile_scheme(domain, None, None)
+    assert type(twin) is type(domain) and twin is not domain
+    assert twin.spec is domain.spec and twin._driver is None
+    assert twin.restart_identity() == domain.restart_identity()

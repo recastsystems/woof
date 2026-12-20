@@ -23,6 +23,7 @@ def test_buffered_begin_end_keep_the_cpu_clock_of_their_moment(tmp_path, monkeyp
     assert after >= before
     run.mkdir()
     time_ledger.emit("prep.destination", "mark")
+    time_ledger.flush()
     rows = [json.loads(x) for x in (run / "timeline.jsonl").read_text().splitlines()] if (
         run / "timeline.jsonl").exists() else []
     if rows:                                      # an engine with woof.timeline appends them

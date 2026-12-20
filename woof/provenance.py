@@ -58,6 +58,7 @@ absence rather than an exception on somebody's first run.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -266,7 +267,7 @@ def source_inventory(distribution, source_root: Path) -> list[str] | None:
     """The file list of an ``.egg-info`` setuptools wrote INTO a source tree.
 
     ``pip install -e .`` from a source archive, which has no ``.git``,
-    leaves ``gpuwm.egg-info`` beside ``pyproject.toml``, and its
+    leaves ``recast_woof.egg-info`` beside ``pyproject.toml``, and its
     ``SOURCES.txt`` names every file of the distribution: the source
     tree's counterpart of a wheel's ``RECORD``.  Returns those relative
     paths, or ``None`` unless all three hold: the metadata sits in
@@ -605,9 +606,13 @@ def git_identity(root: Path) -> dict | None:
     except Exception:                                   # noqa: BLE001
         return None
     try:
+        # GIT_OPTIONAL_LOCKS=0: status must not refresh the index under
+        # .git/index.lock.  Killed at the timeout below (a loaded machine, a
+        # large tree), it left the lock and every later git write in the
+        # checkout failed until the file was removed by hand.
         completed = subprocess.run(
             [executable, "-C", str(root), "status", "--porcelain=v2",
-             "--branch"],
+             "--branch"], env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
             capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
             check=False)
     except subprocess.TimeoutExpired as error:

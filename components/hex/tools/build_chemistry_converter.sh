@@ -129,6 +129,15 @@ fi
 if ! grep -q "pub fn carrier_factor" "$out/source/tools/rustwx/crates/rw-mpas/src/fieldmap.rs"; then
   (cd "$out/source" && patch --batch -p1 < "$root/engine-patches/rw-mpas-snowfallac-units.patch")
 fi
+# The map export's remap (hex 0.7.7): each level of a 3-D field is gathered from one contiguous plane, and the product
+# remap's weights are kept beside the mesh (.rw-mpas-plans/<key>.plan; RW_MPAS_PLAN_CACHE=off keeps none) and read back
+# by the next conversion of the same mesh and window only when its arrays fit and digest to the stored remap digest.
+# Every frame is the same bytes. THE COST THIS REMOVES (a 96 -> 3 km zoom globe, 163,522 cells, 9 Dec 2026): each hour's
+# six views rebuilt the same weights and gathered levels strided, 130 converter CPU s an hour (95 after, 8 cores).
+# Written against the snowfall patch; skipped once the engine carries it.
+if ! grep -q "fn build_cached" "$out/source/tools/rustwx/crates/rw-mpas/src/remap.rs"; then
+  (cd "$out/source" && patch --batch -p1 < "$root/engine-patches/rw-mpas-map-export-remap.patch")
+fi
 cd "$out/source/tools/rustwx"
 cargo build --release --locked -p rw-mpas --bin rw_mpas_convert
 cargo test --release --locked -p rw-mpas --lib chemistry_product_tests
@@ -176,6 +185,7 @@ record = {'schema': 'gpuwm-hex.chemistry-converter-build/v1',
           'record_repair_patch_sha256': sha(root / 'engine-patches/rw-mpas-record-repair.patch'),
           'remap_cells_patch_sha256': sha(root / 'engine-patches/rw-mpas-remap-cells.patch'),
           'snowfallac_units_patch_sha256': sha(root / 'engine-patches/rw-mpas-snowfallac-units.patch'),
+          'map_export_remap_patch_sha256': sha(root / 'engine-patches/rw-mpas-map-export-remap.patch'),
           'recipe_sha256': sha(root / 'tools/build_chemistry_converter.sh'),
           'engine_version_declaration_sha256': sha(out / 'source/pyproject.toml')}
 (out / 'provenance.json').write_text(json.dumps(record, indent=2) + '\n')

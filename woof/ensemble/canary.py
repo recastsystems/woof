@@ -211,7 +211,12 @@ class HeadCanaries:
             try:
                 while not stopped.wait(.2):
                     self.check()
-                    for path in Path(directory).glob("prepare/**/boundary-stream/head.json"):
+                    # Published heads only: a head in the route's .tmp-*
+                    # staging folder is renamed away a moment later, and a
+                    # canary bound to it reads nothing (boundary_stream.
+                    # published_heads; 3.0.16).
+                    from woof.ingest.boundary_stream import published_heads
+                    for path in published_heads(Path(directory) / "prepare"):
                         try:
                             head = json.loads(path.read_text())
                         except FileNotFoundError:

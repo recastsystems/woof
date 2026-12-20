@@ -39,6 +39,11 @@
 #                      inventory, so the land surface the source's soil
 #                      state was made on (soil texture above all) carries to
 #                      the new spacing.  Empty: the WPS default, as before.
+#   off_cone_geog_data_res
+#                      the same for a configuration on another map cone that
+#                      did not name the source itself: the file is set aside
+#                      there and the statics build with these tokens.  Empty:
+#                      the WPS default, as before.
 
 schema = "gpuwm-static-sources-v1"
 
@@ -53,9 +58,11 @@ url = "https://www.nco.ncep.noaa.gov/pmb/codes/nwprod/hrrr.v4.1.21/fix/conus/hrr
 # asset of the v2.8.7 release, a URL that does not move; the fetch tries
 # the mirror when NCO does not answer and holds it to the same pin
 # (PROVENANCE.md).
-# The Hugging Face mirror object is listed last: it is not published yet
-# (publishing it is a public act awaiting approval) and answers 404 until then.
-mirrors = ["https://github.com/recastsystems/arwen/releases/download/v2.8.7/hrrr-conus-v4-hrrr_geo_em.d01.nc", "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/hrrr-conus-v4-hrrr_geo_em.d01.nc"]
+# The project's Hugging Face mirror does not carry this file: its soil
+# categories are HRRR's BNU-based texture, whose source states no licence
+# (the mirror's licence check of 2026-12-18), so the dead mirror URL was
+# dropped rather than left answering 404.
+mirrors = ["https://github.com/recastsystems/arwen/releases/download/v2.8.7/hrrr-conus-v4-hrrr_geo_em.d01.nc"]
 sha256 = "a785b53fdb8493e376b88ece6e166ddd8046588dd1c0062181141bf2b012f6e2"
 bytes = 1112724420
 fields = [
@@ -81,7 +88,18 @@ provenance = "GEOGRID V3.9.1 output; BNU 30-second soil, MODIS 20-class 15-secon
 # October leaf area: 0.677 (10 arc-minute default) vs 0.731 here vs 0.728 in
 # the file.  The file's 15-second land use has no WPS token this engine
 # builds, so land use stays on the 30-second MODIS default.
+# No one states the BNU pair's licence, so no default download stages it: it
+# is read where a geography tree holds it, and elsewhere the domain builds on
+# the default soil texture and says so (gpuwm.static.build).
 off_grid_geog_data_res = "bnu_soil_30s+modis_lai"
+# The same soil texture for a domain on its own map cone (every point or
+# polygon domain), where the file is set aside.  2.5 km 480 x 480 Midwest
+# domain, 18 Dec 2025: SoilGrids' dominant category differs from this file's
+# on 58% of land cells, BNU's on 12%.  Leaf area stays on the default set
+# there: lai_modis_30s is a 750 MB archive fetch-geog does not stage unless
+# asked.  The BNU pair (16 MB to download) is read only where the tree holds
+# it, as above.
+off_cone_geog_data_res = "bnu_soil_30s"
 # The land-only fields (masked = water in WPS's GEOGRID.TBL) hold a fill
 # over water in this file (SOILTEMP 0 K).  Sampled plain bilinear at a
 # fractional same-spacing offset, every land cell beside a lake or coast

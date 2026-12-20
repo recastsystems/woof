@@ -336,6 +336,7 @@ def _merra2_1d_grid(inp):
     import os
     import cupy as cp
     from netCDF4 import Dataset
+    from woof.io.netcdf_serialization import netcdf4_session
     months = getattr(inp, "_months", None)
     if not months or not months[0]:
         raise RuntimeError("_merra2_1d_grid called before active MERRA-2 months were loaded")
@@ -345,7 +346,7 @@ def _merra2_1d_grid(inp):
     key = (int(cp.cuda.Device().id), str(mpath), int(st.st_mtime_ns), int(st.st_size))
     g = _MERRA2_GRID_CACHE.get(key)
     if g is None:
-        with Dataset(mpath) as ds:
+        with netcdf4_session(), Dataset(mpath) as ds:
             # P1-01: Match gfs_radiation_inputs.read_merra2_month (disable NetCDF auto-mask & auto-scale)
             ds.set_auto_maskandscale(False)
             mlat = np.ascontiguousarray(ds.variables["lat"][:], dtype=np.float64)

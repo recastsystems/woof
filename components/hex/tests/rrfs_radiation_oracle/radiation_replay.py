@@ -7,6 +7,11 @@ import argparse,hashlib,json,sys,subprocess
 from pathlib import Path
 from cloud_records import Records
 
+# Banks recaptured 12 Dec 2026 on a development machine from the fork 1d6e370e built GNU strict, single precision, with the
+# clean-room Noah-MP licence stub (atmosphere_model ee7e3f7a, stub 2a59f66b): x1.2562, one step, MPI1, the same deck.
+# The earlier banks came from 0b822cc7, a build that compiled Noah-MP v5.0; that binary is retired.
+NATIVE_BINARY_SHA256='ee7e3f7a568053be68d2f18e3fad2a2c2f4fea51e5a7b3e0571d3bbf14177294'
+
 
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -16,7 +21,7 @@ def main():
  for name in ('bank','library','output','receipt','dependencies'):parser.add_argument('--'+name,type=Path,required=True)
  args=parser.parse_args();checkout=Path(__file__).resolve().parents[3]
  manifest=json.loads((args.bank/'manifest.json').read_text())
- if manifest['model_commit']!='1d6e370e7b43a332074809f170532a216c2212fb' or manifest['native_binary_sha256']!='0b822cc7e2d76455a056f8914609cdc740b10ec5722fe0b7a22a3955f8087739' or manifest['process_count']!=1:raise ValueError('Native fork/binary/process authority differs')
+ if manifest['model_commit']!='1d6e370e7b43a332074809f170532a216c2212fb' or manifest['native_binary_sha256']!=NATIVE_BINARY_SHA256 or manifest['process_count']!=1:raise ValueError('Native fork/binary/process authority differs')
  if digest(args.bank/'passivity.json')!=manifest['observer_passivity_sha256']:raise ValueError('Observer passivity receipt changed')
  passive=json.loads((args.bank/'passivity.json').read_text())
  if not passive['all_identical'] or passive['errors'] or not passive['files']:raise ValueError('Native observer changed emitted words')

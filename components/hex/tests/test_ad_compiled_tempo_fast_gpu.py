@@ -4,8 +4,10 @@
 * the zero-tape phase two's forward is the generated one's word for word;
 * both reverses (generated, zero-tape) are the transpose of the generated tangent-linear, input field by input field
   (dot tests), and agree with each other;
-* the smoothed phase two's reverse is the transpose of the tangent of its own forward (gate tangent, generated TEMPO
-  tangent, tanh-clamp tangent), and the gate and clamp kernels match centred differences.
+* the smoothed phase two's reverse is the transpose of the tangent of its own forward (rain number floor, gate and
+  ice number share tangents, generated TEMPO tangent, tanh-clamp tangent), and the gate and clamp kernels match
+  centred differences;
+* at near-dropless trace rain the smoothed reverse of the rain number stays bounded (the floor).
 
 Columns: every column of a real start when WOOF_HEX_COMPILED_INIT names an MPAS init.nc, else 2,048 stratified
 cloudy columns built here."""
@@ -154,17 +156,14 @@ def test_the_two_reverses_agree(case):
         assert rel < 1e-3, (k, rel)
 
 
-@pytest.mark.parametrize("field", ["theta", "pressure", "qv", "qc", "qr", "qi", "qs", "qg", "nr"])
-def test_the_smoothed_reverse_is_the_transpose_of_its_own_tangent(case, field):
-    """THE BREAKAGE: a gate or tanh-clamp reverse that is not the derivative of the smoothed forward."""
-    gen, zt, x, y, rng = case
-    th, p, z, w, sp = x
-    sm = T.SmoothedTempoPhase2(zt, T.SMOOTH_DEFAULT_Q)
-    srec = sm.forward(th, p, z, w, sp)
-    back = sm.ad(srec, y[0], y[1], None)
+def _smoothed_inputs(sm, sp):
+    """What the smoothed phase two hands TEMPO: the floored rain number, the gated amounts, ni in qi's shares."""
     k_ = T._smooth_kernels()
-    n = int(th.size)
+    n = int(sp["qv"].size)
     grid = ((n + 255) // 256,)
+    nr_f = cp.empty_like(sp["nr"])
+    k_["rain_number_floor_fwd_f32"](grid, (256,), (np.int32(n), np.float32(T.RAIN_FLOOR_DROP_MASS), sp["qr"],
+                                                   sp["nr"], nr_f))
     q_eff = {}
     for k in SPECIES:
         if k in sm.scales:
@@ -172,7 +171,22 @@ def test_the_smoothed_reverse_is_the_transpose_of_its_own_tangent(case, field):
             k_["smooth_tempo_gate_fwd_f32"](grid, (256,), (np.int32(n), np.float32(sm.scales[k]), sp[k], e, pz))
             q_eff[k] = e
         else:
-            q_eff[k] = sp[k]
+            q_eff[k] = nr_f if k == "nr" else sp[k]
+    e, pz = cp.empty_like(sp["ni"]), cp.empty_like(sp["ni"])
+    k_["number_share_fwd_f32"](grid, (256,), (np.int32(n), np.float32(sm.scales["qi"]), sp["qi"], sp["ni"], e, pz))
+    q_eff["ni"] = e
+    return q_eff, nr_f
+
+
+@pytest.mark.parametrize("field", ["theta", "pressure", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr"])
+def test_the_smoothed_reverse_is_the_transpose_of_its_own_tangent(case, field):
+    """THE BREAKAGE: a floor, gate, share or tanh-clamp reverse that is not the derivative of the smoothed forward."""
+    gen, zt, x, y, rng = case
+    th, p, z, w, sp = x
+    sm = T.SmoothedTempoPhase2(zt, T.SMOOTH_DEFAULT_Q)
+    srec = sm.forward(th, p, z, w, sp)
+    back = sm.ad(srec, y[0], y[1], None)
+    q_eff, nr_f = _smoothed_inputs(sm, sp)
     grec = gen.forward(th, p, z, w, q_eff)
     d = _direction(rng, field, x)
     dq_eff, dq_pass = {}, {}
@@ -184,6 +198,17 @@ def test_the_smoothed_reverse_is_the_transpose_of_its_own_tangent(case, field):
             dq_eff[k], dq_pass[k] = dphi * d["species"][k], (1.0 - dphi) * d["species"][k]
         else:
             dq_eff[k], dq_pass[k] = d["species"][k], cp.zeros_like(d["species"][k])
+    qr, nr, nf, m = _f64(sp["qr"]), _f64(sp["nr"]), _f64(nr_f), T.RAIN_FLOOR_DROP_MASS
+    rain = (qr > 0) & (nf > 0)
+    dq_eff["nr"] = cp.where(rain, cp.maximum(nr, 0.0) / cp.where(rain, nf, 1.0) * d["species"]["nr"]
+                            + (qr / m) / cp.where(rain, nf, 1.0) / m * d["species"]["qr"], d["species"]["nr"])
+    qi, ni = _f64(sp["qi"]), _f64(sp["ni"])
+    r = qi / sm.scales["qi"]
+    shared = (qi > 0) & (r <= 2097152.0)
+    r3, den = r ** 3, r ** 3 + 1.0
+    dshare = ni * 3.0 * r * r / den ** 2 / sm.scales["qi"] * d["species"]["qi"]
+    dq_eff["ni"] = cp.where(shared, r3 / den * d["species"]["ni"] + dshare, d["species"]["ni"])
+    dq_pass["ni"] = cp.where(shared, d["species"]["ni"] / den - dshare, 0.0)
     inside = grec["inside"]
     grec["inside"] = cp.ones_like(inside)   # the tangent of theta before the clamp
     tl = gen.tl(grec, d["theta"], d["pressure"], d["z_interface"], d["w_interface"], dq_eff)
@@ -236,3 +261,27 @@ def test_the_gate_and_clamp_kernels_match_centred_differences(case):
         fd = (Jc(t0 + d0, tp + d1) - Jc(t0 - d0, tp - d1)) / 2.0
         errs.append(abs(float(cp.sum(_f64(g0) * _f64(d0)) + cp.sum(_f64(g1) * _f64(d1))) / fd - 1.0))
     assert min(errs) < 1e-3, errs
+
+
+def test_near_dropless_trace_rain_keeps_the_rain_number_reverse_bounded(case):
+    """THE BREAKAGE (WOOF-RDA 1.2.5's finding, LAST-MILE 16 Dec 2026): TEMPO's fall speed depends on rain per drop, so
+    the reverse grows as 1 / nr, and the gate smoothed the mixing ratios only. Every column of the start gets the point
+    of a real analysis in its lowest three levels (1.2e-7 kg/kg of rain, 2.3e-6 drops per kg); the rain number's
+    cotangent there, against the same smoothed TEMPO with the rain number unfloored (the gate alone, as before)."""
+    gen, zt, x, y, rng = case
+    th, p, z, w, sp = x
+    sp = {k: v.copy() for k, v in sp.items()}
+    sp["qr"][:3], sp["nr"][:3] = np.float32(1.2e-7), np.float32(2.3e-6)
+    sm = T.SmoothedTempoPhase2(zt, T.SMOOTH_DEFAULT_Q)
+    seed = {k: cp.zeros_like(v, dtype=cp.float64) for k, v in sp.items()}
+    seed["qr"] = cp.ones_like(seed["qr"])
+    zero = cp.zeros_like(th, dtype=cp.float64)
+    a_new = sm.ad(sm.forward(th, p, z, w, sp), zero, seed, None)["species"]
+    q_eff, _ = _smoothed_inputs(sm, sp)
+    q_eff["nr"], q_eff["ni"] = sp["nr"], sp["ni"]               # the gate alone, as before the floor and the share
+    a_old = gen.ad(gen.forward(th, p, z, w, q_eff), zero, seed, None)["species"]
+    new, old = (float(cp.abs(_f64(a["nr"][:3])).max()) for a in (a_new, a_old))
+    print(f"near-dropless trace rain, |d(sum qr_out)/d nr| over the lowest three levels: unfloored {old:.3e}, "
+          f"floored {new:.3e}")
+    assert bool(cp.all(cp.isfinite(_f64(a_new["nr"])))) and bool(cp.all(cp.isfinite(_f64(a_new["qr"]))))
+    assert new < 1e-3 * old, (new, old)

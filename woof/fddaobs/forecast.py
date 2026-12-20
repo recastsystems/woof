@@ -67,6 +67,10 @@ def attach(state, cfg, driver, *, start_time, latitude, longitude):
     # clock into the common setup fingerprint before any checkpoint restore.
     identity={k:v for k,v in metadata.items() if k != "workers"}
     identity['cuda_source_sha256']=hashlib.sha256((Path(__file__).with_name('kernels.cu').read_text()+'\n'+Path(__file__).with_name('forecast.cu').read_text()).encode()).hexdigest()
+    moist_theta=bool(getattr(state,'use_theta_m',0))
+    theta_m_source=Path(__file__).with_name('theta_m.cu').read_text() if moist_theta else ''
+    if moist_theta:
+        identity['theta_m_source_sha256']=hashlib.sha256(theta_m_source.encode()).hexdigest()
     state._fddaobs_identity=hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()
     rows=[cp.asarray(host[n*count:(n+1)*count]) for n in range(8)]
     rio,rjo,initial_k,timeob,nlev,lev,platform,elevation=rows
@@ -93,8 +97,10 @@ def attach(state, cfg, driver, *, start_time, latitude, longitude):
     surface_top={suffix:cp.zeros(nxy,dtype='i4') for suffix in vif}
     g=_record([1,nx+1,1,ny+1,1,nz+1,1,nx+1,1,ny+1,1,nz,1,nx,1,ny,1,nz],['i4']*18)
     source=Path(__file__).with_name('kernels.cu').read_text()+'\n'+Path(__file__).with_name('forecast.cu').read_text()
+    if moist_theta:source+='\n'+theta_m_source
     module=cp.RawModule(code=source,options=('--std=c++17',))
     names=('fddaobs_clock','fddaobs_pack','fddaobs_ratios','fddaobs_errob','fddaobs_nudob_rows','fddaobs_vif','fddaobs_fold')
+    if moist_theta:names+=('fddaobs_dry_theta','fddaobs_moist_tendency')
     kernels={name:module.get_function(name) for name in names}
     stamp=module.get_function('fddaobs_stamp')
     timer_start=cp.zeros(16,dtype='u8')
@@ -151,6 +157,9 @@ def attach(state, cfg, driver, *, start_time, latitude, longitude):
             state.ht,state.mub2d,state.mup,state.msft,state.msfu,state.msfv,f['u10'],f['v10'],f['th2'],f['regime'],f['pblh'],f['kpbl'],
             *(work[n] for n in ('ub','vb','tb','qv','pb','pp','z')),state.fddaobs_uratx,state.fddaobs_vratx,state.fddaobs_tratx,
             *(work[n] for n in ('mu','muu','muv','mx','my','mux','muy','vx','vy','ht','regime','pbl','kp','au','av','at','aq')),*ints,frame))
+        if moist_theta:
+            kernels['fddaobs_dry_theta'](grid,block,(work['tb'],work['qv'],state.fddaobs_tratx,np.int32(nx),np.int32(ny),np.int32(nz),
+                np.int32(driver.stepbl),frame))
         kernels['fddaobs_ratios'](((nx+16)//16,(ny+16)//16),(16,16),(state.fddaobs_uratx,state.fddaobs_vratx,work['up'],work['vp'],g))
         if count:
             kernels['fddaobs_errob'](((count+127)//128,),block,(*(work[n] for n in ('ub','vb','tb','qv','pb','pp','z','up','vp')),state.fddaobs_tratx,work['kp'],
@@ -167,6 +176,8 @@ def attach(state, cfg, driver, *, start_time, latitude, longitude):
             kernels['fddaobs_nudob_rows'](launch_grid,launch_block,(work[{1:'au',2:'av',3:'at',4:'aq'}[ivar]],state.fddaobs_savwt,work['wt'],work['w2'],
                 mu,state.c1h,state.c2h,mx,my,rio,rjo,state.fddaobs_rko,timeob,state.fddaobs_varobs,state.fddaobs_errf,nlev,lev,work['pb'],work['pp'],work['kp'],
                 *heights[suffix],work['ht'],work['z'],work['qv'],np.int32(count),np.int32(6),np.int32(10),np.int32(ivar),controls[ivar],g,frame,surface_top[suffix]))
+        if moist_theta:
+            kernels['fddaobs_moist_tendency'](grid,block,(work['at'],work['aq'],work['tb'],work['qv'],np.int32(volume)))
         kernels['fddaobs_fold'](((max(a.size for a in targets)+127)//128,),block,(*(work[n] for n in ('au','av','at','aq')),*targets,np.int32(nx),np.int32(ny),np.int32(nz)))
     # Record only. Launching a warmup would advance the native clock and
     # mutate report QC before the first actual model step.

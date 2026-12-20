@@ -25,7 +25,7 @@ INTRINSIC = {'iso_c_binding', 'iso_fortran_env', 'ieee_arithmetic', 'ieee_except
 # THE BREAKAGE THIS PREVENTS (no default routes into code that cannot be sold):
 # MPAS-A v8.4.2's own sources USE Noah-MP v5.0 (UCAR terms: no sale of the Software or of any work that
 # contains it), so a library compiled from the full tree contains it even when no run selects it.
-# --licence-stub noahmp compiles the Apache-2.0 interface stub beside this file (make_licence_stubs.py) in
+# --licence-stub noahmp compiles the Apache-2.0 clean-room stub beside this file (written from MPAS-Model's BSD driver files) in
 # place of physics_noahmp: MPAS's own sources compile unchanged against it, and any stub routine that is called
 # stops the run naming the opt-in.  Without --licence-stub the build is byte-for-byte the build it was before
 # stubs existed.  (UGWP and the other NOAA-GSL physics are compiled as always: they

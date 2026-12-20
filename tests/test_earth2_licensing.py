@@ -85,6 +85,20 @@ def test_graphcast_weights_are_cc_by_and_run_bare(tmp_path):
     check_argv(["go", str(config)])
 
 
+def test_weathernext2_weights_are_cc_by_and_run_bare():
+    """The WeatherNext 2 checkpoints (weathernext-community on the Hub) are CC BY 4.0, ungated: every
+    row runs without --accept-licence and carries the attribution the licence asks for."""
+    for name in ("weathernext2", "weathernext2-model2", "weathernext2-model3", "weathernext2-model4",
+                 "weathernext2-mini"):
+        key, row = model_row(f"earth2-{name}")
+        assert (row["licence_class"], row["weights"]["licence"]) == ("permissive", "CC BY 4.0")
+        assert row["weights"]["gated"] is False and row["weights"]["account_needed"] is False
+        assert "Google DeepMind" in row["attribution"] and "CC BY 4.0" in row["attribution"]
+        require_licence(key, row)
+        check_argv(["fetch", "--source", f"earth2-{name}"])
+        check_argv(["fetch", "--source", "earth2", "--model", name])
+
+
 WINDGUST_LICENCE = "NVIDIA Community Model License"
 
 

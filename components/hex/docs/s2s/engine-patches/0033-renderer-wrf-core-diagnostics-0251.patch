@@ -1,0 +1,359 @@
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+index daf55be88c97442e94c9438f2414f04da35e4c10..496adc9453c266f9faedee5d7b86c8523f28491c 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
++++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+@@ -1 +1 @@
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"0d5d963554cb65f36e43b8934e99414122d033bc4b78ed113228040084d50883","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"4017d3dc9e80beec33faee4d51f03c130e1d0a36f1a2e13dd4c46f0e8b18b2fd","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"adbcc93231c8559e0b7a4de7d630476b5b58b652b4eb96919c5be6fe571f6bc3","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"3d937006a8aebee469848780633b2f44a2092ca19af6e324cf2c697e324eecd2","src/diag/radar.rs":"4696c3dc0918bd20bea8ad21f029a9501f71111e0587196217c2e4e07918dfb9","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"5611609e3e3fe23af7d71746923c382f8c69caa32171a8dea1c677bba7c6d102","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"0d5d963554cb65f36e43b8934e99414122d033bc4b78ed113228040084d50883","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"4017d3dc9e80beec33faee4d51f03c130e1d0a36f1a2e13dd4c46f0e8b18b2fd","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/helicity.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/helicity.rs
+index 5f73c42a2c039528ac43da82d39591f7efb2550b..7fc1aab564a2a0b37f693a73a8f8f1e890e4bea9 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/helicity.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/helicity.rs
+@@ -9,6 +9,8 @@
+ //! 3. If the column-mean w > 0, integrate tem1 over the layer using the
+ //!    trapezoidal rule.  Otherwise UH = 0 for that column.
+ 
++use rayon::prelude::*;
++
+ use crate::compute::ComputeOpts;
+ use crate::error::WrfResult;
+ use crate::file::WrfFile;
+@@ -62,7 +64,7 @@ pub fn compute_uhel(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<
+     let twodx = 2.0 * dx;
+     let twody = 2.0 * dy;
+     let mut vort_3d = vec![0.0f64; nz * nxy];
+-    vort_3d.chunks_mut(nxy).enumerate().for_each(|(k, plane)| {
++    vort_3d.par_chunks_mut(nxy).enumerate().for_each(|(k, plane)| {
+         let u_plane = &u[k * nxy..(k + 1) * nxy];
+         let v_plane = &v[k * nxy..(k + 1) * nxy];
+         for j in 0..ny {
+@@ -99,13 +101,13 @@ pub fn compute_uhel(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<
+ 
+     // Pre-multiply: tem1(k) = w_destag(k) * vorticity(k)
+     let mut tem1 = vec![0.0f64; nz * nxy];
+-    tem1.iter_mut().enumerate().for_each(|(idx, val)| {
++    tem1.par_iter_mut().enumerate().for_each(|(idx, val)| {
+         *val = w[idx] * vort_3d[idx];
+     });
+ 
+     // Integrate per column, checking column-mean w first (Fortran DCALCUH logic).
+     let mut uhel = vec![0.0f64; nxy];
+-    uhel.iter_mut().enumerate().for_each(|(ij, uh_val)| {
++    uhel.par_iter_mut().enumerate().for_each(|(ij, uh_val)| {
+         // --- Step 1: compute column-mean w over [z_bot, z_top] ---
+         let mut w_sum = 0.0f64;
+         let mut depth = 0.0f64;
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/pressure.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/pressure.rs
+index 59365f20a091af9bf493be498652cdbce29e71c3..2fc70d346d776aa46e72776ecf48fc5ff5298520 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/pressure.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/pressure.rs
+@@ -1,6 +1,8 @@
+ //! Pressure, height, and geopotential diagnostic variables:
+ //! pressure, height, height_agl, zstag, geopt, geopt_stag, terrain, slp, omega
+ 
++use rayon::prelude::*;
++
+ use crate::compute::ComputeOpts;
+ use crate::error::WrfResult;
+ use crate::file::WrfFile;
+@@ -77,7 +79,7 @@ pub fn compute_slp(f: &WrfFile, t: usize, _opts: &ComputeOpts) -> WrfResult<Vec<
+ 
+     let mut slp = vec![0.0f64; nxy];
+ 
+-    slp.iter_mut().enumerate().for_each(|(ij, slp_val)| {
++    slp.par_iter_mut().enumerate().for_each(|(ij, slp_val)| {
+         let p_sfc = pres[ij]; // k=0 surface pressure
+ 
+         // Step 1: Find the level ~PCONST above the surface.
+@@ -155,10 +157,10 @@ pub fn compute_omega(f: &WrfFile, t: usize, _opts: &ComputeOpts) -> WrfResult<Ve
+     let tk = f.temperature(t)?;
+     let qv = f.qvapor(t)?;
+ 
+-    Ok(w.iter()
+-        .zip(pres.iter())
+-        .zip(tk.iter())
+-        .zip(qv.iter())
++    Ok(w.par_iter()
++        .zip(pres.par_iter())
++        .zip(tk.par_iter())
++        .zip(qv.par_iter())
+         .map(|(((w, p), t_k), q)| {
+             let tv = t_k * (1.0 + 0.61 * q.max(0.0));
+             let rho = p / (RD * tv);
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/radar.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/radar.rs
+index 1d8e65b6a9d1e530384dc679d13df0b0d6f307d0..3548ac48f02394d83fe875a5ec23ee48811573d8 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/radar.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/radar.rs
+@@ -93,6 +93,19 @@ fn validate_field_len(name: &str, actual: usize, expected: usize) -> WrfResult<(
+     }
+ }
+ 
++/// `x.powf(1.75)`, without the call where `x` is +0.0 or -0.0: there powf
++/// returns +0.0 (C99 / IEEE 754 pow(±0, y) for y > 0 not an odd integer),
++/// which is what this returns. Every other x (NaN, inf, negative, positive)
++/// goes to powf. Most points of a grid hold no rain, snow or graupel.
++#[inline]
++fn pow_1_75(x: f64) -> f64 {
++    if x == 0.0 {
++        0.0
++    } else {
++        x.powf(1.75)
++    }
++}
++
+ #[derive(Clone, Copy)]
+ struct ReflectivityFactors {
+     rain: f64,
+@@ -100,6 +113,11 @@ struct ReflectivityFactors {
+     graupel: f64,
+     bright_snow: f64,
+     bright_graupel: f64,
++    /// `RN0_R.powf(0.75)`, `RN0_S.powf(0.75)`, `RN0_G.powf(0.75)`: the
++    /// constant-intercept denominators, once instead of at every point.
++    rn0_r_p: f64,
++    rn0_s_p: f64,
++    rn0_g_p: f64,
+ }
+ 
+ impl ReflectivityFactors {
+@@ -121,6 +139,9 @@ impl ReflectivityFactors {
+             graupel,
+             bright_snow: snow / ALPHA,
+             bright_graupel: graupel / ALPHA,
++            rn0_r_p: RN0_R.powf(0.75),
++            rn0_s_p: RN0_S.powf(0.75),
++            rn0_g_p: RN0_G.powf(0.75),
+         }
+     }
+ }
+@@ -188,9 +209,15 @@ fn dbz_at_point(
+         (RN0_R, RN0_S, RN0_G)
+     };
+ 
+-    let z_r = factors.rain * (rhoair * qra).powf(1.75) / ronv.powf(0.75);
+-    let z_s = factor_s * (rhoair * qsn).powf(1.75) / sonv.powf(0.75);
+-    let z_g = factor_g * (rhoair * qgr).powf(1.75) / gonv.powf(0.75);
++    let (ronv_p, sonv_p, gonv_p) = if options.use_varint {
++        (ronv.powf(0.75), sonv.powf(0.75), gonv.powf(0.75))
++    } else {
++        // the constant intercepts' powers, computed once by the same powf
++        (factors.rn0_r_p, factors.rn0_s_p, factors.rn0_g_p)
++    };
++    let z_r = factors.rain * pow_1_75(rhoair * qra) / ronv_p;
++    let z_s = factor_s * pow_1_75(rhoair * qsn) / sonv_p;
++    let z_g = factor_g * pow_1_75(rhoair * qgr) / gonv_p;
+ 
+     // Rust and the wrf-python Fortran build both select the finite floor when
+     // z_e is NaN, yielding -30 dBZ for non-finite input cells.
+@@ -265,16 +292,17 @@ pub fn compute_maxdbz(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Ve
+     let nxy = f.nxy();
+     let nz = f.nz;
+ 
++    // Columns are independent; each column keeps the k order of the
++    // comparisons, so the result is the same at any thread count.
+     let mut maxdbz = vec![f64::NEG_INFINITY; nxy];
+-    for k in 0..nz {
+-        let offset = k * nxy;
+-        for ij in 0..nxy {
+-            let val = dbz_3d[offset + ij];
+-            if val > maxdbz[ij] {
+-                maxdbz[ij] = val;
++    maxdbz.par_iter_mut().enumerate().for_each(|(ij, m)| {
++        for k in 0..nz {
++            let val = dbz_3d[k * nxy + ij];
++            if val > *m {
++                *m = val;
+             }
+         }
+-    }
++    });
+     Ok(maxdbz)
+ }
+ 
+@@ -282,6 +310,117 @@ pub fn compute_maxdbz(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Ve
+ mod tests {
+     use super::*;
+ 
++    /// The v0.2.50 `dbz_at_point`, unchanged (powf at every point; the
++    /// intercepts through `black_box` so the compiler cannot fold them).
++    fn dbz_at_point_v0_2_50(
++        point: ReflectivityPoint,
++        options: ReflectivityOptions,
++        factors: ReflectivityFactors,
++    ) -> f64 {
++        let qvp = clamp_negative_to_zero(point.qvapor);
++        let virtual_t = point.temperature_k * (0.622 + qvp) / (0.622 * (1.0 + qvp));
++        let rhoair = point.pressure_pa / (RD * virtual_t);
++        let (qra, qsn) =
++            rain_and_snow_for_dbz(point.qrain, point.qsnow, options.sn0, point.temperature_k);
++        let qgr = clamp_negative_to_zero(point.qgraupel);
++        let (factor_s, factor_g) = if options.use_liqskin && point.temperature_k > CELKEL {
++            (factors.bright_snow, factors.bright_graupel)
++        } else {
++            (factors.snow, factors.graupel)
++        };
++        let (ronv, sonv, gonv) = if options.use_varint {
++            let temp_c = (point.temperature_k - CELKEL).min(-0.001);
++            let sonv_v = (2.0e6 * (-0.12 * temp_c).exp()).min(2.0e8);
++            let gonv_v = if qgr > R1 {
++                let g = 2.38 * (PI * RHO_G / (rhoair * qgr)).powf(0.92);
++                g.max(1.0e4).min(GON)
++            } else {
++                GON
++            };
++            let ronv_v = if qra > R1 {
++                RON_CONST1R * ((RON_QR0 - qra) / RON_DELQR0).tanh() + RON_CONST2R
++            } else {
++                RON2
++            };
++            (ronv_v, sonv_v, gonv_v)
++        } else {
++            (
++                std::hint::black_box(RN0_R),
++                std::hint::black_box(RN0_S),
++                std::hint::black_box(RN0_G),
++            )
++        };
++        let z_r = factors.rain * (rhoair * qra).powf(1.75) / ronv.powf(0.75);
++        let z_s = factor_s * (rhoair * qsn).powf(1.75) / sonv.powf(0.75);
++        let z_g = factor_g * (rhoair * qgr).powf(1.75) / gonv.powf(0.75);
++        let z_e = (z_r + z_s + z_g).max(0.001);
++        10.0 * z_e.log10()
++    }
++
++    #[test]
++    fn pow_1_75_is_powf_bit_for_bit() {
++        let mut x = 0x1234_5678_9abc_def0_u64;
++        let mut vals = vec![0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e-300, -1e-300];
++        for _ in 0..200_000 {
++            x ^= x << 13;
++            x ^= x >> 7;
++            x ^= x << 17;
++            vals.push(f64::from_bits(x));
++            vals.push((x >> 11) as f64 / (1u64 << 53) as f64 * 1e-2);
++        }
++        for v in vals {
++            assert_eq!(pow_1_75(v).to_bits(), v.powf(1.75).to_bits(), "x = {v:e}");
++        }
++    }
++
++    #[test]
++    fn dbz_at_point_matches_v0_2_50_bit_for_bit() {
++        let factors = ReflectivityFactors::new();
++        let mut x = 99_u64;
++        let mut u = || {
++            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            (x >> 11) as f64 / (1u64 << 53) as f64
++        };
++        for case in 0..300_000 {
++            let q = |u: f64, w: f64| -> f64 {
++                // a third of the points dry, some negative, some tiny, some large
++                if u < 0.33 {
++                    0.0
++                } else if u < 0.40 {
++                    -0.0
++                } else if u < 0.45 {
++                    -1e-6 * w
++                } else if u < 0.50 {
++                    1e-12 * w
++                } else {
++                    0.02 * w
++                }
++            };
++            let point = ReflectivityPoint {
++                pressure_pa: if case % 997 == 0 { f64::NAN } else { 5000.0 + 100_000.0 * u() },
++                temperature_k: if case % 991 == 0 { f64::NAN } else { 200.0 + 120.0 * u() },
++                qvapor: q(u(), u()),
++                qrain: q(u(), u()),
++                qsnow: q(u(), u()),
++                qgraupel: q(u(), u()),
++            };
++            for (sn0, use_varint, use_liqskin) in [
++                (true, false, false),
++                (false, false, false),
++                (true, true, false),
++                (true, false, true),
++                (false, true, true),
++            ] {
++                let options = ReflectivityOptions { sn0, use_varint, use_liqskin };
++                assert_eq!(
++                    dbz_at_point(point, options, factors).to_bits(),
++                    dbz_at_point_v0_2_50(point, options, factors).to_bits(),
++                    "case {case}"
++                );
++            }
++        }
++    }
++
+     fn assert_point_matches_wrf_python(
+         point: ReflectivityPoint,
+         sn0: bool,
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/srh.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/srh.rs
+index 289115b2f6328e35174b60e664a40ff2f79d6848..0507c545a5950cbf8b3aacb75da40ac1b646e2ee 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/srh.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/srh.rs
+@@ -17,11 +17,12 @@ fn resolved_storm_motion_method(opts: &ComputeOpts) -> StormMotionMethod {
+         .unwrap_or(StormMotionMethod::PressureWeighted)
+ }
+ 
+-fn bunkers_cache_key(method: StormMotionMethod) -> &'static str {
+-    match method {
+-        StormMotionMethod::PressureWeighted => "bunkers_stack_pw",
+-        StormMotionMethod::NonPressureWeighted => "bunkers_stack_npw",
+-    }
++fn bunkers_cache_key(t: usize, method: StormMotionMethod) -> String {
++    let method = match method {
++        StormMotionMethod::PressureWeighted => "pw",
++        StormMotionMethod::NonPressureWeighted => "npw",
++    };
++    format!("bunkers_stack_{t}_{method}")
+ }
+ 
+ fn pack_bunkers_stack(
+@@ -194,8 +195,8 @@ fn compute_bunkers_columns(
+ ) -> WrfResult<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+     let storm_motion_method = resolved_storm_motion_method(opts);
+     let nxy = f.nx * f.ny;
+-    let cache_key = bunkers_cache_key(storm_motion_method);
+-    if let Some(stacked) = f.cached_field(cache_key) {
++    let cache_key = bunkers_cache_key(t, storm_motion_method);
++    if let Some(stacked) = f.cached_field(&cache_key) {
+         if let Some(fields) = unpack_bunkers_stack(&stacked, nxy) {
+             return Ok(fields);
+         }
+@@ -268,7 +269,7 @@ fn compute_bunkers_columns(
+     }
+ 
+     let stacked = pack_bunkers_stack(&rm_u, &rm_v, &lm_u, &lm_v, &mn_u, &mn_v);
+-    f.store_cached_field(cache_key.to_string(), stacked);
++    f.store_cached_field(cache_key, stacked);
+     Ok((rm_u, rm_v, lm_u, lm_v, mn_u, mn_v))
+ }
+ 
+@@ -527,12 +528,20 @@ mod tests {
+     #[test]
+     fn bunkers_cache_key_tracks_method() {
+         assert_eq!(
+-            bunkers_cache_key(StormMotionMethod::PressureWeighted),
+-            "bunkers_stack_pw"
++            bunkers_cache_key(0, StormMotionMethod::PressureWeighted),
++            "bunkers_stack_0_pw"
+         );
+         assert_eq!(
+-            bunkers_cache_key(StormMotionMethod::NonPressureWeighted),
+-            "bunkers_stack_npw"
++            bunkers_cache_key(0, StormMotionMethod::NonPressureWeighted),
++            "bunkers_stack_0_npw"
++        );
++    }
++
++    #[test]
++    fn bunkers_cache_key_tracks_time() {
++        assert_ne!(
++            bunkers_cache_key(0, StormMotionMethod::PressureWeighted),
++            bunkers_cache_key(1, StormMotionMethod::PressureWeighted)
+         );
+     }
+ }

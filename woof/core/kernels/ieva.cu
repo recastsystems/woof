@@ -27,7 +27,28 @@
 // divisor that is a Fortran constant (alpha_max, the 0.25 and 0.5 halving
 // is a product) and g arrives as a kernel argument, not a literal: NVRTC
 // may turn a division by a literal into a multiply by its reciprocal on
-// sm_120 (A146).
+// sm_120 (A146).  That is what strict numerics runs (``flux = 0``).
+//
+// FAST NUMERICS, THE DEFAULT (``flux = 1``, gpuwm/core/ieva.py flux_form),
+// corrects two defects WRF's routines carry, each measured on a real HRRR
+// start (CHANGELOG 3.0.16):
+//  * CALC_MUT_NEW integrates the divergence with dnw < 0 and then SUBTRACTS
+//    it, so the estimated column mass moves against the acoustic step's
+//    (advance_mu_t adds sum dnw*msftx*msfty*div + mu_tend); it also drops
+//    msfty.  ieva_mut_new adds it, with both map factors and rmu_t, and
+//    leaves the forced frame row to rmu_t as advance_mu_t does.
+//  * The s/u/v/w solves solve for the coupled increment with coefficients
+//    divided by the ROW's new mass, so the flux a row takes from its
+//    neighbour is that neighbour's increment over the wrong level's mass.
+//    Under the hybrid coordinate (c1 < 1 aloft) the face flux leaving one
+//    level is not the one entering the next and the column total drifts;
+//    the scalar and theta solves also leave out the map factor their update
+//    applies.  The default rows (flux_row) solve for the new primitive value
+//    with the whole row multiplied by its new mass and return the explicit
+//    tendency minus the divergence of the upwind face fluxes of that
+//    solution, so every face flux leaves one level and enters the next.
+//    With sigma levels and no map factor this is WRF's system multiplied
+//    through by the mass, the same solution to rounding.
 //
 // Index conventions (0-based, ArWen's (k, j, i) C order): w levels
 // 0..nz, mass levels 0..nz-1; WRF's 1-based w level k is kw = k-1 here and
@@ -100,6 +121,30 @@ static __device__ __forceinline__ double upwind_rhs(
                              d_mul(btmp, (double)x_k)),
                        d_mul(ct, (double)x_kp1));
     return d_sub((double)lead, d_mul((double)mass, sum));
+}
+
+// Default arithmetic: one row of the conservative system for the new
+// primitive value x at a level,
+//   a*x(k-1) + b*x(k) + c*x(k+1) = mass_old*x_old(k) + dt*msf*tend(k),
+// i.e. mass_new*x(k) + dt*msf*rd*(F(top) - F(bottom)) on the left, with the
+// upwind face fluxes F = rom*x of the solution.  WRF's row times mass_new.
+static __device__ __forceinline__ void flux_row(
+    float rl, float rr, float rd, float msf, float dt, float mass_new,
+    double &a, double &b, double &c)
+{
+    const double h = (double)dt * (double)msf * (double)rd;
+    const double L = h * (double)rl, R = h * (double)rr;
+    a = L > 0.0 ? -L : 0.0;
+    c = R < 0.0 ? R : 0.0;
+    b = (double)mass_new + (R > 0.0 ? R : 0.0) - (L < 0.0 ? L : 0.0);
+}
+
+// The upwind flux rom*x through one face of a row, chosen exactly as that
+// row's coefficients choose it: the level below when rom*rd > 0.
+static __device__ __forceinline__ double face_flux(
+    float rom, float rd, double below, double above)
+{
+    return (double)rom * (((double)rom * (double)rd > 0.0) ? below : above);
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +241,12 @@ void ieva_ww_split(const float* __restrict__ ww,
 // summed bottom-up in one FP32 accumulator; mut_new = mut_old - dt*dmdt.
 // Without map factors WRF's msftx = msfuy = msfvx_inv = 1, so the
 // numerator is ``one`` and the other two factors are skipped (exact).
+//
+// Default arithmetic (``flux = 1``) is advance_mu_t's own integral instead:
+//   mut_new = mut_old + dt*(msft*msft*sum_k dnw(k)*bracket(k) + rmu)
+// (dnw < 0, so a column whose faces export mass loses it), with the
+// forced frame row (``ring`` wide) advanced by rmu alone.  WRF's form above
+// moves the estimate the opposite way (file head).
 extern "C" __global__
 void ieva_mut_new(const float* __restrict__ u,
                   const float* __restrict__ v,
@@ -210,6 +261,8 @@ void ieva_mut_new(const float* __restrict__ u,
                   const float* __restrict__ msfv,
                   float rdx, float rdy, float dt, float one, int has_msf,
                   float* __restrict__ mut_new,
+                  const float* __restrict__ dnw,
+                  const float* __restrict__ rmu, int ring, int flux,
                   int nz, int ny, int nx)
 {
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -219,6 +272,33 @@ void ieva_mut_new(const float* __restrict__ u,
     const size_t nxu = (size_t)nx + 1;
     const size_t fu = (size_t)j * nxu + i;          // west face of column
     const size_t fv = (size_t)j * nx + i;           // south face of column
+    if (flux) {
+        if (i < ring || j < ring || i >= nx - ring || j >= ny - ring) {
+            mut_new[c] = f_add(mut_old[c], f_mul(dt, rmu[c]));
+            return;
+        }
+        const float m = has_msf ? msft[c] : one;
+        const float m2 = f_mul(m, m);
+        float sum = 0.0f;
+        for (int k = 0; k < nz; ++k) {
+            const size_t uk = (size_t)k * ny * nxu + fu;
+            const size_t vk = (size_t)k * (ny + 1) * nx + fv;
+            float ae = f_mul(f_add(f_mul(c1h[k], muu[fu + 1]), c2h[k]), u[uk + 1]);
+            float aw = f_mul(f_add(f_mul(c1h[k], muu[fu]), c2h[k]), u[uk]);
+            float bn = f_mul(f_add(f_mul(c1h[k], muv[fv + nx]), c2h[k]), v[vk + nx]);
+            float bs = f_mul(f_add(f_mul(c1h[k], muv[fv]), c2h[k]), v[vk]);
+            if (has_msf) {
+                ae = f_div(ae, msfu[fu + 1]);
+                aw = f_div(aw, msfu[fu]);
+                bn = f_div(bn, msfv[fv + nx]);
+                bs = f_div(bs, msfv[fv]);
+            }
+            float bracket = f_add(f_mul(rdx, f_sub(ae, aw)), f_mul(rdy, f_sub(bn, bs)));
+            sum = f_add(sum, f_mul(dnw[k], bracket));
+        }
+        mut_new[c] = f_add(mut_old[c], f_mul(dt, f_add(f_mul(m2, sum), rmu[c])));
+        return;
+    }
     float numer = has_msf ? msft[c] : one;
     float inv_n = one, inv_s = one;
     if (has_msf) {                                  // msfvx_inv = 1./msfvx
@@ -293,6 +373,7 @@ void ieva_solve_s(float* __restrict__ tend,
                   const float* __restrict__ mut_new,
                   const float* __restrict__ rdnw,
                   float dt, float one, float zero,
+                  const float* __restrict__ msft, int has_msf, int flux,
                   int nz, int ny, int nx)
 {
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -301,6 +382,34 @@ void ieva_solve_s(float* __restrict__ tend,
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
     const float mo = mut_old[c], mn = mut_new[c];
+    if (flux) {
+        // Default arithmetic: the new value with the update's map factor
+        // (rk_update_scalar and the acoustic theta step multiply the
+        // tendency by msft), then the flux-divergence tendency.
+        const float msf = has_msf ? msft[c] : one;
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * st + c;
+            float x = pert[p];
+            if (base_mode == 1) x = f_add(f_sub(base[k], shift), x);
+            else if (base_mode == 2) x = f_add(f_sub(base[p], shift), x);
+            const float mass_new = f_add(f_mul(c1h[k], mn), c2h[k]);
+            const float mass_old = f_add(f_mul(c1h[k], mo), c2h[k]);
+            double at, bt, ct;
+            flux_row(rom[p], rom[p + st], rdnw[k], msf, dt, mass_new, at, bt, ct);
+            const double rt = (double)mass_old * (double)x
+                            + (double)dt * (double)msf * (double)tend[p];
+            thomas_forward(k, 0, at, bt, ct_prev, rt, bet, gam, bb);
+            ct_prev = ct;
+        }
+        thomas_backward(0, nz - 1, gam, bb);
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * st + c;
+            const double fb = face_flux(rom[p], rdnw[k], k > 0 ? bb[k - 1] : bb[k], bb[k]);
+            const double ft = face_flux(rom[p + st], rdnw[k], bb[k], k + 1 < nz ? bb[k + 1] : bb[k]);
+            tend[p] = __double2float_rn((double)tend[p] - (double)rdnw[k] * (ft - fb));
+        }
+        return;
+    }
     for (int k = 0; k < nz; ++k) {
         int km1 = (k == 0) ? 0 : k - 1;
         int kp1 = (k == nz - 1) ? nz - 1 : k + 1;
@@ -354,7 +463,7 @@ void ieva_solve_u(float* __restrict__ tend,
                   float dt, float one, float zero, float half,
                   int has_msf, int periodic, int f_lo, int f_hi,
                   const float* __restrict__ legacy_face, int legacy,
-                  int nz, int ny, int nx)
+                  int flux, int nz, int ny, int nx)
 {
     size_t t = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     int nfaces = f_hi - f_lo + 1;
@@ -373,6 +482,35 @@ void ieva_solve_u(float* __restrict__ tend,
     float msf = has_msf ? msfu[fc] : one;
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
+    if (flux) {
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * stu + fc;
+            const float rl = f_mul(half, f_add(rom[(size_t)k * st + row + ib],
+                                               rom[(size_t)k * st + row + ia]));
+            const float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + row + ib],
+                                               rom[(size_t)(k + 1) * st + row + ia]));
+            const float mass_new = f_add(f_mul(c1h[k], mn), c2h[k]);
+            const float mass_old = f_add(f_mul(c1h[k], mo), c2h[k]);
+            double at, bt, ct;
+            flux_row(rl, rr, rdnw[k], msf, dt, mass_new, at, bt, ct);
+            const double rt = (double)mass_old * (double)u_old[p]
+                            + (double)dt * (double)msf * (double)tend[p];
+            thomas_forward(k, 0, at, bt, ct_prev, rt, bet, gam, bb);
+            ct_prev = ct;
+        }
+        thomas_backward(0, nz - 1, gam, bb);
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * stu + fc;
+            const float rl = f_mul(half, f_add(rom[(size_t)k * st + row + ib],
+                                               rom[(size_t)k * st + row + ia]));
+            const float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + row + ib],
+                                               rom[(size_t)(k + 1) * st + row + ia]));
+            const double fb = face_flux(rl, rdnw[k], k > 0 ? bb[k - 1] : bb[k], bb[k]);
+            const double ft = face_flux(rr, rdnw[k], bb[k], k + 1 < nz ? bb[k + 1] : bb[k]);
+            tend[p] = __double2float_rn((double)tend[p] - (double)rdnw[k] * (ft - fb));
+        }
+        return;
+    }
     for (int k = 0; k < nz; ++k) {
         int km1 = (k == 0) ? 0 : k - 1;
         int kp1 = (k == nz - 1) ? nz - 1 : k + 1;
@@ -428,7 +566,7 @@ void ieva_solve_v(float* __restrict__ tend,
                   float dt, float one, float zero, float half,
                   int has_msf, int periodic, int f_lo, int f_hi,
                   const float* __restrict__ legacy_face, int legacy,
-                  int nz, int ny, int nx)
+                  int flux, int nz, int ny, int nx)
 {
     size_t t = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     int nfaces = f_hi - f_lo + 1;
@@ -445,6 +583,35 @@ void ieva_solve_v(float* __restrict__ tend,
     float msf = has_msf ? msfv[fc] : one;
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
+    if (flux) {
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * stv + fc;
+            const float rl = f_mul(half, f_add(rom[(size_t)k * st + (size_t)jb * nx + i],
+                                               rom[(size_t)k * st + (size_t)ja * nx + i]));
+            const float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + (size_t)jb * nx + i],
+                                               rom[(size_t)(k + 1) * st + (size_t)ja * nx + i]));
+            const float mass_new = f_add(f_mul(c1h[k], mn), c2h[k]);
+            const float mass_old = f_add(f_mul(c1h[k], mo), c2h[k]);
+            double at, bt, ct;
+            flux_row(rl, rr, rdnw[k], msf, dt, mass_new, at, bt, ct);
+            const double rt = (double)mass_old * (double)v_old[p]
+                            + (double)dt * (double)msf * (double)tend[p];
+            thomas_forward(k, 0, at, bt, ct_prev, rt, bet, gam, bb);
+            ct_prev = ct;
+        }
+        thomas_backward(0, nz - 1, gam, bb);
+        for (int k = 0; k < nz; ++k) {
+            const size_t p = (size_t)k * stv + fc;
+            const float rl = f_mul(half, f_add(rom[(size_t)k * st + (size_t)jb * nx + i],
+                                               rom[(size_t)k * st + (size_t)ja * nx + i]));
+            const float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + (size_t)jb * nx + i],
+                                               rom[(size_t)(k + 1) * st + (size_t)ja * nx + i]));
+            const double fb = face_flux(rl, rdnw[k], k > 0 ? bb[k - 1] : bb[k], bb[k]);
+            const double ft = face_flux(rr, rdnw[k], bb[k], k + 1 < nz ? bb[k + 1] : bb[k]);
+            tend[p] = __double2float_rn((double)tend[p] - (double)rdnw[k] * (ft - fb));
+        }
+        return;
+    }
     for (int k = 0; k < nz; ++k) {
         int km1 = (k == 0) ? 0 : k - 1;
         int kp1 = (k == nz - 1) ? nz - 1 : k + 1;
@@ -622,7 +789,7 @@ void ieva_solve_w(float* __restrict__ tend,
                   float rdx, float rdy, float dt, float g,
                   float one, float zero, float half,
                   int has_msf, int bx, int by, int legacy,
-                  int nz, int ny, int nx)
+                  int flux, int nz, int ny, int nx)
 {
     size_t c = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t st = (size_t)ny * nx;
@@ -633,30 +800,41 @@ void ieva_solve_w(float* __restrict__ tend,
     const int kend = nz - 1;
     double gam[IEVA_KMAX], bb[IEVA_KMAX];
     double bet = 0.0, ct_prev = 0.0;
+    // Default arithmetic: the boundary w values themselves (the surface w
+    // after dt and the top's from the geopotential), which the flux rows
+    // take as known neighbours and the face fluxes of the result read.
+    double w_bot = 0.0, w_top = 0.0;
     for (int k = 1; k <= kend; ++k) {
         float mass_new = f_add(f_mul(c1f[k], mn), c2f[k]);
         float rl = f_mul(half, f_add(rom[(size_t)(k - 1) * st + c],
                                      rom[(size_t)k * st + c]));
         float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + c],
                                      rom[(size_t)k * st + c]));
-        float wiL = f_mul(rl, rdn[k]);
-        float wiR = f_mul(rr, rdn[k]);
-        if (has_msf) {
-            wiL = f_mul(wiL, msf);
-            wiR = f_mul(wiR, msf);
-        }
-        wiL = f_div(wiL, mass_new);
-        wiR = f_div(wiR, mass_new);
-        double at, ct, btmp;
-        upwind_coefficients(wiL, wiR, dt, zero, at, ct, btmp);
-        double bt = d_add((double)one, btmp);
+        double at, ct, bt, rt;
         float mass_old = f_add(f_mul(c1f[k], mo), c2f[k]);
-        float lead = f_mul(dt, tend[(size_t)k * st + c]);
-        if (has_msf) lead = f_mul(lead, msf);
-        double rt = upwind_rhs(lead, mass_old, at, btmp, ct,
-                               w_old[(size_t)(k - 1) * st + c],
-                               w_old[(size_t)k * st + c],
-                               w_old[(size_t)(k + 1) * st + c]);
+        if (flux) {
+            flux_row(rl, rr, rdn[k], msf, dt, mass_new, at, bt, ct);
+            rt = (double)mass_old * (double)w_old[(size_t)k * st + c]
+               + (double)dt * (double)msf * (double)tend[(size_t)k * st + c];
+        } else {
+            float wiL = f_mul(rl, rdn[k]);
+            float wiR = f_mul(rr, rdn[k]);
+            if (has_msf) {
+                wiL = f_mul(wiL, msf);
+                wiR = f_mul(wiR, msf);
+            }
+            wiL = f_div(wiL, mass_new);
+            wiR = f_div(wiR, mass_new);
+            double btmp;
+            upwind_coefficients(wiL, wiR, dt, zero, at, ct, btmp);
+            bt = d_add((double)one, btmp);
+            float lead = f_mul(dt, tend[(size_t)k * st + c]);
+            if (has_msf) lead = f_mul(lead, msf);
+            rt = upwind_rhs(lead, mass_old, at, btmp, ct,
+                            w_old[(size_t)(k - 1) * st + c],
+                            w_old[(size_t)k * st + c],
+                            w_old[(size_t)(k + 1) * st + c]);
+        }
         float mass = f_add(f_mul(c1f[k], mt), c2f[k]);
         if (k == 1) {
             // dw = msfty*.5*rdy*( (ht(j+1)-ht(j))*(cf1*vt(1,j+1)+cf2*vt(2,j+1)+cf3*vt(3,j+1))
@@ -696,9 +874,14 @@ void ieva_solve_w(float* __restrict__ tend,
             float xterm = f_add(f_mul(f_sub(he, h0), uce), f_mul(f_sub(h0, hw), ucw));
             float dw = f_add(f_mul(f_mul(f_mul(msf, half), rdy), yterm),
                              f_mul(f_mul(f_mul(msf, half), rdx), xterm));
-            // rt = rt - (c1(k)*mut+c2(k))*at*dt_rk*dw
-            rt = d_sub(rt, d_mul(d_mul(d_mul((double)mass, at), (double)dt),
-                                 (double)dw));
+            if (flux) {
+                w_bot = (double)w_old[c] + (double)dt * (double)dw;
+                rt -= at * w_bot;
+            } else {
+                // rt = rt - (c1(k)*mut+c2(k))*at*dt_rk*dw
+                rt = d_sub(rt, d_mul(d_mul(d_mul((double)mass, at), (double)dt),
+                                     (double)dw));
+            }
         }
         if (k == kend) {
             // dw = msfty*((ph_new(k+1)-ph_old(k+1))/dt_rk/g - ph_tend(k+1)/(c1(k)*mut+c2(k))/g)
@@ -717,14 +900,34 @@ void ieva_solve_w(float* __restrict__ tend,
                 if (has_msf) dw = f_mul(msf, dw);
                 dw = f_div(dw, g);
             }
-            // rt = rt - (c1(k)*mut+c2(k))*ct*(dw - w_old(k+1))
-            rt = d_sub(rt, d_mul(d_mul((double)mass, ct),
-                                 (double)f_sub(dw, w_old[top])));
+            if (flux) {
+                w_top = (double)dw;
+                rt -= ct * w_top;
+            } else {
+                // rt = rt - (c1(k)*mut+c2(k))*ct*(dw - w_old(k+1))
+                rt = d_sub(rt, d_mul(d_mul((double)mass, ct),
+                                     (double)f_sub(dw, w_old[top])));
+            }
         }
         thomas_forward(k, 1, at, bt, ct_prev, rt, bet, gam, bb);
         ct_prev = ct;
     }
     thomas_backward(1, kend, gam, bb);
+    if (flux) {
+        bb[0] = w_bot;
+        bb[kend + 1] = w_top;
+        for (int k = 1; k <= kend; ++k) {
+            const size_t p = (size_t)k * st + c;
+            const float rl = f_mul(half, f_add(rom[(size_t)(k - 1) * st + c],
+                                               rom[(size_t)k * st + c]));
+            const float rr = f_mul(half, f_add(rom[(size_t)(k + 1) * st + c],
+                                               rom[(size_t)k * st + c]));
+            const double fb = face_flux(rl, rdn[k], bb[k - 1], bb[k]);
+            const double ft = face_flux(rr, rdn[k], bb[k], bb[k + 1]);
+            tend[p] = __double2float_rn((double)tend[p] - (double)rdn[k] * (ft - fb));
+        }
+        return;
+    }
     for (int k = 1; k <= kend; ++k) {
         float out = f_div(__double2float_rn(bb[k]), dt);
         if (has_msf) out = f_div(out, msf);

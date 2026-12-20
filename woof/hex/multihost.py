@@ -479,6 +479,7 @@ class LaunchSession:
         self.address = self._address()
         self.processes: dict[int, subprocess.Popen] = {}
         self.failures: dict[int, str] = {}
+        self._failure_callbacks: list = []
         self._links: dict[int, Any] = {}
         self._lifelines: dict[int, socket.socket] = {}
         self._finished = False
@@ -597,6 +598,23 @@ class LaunchSession:
                     link.shutdown()
                 except Exception:
                     pass
+            for callback in list(getattr(self, "_failure_callbacks", ())):
+                try:
+                    callback(self.failures[host])
+                except Exception:
+                    pass
+
+    def on_failure(self, callback) -> None:
+        """Call ``callback(reason)`` when another host's process exits non-zero (at once if one already has).
+
+        THE BREAKAGE THIS PREVENTS (woof hex 0.7.6, two boxes, 9 Dec 2026): a joined host refused and exited 1, the
+        lead only shut its host links, and the lead's own ranks waited in their NCCL exchange at 100 % CPU for ten
+        minutes until stopped by hand.  The lead's rank group registers its abort here, so a failed host stops it.
+        """
+        self._failure_callbacks.append(callback)
+        reason = self.failure()
+        if reason is not None:
+            callback(reason)
 
     def failure(self) -> str | None:
         return next(iter(self.failures.values()), None)

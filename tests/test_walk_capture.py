@@ -352,13 +352,19 @@ def test_a_gap_between_two_prints_counts_as_silence(tmp_path):
         tmp_path,
         [{"id": "gappy", "argv": [
             PY, "-u", "-c",
-            "import time; print('start', flush=True); time.sleep(1.0); "
+            "import time; print('start', flush=True); time.sleep(5.0); "
             "print('end', flush=True)"]}],
-        settings={"slow_seconds": 60, "quiet_seconds": 0.6},
+        settings={"slow_seconds": 60, "quiet_seconds": 4.0},
     )
     step = document["steps"][0]
-    assert step["first_output_seconds"] < 0.6
-    assert step["max_silence_seconds"] >= 1.0
+    # The interpreter's start is silence too, so it must stay under the gap
+    # for the gap to be what is measured; 4 s leaves a loaded host room.
+    assert step["first_output_seconds"] < 4.0
+    # The gap is timed between the two lines' arrival, so a late read of the
+    # first under load makes it a little under the 5.0 s sleep (0.998 seen
+    # for a 1.0 s sleep on a loaded node); what counts is that it passes
+    # quiet_seconds.
+    assert step["max_silence_seconds"] >= 4.9
     assert any(flag["code"] == "silent" for flag in step["flags"])
     assert "gap in output" in "".join(f["label"] for f in step["flags"])
 

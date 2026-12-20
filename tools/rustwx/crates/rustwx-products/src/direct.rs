@@ -6,9 +6,8 @@ use rustwx_models::{LatestRun, PlotRecipe, plot_recipe};
 #[cfg(test)]
 use rustwx_models::{PlotRecipeFetchMode, plot_recipe_fetch_plan};
 use rustwx_render::{
-    Color, ContourLayer, PanelGridLayout, PanelPadding, PngCompressionMode, PngWriteOptions,
-    ProductVisualMode, ProjectedMap, RenderImageTiming, RenderStateTiming, WindBarbLayer,
-    WindStreamlineLayer, draw_centered_text_line, render_panel_grid, save_png_profile_with_options,
+    ContourLayer, PngCompressionMode, PngWriteOptions, ProductVisualMode, ProjectedMap, RenderImageTiming,
+    RenderStateTiming, WindBarbLayer, WindStreamlineLayer, save_png_profile_with_options,
     save_rgba_png_profile_with_options,
 };
 #[cfg(test)]
@@ -53,7 +52,8 @@ pub(crate) use batch::{
     prepare_direct_batch_from_loaded, run_direct_batch_from_loaded, run_direct_batch_from_prepared,
 };
 pub use batch::{run_direct_batch, run_hrrr_direct_batch};
-use composite::{CompositePanelSpec, composite_panel_spec};
+pub use composite::CompositeDoesNotFit;
+use composite::{CompositePanelSpec, composite_panel_spec, composite_sheet};
 #[cfg(test)]
 use domain::{
     DirectGridCrop, crop_for_direct_grid, crop_latlon_grid_for_direct,
@@ -85,6 +85,7 @@ use projection::{
     presentation_frame_bounds_for_grid, presentation_projection_for_bounds,
     reference_latitude_for_projection_variant,
 };
+use projection::build_sheet_member_map;
 pub use projection::{
     build_full_domain_projected_map_with_projection, full_domain_panel_resolved_projection,
     build_natural_projected_map_with_projection,
@@ -92,7 +93,7 @@ pub use projection::{
     build_projected_map_with_projection, build_requested_projected_map_with_projection,
     direct_map_frame_aspect_ratio, model_data_domain_frame_for_projection,
     frame_short_side_km, natural_grid_aspect, panel_resolved_projection, plan_canvas_for_grid,
-    planned_place_labels,
+    PlannedPanelMap, panel_frame_aspect, panel_map_on_plan, plan_panel_map, planned_place_labels,
     project_points_with_projection, requested_panel_resolved_projection,
 };
 pub(crate) use query::{load_direct_sampled_fields_from_latest, required_direct_fetch_products};
@@ -107,9 +108,10 @@ use rendering::{
     should_render_overlay_only, visual_mode_for_direct_recipe,
 };
 pub(crate) use rendering::{direct_fill_unit_conversion, direct_recipe_render_controls};
+pub use rendering::{AmountPresentation, amount_presentation, winter_single_mm};
 #[cfg(test)]
 use titles::{apply_native_stat_title_prefix, native_stat_label_for_request};
-use titles::{direct_panel_title_for_request, direct_title_for_planned_product};
+use titles::direct_title_for_planned_product;
 pub(crate) use types::PreparedDirectBatch;
 pub use types::{
     DirectBatchReport, DirectBatchRequest, DirectFetchRuntimeInfo, DirectFetchTiming,
@@ -411,7 +413,7 @@ pub fn render_direct_recipes_chunked_from_loader(
         // The full-grid inputs leave RAM before any rendering starts; the
         // render workers only ever see the domain-cropped fields.
         drop(extracted);
-        extend_prepared_projected_maps(request, chunk, &domain_extracted, &mut prepared_accum)?;
+        extend_prepared_projected_maps(request, latest, chunk, &domain_extracted, &mut prepared_accum)?;
         let prepared: PreparedProjectedMaps = Arc::new(prepared_accum.clone());
         if prepared.is_empty() {
             // Mirrors the unchunked pass: no projected map means no
@@ -492,7 +494,7 @@ fn render_direct_recipes(
     let domain_extracted = crop_direct_fields_for_domain(extracted, crop_bounds)?;
     let extracted = &domain_extracted;
     let shared = DirectSharedRenderCaches::default();
-    let prepared_projected_maps = build_prepared_projected_maps(request, planned, extracted)?;
+    let prepared_projected_maps = build_prepared_projected_maps(request, latest, planned, extracted)?;
     if prepared_projected_maps.is_empty() {
         return Ok(Vec::new());
     }
@@ -567,7 +569,7 @@ fn render_cropped_direct_recipes(
             let projected_map_cache = Arc::clone(projected_map_cache);
             let prepared_projected_maps = Arc::clone(prepared_projected_maps);
             let next_index = &next_index;
-            handles.push(scope.spawn(
+            handles.push(rustwx_render::threads::spawn_scoped(scope, 
                 move || -> Result<Vec<(usize, DirectRenderedRecipe)>, std::io::Error> {
                     let mut worker_rendered = Vec::new();
                     loop {
@@ -704,11 +706,12 @@ fn projected_sample_selector(item: &PlannedDirectRecipe) -> Option<FieldSelector
 
 fn build_prepared_projected_maps(
     request: &DirectBatchRequest,
+    latest: &LatestRun,
     planned: &[PlannedDirectRecipe],
     extracted: &HashMap<FieldSelector, SelectedField2D>,
 ) -> Result<PreparedProjectedMaps, Box<dyn std::error::Error>> {
     let mut prepared = HashMap::new();
-    extend_prepared_projected_maps(request, planned, extracted, &mut prepared)?;
+    extend_prepared_projected_maps(request, latest, planned, extracted, &mut prepared)?;
     Ok(Arc::new(prepared))
 }
 
@@ -719,28 +722,33 @@ fn build_prepared_projected_maps(
 /// bounds, so build order cannot change its content.
 fn extend_prepared_projected_maps(
     request: &DirectBatchRequest,
+    latest: &LatestRun,
     planned: &[PlannedDirectRecipe],
     extracted: &HashMap<FieldSelector, SelectedField2D>,
     prepared: &mut HashMap<ProjectedMapCacheKey, ProjectedMap>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut requested = Vec::<(ProjectedMapCacheKey, ProductVisualMode, &SelectedField2D)>::new();
+    // A composite's members share one map at their sheet's cell size, framed by the sheet's own member plan.
+    type RequestedMap<'a> =
+        (ProjectedMapCacheKey, ProductVisualMode, &'a SelectedField2D, Option<rustwx_render::CanvasPlan>);
+    let mut requested = Vec::<RequestedMap<'_>>::new();
     for item in planned {
         if let Some(spec) = composite_panel_spec(item.recipe.slug) {
-            let spec = spec.scaled_for_request(request);
             let Some(first_field) =
                 projected_sample_selector(item).and_then(|selector| extracted.get(&selector))
             else {
                 continue;
             };
+            let member = composite_sheet(item.recipe, spec, request, latest, extracted)?.plan.member;
             requested.push((
                 projected_map_cache_key(
-                    spec.panel_width,
-                    spec.panel_height,
+                    member.canvas_w,
+                    member.canvas_h,
                     visual_mode_cache_key(ProductVisualMode::PanelMember),
                     first_field,
                 ),
                 ProductVisualMode::PanelMember,
                 first_field,
+                Some(member),
             ));
         } else if let Some((width, height, mode_key)) = standard_projected_key(request, item.recipe)
         {
@@ -756,28 +764,39 @@ fn extend_prepared_projected_maps(
                 projected_map_cache_key(width, height, mode_key, filled),
                 visual_mode_for_key(mode_key),
                 filled,
+                None,
             ));
         }
     }
 
-    for (cache_key, visual_mode, sample_field) in requested {
+    for (cache_key, visual_mode, sample_field, member) in requested {
         if prepared.contains_key(&cache_key) {
             continue;
         }
         let (width, height, _, _, _, _) = cache_key.clone();
-        let target_ratio = direct_map_frame_aspect_ratio(
-            visual_mode,
-            width,
-            height,
-            sample_field.projection.as_ref(),
-        );
-        let projected = build_projected_map_with_projection(
-            &sample_field.grid.lat_deg,
-            &sample_field.grid.lon_deg,
-            sample_field.projection.as_ref(),
-            request.domain.bounds,
-            target_ratio,
-        )?;
+        let projected = if let Some(member) = member {
+            build_sheet_member_map(
+                &sample_field.grid.lat_deg,
+                &sample_field.grid.lon_deg,
+                sample_field.projection.as_ref(),
+                request.domain.bounds,
+                &member,
+            )?
+        } else {
+            let target_ratio = direct_map_frame_aspect_ratio(
+                visual_mode,
+                width,
+                height,
+                sample_field.projection.as_ref(),
+            );
+            build_projected_map_with_projection(
+                &sample_field.grid.lat_deg,
+                &sample_field.grid.lon_deg,
+                sample_field.projection.as_ref(),
+                request.domain.bounds,
+                target_ratio,
+            )?
+        };
         prepared.insert(cache_key, projected);
     }
     Ok(())
@@ -843,7 +862,7 @@ fn render_direct_recipe(
     ) = if let Some(spec) = composite_panel_spec(item.recipe.slug) {
         render_direct_composite_panel(
             item.recipe,
-            spec.scaled_for_request(request),
+            spec,
             request,
             latest,
             extracted,
@@ -928,6 +947,7 @@ fn render_direct_recipe(
             render_bounds,
             request.output_width,
             request.output_height,
+            None,
             contour_layer_cache,
             barb_layer_cache,
             streamline_layer_cache,
@@ -1083,20 +1103,23 @@ fn render_direct_recipe(
     })
 }
 
-/// The sheet a composite product is laid out on under auto layout: the
-/// domain's planned canvas says the grid's shape, the table says how many
-/// rows and columns suit it.  `None` under fixed layout.
-fn planned_composite_sheet(
-    request: &DirectBatchRequest,
-    members: usize,
-) -> Option<rustwx_render::SheetPlan> {
-    let rustwx_render::LayoutMode::Auto { class, scale } = rustwx_render::layout_mode() else {
-        return None;
-    };
-    let plan = rustwx_render::canvas_plan_for(request.output_width, request.output_height)?;
-    Some(rustwx_render::LayoutTable::builtin().plan_sheet(members, plan.grid_aspect, class, scale))
-}
+/// What one composite's drawing hands back: its stage times, and why it has no georeference.
+type CompositePanelDrawing = (
+    u128,
+    u128,
+    u128,
+    u128,
+    u128,
+    u128,
+    u128,
+    u128,
+    RenderStateTiming,
+    RenderImageTiming,
+    Option<rustwx_render::PanelGeoReference>,
+    Option<String>,
+);
 
+#[allow(clippy::too_many_arguments)]
 fn render_direct_composite_panel(
     recipe: &PlotRecipe,
     spec: CompositePanelSpec,
@@ -1111,23 +1134,13 @@ fn render_direct_composite_panel(
     barb_stride_cache: &SharedBarbStrideCache,
     projected_map_cache: &SharedProjectedMapCache,
     prepared_projected_maps: &PreparedProjectedMaps,
-) -> Result<
-    (
-        u128,
-        u128,
-        u128,
-        u128,
-        u128,
-        u128,
-        u128,
-        u128,
-        RenderStateTiming,
-        RenderImageTiming,
-        Option<rustwx_render::PanelGeoReference>,
-        Option<String>,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<CompositePanelDrawing, Box<dyn std::error::Error>> {
+    // The members are laid out as one sheet under either layout: one header, one shared colour bar, and each member
+    // map at one cell's size, planned as that cell.
+    let project_start = Instant::now();
+    let sheet = composite_sheet(recipe, spec, request, latest, extracted)?;
+    let member = sheet.plan.member;
+    let (panel_width, panel_height) = (member.canvas_w, member.canvas_h);
     let first_component = plot_recipe(spec.component_slugs[0])
         .ok_or_else(|| format!("missing component recipe '{}'", spec.component_slugs[0]))?;
     let first_selector = first_component
@@ -1138,37 +1151,14 @@ fn render_direct_composite_panel(
         .get(&first_selector)
         .ok_or_else(|| format!("missing component selector {:?}", first_selector))?;
 
-    let project_start = Instant::now();
-    // Under auto layout the members are laid out as a sheet of the
-    // domain's own shape: one header, one shared colour bar, and each
-    // member map at one cell's size.  The fixed-pixel spec stays the
-    // fixed-layout path.
-    let sheet = planned_composite_sheet(request, spec.component_slugs.len());
-    let spec = match sheet.as_ref() {
-        Some(sheet) => {
-            rustwx_render::register_canvas_plan(sheet.member);
-            CompositePanelSpec {
-                panel_width: sheet.member.canvas_w,
-                panel_height: sheet.member.canvas_h,
-                ..spec
-            }
-        }
-        None => spec,
-    };
     let cache_key = projected_map_cache_key(
-        spec.panel_width,
-        spec.panel_height,
+        panel_width,
+        panel_height,
         visual_mode_cache_key(ProductVisualMode::PanelMember),
         first_field,
     );
-    let panel_target_ratio = direct_map_frame_aspect_ratio(
-        ProductVisualMode::PanelMember,
-        spec.panel_width,
-        spec.panel_height,
-        first_field.projection.as_ref(),
-    );
     let projected = if let Some(projected) = shared_context.and_then(|ctx| {
-        ctx.projected_map(spec.panel_width, spec.panel_height)
+        ctx.projected_map(panel_width, panel_height)
             .cloned()
     }) {
         projected
@@ -1182,12 +1172,12 @@ fn render_direct_composite_panel(
     {
         projected
     } else {
-        let projected = build_projected_map_with_projection(
+        let projected = build_sheet_member_map(
             &first_field.grid.lat_deg,
             &first_field.grid.lon_deg,
             first_field.projection.as_ref(),
             request.domain.bounds,
-            panel_target_ratio,
+            &member,
         )?;
         projected_map_cache
             .lock()
@@ -1214,8 +1204,8 @@ fn render_direct_composite_panel(
             request.domain.bounds,
             filled,
             ProductVisualMode::PanelMember,
-            spec.panel_width,
-            spec.panel_height,
+            panel_width,
+            panel_height,
         );
         let (mut panel_request, panel_timing) = build_render_request(
             component_recipe,
@@ -1223,8 +1213,9 @@ fn render_direct_composite_panel(
             extracted,
             projected.clone(),
             panel_render_bounds,
-            spec.panel_width,
-            spec.panel_height,
+            panel_width,
+            panel_height,
+            Some(member),
             contour_layer_cache,
             barb_layer_cache,
             streamline_layer_cache,
@@ -1236,8 +1227,8 @@ fn render_direct_composite_panel(
         build_timing.contour_prepare_ms += panel_timing.contour_prepare_ms;
         build_timing.barb_prepare_ms += panel_timing.barb_prepare_ms;
         apply_source_raster_policy(latest.source, &mut panel_request);
-        panel_request.width = spec.panel_width;
-        panel_request.height = spec.panel_height;
+        panel_request.width = panel_width;
+        panel_request.height = panel_height;
         panel_request.visual_mode = ProductVisualMode::PanelMember;
         panel_request.subtitle_left = None;
         panel_request.subtitle_right = None;
@@ -1257,61 +1248,9 @@ fn render_direct_composite_panel(
     // Each member map to a second output, if one is installed (the data tiles; rustwx_render::sink).
     rustwx_render::sink::offer_members(&panel_requests, spec.component_slugs, output_path);
 
-    let title = direct_panel_title_for_request(request, recipe.title);
-    let subtitle_left = request.subtitle_left_override.clone().unwrap_or_else(|| {
-        model_time_subtitle(
-            request.model,
-            &request.date_yyyymmdd,
-            latest.cycle.hour_utc,
-            request.forecast_hour,
-        )
-    });
-    // Resolve once for both the planned sheet and the fallback grid, just
-    // as single maps resolve their provenance through the active theme.
-    let subtitle_right = rustwx_render::theme::active_theme().source_subtitle(Some(
-        request.subtitle_right_override.clone()
-            .unwrap_or_else(|| source_subtitle(latest.source)),
-    )).unwrap_or_default();
     let render_start = Instant::now();
-    let canvas = if let Some(sheet) = sheet.as_ref() {
-        let labels: Vec<String> = panel_requests
-            .iter()
-            .map(|member| {
-                rustwx_render::chrome_plan::without_domain_label(
-                    member.title.as_deref().unwrap_or_default(),
-                )
-            })
-            .collect();
-        rustwx_render::render_planned_sheet(
-            sheet,
-            &panel_requests,
-            &labels,
-            rustwx_render::SheetHeader {
-                title: Some(&title),
-                units: None,
-                subtitle_left: Some(&subtitle_left),
-                subtitle_center: None,
-                subtitle_right: Some(&subtitle_right),
-            },
-        )?
-    } else {
-        let layout =
-            PanelGridLayout::new(spec.rows, spec.columns, spec.panel_width, spec.panel_height)?
-                .with_padding(PanelPadding {
-                    top: spec.top_padding,
-                    ..Default::default()
-                });
-        let mut canvas = render_panel_grid(&layout, &panel_requests)?;
-        draw_centered_text_line(&mut canvas, &title, 10, Color::BLACK, 2);
-        draw_centered_text_line(
-            &mut canvas,
-            &format!("{subtitle_left} | {subtitle_right}"),
-            35,
-            Color::BLACK,
-            1,
-        );
-        canvas
-    };
+    let canvas =
+        rustwx_render::render_planned_sheet(&sheet.plan, &panel_requests, &sheet.labels, sheet.header())?;
     let render_ms = render_start.elapsed().as_millis();
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;

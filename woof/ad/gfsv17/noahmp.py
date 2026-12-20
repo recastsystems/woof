@@ -2,8 +2,8 @@
 
 Experimental, opt-in.  Nothing in a forecast imports this module; with it off every forward is the engine's own.
 
-WHAT IS DIFFERENTIATED.  The real GPU kernel: ``kernels/noahmp_gfs/noahmp_gfs_gen.cuh`` with GFS v17's option set
-compiled in, one thread a column, in binary64 with the strict build's flags (no contraction, the engine's
+WHAT IS DIFFERENTIATED.  The real GPU kernel: ``kernels/noahmp_gfs/noahmp_gfs_gen.cuh`` with the option words this
+process's forecast runs compiled in (``woof.core.noahmp_gfs.suite_options``, the land heat correction included), one thread a column, in binary64 with the strict build's flags (no contraction, the engine's
 glibc-equal exp/log/pow).  The derivative files in this folder were generated from that exact text by the engine's
 generator (tools/ad/gfsv17/noahmp_twin.py; tools/ad/cuda-ad-gen): ``noahmp_gfs_tl.cu`` (forward mode, ad::Dual)
 and ``noahmp_gfs_ad.cu`` (reverse mode, ad::RevVar on a per-thread tape).  Each names the forward text's sha256;
@@ -71,12 +71,13 @@ class NoahmpGFSTwin:
                                  f"{__version__} (the generator is not in the wheel or sdist): python "
                                  "tools/ad/gfsv17/noahmp_twin.py, then its tests")
         from woof.core import noahmp_gfs as fwd
+        fwd.derivative_options()  # refuses, by name, a process whose forecast runs another option set
         self.fwd = fwd
         self.held_phase_change = bool(held_phase_change)
         self.layout = json.loads((fwd.KDIR / "noahmp_gfs_layout.json").read_text(encoding="utf-8"))
         opts = ["-std=c++17", "-diag-suppress=177,550,549", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1",
                 f"--pre-include={fwd.GLIBC64}", "-DNMP_GLIBC64=1"]
-        opts += [f"-DNMP_OPT_{k}={v}" for k, v in sorted(fwd.GFS_V17_OPTIONS.items())]
+        opts += [f"-DNMP_OPT_{k}={v}" for k, v in sorted(fwd.suite_options().items())]
         if self.held_phase_change:
             opts.append("-DNOAHMP_HELD_PHASE_CHANGE=1")
         self.options = tuple(opts)

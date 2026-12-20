@@ -13,7 +13,7 @@ from woof import cyclone_setup, cyclone_tracks, tc_tracks
 
 @pytest.fixture
 def native(tmp_path):
-    binary = os.environ.get("WOOF_RW_FETCH")
+    binary = os.environ.get("GPUWM_RW_FETCH")
     if not binary:
         pytest.skip("built rw_fetch required")
     def parse(data, fmt, storm="auto"):

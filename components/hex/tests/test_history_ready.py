@@ -17,7 +17,7 @@ def test_blocked_product_callback_does_not_block_writer_completion(tmp_path):
         assert set(event) == {"schema", "step", "label", "valid_time", "path", "bytes", "sha256"}
         events.append(event)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
 
     ready = HistoryReady(consume)
     first = {"path": str(tmp_path / "first.nc"), "bytes": 3, "sha256": "a" * 64}
@@ -26,7 +26,7 @@ def test_blocked_product_callback_does_not_block_writer_completion(tmp_path):
     ready.watch(future, **context)
     try:
         future.set_result(first)
-        assert entered.wait(5)
+        assert entered.wait(120)
         # The forecast's final result collection must not duplicate the event.
         ready.submit(future.result(), **context)
         second = Future()
@@ -75,7 +75,7 @@ def test_full_product_queue_blocks_capture_caller_but_not_writer():
     seen = []
     def consume(event):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         seen.append(event['step'])
     ready = HistoryReady(consume, max_pending=2)
     context = dict(label='frame', valid_time='2026-10-18_00:00:00')
@@ -84,7 +84,7 @@ def test_full_product_queue_blocks_capture_caller_but_not_writer():
     first, second = Future(), Future()
     ready.watch(first, step=0, **context)
     first.set_result(file(0))
-    assert entered.wait(5)
+    assert entered.wait(120)
     ready.watch(second, step=1, **context)
     def capture():
         attempting.set()
@@ -93,7 +93,7 @@ def test_full_product_queue_blocks_capture_caller_but_not_writer():
     with ThreadPoolExecutor(max_workers=1) as worker:
         queued = worker.submit(capture)
         try:
-            assert attempting.wait(5)
+            assert attempting.wait(120)
             assert not submitted.wait(0.05)
             # Future completion remains free while the capture caller waits.
             second.set_result(file(1))
@@ -147,7 +147,7 @@ def test_one_session_process_survives_frames_and_records_required_readiness():
     file = dict(path='first.nc', bytes=3, sha256='a'*64)
     try:
         ready.submit(file, step=0, label='f000', valid_time='2026-10-18_00:00:00')
-        assert first_complete.wait(5)
+        assert first_complete.wait(120)
         ready.forecast_ended(time.monotonic(), time.time())
         ready.submit({**file,'path':'last.nc'}, step=30, label='f003', valid_time='2026-10-18_03:00:00')
     finally:

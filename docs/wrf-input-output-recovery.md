@@ -63,10 +63,15 @@ changed sources select a separate preparation generation. A later preparation
 failure cannot rewrite the retained authorities. The returned input object
 names the actual preparation directory.
 
-Output inventories hash one open file descriptor. Its identity, size and
-timestamps must remain stable, and the final literal path must still name
-that file. A concurrent replacement or mutation fails finalization instead
-of publishing a digest and size from different files.
+Output inventories hash one open file descriptor. Its file id, size and
+last write time must remain stable, and the final literal path must still
+name that file. A concurrent replacement or mutation fails finalization
+instead of publishing a digest and size from different files. The change
+time is not compared on its own: another program's hard link, a chmod or a
+touch that keeps the times moves it without changing a byte. When it moves
+during a hash, or after the receipt's digest was taken, the bytes are read
+again and must match that digest, so an in-place rewrite of the same length
+that puts the write time back is still refused.
 
 A skipped render cannot publish a previous image as a new result. Successful
 publications update the latest pointer atomically under a shared filesystem

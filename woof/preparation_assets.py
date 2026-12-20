@@ -45,6 +45,81 @@ def analyzed_aerosol_fetch_hints(experiment, fetch_hints):
     return {**fetch_hints, "analyzed_aerosol": True}
 
 
+#: What an HRRR start reads beyond the default native inventory: HRRR's own
+#: vertical velocity (carried as W, woof.ingest.real
+#: CARRIED_VERTICAL_VELOCITY_POLICY) and its own cloud-droplet, cloud-ice and
+#: rain numbers (woof.ingest.analyzed_numbers; a scheme that does not carry a
+#: number drops it by the same row rule as WRF's inactive P_QN*).
+#:
+#: THE BREAKAGE THIS PREVENTS (Portland, HRRR 14 Dec 2026 15Z, 2 km over
+#: 1,024 km): the native route started from HRRR's mass with W = 0 and every
+#: number 0.  Reflectivity drawn from zero numbers put 20 dBZ or more over
+#: 8.5 % of the start against 2.7 % with HRRR's own numbers, and the start
+#: had no vertical motion anywhere.
+HRRR_START_EXTRAS = ("OMEGA", "QNC", "QNI", "QNR")
+
+
+def hrrr_start_fetch_hints(fetch_hints):
+    """``fetch_hints`` with the HRRR start's own extras selected too.
+
+    Only for a source whose own selection is the native HRRR subset (route
+    chain ``prepared:hrrr``); whole-file acquisitions carry every record.
+    """
+
+    if not fetch_hints or not fetch_hints.get("source"):
+        return fetch_hints
+    from woof.source_drivability import candidate_route_chain
+
+    if candidate_route_chain(fetch_hints["source"]) != "prepared:hrrr":
+        return fetch_hints
+    return {**fetch_hints, "native_extras": ",".join(HRRR_START_EXTRAS)}
+
+
+def hrrr_start_decoder_extras(series, posting=None) -> tuple[str, ...]:
+    """The HRRR start extras the decoder reads: those the series' fetch brings.
+
+    The fetch records what it selects beyond the default inventory
+    (``native_extras``): in the schedule of its ``posting`` folder before it
+    downloads anything, and in its manifest, beside the files the series
+    lists, once the last one is down.  A preparation beside a running fetch
+    (``posting``) has only the first.  The decoder stops on a file that lacks
+    an extra named here.
+
+    THE BREAKAGE ``posting`` PREVENTS (19 May 2025 20Z, 3 km, 15 Dec 2026): one
+    ``woof go`` command prepares while it downloads, found no manifest, and
+    started with W = 0 and every hydrometeor number 0.
+
+    A series fetched without them (an older fetch, a hand-made folder) is
+    decoded as before, and one line says what its start lacks.
+    """
+
+    import json
+    import sys
+
+    if series is None:
+        return ()
+    fetched = ()
+    try:
+        if posting is not None:
+            from woof.ingest.boundary_stream import (
+                POSTING_SCHEDULE_NAME, read_replaced_json)
+            fetched = read_replaced_json(
+                Path(posting) / POSTING_SCHEDULE_NAME).get("native_extras") or ()
+        else:
+            first = Path(series).read_text().splitlines()[0].split("\t")[1]
+            manifest = Path(first).parent / "fetch-manifest.json"
+            fetched = json.loads(manifest.read_text()).get("native_extras") or ()
+    except (OSError, IndexError, ValueError):
+        pass
+    extras = tuple(name for name in HRRR_START_EXTRAS if name in fetched)
+    if len(extras) < len(HRRR_START_EXTRAS):
+        lacking = ", ".join(name for name in HRRR_START_EXTRAS if name not in extras)
+        print(f"HRRR start: the files were fetched without {lacking}. Without OMEGA the start has no vertical motion; "
+              "without QNC, QNI and QNR it has no cloud, ice or rain numbers. woof fetch brings them "
+              "unless --native-extras leaves them out", file=sys.stderr)
+    return extras
+
+
 def wif_fetch_domains(experiment, fetch_hints) -> tuple[int, ...]:
     """Domains whose fetch can supply the default monthly aerosol dataset.
 

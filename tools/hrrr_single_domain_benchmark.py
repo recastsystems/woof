@@ -2741,10 +2741,28 @@ def _initial_hrrr_microphysics_receipt(
                if seeded_numbers else None)
     from woof.ingest.handover_numbers import closure_active as _hn1_active
     morrison_hn1 = int(cfg.mp_physics) == 10 and _hn1_active(cfg)
+    # Numbers the source itself published (HRRR's own NCONCD, NCCICE and
+    # SPNCR, woof.preparation_assets.HRRR_START_EXTRAS) are installed by
+    # initialize_real from the analysis; they are not source-absent.
+    carried_numbers = {
+        state_name: source_name for source_name, state_name in (
+            ((initialization.get("number_moments") or {})
+             .get("retained_correspondence") or {}).items())}
     for name, raw_expected in defaults.items():
         value = getattr(state, name, None)
         expected = np.float32(raw_expected)
         dtype = None if value is None else np.dtype(value.dtype)
+        if name in carried_numbers:
+            if (value is None or dtype != np.dtype(np.float32)
+                    or not bool(scalar(((value >= 0) & (value < np.inf)).all()))):
+                raise ValueError(
+                    f"native HRRR selection {selection_label!r} number {name} "
+                    f"carried from the source's {carried_numbers[name]} must be "
+                    "finite FP32 at or above zero")
+            exact_fields[name] = {"carried_from_source": carried_numbers[name],
+                                  "all_finite_at_or_above_zero": True}
+            numbers[name] = {"carried_from_source": carried_numbers[name]}
+            continue
         if morrison_hn1 and name == "nc":
             # Correct-mode HN1 (woof.ingest.handover_numbers): Morrison's
             # droplet number starts at the scheme's own NDCNST diagnostic
@@ -2841,7 +2859,10 @@ def _initial_hrrr_microphysics_receipt(
             "is zero and closed from it where it is above zero")
     elif seeded_numbers:
         makers = {"nc": "make_DropletNumber", "nr": "make_RainNumber",
-                  "ni": "make_IceNumber"}
+                  "ni": "make_IceNumber",
+                  "ng": "the scheme's own single-moment graupel number",
+                  "volg": "its volume at 500 kg m-3",
+                  "qvolg": "its volume at 400 kg m-3"}
         number_policy = (
             "real.exe Thompson cold start: "
             + "/".join(sorted(seeded_numbers))
@@ -4673,8 +4694,13 @@ def run(args):
     # subset already follows.  Read unasked, a pair NCEP masks with a
     # GRIB2 bitmap at a later lead stopped an as-posted default-profile
     # preparation that never used it.
-    from woof.preparation_assets import analyzed_aerosol_domains
+    from woof.preparation_assets import (analyzed_aerosol_domains,
+                                          hrrr_start_decoder_extras)
     decoder_reads_analyzed_aerosol = bool(analyzed_aerosol_domains(exp))
+    # HRRR's own W and numbers, when the series' fetch brought them
+    # (woof.preparation_assets.HRRR_START_EXTRAS).
+    decoder_extras = hrrr_start_decoder_extras(
+        getattr(args, "pipeline_series", None), getattr(args, "as_posted", None))
     source_identity = {
         **_source_identity(),
         "source_cycle": requested_cycle.isoformat(),
@@ -4716,6 +4742,8 @@ def run(args):
         physical_provider = PostedPhysicalProvider.open(
             physical_provider_path, cpu_bridge=args.cpu_preprocess_bridge,
             workers=host_step_workers(preprocess))
+        from woof.correct_mode import resolution_of
+        physical_provider.physics_mode = resolution_of(dc.run).mode
         from tools.hrrr_posted_reuse import SharedPostedHrrr
         shared_posted = SharedPostedHrrr(
             physical_provider.source_context(physical_member_index),
@@ -4979,7 +5007,8 @@ def run(args):
             workers=args.pipeline_workers,
             log=args.pipeline_signals.with_suffix(".decoder.log"),
             admissions=admitter.admissions,
-            analyzed_aerosol=decoder_reads_analyzed_aerosol)
+            analyzed_aerosol=decoder_reads_analyzed_aerosol,
+            extras=decoder_extras)
         started = time.perf_counter()
         pipeline_producer.start()
         admitter.start()
@@ -5029,7 +5058,8 @@ def run(args):
             window=source_window.bridge_tuple(),
             workers=args.pipeline_workers,
             log=args.pipeline_signals.with_suffix(".decoder.log"),
-            analyzed_aerosol=decoder_reads_analyzed_aerosol)
+            analyzed_aerosol=decoder_reads_analyzed_aerosol,
+            extras=decoder_extras)
         started = time.perf_counter()
         pipeline_producer.start()
         pipeline_producer.wait_preflight()

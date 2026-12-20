@@ -1,0 +1,595 @@
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 700e4e84af10a45609643a2dc4eccb7e3c83e1d1..4c7a6317869c4ec93b7790b12e63f3f70c92cb52 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -250,6 +250,15 @@ struct Args {
+     /// `--from-import FILE`: draw from the store run a `--save-import` recorded, without opening the
+     /// converted frames again (they may already be deleted); no wrfout input is needed.
+     from_import: Option<PathBuf>,
++    /// `--then-products LIST`: a second pass in the same process. `--products` is imported and drawn first and every
++    /// one of its pictures is written before this list is imported, with the frames held open and wrf-core's cache
++    /// warm so the second import reads, warms and lifts nothing the first did (`run_two_pass`). Absent: one pass.
++    then_products: Option<String>,
++    /// `--pass-catalog`: each pass prints its PRODUCT rows (the `--list-products` grammar) before it draws.
++    pass_catalog: bool,
++    /// `--then-nice N`: at the start of the second pass every thread of the process is lowered to nice N (never
++    /// raised), so the second pass yields the cores to a first pass started beside it.
++    then_nice: Option<i32>,
+     inputs: Vec<PathBuf>,
+ }
+ 
+@@ -340,7 +349,7 @@ fn usage() -> &'static str {
+ [--footer-title TEXT] [--footer-valid TEXT] [--footer-mesh TEXT] [--footer-leg TEXT] \
+ [--footer-note TEXT] [--diff-against WRFOUT]... [--diff-inputs-json FILE] \
+ [--diff-labels A,B] [--diff-label-a TEXT] [--diff-label-b TEXT] [--diff-sheet] \
+-[--list-products] [--save-import FILE] [--keep-profile globe|all] [--keep-planes NAME,...] [--from-import FILE] [--inputs-json FILE] wrfout...\n       \
++[--list-products] [--save-import FILE] [--then-products SLUGS [--pass-catalog] [--then-nice N]] [--keep-profile globe|all] [--keep-planes NAME,...] [--from-import FILE] [--inputs-json FILE] wrfout...\n       \
+ rw_wrfbatch --cf FILE.nc --variable NAME --out-dir DIR [--valid UTC] [--bounds W,E,S,N] [--overlays FILE.json] [--observation FILE]\n       rw_wrfbatch --help | --abi | --worker-abi\n       rw_wrfbatch --worker --worker-host-mib N [fixed render options]"
+ }
+ 
+@@ -865,6 +874,9 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation,
+     let mut list_products = false;
+     let mut save_import: Option<PathBuf> = None;
+     let mut from_import: Option<PathBuf> = None;
++    let mut then_products: Option<String> = None;
++    let mut pass_catalog = false;
++    let mut then_nice: Option<i32> = None;
+     let mut streamlines: Option<bool> = None;
+     let mut source_label = default_source_label();
+     let mut overlays_path: Option<PathBuf> = None;
+@@ -908,6 +920,22 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation,
+                     CliError::Usage("--from-import requires a file".to_string())
+                 })?));
+             }
++            "--then-products" => {
++                then_products = Some(raw.next().ok_or_else(|| {
++                    CliError::Usage("--then-products requires a product list".to_string())
++                })?);
++            }
++            "--pass-catalog" => pass_catalog = true,
++            "--then-nice" => {
++                let value = raw.next().ok_or_else(|| CliError::Usage("--then-nice requires 0 to 19".to_string()))?;
++                then_nice = Some(
++                    value
++                        .parse::<i32>()
++                        .ok()
++                        .filter(|nice| (0..=19).contains(nice))
++                        .ok_or_else(|| CliError::Usage(format!("--then-nice {value:?} is not a nice from 0 to 19")))?,
++                );
++            }
+             "--inputs-json" => {
+                 let path = PathBuf::from(raw.next().ok_or_else(|| {
+                     CliError::Usage("--inputs-json requires a JSON file".to_string())
+@@ -1302,6 +1330,18 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation,
+             keep_planes.join(",")
+         )));
+     }
++    two_pass_refusal(
++        then_products.as_deref(),
++        &products,
++        pass_catalog,
++        then_nice,
++        list_products,
++        save_import.is_some(),
++        from_import.is_some(),
++        !diff_against.is_empty(),
++        keep_profile.is_some() || !keep_planes.is_empty(),
++    )
++    .map_or(Ok(()), |message| Err(CliError::Usage(message)))?;
+     let keep_profile = keep_profile.unwrap_or_default();
+     let layout = resolve_layout(layout_spec.as_deref(), width, height, size_class, layout_scale)
+         .map_err(CliError::Usage)?;
+@@ -1414,10 +1454,60 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation,
+         difference,
+         save_import,
+         from_import,
++        then_products,
++        pass_catalog,
++        then_nice,
+         inputs,
+     })))
+ }
+ 
++/// Why a two-pass command line (`--then-products`) cannot run, or `None`. Each refusal names the flag that would be
++/// ignored or would break the order: a saved import is one list's, a listing draws nothing, a draw from a saved
++/// import has no frame to hold open, a difference and a keep profile are single-import modes, and mesh: and xsec:
++/// products read no store.
++#[allow(clippy::too_many_arguments)]
++fn two_pass_refusal(
++    then_products: Option<&str>,
++    products: &str,
++    pass_catalog: bool,
++    then_nice: Option<i32>,
++    list_products: bool,
++    save_import: bool,
++    from_import: bool,
++    difference: bool,
++    keep_profile: bool,
++) -> Option<String> {
++    let Some(then_products) = then_products else {
++        return (pass_catalog || then_nice.is_some())
++            .then(|| "--pass-catalog and --then-nice belong to a two-pass draw: name its second list with --then-products".to_string());
++    };
++    let refused = [
++        (list_products, "--list-products (a listing draws nothing)"),
++        (save_import, "--save-import (a saved import is one list's)"),
++        (from_import, "--from-import (no frame to hold open between the passes)"),
++        (difference, "--diff-against (a difference is drawn in one pass)"),
++        (keep_profile, "--keep-profile/--keep-planes (a whole-plan import is one pass)"),
++    ];
++    if let Some((_, flag)) = refused.iter().find(|(given, _)| *given) {
++        return Some(format!("--then-products cannot be combined with {flag}"));
++    }
++    for (flag, list) in [("--products", products), ("--then-products", then_products)] {
++        let tokens: Vec<&str> = list.split(',').map(str::trim).filter(|token| !token.is_empty()).collect();
++        if tokens.is_empty() {
++            return Some(format!("{flag} of a two-pass draw names no product"));
++        }
++        if let Some(token) = tokens
++            .iter()
++            .find(|token| ["mesh:", "meshdiff:", "xsec:"].iter().any(|prefix| token.starts_with(prefix)))
++        {
++            return Some(format!(
++                "{flag} {token}: mesh: and xsec: products read no store and are not drawn in a two-pass draw"
++            ));
++        }
++    }
++    None
++}
++
+ /// How this invocation's canvases are chosen.
+ ///
+ /// No flag: auto, the canvas sized from each domain's own shape.  A pixel
+@@ -1910,6 +2000,9 @@ fn run(mut args: Args) -> Result<(), String> {
+     if args.difference.is_some() {
+         return run_difference::run(args);
+     }
++    if args.then_products.is_some() {
++        return run_two_pass(args);
++    }
+     // Two families never touch the store.  `mesh:` reads an MPAS history
+     // frame and its grid file; `xsec:` cuts the wrfout files directly.
+     // Both are split off here, and when they are all that was asked for the
+@@ -2100,7 +2193,9 @@ fn run(mut args: Args) -> Result<(), String> {
+             &stored_slots,
+             args.heavy,
+             fire_rows,
+-        );
++            true,
++        )
++        .map(|_| ());
+     }
+ 
+     // --frames N is an ordinal index into the ascending stored slots (the
+@@ -2252,6 +2347,217 @@ fn run(mut args: Args) -> Result<(), String> {
+     Ok(())
+ }
+ 
++/// This process's CPU seconds so far (user and system), from /proc where the host has it.
++fn process_cpu_s() -> Option<f64> {
++    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
++    let rest = stat.rsplit_once(')')?.1;
++    let fields: Vec<&str> = rest.split_whitespace().collect();
++    Some((fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?) / 100.0)
++}
++
++/// Lower every thread of this process to nice `nice` (Linux nice is per thread, so the rayon pool's threads are each
++/// lowered; threads started later inherit it from the thread that starts them). A thread already at `nice` or lower
++/// priority is left alone: nothing is ever raised. Returns how many threads were lowered.
++#[cfg(target_os = "linux")]
++fn lower_process_nice(nice: i32) -> usize {
++    unsafe extern "C" {
++        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
++    }
++    const PRIO_PROCESS: i32 = 0;
++    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
++        return 0;
++    };
++    let mut lowered = 0;
++    for task in tasks.flatten() {
++        let Some(tid) = task.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
++            continue;
++        };
++        // The 19th field of the thread's stat line, the 17th after the command's closing parenthesis.
++        let current = std::fs::read_to_string(task.path().join("stat")).ok().and_then(|stat| {
++            stat.rsplit_once(')')?.1.split_whitespace().nth(16)?.parse::<i32>().ok()
++        });
++        match current {
++            Some(current) if current < nice => {
++                // SAFETY: setpriority takes plain integers and touches no memory of ours.
++                if unsafe { setpriority(PRIO_PROCESS, tid, nice) } == 0 {
++                    lowered += 1;
++                }
++            }
++            _ => {}
++        }
++    }
++    lowered
++}
++
++#[cfg(not(target_os = "linux"))]
++fn lower_process_nice(_nice: i32) -> usize {
++    0
++}
++
++/// A pass list with the members its own catalog finds unavailable taken out, each named on a `SKIPPED` line with the
++/// catalog's reason (the render door draws a list's renderable members only). A member the catalog has no row for
++/// (a group keyword) is kept for the batch to expand.
++fn renderable_members(
++    products: &str,
++    statuses: &std::collections::HashMap<String, (String, String)>,
++) -> (Vec<String>, Vec<(String, String)>) {
++    let mut kept = Vec::new();
++    let mut skipped = Vec::new();
++    for token in products.split(',').map(str::trim).filter(|token| !token.is_empty()) {
++        match statuses.get(token) {
++            Some((status, detail)) if status != "renderable" => {
++                skipped.push((token.to_string(), format!("{status}: {detail}")))
++            }
++            _ => kept.push(token.to_string()),
++        }
++    }
++    (kept, skipped)
++}
++
++/// `--products A --then-products B`: two passes in one process. Pass A imports the frames for list A and draws it,
++/// and every picture of it is on disk when `PASS_DONE A` is printed; pass B then imports list B from the same open
++/// frames, whose wrf-core cache pass A left warm (the frame read, the 3-D warm-up, the parcel stacks and SRH are not
++/// done again), and draws it into the same folder and georeference manifest. Each pass prints today's lines
++/// (CATALOG, RENDER, RENDERED, SKIPPED, FINISHED; FAILED on stderr) between `PASS <name> products=N` and
++/// `PASS_DONE <name> rendered= skipped= failed= elapsed_ms= cpu_s=`. An import error stops the process; a render
++/// failure in pass A still draws pass B, and the run fails naming the pass.
++fn run_two_pass(args: Args) -> Result<(), String> {
++    let then_products = args.then_products.clone().ok_or("a two-pass draw needs --then-products")?;
++    let identity = run_grid_identity(&args);
++    let refc_note = run_refc_note(&args);
++    let passes = [("A", args.products.clone(), None), ("B", then_products, args.then_nice)];
++    let mut incomplete = Vec::new();
++    wrf_process::hold_open_files();
++    for (name, products, nice) in passes {
++        let lowered = nice.map(lower_process_nice);
++        println!(
++            "PASS {name} products={}{}",
++            requested_product_count(&products),
++            match (nice, lowered) {
++                (Some(nice), Some(lowered)) => format!(" nice={nice} threads_lowered={lowered}"),
++                _ => String::new(),
++            }
++        );
++        let started = std::time::Instant::now();
++        let cpu_started = process_cpu_s();
++        let imported = import_run(
++            args.inputs.clone(),
++            &args.store_root,
++            &products,
++            args.heavy,
++            args.keep_profile,
++            &args.keep_planes,
++            false,
++        );
++        if name == "B" {
++            // The last import is done: the frames and their caches are dropped before the last draw.
++            wrf_process::release_held_files();
++        }
++        let ImportedRun { model, run, stored_slots, frame_sources, run_context: _ } = imported.map_err(|err| {
++            wrf_process::release_held_files();
++            format!("pass {name}: {err}")
++        })?;
++        let hour_scope = match args.frames {
++            None => BatchHourScope::AllStored,
++            Some(index) => BatchHourScope::Current(*stored_slots.get(index).ok_or_else(|| {
++                wrf_process::release_held_files();
++                format!("--frames {index} out of range; the store has {} frame(s)", stored_slots.len())
++            })?),
++        };
++        let drawn_slots: Vec<u16> = match hour_scope {
++            BatchHourScope::AllStored => stored_slots.clone(),
++            BatchHourScope::Current(slot) => vec![slot],
++        };
++        let statuses = list_products(
++            &args.store_root,
++            &model,
++            &run,
++            &stored_slots,
++            args.heavy,
++            Vec::new(),
++            args.pass_catalog,
++        )?;
++        let (kept, skipped) = renderable_members(&products, &statuses);
++        for (slug, reason) in &skipped {
++            println!("SKIPPED {slug} {reason}");
++        }
++        let (rendered, skipped_count, failed) = if kept.is_empty() {
++            println!("FINISHED rendered=0 skipped={} failed=0 elapsed_ms=0", skipped.len());
++            (0, skipped.len(), 0)
++        } else {
++            let catalog = inspect_renderable_products_over(&args.store_root, &model, &run, &drawn_slots)?;
++            let product_spec = expand_catalog_keywords(&kept.join(","), &catalog, args.heavy)?;
++            println!("CATALOG products={} stored_hours={:?}", catalog.products.len(), catalog.stored_hours);
++            let request = store_batch_request(StoreBatch {
++                store_root: args.store_root.clone(),
++                model_slug: model,
++                run_slug: run,
++                hours: hour_scope,
++                stored_frames: stored_slots.len(),
++                product_spec,
++                out_dir: args.out_dir.clone(),
++                native_domain_slug: native_domain_slug(&identity),
++                subtitle_spacing: subtitle_spacing(&identity),
++                source_label: args.source_label.clone(),
++                title_provenance: TitleProvenance::LocalImport {
++                    grid_label: annotated_grid_label(args.annotations.as_ref(), &identity),
++                },
++                geographic_overlays: args.overlays.clone(),
++                panel_annotations: with_refc_note(args.annotations.clone(), refc_note.clone()),
++                width: args.width,
++                height: args.height,
++                render_bounds: args.render_bounds,
++            });
++            let cancel = AtomicBool::new(false);
++            let mut panel_georefs: Vec<RenderedPanelGeoref> = Vec::new();
++            let summary = run_batch_render(request, &cancel, |event| match event {
++                BatchRenderEvent::Started { planned_items, output_dir, .. } => {
++                    println!("RENDER planned={planned_items} out={}", output_dir.display())
++                }
++                BatchRenderEvent::ItemRendered {
++                    slug, output_path, georeference, georeference_absent_reason, ..
++                } => {
++                    println!("RENDERED {slug} {}", output_path.display());
++                    panel_georefs.push((output_path, georeference, georeference_absent_reason));
++                }
++                BatchRenderEvent::ItemSkipped { hour, slug, reason, .. } => {
++                    println!("SKIPPED {slug} {}", frame_attributed(&frame_sources, hour, &reason))
++                }
++                BatchRenderEvent::ItemFailed { hour, slug, error, .. } => {
++                    eprintln!("FAILED {slug} {}", frame_attributed(&frame_sources, hour, &error))
++                }
++                BatchRenderEvent::Finished(summary) => println!(
++                    "FINISHED rendered={} skipped={} failed={} elapsed_ms={}",
++                    summary.rendered,
++                    summary.skipped + skipped.len(),
++                    summary.failed,
++                    summary.elapsed_ms
++                ),
++                _ => {}
++            })?;
++            write_georef_manifest(&args.out_dir, &panel_georefs)?;
++            (summary.rendered, summary.skipped + skipped.len(), summary.failed)
++        };
++        let cpu = match (cpu_started, process_cpu_s()) {
++            (Some(before), Some(after)) => format!("{:.2}", after - before),
++            _ => "NA".to_string(),
++        };
++        println!(
++            "PASS_DONE {name} rendered={rendered} skipped={skipped_count} failed={failed} elapsed_ms={} cpu_s={cpu}",
++            started.elapsed().as_millis()
++        );
++        if failed > 0 || (rendered == 0 && !kept.is_empty()) {
++            incomplete.push(format!("pass {name} rendered={rendered} skipped={skipped_count} failed={failed}"));
++        }
++    }
++    wrf_process::release_held_files();
++    if incomplete.is_empty() {
++        Ok(())
++    } else {
++        Err(format!("batch render incomplete: {}", incomplete.join("; ")))
++    }
++}
++
+ /// A run's inputs, imported into a store: what the render needs from it.
+ struct ImportedRun {
+     model: String,
+@@ -3074,7 +3380,8 @@ fn list_products(
+     stored_slots: &[u16],
+     heavy_imported: bool,
+     fire_rows:Vec<sfire::CatalogRow>,
+-) -> Result<(), String> {
++    print: bool,
++) -> Result<std::collections::HashMap<String, (String, String)>, String> {
+     use rusty_weather::batch_render::BatchProductKind;
+     use rusty_weather::render_all::StoreFieldSource;
+     use rusty_weather::render_all::windowed_store;
+@@ -3415,15 +3722,24 @@ fn list_products(
+     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+     for (slug, kind, status, detail, code) in &rows {
+         *counts.entry(status).or_default() += 1;
+-        println!("PRODUCT\t{slug}\t{kind}\t{status}\t{detail}\t{code}");
++        if print {
++            println!("PRODUCT\t{slug}\t{kind}\t{status}\t{detail}\t{code}");
++        }
+     }
+     let summary = counts
+         .iter()
+         .map(|(status, count)| format!("{status}={count}"))
+         .collect::<Vec<_>>()
+         .join(" ");
+-    println!("CATALOG total={} {summary}", rows.len());
+-    Ok(())
++    if print {
++        println!("CATALOG total={} {summary}", rows.len());
++    }
++    // A slug's last row is the one render_door keeps when it reads the printed rows.
++    let mut statuses = std::collections::HashMap::new();
++    for (slug, _kind, status, detail, _code) in rows {
++        statuses.insert(slug, (status.to_string(), detail));
++    }
++    Ok(statuses)
+ }
+ 
+ #[cfg(test)]
+@@ -3464,6 +3780,68 @@ mod tests {
+         ));
+     }
+ 
++    /// `--then-products` (the two-pass draw) is parsed with `--pass-catalog` and `--then-nice`, is absent by default,
++    /// is named in the usage text the door probes, and is refused where a pass would be ignored or reordered.
++    #[test]
++    fn then_products_is_parsed_probed_and_refused_where_a_pass_would_break() {
++        let argv = |extra: &[&str]| {
++            let mut v: Vec<String> = ["--store-root", "s", "--out-dir", "o"].iter().map(|s| s.to_string()).collect();
++            v.extend(extra.iter().map(|s| s.to_string()));
++            v
++        };
++        match parse_args_from(argv(&["--products", "mslp_10m_winds,sbcape", "--then-products", "mlcape, sbcin",
++                                     "--pass-catalog", "--then-nice", "19", "frame.nc"])) {
++            Ok(Invocation::Batch(args)) => {
++                assert_eq!(args.products, "mslp_10m_winds,sbcape");
++                assert_eq!(args.then_products.as_deref(), Some("mlcape, sbcin"));
++                assert!(args.pass_catalog);
++                assert_eq!(args.then_nice, Some(19));
++            }
++            _ => panic!("--then-products was not parsed"),
++        }
++        match parse_args_from(argv(&["--products", "mslp_10m_winds", "frame.nc"])) {
++            Ok(Invocation::Batch(args)) => {
++                assert!(args.then_products.is_none() && !args.pass_catalog && args.then_nice.is_none());
++            }
++            _ => panic!("a one-pass command line was not parsed"),
++        }
++        assert!(usage().contains("--then-products") && usage().contains("--then-nice"));
++        let refused = |extra: &[&str], word: &str| {
++            assert!(
++                matches!(parse_args_from(argv(extra)), Err(CliError::Usage(ref message)) if message.contains(word)),
++                "{extra:?} was not refused naming {word}"
++            );
++        };
++        refused(&["--products", "a", "--then-products", "b", "--list-products", "f.nc"], "--list-products");
++        refused(&["--products", "a", "--then-products", "b", "--save-import", "x.json", "f.nc"], "--save-import");
++        refused(&["--products", "a", "--then-products", "b", "--from-import", "x.json"], "--from-import");
++        refused(&["--products", "a", "--then-products", "b", "--diff-against", "o.nc", "f.nc"], "--diff-against");
++        refused(&["--products", "a", "--then-products", " , ", "f.nc"], "names no product");
++        refused(&["--products", "xsec:temperature", "--then-products", "b", "f.nc"], "xsec:");
++        refused(&["--products", "a", "--then-products", "mesh:t2m", "f.nc"], "mesh:");
++        refused(&["--products", "a", "--pass-catalog", "f.nc"], "--then-products");
++        refused(&["--products", "a", "--then-nice", "19", "f.nc"], "--then-products");
++        refused(&["--products", "a", "--then-products", "b", "--then-nice", "20", "f.nc"], "--then-nice");
++        refused(&["--products", "a", "--then-products", "b", "--then-nice", "-1", "f.nc"], "--then-nice");
++    }
++
++    /// A pass draws its list's renderable members only and names every other one with its catalog reason, as the
++    /// render door does with a catalog's rows; a token the catalog has no row for (a group keyword) is kept.
++    #[test]
++    fn a_pass_skips_the_members_its_catalog_finds_unavailable() {
++        let statuses: std::collections::HashMap<String, (String, String)> = [
++            ("sbcape", "renderable", "SBCAPE"),
++            ("snowfall_window", "blocked", "needs more than one frame"),
++            ("var:wrf_seaice", "renderable", "stored 2-D variable"),
++        ]
++        .into_iter()
++        .map(|(slug, status, detail)| (slug.to_string(), (status.to_string(), detail.to_string())))
++        .collect();
++        let (kept, skipped) = renderable_members("sbcape, snowfall_window,var:wrf_seaice,derived,", &statuses);
++        assert_eq!(kept, vec!["sbcape", "var:wrf_seaice", "derived"]);
++        assert_eq!(skipped, vec![("snowfall_window".to_string(), "blocked: needs more than one frame".to_string())]);
++    }
++
+     /// WHAT BREAKAGE THIS PREVENTS (gate law): `--list-products` printed ONE
+     /// reason literal for every excluded heavy row, so a permanent exclusion
+     /// (the three native-CAPE ratio pairs, which divide by the source model's
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index f6da9460380a91e28a6488c30dc15e82412e55c5..947dc65a8f4f54b0e70310083820c0013d2571fd 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -1590,6 +1590,45 @@ fn kept_store_run_key() -> Option<String> {
+     std::env::var("RUSTWX_INCREMENTAL_RUN").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
+ }
+ 
++/// The frames a two-pass draw (`rw_wrfbatch --then-products`) keeps open between its imports, by path. `None`: every
++/// import opens its frames and releases wrf-core's per-file cache as before.
++static HELD_FILES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, std::sync::Arc<WrfFile>>>> =
++    std::sync::Mutex::new(None);
++
++/// Keep every frame an import opens from now on open, with wrf-core's per-file cache (the 3-D warm-up, the parcel
++/// stacks, SRH) left warm at the end of each hour, so a second import of the same frames reads none of it again.
++/// THE COST THIS REMOVES (gpuwm-hex 0.7.6, a 3 km zoom globe, 10 Dec 2026): drawing the live-equivalent maps first
++/// and the added maps after as two imports cost 363 CPU s an hour on the context view against 240 for one import.
++pub fn hold_open_files() {
++    *HELD_FILES.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(std::collections::HashMap::new());
++}
++
++/// Close the held frames and drop their caches; imports open and release as before.
++pub fn release_held_files() {
++    *HELD_FILES.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
++}
++
++/// Whether frames are being held ([`hold_open_files`]): the per-hour cache releases are skipped.
++pub fn holding_open_files() -> bool {
++    HELD_FILES.lock().map(|held| held.is_some()).unwrap_or(false)
++}
++
++/// The frame at `path`: the held one while frames are held, else a fresh open.
++fn open_wrf_for_import(path: &Path) -> Result<std::sync::Arc<WrfFile>, String> {
++    let mut held = HELD_FILES.lock().unwrap_or_else(|poison| poison.into_inner());
++    match held.as_mut() {
++        None => Ok(std::sync::Arc::new(WrfFile::open(path).map_err(|err| err.to_string())?)),
++        Some(files) => {
++            if let Some(file) = files.get(path) {
++                return Ok(std::sync::Arc::clone(file));
++            }
++            let file = std::sync::Arc::new(WrfFile::open(path).map_err(|err| err.to_string())?);
++            files.insert(path.to_path_buf(), std::sync::Arc::clone(&file));
++            Ok(file)
++        }
++    }
++}
++
+ pub fn spawn_process_paths(
+     paths: Vec<PathBuf>,
+     store_root: PathBuf,
+@@ -2047,11 +2086,10 @@ fn preflight_wrf_sources(
+             "Preflighting WRF {}",
+             display_name(path)
+         )));
+-        let raw = isolate_panics("preflight WRF file", || {
+-            WrfFile::open(path).map_err(|err| err.to_string())
+-        });
++        let raw = isolate_panics("preflight WRF file", || open_wrf_for_import(path));
+         let (kind, source_times, shape) = match raw {
+-            Ok(file) => {
++            Ok(held) => {
++                let file: &WrfFile = &held;
+                 // Every source of one invocation belongs to one run (the
+                 // timeline planner refuses sources whose reference times
+                 // disagree), so what that run was initialized from is
+@@ -2536,10 +2574,9 @@ fn process_paths_with_target(
+             continue;
+         }
+ 
+-        let file = isolate_panics("open WRF file", || {
+-            WrfFile::open(path).map_err(|err| err.to_string())
+-        })
+-        .map_err(|err| format!("Open WRF {} failed after preflight: {err}", path.display()))?;
++        let held = isolate_panics("open WRF file", || open_wrf_for_import(path))
++            .map_err(|err| format!("Open WRF {} failed after preflight: {err}", path.display()))?;
++        let file: &WrfFile = &held;
+         // The wrf-core reader answers by NAME; it cannot LIST what a file
+         // carries, and listing is the whole question a user-added plane
+         // asks. netcrust's index answers it. Built once per file, only
+@@ -3717,7 +3754,10 @@ fn read_wrf_products(
+     // build) or the volume build failed partway. catch_unwind: if a caught
+     // diagnostic panic above poisoned the cache mutex, clearing would
+     // re-panic; a stuck cache must not fail the hour.
+-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
++    // A two-pass draw keeps the cache for its second import ([`hold_open_files`]); it is dropped with the file.
++    if !holding_open_files() {
++        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
++    }
+     tail_stage(&mut *progress, "clear-cache", &mut since);
+ 
+     // wrf-core has no ml/mu parcel ECAPE diagnostic (`wrf_product_slug`
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_volumes.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_volumes.rs
+index 728493bcb2b6185417ff8496d5925d94e10358e7..25d0e3383cfdd60b27371b987db3090f4a642efb 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_volumes.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_volumes.rs
+@@ -571,7 +571,10 @@ pub fn build_iso_volumes(
+     // whole dependency chain — see docs/wrf-import-large-grids.md); clearing
+     // here costs zero recompute. catch_unwind: a poisoned cache mutex (from a
+     // caught diagnostic panic upstream) must not fail the volumes.
+-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
++    // A two-pass draw keeps it for its second import (wrf_process::hold_open_files).
++    if !crate::wrf_process::holding_open_files() {
++        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
++    }
+ 
+     // Dewpoint arrives in degC from wrf-core's `td`; the shared interpolator
+     // works in Kelvin like every other field. Convert in place — a separate

@@ -43,8 +43,8 @@ def _stream(store, cfg, scalars, nsteps):
     return report
 
 
-@pytest.mark.parametrize("cu", [3, 16])
-def test_between_pbl_calls_all_checkpoint_transports_match_uninterrupted(tmp_path, cu):
+@pytest.mark.parametrize("cu,gf", [(3, "wrf_461"), (3, None), (16, None)])
+def test_between_pbl_calls_all_checkpoint_transports_match_uninterrupted(tmp_path, cu, gf):
     from woof.config import RunConfig, validate_run_config
     from woof.io import restart
     from tilestream import checkpoint, harness, restart_stream
@@ -54,7 +54,13 @@ def test_between_pbl_calls_all_checkpoint_transports_match_uninterrupted(tmp_pat
         nx=48, ny=40, nz=40, dx=12000., dy=12000., ztop=18000.,
         dt=20., time_step_sound=4, run_seconds=0., moist=True, mp_physics=10,
         bl_pbl_physics=1, sf_sfclay_physics=91, bldt=2.,
-        cu_physics=cu, cudt_minutes=0.))
+        cu_physics=cu, cudt_minutes=0.,
+        **({} if gf is None else {"cu_gf_version": gf})))
+    # GFL, the cu_physics=3 default since 49a3a9a298, reads the held PBL
+    # rates only in columns it triggers (gfl_873b414 tn/qo/tshall). This
+    # sounding triggers none with ishallow=0, so on the default route the
+    # held rates must reach nothing, while GFDRV applies them everywhere.
+    default_gfl = cu == 3 and cfg.cu_gf_version == "gfl_873b414"
     assert cfg.bldt * 60 / cfg.dt == 6
     state, physics = _builder(cfg)
     # The real PBL producer makes a different forcing at every horizontal
@@ -77,6 +83,9 @@ def test_between_pbl_calls_all_checkpoint_transports_match_uninterrupted(tmp_pat
 
     harness.run_steps(state, cfg, 2)
     reference = _snapshot(state)
+    if default_gfl:
+        assert not any(cp.any(rate) for rate in physics.cu_rates.values()), \
+            "GFL triggered here; the no-consumer premise below is void"
     assert physics.call_counts["ysu"] == 1
     assert physics.call_counts["cumulus"] == 4
 
@@ -124,6 +133,9 @@ def test_between_pbl_calls_all_checkpoint_transports_match_uninterrupted(tmp_pat
     _stream(withheld, cfg, dict(start_scalars), 2)
     changed = [key for key in reference if key.startswith("state/")
                and not np.array_equal(reference[key], withheld[key])]
-    assert changed, "held forcing reached no forecast consumer"
+    if default_gfl:
+        assert not changed, changed
+    else:
+        assert changed, "held forcing reached no forecast consumer"
     print(f"cu={cu}: six tiles/two reused buffers, resident + both streamed "
           f"checkpoint transports exact; withheld rates change {changed}")

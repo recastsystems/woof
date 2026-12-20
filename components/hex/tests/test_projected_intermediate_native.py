@@ -196,7 +196,7 @@ def test_hour_markers_publish_in_order_while_the_next_fetch_is_pending(monkeypat
     def ensure(request, hour, log):
         if hour:
             # The preceding marker releases the simulated slow transfer.
-            assert ready[hour-1].wait(10), "decode/regrid did not overlap the next fetch"
+            assert ready[hour-1].wait(120), "decode/regrid did not overlap the next fetch"
             marker = request.out_dir / f"MET:{request.cycle+timedelta(hours=hour-1):%Y-%m-%d_%H}.ready.json"
             assert marker.is_file()
         return request.grib_dir

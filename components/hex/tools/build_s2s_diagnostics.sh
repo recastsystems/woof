@@ -245,6 +245,279 @@ if 'rw_wrfbatch::s2s_diagnostics::try_cli' not in source:
         raise SystemExit('S2S renderer source main hook differs from the checked contract')
     main.write_text(source.replace(marker, marker + hook))
 PY
+# 0027-0041 (hex 0.7.7), cut against the source above with the S2S hook in place, applied in number order, each only
+# when the source lacks it (its reverse applies cleanly): a var: product scopes the import (0027); on grids finer than
+# 10 km the 2 m isotherms are drawn from a 25 km smoothed field every 10 F at every hour (0028, 0031); the import hands
+# its parcel planes to the column store (0029, RW_PARCEL_SIDECAR) and window-only imports skip the 3-D warm-up (0030);
+# wrf-core reads and diagnostics as wrf-rust 0.2.51, the same bits (0032, 0033); --then-products draws two lists from
+# one import (0034-0036); a long source label keeps its credit whole (0037); a test compiles again (0038); experimental
+# RUSTWX_THUMBS thumbnails, off by default (0039, 0040); every renderer thread and pool takes a 32 MiB stack (0041).
+# A patch that applies exactly (no fuzz) is applied; one whose reverse applies exactly is in the source already and is
+# skipped (woof's own renderer carries 0037 and 0041 from 3.0.15); any other stops the build.
+for patch_file in "$root"/docs/s2s/engine-patches/00{27..41}-*.patch; do
+  if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$patch_file" >/dev/null 2>&1); then
+    (cd "$out/source" && patch -p1 --fuzz=0 < "$patch_file")
+  elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$patch_file" >/dev/null 2>&1); then
+    echo "$patch_file neither applies nor is present in $engine" >&2; exit 1
+  fi
+done
+# 0042 (hex 0.7.7): the renderer's notes and fitted-scales "why" texts name no recorded run, the same text change as
+# woof 3.0.15's renderer; no code, value or assertion changes. THE BREAKAGE THIS PREVENTS: rw_wrfbatch embeds the
+# fitted-scales "why" text, so the wheel's renderer carried recorded run ids. The patch is git binary deltas, so the text
+# it removes is not carried in this tree, and `git apply` checks each file's preimage by its blob id. Applied when the
+# source lacks it, skipped when its reverse applies (the source carries it already); any other result stops the build.
+p42="$root/docs/s2s/engine-patches/0042-renderer-anonymous-notes.patch"
+if (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply --check "$p42" 2>/dev/null); then
+  (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply "$p42")
+elif ! (cd "$out/source" && GIT_CEILING_DIRECTORIES="$out" git apply -R --check "$p42" 2>/dev/null); then
+  echo "$p42 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0050 (hex 0.7.8, written against 0043; it touches rw-wrfbatch's ensemble_products.rs only, which 0043 and 0044 do
+# not, so it is applied here, after 0042: only when the source lacks it, skipped when its reverse applies, any other
+# result stops the build): an ensemble map writes its valid time as every other map does, "Valid 12/12 09Z" ("12/12
+# 09:30Z" off the hour), in its header, on its postage stamps and on its sheets; its file names keep the frame's stamp.
+# THE BREAKAGE THIS PREVENTS (12 Dec 2026, a 2-member zoom-globe ensemble on the site): every ensemble map header read
+# "2 members | valid 2026-12-12_09:00:00", the aggregate file's machine stamp, beside member maps reading "Valid 12/12 09Z".
+p50="$root/docs/s2s/engine-patches/0050-renderer-ensemble-valid-words.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p50" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p50")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p50" >/dev/null 2>&1); then
+  echo "$p50 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0043 (hex 0.7.7, written against 0042; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a source label the header would cut is fitted to the map's own header and drawn whole
+# (rustwx-render fit_source_label): its head on the title row and its tail on the subtitle row, or the whole label on
+# the subtitle row, which may then take more than half of it (the left metadata keeps its time stamps, through
+# "Valid ..."), at the largest size a placement holds, no less than 0.65 of it; a label the header showed whole is drawn
+# as before, the same bytes. THE BREAKAGE THIS PREVENTS (WOOF, 12 Dec 2026): on a tall region map (40 x 100 km, a
+# header about 806 px wide) "Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified" lost its start to "Init
+# ICON 202..." under a long product title, and on a narrower header a licence credit wider than half the row was cut
+# with "...".
+p43="$root/docs/s2s/engine-patches/0043-renderer-source-label-fit.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p43" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p43")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p43" >/dev/null 2>&1); then
+  echo "$p43 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0044 (hex 0.7.7, written against 0043; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a header keeps every word whole in the canvas's own typeface and sizes. A header whose
+# title, metadata, centre text or source line the drawing would cut (rustwx-render operational_header_cuts) is laid
+# out again (fit_header, draw_fitted_header): the title and metadata whole, wrapped at their separators only when wider
+# than the row, and the source line beside the title, beside the metadata, or on a row of its own, at its " · "
+# separators, across the canvas's whole header row above the map, the frame and the colour bar (ending left of a bar
+# that stands beside the header); the canvas grows by what those rows need and the map moves down with its size kept. A header with nothing cut keeps its bytes. THE
+# BREAKAGE THIS PREVENTS (12 Dec 2026): on a tall region map 0043 kept the source line whole by cutting the metadata to
+# "Valid 12/12 09Z...", and the older wrap cut it to "| hex | rend...", dropping "hex" and the render grid that a
+# site's map-label reader looks for.
+p44="$root/docs/s2s/engine-patches/0044-renderer-header-whole.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p44" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p44")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p44" >/dev/null 2>&1); then
+  echo "$p44 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0045 (hex 0.7.8, written against 0044; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): the two header pieces woof 3.0.16 carries beside 0044's whole-header layout. A planned
+# (auto-layout) header whose rows would cut any of its text is laid out again on more rows at the plan's own sizes
+# (plan_header_cuts, wrapped_plan_header), and hub-height maps write their window and ramp as "12/12 06Z to 09Z | 1 h
+# ramp | 3 m/s threshold" and an unthemed one its valid time as the other headers do. THE BREAKAGE THIS PREVENTS: the
+# renderer the hex helpers link would have cut a tall planned header's valid time to "Valid 12/12..." and written RFC
+# 3339 stamps and seconds on hub-height maps, where the same renderer in woof 3.0.16 does neither.
+p45="$root/docs/s2s/engine-patches/0045-renderer-plan-header-and-hub-words.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p45" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p45")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p45" >/dev/null 2>&1); then
+  echo "$p45 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0046 (hex 0.7.8, written against 0045; applied only when the source lacks it, skipped when its reverse applies, any
+# other result stops the build): a frame the header and colour bar follow whose top stands more than a header's height
+# (a title row and two text rows) below the map area's (a wide grid letterboxed on a taller fixed canvas) keys a
+# vertical bar spanning its own rows, and
+# the picture is written from the canvas's own top margin above its first ink to its own bottom margin under its last
+# (letterbox_rows; the published georeference follows the move); a header laid out again by 0044 ends one text height
+# above the bar's unit row, or one text height left of a bar beside it (short of the frame's own edge if need be),
+# and over a letterboxed frame every header ends
+# one text height left of the bar's unit. Every other picture keeps its bytes. THE
+# BREAKAGE THIS PREVENTS (12 Dec 2026): a 6000 x 1200 km region on a 1400 x 1000 canvas was written with about 200 px of
+# empty canvas over its header and a colour bar three times as tall as its map, and a second source-line row ended 9 px
+# from the bar's unit.
+p46="$root/docs/s2s/engine-patches/0046-renderer-letterbox-band-and-bar-gap.patch"
+if (cd "$out/source" && patch -p1 --fuzz=0 --dry-run --silent --force < "$p46" >/dev/null 2>&1); then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p46")
+elif ! (cd "$out/source" && patch -p1 -R --fuzz=0 --dry-run --silent --force < "$p46" >/dev/null 2>&1); then
+  echo "$p46 neither applies nor is present in $engine" >&2; exit 1
+fi
+# 0051 (hex 0.7.8, written against 0050 and every patch above, so applied last: only when the source lacks its
+# qpf_window_inches_scale, skipped when the source carries it (woof 3.0.16's renderer carries the same change, cut
+# against its own lines); a patch that does not apply exactly stops the build): fixed colour scales. The 10 m wind keeps
+# its product's fixed ladder (to 60 kt) on every map, frame, view and run; each precipitation window has one scale on
+# every map of that window, single run and ensemble alike (1 h to 3 in, 3 h to 6, 6 h to 8, 12 h and longer the whole
+# 0.01-15 in), and the ensemble's maps of a rain amount (statistics, percentiles, postage stamps of the rain windows and
+# the rain total) draw its classes on their class-break bar. THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): the
+# whole-globe 10 m wind of one hex run drew 0-60 kt and the same wind on another 0-100 kt (the ladder was stretched past
+# the first frame's strongest wind and its colours resampled), and the ensemble's 1 h rain ran to 15 in with its classes
+# resampled linearly on a stepped bar, so 0.01-0.2 in of rain in an hour was one flat light green.
+p51="$root/docs/s2s/engine-patches/0051-renderer-fixed-scales.patch"
+if ! grep -q "fn qpf_window_inches_scale" "$out/source/tools/rustwx/crates/rustwx-products/src/qpf.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p51") || { echo "$p51 does not apply to $engine" >&2; exit 1; }
+fi
+# 0052 (hex 0.7.8, written against 0051, applied after it: only when the source lacks ensemble_canvas, skipped when the
+# source carries it (woof 3.0.16's renderer carries the same rule); a patch that does not apply exactly stops the build):
+# a whole-globe ensemble map asked for at the default 1200 x 900 is drawn on the single run's 1800 x 1000 globe canvas.
+# THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): a hex globe ensemble's maps drew the 2:1 globe in a 4:3 canvas about
+# half empty, beside the same globe's member maps at 1800 x 1000. A size the caller names, and every regional map, is
+# drawn as before.
+p52="$root/docs/s2s/engine-patches/0052-renderer-ensemble-globe-canvas.patch"
+if ! grep -q "fn ensemble_canvas" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p52") || { echo "$p52 does not apply to $engine" >&2; exit 1; }
+fi
+# 0053 (hex 0.7.8, written against 0052, applied after it: only when the source lacks valid_text_short, skipped when
+# the source carries it (woof 3.0.14 and later write the same words); a patch that does not apply exactly stops the
+# build): an ensemble map writes its valid time as woof's ensemble maps do, "5 members | Valid Mon 14 Dec 00Z"; a
+# postage stamp too narrow for it drops the weekday, then the word Valid. THE BREAKAGE THIS PREVENTS (WOOF R6.18
+# staging, 14 Dec 2026): the hex globe percentile maps read "Valid 12/14 00Z" beside enprod's "Valid Mon 14 Dec 00Z"
+# on the same page.
+p53="$root/docs/s2s/engine-patches/0053-renderer-ensemble-valid-text.patch"
+if ! grep -q "fn valid_text_short" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p53") || { echo "$p53 does not apply to $engine" >&2; exit 1; }
+fi
+# 0054 (hex 0.7.8, written against 0053 and every patch above, applied after them: only when the source lacks
+# fill_missing_from_nearest_where; a patch that does not apply exactly stops the build): off the data is not below
+# ground. Where the surface pressure is stored but missing (outside a limited-area run's mesh), a pressure-level map
+# and the 0 C isotherm map are neither masked nor filled there; they leave it blank, as the surface maps do, and the
+# isotherm map reads the surface pressure to know where its data ends. THE BREAKAGE THIS PREVENTS (hex 0.7.8 clean
+# install, 15 Dec 2026; there since 0007 in hex 0.6.2): on every regional run the 250 to 925 hPa maps filled all of the
+# view outside the region with tan under "tan: 850 hPa is below ground" (500 hPa over all of Kansas), and the 0 C
+# isotherm map filled it with grey under "no 0 C level above the ground".
+p54="$root/docs/s2s/engine-patches/0054-renderer-off-the-data-is-not-below-ground.patch"
+if ! grep -q "fn fill_missing_from_nearest_where" "$out/source/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p54") || { echo "$p54 does not apply to $engine" >&2; exit 1; }
+fi
+# 0055 (hex 0.7.8, written against 0054 and every patch above, applied after them: only when the source lacks
+# postage_sheet, skipped when the source carries it (woof 3.0.16's renderer carries the same change); a patch that does
+# not apply exactly stops the build): panels of two heights stand at one height. 0044 lays a header its rows would cut
+# out whole on a taller canvas, so the panels of one sheet can come back at two heights: every panel then stands at the
+# tallest one's height, with rows of its own background above the shorter ones, in multi-panel maps, comparison sheets
+# and postage pages; a stamp takes the longest line that keeps its cell; and measuring a header prints no warning. THE
+# BREAKAGE THIS PREVENTS (hex 0.7.8 release check, 16 Dec 2026): `woof hex render` of a 3 km point run ended rc 1 on
+# cloud_cover_levels ("panel 0 had size 315x399, expected 315x320"), and precipitation_type was refused the same way.
+p55="$root/docs/s2s/engine-patches/0055-renderer-panels-of-two-heights.patch"
+if ! grep -q "fn postage_sheet" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p55") || { echo "$p55 does not apply to $engine" >&2; exit 1; }
+fi
+# 0056 (hex 0.7.8, written against 0055 and every patch above, applied after them: only when the source lacks
+# PERCENTILE_MARKER, skipped when the source carries it (woof 3.0.16's renderer carries the same change); a patch that
+# does not apply exactly stops the build): ensemble percentiles (experimental, opt-in). The reducer takes percentile
+# levels for a field and writes their planes (numpy's default interpolation; members of unequal weight by weight), and the
+# drawer makes one ens_pct<NN>_<field> map a level on the mean map's scale, bar and units; --ensemble-products-abi says
+# percentile. A request without levels reduces and draws what it did before. THE BREAKAGE THIS PREVENTS (hex 0.7.8
+# release check, 16 Dec 2026): the door had --ensemble-percentiles and the bundled renderer could not draw them, so
+# --ensemble-percentiles-only was refused on every woof, 3.0.16 included.
+p56="$root/docs/s2s/engine-patches/0056-renderer-ensemble-percentiles.patch"
+if ! grep -q "PERCENTILE_MARKER" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p56") || { echo "$p56 does not apply to $engine" >&2; exit 1; }
+fi
+# 0057 (hex 0.7.12, written against 0056 and every patch above, applied after them: only when the source lacks
+# frame-source-, skipped when the source carries it (the same change is on woof's 3.0.18 line); a patch that does not
+# apply exactly stops the build): an incremental frame record names its own frame's variables and notes alone, under a
+# new name, frame-source-NNNNN.json, so a store an earlier build kept imports each frame once more and never reads the
+# old records. THE BREAKAGE THIS PREVENTS (hex 0.7.8 zoom globe, 18 Dec 2026): each record took its whole lane's lists,
+# which held every earlier frame of the lane read back from its record, so each new record was about the sum of the
+# ones before it. The live windowed catalog reads them all back every hour: its peak stayed near 0.4 GiB to F045, then
+# doubled each hour until the 124.8 GiB host ran out of memory (on a global view's frames, one lane, from F002).
+p57="$root/docs/s2s/engine-patches/0057-renderer-incremental-record-own-frame.patch"
+if ! grep -q "frame-source-" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p57") || { echo "$p57 does not apply to $engine" >&2; exit 1; }
+fi
+# 0058 (hex 0.7.12, written against 0057 and every patch above, applied after them: only when the source lacks
+# restore_run_max_carry, skipped when the source carries it (the same change is on woof's 3.0.18 line); a patch that
+# does not apply exactly stops the build): an incremental store (RUSTWX_INCREMENTAL_IMPORT=1) carries the 2-5 km
+# updraft-helicity run maximum between passes, as it carries the 10 m wind's, in uh-run-max-carry.bin beside
+# wind-carry.bin. A carry is used only when the grid hash, each source file's size and modification time and the
+# product's own history-interval field match; the fold covers the same planes in the same order, so a pass at hour N
+# reads one new plane, not N, and draws the same bytes. THE COST THIS REMOVES (hex 0.7.8 zoom globe, 18 Dec 2026): the
+# windowed catalog and the windowed draw of each live hour read every earlier hour's UH plane again.
+p58="$root/docs/s2s/engine-patches/0058-renderer-run-max-carry.patch"
+if ! grep -q "fn restore_run_max_carry" "$out/source/tools/rustwx/crates/rusty-weather/src/windowed_store.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p58") || { echo "$p58 does not apply to $engine" >&2; exit 1; }
+fi
+# 0059 (hex 0.7.13, written against 0058 and every patch above, applied after them: only when the source lacks
+# HEIGHT_CONTOURS, skipped when the source carries it (the same change is on woof's 3.0.18 line); a patch that does not
+# apply exactly stops the build): the height lines of a pressure level are a table row (rustwx-products plot_design.rs).
+# 700, 850 and 925 hPa have one every 3 dam, 1.5 on a map under 800 km across and 0.75 under 350 km; every level's lines
+# are 2 px, each second one 3 px, with a light casing and at least one label, and lines that crowd each other thin out.
+# The level and the view give the interval and the hour's heights do not, so every hour of a run has one. THE BREAKAGE
+# THIS PREVENTS (hex 3 km run over Oklahoma, 18 Dec 2026): the 850 hPa map had one 1 px line every 6 dam and no label,
+# which read as a state border.
+p59="$root/docs/s2s/engine-patches/0059-renderer-height-lines.patch"
+if ! grep -q "HEIGHT_CONTOURS" "$out/source/tools/rustwx/crates/rustwx-products/src/plot_design.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p59") || { echo "$p59 does not apply to $engine" >&2; exit 1; }
+fi
+# 0060 (hex 0.7.13, written against 0058 and every patch above, applied after 0059: only when the source lacks
+# rasterize_inverse_projected_footprint; a patch that does not apply exactly stops the build): a field whose colour
+# scale leaves its low values blank (rain, snow, reflectivity) on an inverse-projected panel is cut to the grid's
+# footprint and outlined from it, as a field with every point coloured already was, so a whole-globe rain map has the
+# globe's edge. THE BREAKAGE THIS PREVENTS (hex 0.7.8 global ensemble, 15 Dec 2026): global-120km-rain-3h-p90 had a
+# rectangle round the canvas and no globe outline, where global-120km-wind-10m-p90 of the same run had the globe's edge.
+p60="$root/docs/s2s/engine-patches/0060-renderer-blank-low-values-globe-edge.patch"
+if ! grep -q "fn rasterize_inverse_projected_footprint" "$out/source/tools/rustwx/crates/rustwx-render/src/rasterize.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p60") || { echo "$p60 does not apply to $engine" >&2; exit 1; }
+fi
+# 0061 (hex 0.7.13, tests only: no renderer, packer or helper byte moves; written against 0058 and every patch above,
+# applied after 0060: only when the source lacks render_whole, a patch that does not apply exactly stops the build):
+# two rw-wrfbatch test files agree with this series. named_import takes its whole-import reference from a listing of
+# group keywords and a --heavy render, since 0027 scopes a var:NAME term like a product (on purpose); ensbatch_abi_guard
+# runs its tests one at a time. THE BREAKAGE THIS PREVENTS (hex 0.7.8 renderer suites, 16 Dec 2026): two named_import
+# tests failed on every run (their var:wrf_t2 reference imported one plane, so their galleries were empty), and the ABI
+# guard failed with "Text file busy" in 2 of 6 parallel runs (7 of 150, 18 Dec 2026), a race between its own
+# tests; no map was affected, and a real renderer failure in those suites was hidden among them.
+p61="$root/docs/s2s/engine-patches/0061-renderer-tests-scoped-var-and-serial-abi.patch"
+if ! grep -q "fn render_whole" "$out/source/tools/rustwx/crates/rw-wrfbatch/tests/named_import.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p61") || { echo "$p61 does not apply to $engine" >&2; exit 1; }
+fi
+# 0062 (hex 0.7.13, written against 0061 and every patch above, applied after it: only when the source lacks fn map_box,
+# skipped when the source carries it (the same change is on woof's 3.0.18 line); a patch that does not apply exactly
+# stops the build): the isobars, and every other contour without ruled levels, end at the map frame. THE BREAKAGE THIS
+# PREVENTS (19 Dec 2026): on a zoomed map the grid cells at the edge reach past the view, and the isobars of every
+# sea-level pressure and 2 m temperature map ran up to a cell's width over the frame, into the margin and the colour bar.
+p62="$root/docs/s2s/engine-patches/0062-renderer-contours-end-at-the-frame.patch"
+if ! grep -q "^fn map_box" "$out/source/tools/rustwx/crates/rustwx-render/src/render.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p62") || { echo "$p62 does not apply to $engine" >&2; exit 1; }
+fi
+# 0063 (hex 0.7.13, written against 0062 and every patch above, applied after it: only when the source lacks the quiver
+# module, skipped when the source carries it (woof 3.0.18 has the same arrows); a patch that does not apply exactly stops
+# the build): wind arrows scaled by speed, with a key, in place of barbs: --quivers, --curved-quivers and
+# --quiver-reference, or a theme's wind.arrows. Barbs stay the default. THE BREAKAGE THIS PREVENTS (19 Dec 2026): woof's
+# own maps could draw them and a hex run's maps could not.
+p63="$root/docs/s2s/engine-patches/0063-renderer-wind-arrows.patch"
+if [ ! -e "$out/source/tools/rustwx/crates/rustwx-render/src/render/quiver.rs" ]; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p63") || { echo "$p63 does not apply to $engine" >&2; exit 1; }
+fi
+# 0064 (hex 0.7.13, written against 0063, applied after it: only when the source lacks digit_over_the_point; a patch that
+# does not apply exactly stops the build): the line under a contour label stays hidden at the label's decimal point. THE
+# BREAKAGE THIS PREVENTS (19 Dec 2026): on an 850 hPa map with lines every 1.5 dam the line showed above the point, and
+# 142.5 read as 142:5.
+p64="$root/docs/s2s/engine-patches/0064-renderer-label-decimal-point.patch"
+if ! grep -q "fn digit_over_the_point" "$out/source/tools/rustwx/crates/rustwx-render/src/render.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p64") || { echo "$p64 does not apply to $engine" >&2; exit 1; }
+fi
+# 0065 (hex 0.7.13, written against 0064, applied after it: only when the source lacks MAPS_ABI; a patch that does not
+# apply exactly stops the build): rw_wrfbatch --maps-abi names the map work of this series, read by the check below.
+# --abi does not change: its readers compare that line whole.
+p65="$root/docs/s2s/engine-patches/0065-renderer-maps-abi-line.patch"
+if ! grep -q "const MAPS_ABI" "$out/source/tools/rustwx/crates/rw-wrfbatch/src/main.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p65") || { echo "$p65 does not apply to $engine" >&2; exit 1; }
+fi
+# 0066 (hex 0.7.13, written against 0065, applied after it: only when the source lacks fn pointed_rects; a patch that does
+# not apply exactly stops the build): a native-mesh map (mesh:, meshdiff:) and its colour bar are painted from one table.
+# A difference has twenty bands, a colour a band, on a range its caller may name (meshdiff:FIELD@R, -R to R), and a value
+# past an end makes that end of the bar pointed; the range of a zoomed map is read from the cells it shows; a pressure is
+# drawn in hPa and a number from 0.01 to 10,000 keeps its plain unit. THE BREAKAGE THIS PREVENTS (60 km gfs_v17 edit set,
+# 20 Dec 2026): cells 46 m below the control had a blue that lay between two bands of their bar, whose end colours no cell
+# had, and the pressure maps were labelled 1e-3 hPa with ticks to 1000.
+p66="$root/docs/s2s/engine-patches/0066-renderer-mesh-cells-and-bar-one-table.patch"
+if ! grep -q "fn pointed_rects" "$out/source/tools/rustwx/crates/rustwx-render/src/colorbar.rs"; then
+  (cd "$out/source" && patch -p1 --fuzz=0 < "$p66") || { echo "$p66 does not apply to $engine" >&2; exit 1; }
+fi
 (cd "$out/source/tools/rustwx"
 cargo build --config "profile.release.package.rw-wrfbatch.codegen-units=${CARGO_BUILD_JOBS:-14}" --locked --release -p rw-wrfbatch --bin rw_wrfbatch --bin rw_ensbatch --bin rw_hex_points -j "${CARGO_BUILD_JOBS:-14}")
 # The soundings and meteograms are drawn by rw_hex_points from the same source (render-anywhere item 40).
@@ -280,6 +553,17 @@ cmp "$out/rw_wrfbatch.abi" "$out/rw_ensbatch.abi"
 # (woof.hex.ocean_products.physical_renderer). Refuse such a source here, at build time.
 "$out/rw_wrfbatch" --cf unused --help 2>&1 | grep -q "CF physical-scale-v1" || {
   echo "rw_wrfbatch from $engine lacks CF physical-scale-v1; build from an engine source that carries it" >&2; exit 1; }
+# The map work this series adds, asked of the program just built. THE BREAKAGE THIS PREVENTS (19 Dec 2026): the receipt
+# below lists every patch file of the folder, applied or not, so the bundled renderer could fall behind the engine's with
+# nothing said: hex 0.7.12 drew no height line on an 850 hPa map of a 3 km region, and had no wind arrows.
+# renderer-words
+{ "$out/rw_wrfbatch" --maps-abi 2>/dev/null || true; } | tr '\t' '\n' > "$out/rw_wrfbatch.maps"
+for word in height-lines label-decimal contours-end-at-frame barbs-by-cells-shown mesh-difference-range quivers \
+    curved-quivers; do
+  grep -qxF -- "$word" "$out/rw_wrfbatch.maps" || {
+    echo "rw_wrfbatch from $engine lacks $word; a patch of docs/s2s/engine-patches is missing or was not applied" >&2; exit 1; }
+done
+# end renderer-words
 "$out/rw_wrfbatch" --s2s-diagnostics-abi > "$out/s2s-renderer.abi"
 grep -q latitude-time "$out/s2s-renderer.abi"
 # Build the small native reducer in its own workspace to keep engine table
@@ -309,6 +593,7 @@ record = {'schema':'gpuwm-hex.s2s-renderer-build/v1',
           'recipe_sha256':sha(root/'tools/build_s2s_diagnostics.sh'),
           'patches':{p.name:sha(p) for p in sorted((root/'docs/s2s/engine-patches').glob('*.patch'))},
           'abi':(out/'rw_wrfbatch.abi').read_text().strip(),
+          'maps':(out/'rw_wrfbatch.maps').read_text().split(),
           'ensemble_renderer':{'filename':'rw_ensbatch', 'sha256':sha(out/'rw_ensbatch'),
               'bytes':(out/'rw_ensbatch').stat().st_size,
               'abi':(out/'rw_ensbatch.abi').read_text().strip()},

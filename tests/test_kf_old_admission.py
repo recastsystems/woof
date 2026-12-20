@@ -216,5 +216,6 @@ def test_public_old_kf_preflight_prices_its_kernel_and_workspace(tmp_path):
     assert 'kf' not in modules and 'kf_validation' in modules
     assert pf.kf_column_workspace_bytes(exp, profile=pf.MEASURED_LOCAL_MEMORY_PROFILE) > 0
     frames = pf.kernel_local_frame_bytes(exp, profile=pf.MEASURED_LOCAL_MEMORY_PROFILE)
-    assert frames['kf_old'] == 240
+    # 264 B: the strict image on sm_120 / NVRTC 13.4.92 (2026-12-12), wider than G2's 240 B.
+    assert frames['kf_old'] == 264
     assert 'kf_old' not in pf.assumed_bound_modules(modules)

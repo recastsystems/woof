@@ -1705,4 +1705,40 @@ def run_native_diagnostics(provider, call):
         diag_physics=provider['diag_physics'], sfc_input=provider['sfc_input'],
         constants=constants, lsm_scheme=lsm,
         xice_threshold=provider['scalar_state']['xice_threshold'], **extra)
+    if mynn_q2_bound_applies(call.options, getattr(getattr(provider, 'session', None), 'config', None)):
+        scalars = provider['state']['scalars']
+        qv = scalars[provider.session.layout.indices['state', 'index_qv'] - 1]
+        diag = provider['diag_physics']
+        bound_q2_as_mynn(diag['q2'], diag['qsfc'], qv)
     provider.commit()
+
+
+def mynn_q2_bound_applies(options, config) -> bool:
+    """MYNN's own Q2 bound on the post-LSM diagnostic: correct mode, MYNN surface layer, Noah or Noah-MP land.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6, convection_permitting zoom globe 96 to 3 km, GFS 2026-12-08 06Z,
+    10 Dec 2026): MPAS's post-LSM diagnostic (mpas_atmphys_sfc_diagnostics.F, WRF's SFCDIAGS) publishes
+    ``Q2 = QSFC - QFX/(RHO*CQS2)`` with no bound. Noah's QSFC is ``qv(1) + QFX/(RHO*CHS)``, so that is
+    ``QSFC - (QSFC - qv(1)) CHS/CQS2``, with CHS and CQS2 from the MYNN surface layer before Noah moved QSFC. Over hot
+    wet afternoon land Noah's QSFC reached 33-53 g/kg and CHS/CQS2 about 0.3: Q2 stood up to 15 g/kg above the lowest
+    model level (30.7 g/kg at 0.3N 111.6E, T2 305.3 K), 2 m dewpoints near 31 C and surface-based CAPE to 13,646 J/kg
+    on the globe; the f000 frame, which takes the first call's diagnosis, reached Q2 = 120 g/kg in 175 cells. The
+    suite's surface layer bounds its own Q2 to ``[min(QSFC, qv(1)), 1.05 qv(1)]`` (sf_mynn, module_sf_mynn.F; here
+    sf_mynn_v842 lines 497-498) and RUC's diagnostic bounds likewise; this applies the same bound to the post-LSM
+    value. Exact mode keeps native MPAS-A's unbounded word. Only q2 changes; the model state does not.
+    """
+    if options.get('config_sfclayer_scheme') != 'sf_mynn':
+        return False
+    if options.get('config_lsm_scheme') not in ('sf_noah', 'sf_noahmp'):
+        return False
+    return getattr(config, 'mode', None) == 'correct'
+
+
+def bound_q2_as_mynn(q2, qsfc, qv) -> None:
+    """In place: ``q2 = min(max(q2, min(qsfc, qv1)), 1.05 qv1)``, ``qv1`` the lowest model level of ``qv``."""
+    xp = __import__('cupy').get_array_module(q2)
+    qv = xp.asarray(qv)
+    n = q2.shape[0]
+    qv1 = qv[:n, 0] if qv.ndim == 2 and qv.shape[0] >= n and qv.shape[1] != n else qv[0, :n]
+    bounded = xp.minimum(xp.maximum(q2, xp.minimum(qsfc, qv1)), xp.asarray(1.05, dtype=q2.dtype) * qv1)
+    q2[...] = bounded.astype(q2.dtype, copy=False)

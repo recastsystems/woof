@@ -399,7 +399,7 @@ index 00000000..41aeca82
 +      "tile_start": { "300": -65.0 },
 +      "tile_why": "The globe's tiles serve one ladder per plane for every view and hour, so nothing there is fitted to a frame (plot_design::styles_fixed_for_the_run). At 300 hPa the fixed -70..-29 C ladder puts the tropics over its top (60 km hex run, 26 Nov 18Z: 17.8 % of the globe's area at F000 and 15.6 % at F003 warmer than -29 C, warmest -25.3 C), so the tiles take the same ladder at -65..-24 C, the ladder the fitting chose for the whole-globe view of that run and of the 25 Nov variable mesh. 200 and 250 hPa lie inside the fixed ladder on the whole globe (0.26 % of the area under -70 C at 200 hPa)." },
 +    { "field": "temperature", "vertical": "height_agl", "height_m": 2, "min_bands": 6, "min_step": 0.1,
-+      "why": "A fine nest-down grid spans 1-2 F of the fixed -60..120 F ladder and showed one flat colour (WOOF run_fb311a6e58ed14bd and run_5a3000b4e85579c1, 1 km / 333 m / 111 m, 2026-11-10)." }
++      "why": "A fine nest-down grid spans 1-2 F of the fixed -60..120 F ladder and showed one flat colour (two recorded runs, 1 km / 333 m / 111 m, 2026-11-10)." }
 +  ]
 +}
 diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs

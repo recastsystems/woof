@@ -73,9 +73,9 @@ fetched before the primary transfer pool starts.
 Check a freshly built `rw_fetch` by selecting it explicitly:
 
 ```sh
-export WOOF_RW_FETCH=tools/rustwx/target/release/rw_fetch
+export GPUWM_RW_FETCH=tools/rustwx/target/release/rw_fetch
 python -m pytest -q tests/test_fetch_stream_tail.py
-python tools/fetch_stream_validate.py --out fetch-stream-validation   --binary "$WOOF_RW_FETCH"
+python tools/fetch_stream_validate.py --out fetch-stream-validation   --binary "$GPUWM_RW_FETCH"
 ```
 
 The 49-object local HTTP check is transport validation, not an R1 bench.

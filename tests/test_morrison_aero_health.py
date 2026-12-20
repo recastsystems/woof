@@ -46,5 +46,13 @@ def test_activation_health_can_be_captured_without_host_read():
         graph = stream.end_capture()
         flags.fill(1)
         graph.launch(stream)
+    # The replay ran on a non-blocking stream, which the legacy default stream
+    # the drain reads on is not ordered against: join it first, as the
+    # product's replayers do (woof/core/physics_graph.py waits the caller on
+    # the replay stream's event) and as every sibling capture test does.
+    # Without it the read can run before the replayed record and the flag is
+    # missed whenever the card is busy (seven other test processes on one RTX
+    # PRO 6000 on the 3.0.15 E2 box; a kernel queued ahead on an RTX 5090).
+    stream.synchronize()
     with pytest.raises(ValueError, match='prescribed ice nucleation'):
         ledger.drain()

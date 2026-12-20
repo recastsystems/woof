@@ -725,3 +725,7 @@ def install_fast_horizontal_methods(horizontal: Any) -> None:
     horizontal.solve_vorticity = types.MethodType(solve_vorticity, horizontal)
     horizontal.compute_dry_mixing_tendencies_v841 = types.MethodType(compute_dry_mixing_tendencies_v841, horizontal)
     horizontal.pressure_gradient_euler_tendency = types.MethodType(pressure_gradient_euler_tendency, horizontal)
+    # Wave 5 (WOOF_HEX_FAST_WAVE5=1 only): the physics preparation's wind reconstruction checks its sealed
+    # geometry once per geometry instead of in every lane.  Nothing is replaced with the switch unset.
+    from .cuda_winds_fast_w5 import install as _install_wave5_winds
+    _install_wave5_winds()

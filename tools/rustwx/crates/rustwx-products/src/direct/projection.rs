@@ -67,26 +67,72 @@ pub fn build_projected_map_with_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    build_framed_map(lat_deg, lon_deg, projection, bounds, target_ratio, planned_grid_frame(bounds))
+}
+
+/// The map one cell of a sheet is drawn on, at the cell's own aspect: a planned frame under either layout, because a
+/// sheet's cells are planned whether its canvas was sized from the domain or named by the caller. On a named canvas the
+/// cell can be far smaller than the maps the layer table was written for, so it also loses the lines it has no room
+/// for ([`drop_layers_the_cell_is_too_small_for`]).
+pub(super) fn build_sheet_member_map(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    member: &rustwx_render::CanvasPlan,
+) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    let planned = frame_can_be_planned(bounds);
+    let mut projected = build_framed_map(lat_deg, lon_deg, projection, bounds, member.map_aspect, planned)?;
+    if !rustwx_render::auto_layout_active() && cartesian(projection).is_none() {
+        drop_layers_the_cell_is_too_small_for(&mut projected, bounds, member);
+    }
+    Ok(projected)
+}
+
+/// The layer table says which lines a frame of so many kilometres carries on a map of the standard size. A sheet's cell
+/// on a small named canvas is drawn with the same one- and two-pixel lines in a fraction of the pixels, so the county
+/// mesh and the lake outlines are also dropped by the kilometres one of its pixels stands for (`sheet.fixed`).
+///
+/// THE BREAKAGE THIS PREVENTS (15 Dec 2026): on a 101 x 78 pixel map of a 3 km Ohio valley run the counties of Kentucky
+/// and West Virginia were one grey block over the cloud cover, and on a 119 x 83 map of CONUS the lakes of Manitoba and
+/// Ontario were another.
+fn drop_layers_the_cell_is_too_small_for(
+    projected: &mut ProjectedMap,
+    bounds: (f64, f64, f64, f64),
+    member: &rustwx_render::CanvasPlan,
+) {
+    let km_per_px = frame_short_side_km(bounds) / f64::from(member.canvas_w.min(member.canvas_h).max(1));
+    let fixed = &rustwx_render::LayoutTable::builtin().sheet.fixed;
+    projected.lines.retain(|line| match line.role {
+        rustwx_render::LineworkRole::County => km_per_px <= fixed.counties_max_km_per_px,
+        rustwx_render::LineworkRole::Lake => km_per_px <= fixed.lakes_max_km_per_px,
+        _ => true,
+    });
+}
+
+/// `planned`: the frame is the grid's own box, laid out by a canvas plan ([`planned_grid_frame`]).
+fn build_framed_map(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    target_ratio: f64,
+    planned: bool,
+) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
     if let Some(plane) = cartesian(projection) {
         return build_cartesian_projected_map(lat_deg, lon_deg, plane, target_ratio);
     }
     if full_domain_projected_frame_enabled(projection, bounds) {
-        return build_full_domain_projected_map_with_projection(
-            lat_deg,
-            lon_deg,
-            projection,
-            bounds,
-            target_ratio,
-        );
+        return build_full_domain_framed_map(lat_deg, lon_deg, projection, bounds, target_ratio, planned);
     }
 
     let (options, frame_bounds) =
-        presentation_projected_map_options(projection, bounds, target_ratio);
+        presentation_framed_map_options(projection, bounds, target_ratio, planned);
     let mut projected =
         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
     projected.inverse_raster_projection =
         presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
-    drop_layers_the_frame_is_too_large_for(&mut projected, bounds);
+    drop_layers_the_frame_is_too_large_for(&mut projected, bounds, planned);
     Ok(projected)
 }
 
@@ -139,8 +185,12 @@ pub fn frame_short_side_km(bounds: (f64, f64, f64, f64)) -> f64 {
 
 /// A planned frame drops the county mesh when its short side is past the
 /// layer table's county limit.
-fn drop_layers_the_frame_is_too_large_for(projected: &mut ProjectedMap, bounds: (f64, f64, f64, f64)) {
-    if !planned_grid_frame(bounds) {
+fn drop_layers_the_frame_is_too_large_for(
+    projected: &mut ProjectedMap,
+    bounds: (f64, f64, f64, f64),
+    planned: bool,
+) {
+    if !planned {
         return;
     }
     let layers = &rustwx_render::LayoutTable::builtin().layers;
@@ -194,6 +244,15 @@ fn presentation_projected_map_options(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> (ProjectedMapBuildOptions, (f64, f64, f64, f64)) {
+    presentation_framed_map_options(projection, bounds, target_ratio, planned_grid_frame(bounds))
+}
+
+fn presentation_framed_map_options(
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    target_ratio: f64,
+    planned_frame: bool,
+) -> (ProjectedMapBuildOptions, (f64, f64, f64, f64)) {
     let variant = projection_presentation_variant();
     let presentation_projection = presentation_projection_for_bounds(projection, bounds, variant);
     let frame_bounds = presentation_frame_bounds_for_projection(
@@ -202,7 +261,6 @@ fn presentation_projected_map_options(
         target_ratio,
     );
     let mut options = ProjectedMapBuildOptions::from_bounds(frame_bounds, target_ratio);
-    let planned_frame = planned_grid_frame(bounds);
     if planned_frame {
         // The frame is the grid's own projected box: the canvas was sized
         // to it, so there is nothing to pad and no lat/lon rectangle to
@@ -239,9 +297,13 @@ fn planned_grid_frame(bounds: (f64, f64, f64, f64)) -> bool {
     // the auto canvas drew the whole grid and dropped the requested zoom, so
     // a lake close-up was cut from a whole-domain picture afterwards and lost
     // its title's end and its colour bar's legibility.
-    rustwx_render::auto_layout_active()
-        && !is_global_scale_domain(bounds)
-        && !crate::shared_context::zoom_frame_requested()
+    rustwx_render::auto_layout_active() && frame_can_be_planned(bounds)
+}
+
+/// The domain half of [`planned_grid_frame`]: a regional frame that is not a zoom. All there is to ask of a sheet's
+/// cell, which is planned under either layout.
+fn frame_can_be_planned(bounds: (f64, f64, f64, f64)) -> bool {
+    !is_global_scale_domain(bounds) && !crate::shared_context::zoom_frame_requested()
 }
 
 /// The grid's own projected aspect (width over height) in the projection
@@ -267,10 +329,13 @@ pub fn natural_grid_aspect(
     if is_global_scale_domain(bounds) {
         return Ok(GLOBAL_FRAME_ASPECT);
     }
+    let planned = frame_can_be_planned(bounds);
     let options = if full_domain_projected_frame_enabled(projection, bounds) {
-        full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, 1.0)
+        full_domain_framed_map_options(lat_deg, lon_deg, projection, bounds, 1.0, planned)
     } else {
-        presentation_projected_map_options(projection, bounds, 1.0).0
+        let zoom = crate::shared_context::zoom_frame_requested();
+        let ratio = if zoom { requested_degree_aspect(bounds) } else { 1.0 };
+        presentation_framed_map_options(projection, bounds, ratio, planned).0
     };
     let mut domain = options.domain;
     if !crate::shared_context::zoom_frame_requested() {
@@ -286,6 +351,15 @@ pub fn natural_grid_aspect(
     } else {
         Err("the grid's projected extent is empty".into())
     }
+}
+
+/// The shape of a requested box in degrees: what a map drawn in plain longitude and latitude is planned from.
+///
+/// THE BREAKAGE THIS CLOSES: such a map's box is widened to the aspect it is asked for, and the planner asked for 1,
+/// so every zoom of a latitude-longitude map got a square canvas and a frame of more degrees than were requested.
+fn requested_degree_aspect(bounds: (f64, f64, f64, f64)) -> f64 {
+    let aspect = longitude_bounds_span_deg(bounds) / (bounds.3 - bounds.2).abs().max(1.0e-6);
+    if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 }
 }
 
 /// A global frame's fixed aspect: Robinson is about twice as wide as tall.
@@ -500,13 +574,26 @@ fn full_domain_projected_map_options(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> ProjectedMapBuildOptions {
+    full_domain_framed_map_options(
+        lat_deg, lon_deg, projection, bounds, target_ratio, planned_grid_frame(bounds),
+    )
+}
+
+fn full_domain_framed_map_options(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    target_ratio: f64,
+    planned: bool,
+) -> ProjectedMapBuildOptions {
     let mut options = ProjectedMapBuildOptions::full_domain(target_ratio);
     if let Some(projection) = projection {
         options = options.with_projection(projection.clone());
     }
     let basemap_bounds = latlon_mesh_bounds(lat_deg, lon_deg).unwrap_or(bounds);
     options = options.with_basemap_detail(basemap_detail_for_bounds(basemap_bounds));
-    options.domain.pad_fraction = if planned_grid_frame(bounds) {
+    options.domain.pad_fraction = if planned {
         0.0
     } else {
         full_domain_projected_frame_pad_fraction()
@@ -521,11 +608,24 @@ pub fn build_full_domain_projected_map_with_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    build_full_domain_framed_map(
+        lat_deg, lon_deg, projection, bounds, target_ratio, planned_grid_frame(bounds),
+    )
+}
+
+fn build_full_domain_framed_map(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    target_ratio: f64,
+    planned: bool,
+) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
     if let Some(plane) = cartesian(projection) {
         return build_cartesian_projected_map(lat_deg, lon_deg, plane, target_ratio);
     }
     let options =
-        full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio);
+        full_domain_framed_map_options(lat_deg, lon_deg, projection, bounds, target_ratio, planned);
     let basemap_bounds = latlon_mesh_bounds(lat_deg, lon_deg).unwrap_or(bounds);
     let mut projected =
         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
@@ -548,8 +648,112 @@ pub fn build_full_domain_projected_map_with_projection(
         };
         inverse.clip_bounds = inverse_raster_clip_bounds(basemap_bounds, &inverse.projection);
     }
-    drop_layers_the_frame_is_too_large_for(&mut projected, bounds);
+    drop_layers_the_frame_is_too_large_for(&mut projected, bounds, planned);
     Ok(projected)
+}
+
+/// One panel's canvas and map, planned together from what the panel shows.
+pub struct PlannedPanelMap {
+    pub plan: rustwx_render::CanvasPlan,
+    /// The map frame's aspect on that canvas.
+    pub target_ratio: f64,
+    pub projected: ProjectedMap,
+    pub resolved: rustwx_render::ResolvedProjection,
+}
+
+/// The map options of one panel's frame: the whole grid on its own projected box, or (`requested`, and on a whole
+/// globe) the geographic box `bounds`.
+fn panel_options(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    requested: bool,
+    ratio: f64,
+) -> ProjectedMapBuildOptions {
+    match cartesian(projection) {
+        Some(plane) => cartesian_map_options(plane, ratio),
+        None if requested || is_global_scale_domain(bounds) => {
+            presentation_framed_map_options(projection, bounds, ratio, false).0
+        }
+        None => full_domain_framed_map_options(lat_deg, lon_deg, projection, bounds, ratio, true),
+    }
+}
+
+/// The projected aspect (width over height) of one panel's frame: the whole grid, the requested `bounds`
+/// (`requested`), or a whole globe. What a canvas, or a strip's cells, are shaped to.
+///
+/// The frame is an argument, not the process-wide layout mode and zoom request [`natural_grid_aspect`] reads, so a
+/// door that draws a requested box and whole grids on several threads gives each its own shape.
+pub fn panel_frame_aspect(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    requested: bool,
+) -> Result<f64, Box<dyn std::error::Error>> {
+    if cartesian(projection).is_none() && is_global_scale_domain(bounds) {
+        return Ok(GLOBAL_FRAME_ASPECT);
+    }
+    let ratio = requested_degree_aspect(bounds);
+    let mut domain = panel_options(lat_deg, lon_deg, projection, bounds, requested, ratio).domain;
+    domain.pad_fraction = 0.0;
+    domain.fit_to_target_aspect = false;
+    let projected = rustwx_render::build_projected_domain(lat_deg, lon_deg, &domain)?;
+    let dx = projected.extent.x_max - projected.extent.x_min;
+    let dy = projected.extent.y_max - projected.extent.y_min;
+    if dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0 {
+        Ok(dx / dy)
+    } else {
+        Err("the panel's projected extent is empty".into())
+    }
+}
+
+/// One panel's map built for `plan`: a canvas of its own, which the caller registers, or a sheet's cell, whose plan
+/// travels with the map (`MapRenderRequest::member_plan`). `bounds` and `requested` name the frame as in
+/// [`panel_frame_aspect`].
+pub fn panel_map_on_plan(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    requested: bool,
+    plan: rustwx_render::CanvasPlan,
+) -> Result<PlannedPanelMap, Box<dyn std::error::Error>> {
+    let target_ratio = plan.map_aspect;
+    let options = panel_options(lat_deg, lon_deg, projection, bounds, requested, target_ratio);
+    let projected = if cartesian(projection).is_some() {
+        rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?
+    } else if requested || is_global_scale_domain(bounds) {
+        let frame_bounds = presentation_framed_map_options(projection, bounds, target_ratio, false).1;
+        let mut projected =
+            rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
+        projected.inverse_raster_projection =
+            presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
+        drop_layers_the_frame_is_too_large_for(&mut projected, bounds, true);
+        projected
+    } else {
+        build_full_domain_framed_map(lat_deg, lon_deg, projection, bounds, target_ratio, true)?
+    };
+    let resolved = rustwx_render::resolved_projection_for_options(lat_deg, lon_deg, &options.domain)?;
+    Ok(PlannedPanelMap { plan, target_ratio, projected, resolved })
+}
+
+/// Plan a canvas for one panel ([`rustwx_render::LayoutTable::plan_map`] at [`panel_frame_aspect`]), register it so
+/// the renderer lays the panel out on it, and build the panel's map.
+pub fn plan_panel_map(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    requested: bool,
+    class: rustwx_render::SizeClass,
+    scale: f64,
+) -> Result<PlannedPanelMap, Box<dyn std::error::Error>> {
+    let aspect = panel_frame_aspect(lat_deg, lon_deg, projection, bounds, requested)?;
+    let plan = rustwx_render::LayoutTable::builtin().plan_map(aspect, class, scale);
+    rustwx_render::register_canvas_plan(plan);
+    panel_map_on_plan(lat_deg, lon_deg, projection, bounds, requested, plan)
 }
 
 /// The exact transform of the native-grid frame, without requested geographic

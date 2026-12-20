@@ -62,15 +62,14 @@ def test_every_row_has_a_source_outside_an_nco_version_folder():
         durable = [url for url in (row.url, *row.mirrors) if not _NCO_VERSION_FOLDER.search(url)]
         assert durable, f"{row.id}: every source is an NCO version folder: {(row.url, *row.mirrors)}"
     row = es.static_source_row("hrrr-conus-v4")
-    # The Hugging Face object is not published yet (it answers 404), so it
-    # sits last, behind NCO's folder and the release mirror.
+    # The geography mirror does not carry this file (its soil categories are
+    # HRRR's BNU-based texture, whose source states no licence; checked
+    # 2026-12-18), so the release asset is its one durable copy.
     assert row.url == (
         "https://www.nco.ncep.noaa.gov/pmb/codes/nwprod/hrrr.v4.1.21/fix/conus/hrrr_geo_em.d01.nc")
     assert row.mirrors == (
         "https://github.com/recastsystems/arwen/releases/download/v2.8.7/"
-        "hrrr-conus-v4-hrrr_geo_em.d01.nc",
-        "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/"
-        "hrrr-conus-v4-hrrr_geo_em.d01.nc")
+        "hrrr-conus-v4-hrrr_geo_em.d01.nc",)
 
 
 def test_fetch_takes_the_release_mirror_when_the_nco_folder_is_gone(tmp_path, monkeypatch):
@@ -218,10 +217,11 @@ LEGEND = {"MMINLU": "MODIFIED_IGBP_MODIS_NOAH", "NUM_LAND_CAT": 21,
           "ISOILWATER": 14}
 
 
-def _lambert(e_we, e_sn, dx=3000.0, ref_lat=38.5, ref_lon=-97.5):
+def _lambert(e_we, e_sn, dx=3000.0, ref_lat=38.5, ref_lon=-97.5,
+             truelat1=38.5, truelat2=38.5, stand_lon=-97.5):
     from woof.static.projection import projection_class
-    return projection_class("lambert")(ref_lat, ref_lon, 38.5, 38.5, -97.5,
-                                       dx, dx, e_we, e_sn)
+    return projection_class("lambert")(ref_lat, ref_lon, truelat1, truelat2,
+                                       stand_lon, dx, dx, e_we, e_sn)
 
 
 def _source_values():
@@ -729,14 +729,307 @@ def test_off_grid_recipe_keeps_a_namelists_own_datasets(tmp_path, monkeypatch):
 
 
 def test_off_grid_recipe_refuses_unstaged_datasets_with_the_fetch(tmp_path,
-                                                                  monkeypatch):
+                                                                  monkeypatch, capsys):
+    """The leaf area is refused with its fetch.  The soil pair is not: no one
+    states its licence, so a tree without it builds on the default texture.
+    Breakage it prevents (3.0.16 cut, 2026-12-15): a 1 km nest of a default
+    HRRR start stopped for data woof may not ship."""
     from woof.static import build
-    _capture_baseline(monkeypatch)
+    seen = _capture_baseline(monkeypatch)
     (tmp_path / "bnu_soiltype_top").mkdir()
     (tmp_path / "bnu_soiltype_top" / "index").write_text("type = categorical\n")
     with pytest.raises(FileNotFoundError) as caught:
         build.build_static(_lambert(31, 21, dx=1000.0), tmp_path,
                            selection=_hrrr_selection(tmp_path))
     text = str(caught.value)
-    assert "woof fetch-geog --datasets bnu_soiltype_bot,lai_modis_30s" in text
-    assert "--source ncar" in text and "soil texture" in text
+    assert "woof fetch-geog --datasets lai_modis_30s" in text
+    assert "--source ncar" in text
+    (tmp_path / "lai_modis_30s").mkdir()
+    (tmp_path / "lai_modis_30s" / "index").write_text("type = continuous\n")
+    report = {}
+    capsys.readouterr()
+    build.build_static(_lambert(31, 21, dx=1000.0), tmp_path,
+                       selection=_hrrr_selection(tmp_path), source_coverage_report=report)
+    (selection,), default = seen, build.GeogSelection.fallback(tmp_path)
+    assert (selection.soil_top, selection.soil_bottom) == (default.soil_top, default.soil_bottom)
+    assert selection.lai == "lai_modis_30s"
+    recipe = report["static_source_recipe"]
+    assert recipe["status"] == "OFF_GRID_RECIPE" and recipe["geog_data_res"] == "modis_lai"
+    assert recipe["fields"] == {"lai": "lai_modis_30s"}
+    assert recipe["missing"] == ["bnu_soiltype_bot"]
+    said = capsys.readouterr()
+    assert said.out.count("woof fetch-geog --datasets bnu_soiltype_bot --root") == 1
+    assert "licence is not stated" in said.out
+    # The line that names an opted-in licence does not speak for data not read.
+    assert "bnu_soiltype" not in said.err
+
+
+# ---------------------------------------------------------------------------
+# The off-cone recipe: a DEFAULTED source on another map cone.
+# The breakage it prevents (2026-12-15): every domain on a cone of its own
+# (woof domain --point or --polygon with an HRRR source) ran HRRR's analysed
+# soil moisture on SoilGrids texture, whose category differs from HRRR's on
+# 58% of the land of a 2.5 km Midwest domain.
+# ---------------------------------------------------------------------------
+
+def test_off_cone_recipe_takes_no_field_and_binds_no_cone():
+    row = es.static_source_row("hrrr-conus-v4")
+    assert row.off_cone_geog_data_res == "bnu_soil_30s"
+    setting = es.parse_static_source(
+        {"source": "hrrr-conus-v4", "source_fields": ["recipe"]}, source="t")
+    assert setting.recipe_only and setting.engine_names() == ()
+    assert es.served_names(setting) == frozenset()
+    # The file's own spacing on another cone: a setting that takes fields
+    # refuses the grid by name, the recipe does not read the file at all.
+    off_cone = _lambert(31, 21, truelat1=30.0, truelat2=60.0, stand_lon=-91.0)
+    every = es.parse_static_source({"source": "hrrr-conus-v4"}, source="t")
+    with pytest.raises(es.StaticSourceError, match="projection differs"):
+        es.source_window(every, off_cone)
+    assert es.source_window(setting, off_cone) is None
+    assert es.off_grid_tokens(setting, off_cone) == "bnu_soil_30s"
+    # A sealed identity records it and reads it back.
+    assert es.setting_from_echo(setting.echo(), source="t") == setting
+    # A root whose receipt attests no source (a bundle from before) passes.
+    carrier = type("Carrier", (), {"static_source": setting})()
+    es.require_root_static_source(carrier, 1, {}, grid=off_cone)
+    with pytest.raises(es.StaticSourceError, match="use it alone"):
+        es.parse_static_source({"source": "hrrr-conus-v4",
+                                "source_fields": ["recipe", "soil"]}, source="t")
+
+
+def test_off_cone_row_tokens_are_validated():
+    row = es.static_source_row("hrrr-conus-v4")
+    base = {"id": "x", "describes": "x", "format": "wps-geo_em",
+            "filename": "x.nc", "url": "https://example.invalid/x.nc",
+            "mirrors": [], "sha256": "0" * 64, "bytes": 1,
+            "grid": row.grid_map, "attrs": row.attrs_map, "fields": ["HGT_M"]}
+    assert es._row_from_table(base, where="t").off_cone_geog_data_res == ""
+    with pytest.raises(es.StaticSourceError, match="off_cone_geog_data_res"):
+        es._row_from_table({**base, "off_cone_geog_data_res": "nope"}, where="t")
+
+
+def test_off_cone_build_takes_the_sources_soil_texture(tmp_path, monkeypatch):
+    from woof.static import build
+    for name in ("bnu_soiltype_top", "bnu_soiltype_bot"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "index").write_text("type = categorical\n")
+    seen = _capture_baseline(monkeypatch)
+    report = {}
+    build.build_static(
+        _lambert(31, 21, truelat1=30.0, truelat2=60.0, stand_lon=-91.0),
+        tmp_path, selection=_hrrr_selection(tmp_path, source_fields=["recipe"]),
+        source_coverage_report=report)
+    (selection,) = seen
+    assert selection.soil_top == "bnu_soiltype_top"
+    assert selection.soil_bottom == "bnu_soiltype_bot"
+    default = build.GeogSelection.fallback(tmp_path)
+    for field in ("terrain", "landuse", "greenfrac", "lai", "albedo",
+                  "snow_albedo", "soil_temperature"):
+        assert getattr(selection, field) == getattr(default, field), field
+    recipe = report["static_source_recipe"]
+    assert recipe["fields"] == {"soil_bottom": "bnu_soiltype_bot",
+                                "soil_top": "bnu_soiltype_top"}
+    assert recipe["reason"] == "the grid's map cone is not the source's"
+    assert "static_source" not in report
+
+
+def _wrf_tree_of_3_0_15(root):
+    """What 3.0.15's `woof fetch-geog --datasets wrf` staged: no BNU pair."""
+    from woof.geog_assets import archive_for, datasets_required_by
+    for name in datasets_required_by("wrf"):
+        for child in archive_for(name).index_subdirs or ("",):
+            directory = root / name / child
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "index").write_text("type = categorical\n")
+    return root
+
+
+def test_a_tree_without_the_recipes_datasets_builds_on_the_default_ones(
+        tmp_path, monkeypatch, capsys):
+    """Breakage it prevents: 3.0.16 asked every HRRR start on its own
+    projection for the BNU pair, and a geography tree staged by 3.0.15's
+    `fetch-geog --datasets wrf` stopped a run 3.0.15 made."""
+    from woof.geog_assets import geography_for_run
+    from woof.go_cli import geography_refusal
+    from woof.static import build
+    geog = _wrf_tree_of_3_0_15(tmp_path / "geog")
+    config = Path(__file__).resolve().parents[1] / "configs" / "initdemo_bubble_off.toml"
+    # go's preflight passes the tree and says it once, with the command.
+    assert geography_refusal(geog, config=config) is None
+    assert geography_refusal(geog, config=config) is None
+    said = capsys.readouterr().err
+    command = ("woof fetch-geog --datasets bnu_soiltype_bot,bnu_soiltype_top "
+               f"--root {geog}")
+    assert said.count(command) == 1 and "default ones" in said
+    plan = geography_for_run(config, geog_root=geog)
+    assert "soilgrids" in plan["datasets"]
+    assert plan["unstaged_recipe"] == {
+        "hrrr-conus-v4": ("bnu_soiltype_bot", "bnu_soiltype_top")}
+    # fetch-geog --config never stages the pair: no one states its licence.
+    assert not {"bnu_soiltype_top", "bnu_soiltype_bot"} & set(
+        geography_for_run(config)["datasets"])
+    # The build does the same and records it, and one of the two is not used
+    # without the other.
+    off_cone = _lambert(31, 21, truelat1=30.0, truelat2=60.0, stand_lon=-91.0)
+    (geog / "bnu_soiltype_top").mkdir()
+    (geog / "bnu_soiltype_top" / "index").write_text("type = categorical\n")
+    seen, report = _capture_baseline(monkeypatch), {}
+    build.build_static(off_cone, geog, selection=_hrrr_selection(
+        geog, source_fields=["recipe"]), source_coverage_report=report)
+    default = build.GeogSelection.fallback(geog)
+    assert (seen[0].soil_top, seen[0].soil_bottom) == (default.soil_top, default.soil_bottom)
+    recipe = report["static_source_recipe"]
+    assert recipe["status"] == "NOT_STAGED" and recipe["missing"] == ["bnu_soiltype_bot"]
+    assert recipe["geog_data_res"] == "default"
+    assert "--datasets bnu_soiltype_bot" in capsys.readouterr().out
+    # Datasets the user names are refused when they are missing.
+    with pytest.raises(FileNotFoundError, match="bnu_soiltype_bot"):
+        build.build_static(off_cone, geog, selection=_hrrr_selection(
+            geog, source_fields=["recipe"], geog_data_res="bnu_soil_30s"))
+
+
+def _nested_wps(tmp_path):
+    wps = tmp_path / "namelist.wps"
+    wps.write_text("&share\n max_dom = 2,\n/\n&geogrid\n parent_id = 1, 1,\n"
+                   " geog_data_res = 'default', 'default',\n/\n")
+    return wps
+
+
+def test_a_nested_tree_names_the_recipes_datasets_on_every_domain(tmp_path):
+    """Breakage it prevents: the catalog of a nested HRRR start named the
+    default soil texture and its sealed root the source's, and every
+    `woof domain --source hrrr --ladder 12-3` stopped at "WPS d01 GEOG
+    selection differs from the sealed root static selection"."""
+    from woof import hrrr_native_static as hns
+    from woof.static.build import geog_selection_from_catalog
+    from woof.static.highres_production import parse_static_table
+    geog = _wrf_tree_of_3_0_15(tmp_path / "geog")
+    wps = _nested_wps(tmp_path)
+    carrier = parse_static_table(
+        {"source": "hrrr-conus-v4", "source_fields": ["recipe"]},
+        source="t", base_dir=tmp_path)
+    _, before = hns.verified_static_catalog(wps, geog, (1, 2), static_highres=carrier)
+    assert before["selections"]["d01"]["soil_top"].endswith("texture_top")
+    for name in ("bnu_soiltype_top", "bnu_soiltype_bot"):
+        (geog / name).mkdir()
+        (geog / name / "index").write_text("type = categorical\n")
+    catalog, receipt = hns.verified_static_catalog(wps, geog, (1, 2), static_highres=carrier)
+    for domain in ("d01", "d02"):
+        assert receipt["selections"][domain]["soil_top"].endswith("bnu_soiltype_top")
+        assert receipt["selections"][domain]["soil_bottom"].endswith("bnu_soiltype_bot")
+    assert not any("texture_top" in path for path in receipt["geog_index_sha256"])
+    assert geog_selection_from_catalog(catalog, 2).soil_top == "bnu_soiltype_top"
+    sealed = {"geog_selection": dict(receipt["selections"]["d01"])}
+    hns.require_root_selection(receipt, sealed)
+    with pytest.raises(ValueError, match="d01 GEOG selection differs"):
+        hns.require_root_selection(before, sealed)
+
+
+def test_a_root_built_from_its_rows_datasets_agrees_with_the_namelists_catalog(tmp_path):
+    """The same seam for a root on the source's cone at another spacing,
+    whose datasets the row names per grid."""
+    from woof import hrrr_native_static as hns
+    from woof.static.highres_production import parse_static_table
+    geog = _wrf_tree_of_3_0_15(tmp_path / "geog")
+    carrier = parse_static_table({"source": "hrrr-conus-v4"}, source="t", base_dir=tmp_path)
+    _, receipt = hns.verified_static_catalog(
+        _nested_wps(tmp_path), geog, (1, 2), static_highres=carrier)
+    fields = {"soil_top": "bnu_soiltype_top", "lai": "lai_modis_30s"}
+    sealed = {"geog_selection": {**receipt["selections"]["d01"], **{
+                  role: str((geog / name).resolve()) for role, name in fields.items()}},
+              "geog_source_coverage": {"static_source_recipe": {"fields": fields}}}
+    hns.require_root_selection(receipt, sealed)
+    with pytest.raises(ValueError, match="d01 GEOG selection differs"):
+        hns.require_root_selection(receipt, {**sealed, "geog_source_coverage": {}})
+
+
+def test_the_recipes_record_is_not_taken_for_a_dataset(tmp_path):
+    """A root receipt carries one coverage record per dataset and the recipe
+    beside them; counting the recipe refused every such root."""
+    from woof import hrrr_native_static as hns
+    datasets = {name: {} for name in hns._GEOG_FIELDS}
+
+    def refusal(coverage):
+        with pytest.raises(ValueError) as caught:
+            hns.verify_geog_source_evidence({
+                "geog_source_coverage": coverage, "geog_tile_sha256": {},
+                "array_sha256": {}})
+        return str(caught.value)
+    assert "coverage fields mismatch" in refusal({**datasets, "other": {}})
+    # Past the inventory: what is refused is the empty evidence above.
+    assert "coverage fields mismatch" not in refusal(
+        {**datasets, "static_source_recipe": {"status": "NOT_STAGED"}})
+
+
+def test_named_recipe_datasets_still_stop_go_when_they_are_missing(tmp_path):
+    from woof.go_cli import geography_refusal
+    geog = _wrf_tree_of_3_0_15(tmp_path / "geog")
+    text = (Path(__file__).resolve().parents[1] / "configs"
+            / "initdemo_bubble_off.toml").read_text(encoding="utf-8")
+    assert "[static]" not in text
+    config = tmp_path / "named.toml"
+    config.write_text(text + '\n[static]\nsource = "hrrr-conus-v4"\n'
+                      'source_fields = ["recipe"]\ngeog_data_res = "bnu_soil_30s"\n',
+                      encoding="utf-8")
+    refusal = str(geography_refusal(geog, config=config))
+    assert "bnu_soiltype_top/index" in refusal and "fetch-geog --config" in refusal
+
+
+def test_an_hrrr_domain_on_its_own_cone_reads_the_bnu_soil_it_holds(tmp_path):
+    """The same reading for the download plan, go's preflight and the build:
+    a point domain with an HRRR source builds on the BNU pair only where the
+    tree holds it (no one states its licence, so no plan stages it), a GFS one
+    on the default texture, and an explicit [static] source keeps its own."""
+    from woof.geog_assets import geography_for_run
+    from woof.static.highres_production import resolve_static_highres
+    from woof.static.source_defaults import with_source_static_defaults
+    bnu = {"bnu_soiltype_top", "bnu_soiltype_bot"}
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    config = configs / "initdemo_bubble_off.toml"
+    plan = set(geography_for_run(config)["datasets"])
+    assert "soilgrids" in plan and not bnu & plan
+    geog = tmp_path / "geog"
+    for name in bnu:
+        (geog / name).mkdir(parents=True)
+        (geog / name / "index").write_text("type = categorical\n")
+    staged = set(geography_for_run(config, geog_root=geog)["datasets"])
+    assert bnu <= staged and "soilgrids" not in staged
+    assert "lai_modis_30s" not in plan
+    raw = {"projection": {"map_proj": "lambert", "truelat1": 40.7, "truelat2": 45.7,
+                          "stand_lon": -91.0, "ref_lat": 43.2, "ref_lon": -91.0},
+           "fetch": {"source": "gfs"}, "domain": [{"dx": 2500.0}]}
+    gfs = resolve_static_highres(raw, source="t", base_dir=tmp_path)
+    assert getattr(gfs, "static_source", None) is None
+    hrrr = resolve_static_highres({**raw, "fetch": {"source": "hrrr"}},
+                                  source="t", base_dir=tmp_path)
+    assert hrrr.static_source.recipe_only
+    named = {**raw, "static": {"source": "hrrr-conus-v4", "source_fields": ["drag"]}}
+    assert with_source_static_defaults(named, "hrrr") is named
+
+
+def test_a_named_recipe_builds_the_sources_land_use_too(tmp_path, monkeypatch):
+    """[static] geog_data_res on a recipe-only source: opt-in, read by the
+    build and the download plan alike, recorded in the sealed identity."""
+    from woof.static import build
+    from woof.static.highres_production import parse_static_table
+    table = {"source": "hrrr-conus-v4", "source_fields": ["recipe"],
+             "geog_data_res": "bnu_soil_30s+modis_15s"}
+    setting = parse_static_table(table, source="t", base_dir=tmp_path).static_source
+    assert es.setting_from_echo(setting.echo(), source="t") == setting
+    for name in ("bnu_soiltype_top", "bnu_soiltype_bot", "modis_landuse_20class_15s"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "index").write_text("type = categorical\n")
+    seen = _capture_baseline(monkeypatch)
+    build.build_static(_lambert(31, 21, truelat1=30.0, truelat2=60.0), tmp_path,
+                       selection=_hrrr_selection(tmp_path, **{
+                           key: value for key, value in table.items()
+                           if key != "source"}))
+    assert seen[0].landuse == "modis_landuse_20class_15s"
+    assert seen[0].soil_top == "bnu_soiltype_top"
+    for bad, word in (({"geog_data_res": "nope"}, "nope"),
+                      ({"geog_data_res": ""}, "geog_data_res"),
+                      ({"source_fields": ["all"]}, "recipe")):
+        with pytest.raises(es.StaticSourceError, match=word):
+            es.parse_static_source({**table, **bad}, source="t")
+    with pytest.raises(es.StaticSourceError, match="without a source"):
+        es.parse_static_source({"geog_data_res": "modis_15s"}, source="t")

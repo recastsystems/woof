@@ -172,10 +172,11 @@ RESTART_AND_IMPORT: dict[str, tuple[str, ...]] = {
         "run --met-em. Explicit values retain their normal validation.",
 
         "use_theta_m = 1 in an imported namelist is no longer refused on the "
-        "met_em and wrfinput doors. It is emitted as 0 because those "
-        "doors construct the dry-theta state themselves. The import "
-        "report explicitly identifies this as a reasoned substitution, "
-        "without claiming equivalence to WRF's moist-theta integration.",
+        "met_em and wrfinput doors. 2.7.0 to 2.9.11 emitted it as 0, "
+        "because those doors constructed the dry-theta state themselves, "
+        "and the import report named this as a reasoned substitution, "
+        "without claiming equivalence to WRF's moist-theta integration. "
+        "2.9.12 and later keep the 1 and carry moist theta.",
     ),
 }
 

@@ -630,7 +630,7 @@ def test_the_suite_writes_exactly_the_expected_filenames(ensemble_root,
     produced = sorted(p.name for p in render_layout.iter_rendered(out))
     assert produced == sorted(
         f"refl-{token}_d02-3km_{_STAMPS[0]}.png"
-        for token in ("ens-mean", "ens-spread", "ens-p40dbz",
+        for token in ("ens-max", "ens-mean", "ens-spread", "ens-p40dbz",
                       "ens-p40dbz-r5km", "ens-paintball40dbz", "ens-pmm"))
     for png in render_layout.iter_rendered(out):
         assert png.stat().st_size > 5_000, png.name
@@ -814,26 +814,31 @@ def test_dpi_has_one_meaning_on_both_engines(tmp_path, monkeypatch, capsys):
                    "--products", "mean", "--out", str(out),
                    "--engine", "rust", "--dpi", "300"])
     assert rc == 0
-    assert (seen["width"], seen["height"]) == (2400, 1800)
+    assert seen["layout_scale"] == 2.0
+    assert seen["width"] is None and seen["height"] is None
     err = capsys.readouterr().err
     assert "has no effect" not in err
 
 
-def test_the_default_dpi_is_the_engines_own_size(tmp_path, monkeypatch):
+def test_the_default_dpi_leaves_the_canvas_to_the_members_grid(tmp_path, monkeypatch):
+    """No pixel size reaches the engine: 1200 x 900 for every domain drew a wide or tall one as a box inside it."""
     seen: dict = {}
     _staged_engine(monkeypatch, seen)
     rc = cli.main(["enprod", str(_bare_ensemble(tmp_path)), "--field", "refl",
                    "--products", "mean", "--out", str(tmp_path / "png"),
                    "--engine", "rust"])
     assert rc == 0
-    assert (seen["width"], seen["height"]) == (1200, 900)
+    assert seen["width"] is None and seen["height"] is None
+    assert seen["layout_scale"] is None
 
 
-def test_panel_pixels_names_its_floor_instead_of_clamping_quietly(capsys):
-    assert enprod.panel_pixels(150) == (1200, 900)
-    assert enprod.panel_pixels(300) == (2400, 1800)
-    assert enprod.panel_pixels(1) == (320, 240)
-    assert "320x240" in capsys.readouterr().err
+def test_layout_scale_names_its_limits_instead_of_clamping_quietly(capsys):
+    assert enprod.layout_scale(150) is None
+    assert enprod.layout_scale(300) == 2.0
+    assert enprod.layout_scale(75) == 0.5
+    assert capsys.readouterr().err == ""
+    assert enprod.layout_scale(1) == 0.25
+    assert "--dpi 37.5" in capsys.readouterr().err
 
 
 def test_the_nest_choice_reaches_the_rust_engine(tmp_path, monkeypatch):
@@ -996,8 +1001,8 @@ def test_the_module_docstring_states_the_engine_contract_the_code_has(
     assert "ensemble_workaround_notice" in doc
     assert "WORKAROUND:" in rustwx_lanes.ensemble_workaround_notice()
     # --dpi is the same picture on both routes, from the stated anchor.
-    assert enprod.panel_pixels(300.0) == (2400, 1800)
-    assert "1200x900" in doc and "--dpi 150" in doc
+    assert enprod.layout_scale(300.0) == 2.0
+    assert "layout_scale" in doc and "--dpi 150" in doc
     # --domain is the nest choice the engine is given.
     assert "--domain dNN" in doc
     assert enprod.domain_choice_problem is not None

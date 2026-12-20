@@ -1,0 +1,57 @@
+{
+ "schema": "gpuwm-hex.hx11-referee-pins/v1",
+ "note": "Upstream sources the HX11 referees are built from, by commit. They are built only to compare against; nothing from them is copied into gpuwm-hex. Noah-MP v5 (src/core_atmosphere/physics/physics_noahmp, UCAR terms) is never checked out: the sparse checkout leaves it out, and the native libraries compile hex's own Apache-2.0 interface stub (--licence-stub noahmp).",
+ "mpas": {
+  "url": "https://github.com/MPAS-Dev/MPAS-Model.git",
+  "commit": "f34984b2c89353cf31c235b08d3b4acd96b37bb3",
+  "tag": "v8.4.2",
+  "licence": "BSD-3-Clause",
+  "src_digest": {
+   "sha256": "a5519fa6764859117be77fd1c3220650481e326d042601b2c3cb942170d82a76",
+   "files": 862
+  }
+ },
+ "mmm_physics": {
+  "url": "https://github.com/NCAR/MMM-physics.git",
+  "commit": "a4baf7f3243d1db0dbc5f63473f895bdbdc05c30",
+  "tag": "20250616-MPASv8.3",
+  "path": "src/core_atmosphere/physics/physics_mmm",
+  "licence": "BSD-3-Clause"
+ },
+ "ugwp": {
+  "url": "https://github.com/NOAA-GSL/UGWP.git",
+  "commit": "c1c893edcf171af5639af60e3a3a528816f6cc2b",
+  "tag": "MPAS_20241223",
+  "path": "src/core_atmosphere/physics/physics_noaa/UGWP",
+  "licence": "US Government work (Apache-2.0 from 4108d491)"
+ },
+ "mpas_data": {
+  "url": "https://github.com/MPAS-Dev/MPAS-Data.git",
+  "commit": "c57dbc7be629802c6e848770a9e44b9bc602be41",
+  "tag": "v8.2",
+  "from": "atmosphere/physics_wrf/files",
+  "path": "src/core_atmosphere/physics/physics_wrf/files",
+  "licence": "BSD-3-Clause (AER RRTMG tables BSD-3)"
+ },
+ "rrfs_fork": {
+  "url": "https://github.com/RRFSx/MPAS-Model.git",
+  "commit": "1d6e370e7b43a332074809f170532a216c2212fb",
+  "submodules": "as pinned by the fork's own gitlinks",
+  "licence": "BSD-3-Clause; NOAA-GSL physics as US Government work; TEMPO Apache-2.0",
+  "src_digest": {
+   "sha256": "023c6ccc5b9c10e1d6ca0db9362bac8e69f876f9b6539f24811368e77ee9ce6d",
+   "files": 1172
+  }
+ },
+ "kim_mmm_physics": {
+  "url": "https://github.com/NCAR/MMM-physics.git",
+  "commit": "63c806deef6a",
+  "tag": "20260319-WRFv4.8.0",
+  "file": "physics_mmm/bl_gwdo.F90",
+  "licence": "BSD-3-Clause"
+ },
+ "excluded_paths": [
+  "src/core_atmosphere/physics/physics_noahmp"
+ ],
+ "src_digest_rule": "sha256 of 'sha256sum' lines of every file under src/ (externals and MPAS-Data tables in place, .git and physics_noahmp left out), paths sorted in the C locale; see sources.sh digest"
+}

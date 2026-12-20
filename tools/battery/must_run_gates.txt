@@ -110,6 +110,7 @@ tests/test_verify_release_build_tree.py  needs Git on PATH; it checks real track
 # Ensemble member decks (lane/283-ensemble-batch) skip whole modules when
 # their device or native preparation library is absent.
 tests/test_ensemble_batch_bookkeeping_gpu.py  needs a CUDA device; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its member bookkeeping word comparisons.
+tests/test_publish_dist_shape_agreement.py  checks the engine's own PyPI publication (four engine wheels and their companion pairs); Recast WOOF publishes through its own release workflows, so the contract has nothing to check here.
 tests/test_native_abi_preflight.py  needs Linux; it checks the Linux ELF natives' GLIBC and GLIBCXX symbol versions with readelf, and no other platform builds an ELF native.
 tests/test_ensemble_recentered_gpu.py  needs a CUDA device and CuPy; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its recentered member field comparisons.
 # The PyTorch front on the card (woof.ad.torch, the opt-in [torch] / [torch-cu12] extras).
@@ -159,6 +160,7 @@ tests/test_no_forecast_gate.py  needs bash and the gate script; skipped on a
 tests/test_remote_worker_linux.py  needs Linux /proc process ownership and POSIX process groups; runs on the hosted Linux CPU lane and skips on Windows.
 tests/test_remote_completion_transition.py  needs Linux pidfd ownership (os.pidfd_open and signal.pidfd_send_signal); it drives real wrapper and runner exits, so nothing restores it on Windows or macOS, and it runs on the hosted Linux CPU lane.
 tests/test_wrfout_unicode_recovery.py  holds the Windows contract for history files under folders with non-ASCII letters (os.name is nt), where NetCDF-C cannot open the path; on every other platform the path opens and the deck skips by name. tests/test_wrfout_native_validation.py sends a file through the same native route on any platform.
+tests/test_engine_death_names_inputs.py  needs POSIX signals and shell scripts: an engine stand-in killed by a named signal must be reported with its signal and inputs; runs on the Linux CPU lanes and skips on Windows.
 
 # Independent met_em fixtures are generated locally; reading them needs native decode.
 tests/test_metem_ingest.py    needs netCDF4 and the compiled Rust rw_netcdf decoder; build tools/rustwx and set WOOF_RW_NETCDF to execute this deck.
@@ -201,7 +203,16 @@ tests/test_mynn_mixlength2.py  needs a CUDA device for its CUDA column compariso
 # tools/battery/gpu_shard_files.txt is a statement.
 tests/test_ensemble_spp_runtime_gpu.py  needs a CUDA device and WOOF_TEST_RUNTIME_CASE_CONFIG (staged on the release node); with both, its SPP member arm builds a public EnsembleRequest with stochastic controls, which the 2.8.5 calibration refusal (woof/ensemble/calibration_admission.py) refuses, so 1 of its 3 tests fails until that arm reaches the stochastic path through a door the refusal admits; it joins tools/battery/gpu_shard_files.txt SHARD 1w when it does.
 tests/test_ensemble_wrf_seed_labels_runtime_gpu.py  needs a CUDA device and WOOF_TEST_RUNTIME_CASE_CONFIG (staged on the release node); with both, its 2 tests build a public EnsembleRequest with SPPT controls (one arm adds SKEBS), which the 2.8.5 calibration refusal (woof/ensemble/calibration_admission.py) refuses, so both fail until they reach the stochastic path through a door the refusal admits; it joins tools/battery/gpu_shard_files.txt SHARD 1w when they do.
-tests/test_ensemble_tiny_domain_gpu.py  needs a CUDA device and the staged May-1999 ERA5 case data with its reference bundle under GPUWM_CASE_DATA_ROOT, which is not staged on the release node; it is marked slow, so every battery leg's marker expression deselects it.
+tests/test_ensemble_tiny_domain_gpu.py  needs a CUDA device and the staged May-1999 ERA5 case data with its reference bundle under GPUWM_CASE_DATA_ROOT, which is not staged on the release node; it is marked slow, so every battery leg's marker expression deselects it. It runs on one card, with GPUWM_CASE_DATA_ROOT set, through the slow device gate: python -m tools.battery.extra_gpu --run (or python -m pytest -m "gpu and slow" tests/test_ensemble_tiny_domain_gpu.py).
+tests/test_multigpu_forced_gpu.py  needs a CUDA device and is marked slow (the FORCED rung: 1, 2 and 4 ranks against the resident digest), so every battery leg's marker expression deselects it; it is in SLOW_DEVICE_FILES (tests/test_gpu_shard_manifest.py) and python -m tools.battery.extra_gpu --run runs it. One card is enough: gate_forced places rank r on card r % ndev, so one card gates the geometry and forcing arithmetic with same-device copies; a leg with four visible cards (CUDA_VISIBLE_DEVICES=0,1,2,3) puts the ranks on separate cards, and tools/battery/multigpu_crossdevice.sh is the physical cross-card battery.
+# tests/test_preflight.py::test_the_recorded_local_frames_match_the_driver is marked slow (3.0.15): it
+# compiles every kernel module through NVRTC, and on a cold CuPy cache it outlasted the device leg's 900 s
+# pytest-timeout (REL-BOX-3015, RTX PRO 6000, inside NVRTC on an urban module,
+# the 337th to 341st of 364 in compile order). The file is on
+# tools/battery/gpu_shard_files.txt, so tools.battery.extra_gpu skips it; one card runs it with:
+#   python -m pytest -p no:cacheprovider -m "gpu and slow" --timeout=3600 \
+#       tests/test_preflight.py::test_the_recorded_local_frames_match_the_driver
+# A test id cannot be an entry here (tests/test_must_run_gates.py::test_the_tree_declares_no_test_exception).
 
 # Module-level skips added on the 2.8.8 and 2.8.9 lines without an entry here
 # (declared by lane/stale-tests-289, each with the commit that added it).
@@ -252,3 +263,4 @@ tests/test_regional_fast_physics_gpu.py  needs a CUDA device and CuPy; it is ski
 tests/test_rrtmg_fast_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
 tests/test_thompson_fast_pow_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
 tests/test_rrtmg_mcica_cloudy_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_streamed_analysis_refl_melting.py  is skipped under GPUWM_WRF_EXACT=1, where the streamed analysis frame is WRF's own initial array and no melting rule is diagnosed; the default stage-1 leg runs it (78524ecc55).

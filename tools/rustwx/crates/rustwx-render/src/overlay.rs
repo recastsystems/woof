@@ -129,6 +129,10 @@ pub struct ContourOverlay {
     pub pattern: crate::request::ContourLinePattern,
     pub major_every: Option<usize>,
     pub major_width: Option<u32>,
+    pub rules: Option<crate::request::ContourRules>,
+    /// Pairs of neighbouring grid points and the kilometres between them, over
+    /// the whole grid: what `rules` read the map's scale from.
+    pub spans_km: Vec<(usize, usize, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -141,7 +145,12 @@ pub struct DirectionProjection {
 #[derive(Clone, Debug)]
 pub struct BarbOverlay {
     pub direction_projection: Option<std::sync::Arc<DirectionProjection>>,
+    /// Each grid point's latitude when the grid reaches south of the equator: a barb there has its feathers on the
+    /// southern side (`draw::draw_wind_barb_sided`). None draws every barb the northern way.
+    pub latitude_deg: Option<std::sync::Arc<Vec<f32>>>,
     pub direction_arrows: bool,
+    /// Speed-scaled arrows in place of barbs (`WindBarbLayer::quiver`).
+    pub quiver: Option<crate::request::QuiverStyle>,
     pub u: Vec<f32>,
     pub v: Vec<f32>,
     pub ny: usize,

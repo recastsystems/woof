@@ -1,4 +1,5 @@
 """Family mass, GPU reducer reuse, masked scores and post-run receipt controls."""
+from pathlib import Path
 from types import SimpleNamespace
 import json
 
@@ -229,11 +230,13 @@ def test_gpu_postrun_native_render_and_score_pipeline(tmp_path, monkeypatch, tra
         for index, row in enumerate(members):
             path = tmp_path / f"member-{index}.npz"
             np.savez(path, **{key: value[index] for key, value in fields.items()}, latitude=lat, longitude=lon)
-            row["frames"] = [{"grid_id": 1, "episode": 0, "valid_time": valid, "path": str(path)}]
+            row["frames"] = [{"grid_id": 1, "episode": 0, "valid_time": valid, "path": str(path),
+                              "totals_since": "2022-06-13T13:00:00"}]
             if transport == "mass-multigrid":
                 second = tmp_path / f"member-{index}-grid2.npz"
                 np.savez(second, **{key: value[index] for key, value in fields.items()}, latitude=lat+1, longitude=lon+1)
-                row["frames"].append({"grid_id": 2, "episode": 0, "valid_time": valid, "path": str(second)})
+                row["frames"].append({"grid_id": 2, "episode": 0, "valid_time": valid, "path": str(second),
+                                      "totals_since": "2022-06-13T13:00:00"})
         run = tmp_path / "ensemble-set.json"
         run.write_text(json.dumps({"completed": members}))
     else:
@@ -243,6 +246,10 @@ def test_gpu_postrun_native_render_and_score_pipeline(tmp_path, monkeypatch, tra
         spool = NativeDiagnosticSpool(tmp_path / "native", members=2, requests=requests,
             latitude=lat, longitude=lon, renderer=renderer, member_metadata=members, export_coordinates=True)
         spool.submit({key: cp.asarray(value) for key, value in fields.items()}, member_ids=(0, 1), valid_time=valid)
+        # The manifest file trails the spool by up to _MANIFEST_WRITE_INTERVAL
+        # (an async writer since 5a99e0c7e8); a finished run flushes it, as
+        # finish_run does, before anything reads the saved run.
+        spool.flush_manifest()
         run = spool.manifest_path
     geo = tmp_path / "geometry.obspack"
     geo.write_bytes(build_pack({"schema": obspack.GEO_SCHEMA, "status": "READY"},
@@ -274,7 +281,52 @@ def test_gpu_postrun_native_render_and_score_pipeline(tmp_path, monkeypatch, tra
     from woof.netcdf_bridge import open_dataset
     with open_dataset(result["frames"][0]["products"]["combined"]["refl"]) as dataset:
         np.testing.assert_allclose(dataset.variables["refl_mean"][:], .75 * fields["refl"][0] + .25 * fields["refl"][1], atol=1e-5)
+    with open_dataset(result["frames"][0]["products"]["combined"]["rain_total"]) as dataset:
+        # A branched set's rows name the branch its rain counts from. This run's one pack already holds rain at the
+        # first retained instant, so where that count began is not known and nothing is named.
+        assert getattr(dataset, "totals_since", None) == (
+            "2022-06-13_13:00:00" if transport.startswith("mass") else None)
     for sheet in result["frames"][0]["sheets"]:
         assert Path(sheet).is_file()
         with Image.open(sheet) as picture:
             assert picture.width >= 3200 and picture.height >= 3600
+
+
+def test_a_branched_sets_rain_products_name_the_branch(tmp_path):
+    """THE BREAKAGE THIS PREVENTS: a branched set's rain maps read "total precipitation" at every hour, no period."""
+    from conftest import HAS_GPU
+    if not HAS_GPU:
+        pytest.skip("requires admitted GPU")
+    from woof import rustwx
+    from woof.ensemble.mass_products import reduce_set
+    from woof.netcdf_bridge import open_dataset
+    if rustwx.find_ensemble_product_renderer(None) is None:
+        pytest.skip("needs the Rust ensemble renderer")
+    shape = (11, 13)
+    lat = np.broadcast_to(np.linspace(35., 35.27, shape[0], dtype=np.float32)[:, None], shape).copy()
+    lon = np.broadcast_to(np.linspace(-99., -98.60, shape[1], dtype=np.float32), shape).copy()
+    plane = np.linspace(0, 30, 143, dtype=np.float32).reshape(shape)
+
+    def products(named):
+        root = tmp_path / str(named)
+        root.mkdir()
+        completed = []
+        for index in range(2):
+            frames = []
+            for hour in (14, 15):
+                path = root / f"member-{index}-{hour}.npz"
+                np.savez(path, refl=plane, rain_total=plane * (1 + index), latitude=lat, longitude=lon)
+                frames.append({"grid_id": 1, "episode": 0, "valid_time": f"2022-06-13T{hour}:00:00", "path": str(path),
+                               "track": None, **({"totals_since": "2022-06-13T13:00:00"} if named else {})})
+            completed.append({"member_id": index, "provenance": {"label": f"m{index}"}, "frames": frames})
+        result = reduce_set(root, {"completed": completed})
+        rows = [row for row in result["frames"] if row["field"] == "rain_total"]
+        assert len(rows) == 2 and all(Path(path).is_file() for row in rows for path in row["maps"])
+        found = []
+        for row in rows:
+            with open_dataset(row["product"]) as dataset:
+                found.append(getattr(dataset, "totals_since", None))
+        return found
+
+    assert products(True) == ["2022-06-13_13:00:00"] * 2
+    assert products(False) == [None, None]           # a set written before its rows named the branch

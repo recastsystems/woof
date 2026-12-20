@@ -366,18 +366,19 @@ def _era5_door(tmp_path, monkeypatch, *, domains):
     arguments = _era5_inputs(tmp_path, monkeypatch, domains=domains)
     monkeypatch.setattr(fetch_guard, "windows_path_limit", lambda: 259)
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character parent")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     parent = Path(tmp_path) / ("p" * (125 - len(str(tmp_path)) - 1))
     arguments["output_root"] = parent / ("era5-tree-domain-z80" + "x" * 72)
     return arguments
 
 
 def test_an_era5_domain_tree_too_deep_for_windows_is_refused_before_decode(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """The ERA5 door publishes the same domain tree the HRRR stage does;
     under a root that puts its header at 277 characters it is refused
     as soon as the experiment says it is a tree, before the manifest
     verification hashes the GRIB and before any decode."""
+    tmp_path = path_budget_root
     arguments = _era5_door(tmp_path, monkeypatch, domains=2)
     hashed = []
     original_sha256 = era5_direct._sha256
@@ -399,8 +400,9 @@ def test_an_era5_domain_tree_too_deep_for_windows_is_refused_before_decode(
 
 
 def test_a_single_era5_domain_is_not_measured_as_a_tree(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """A single domain publishes no tree, so the same root goes on."""
+    tmp_path = path_budget_root
     import woof.case_data as case_data
 
     class Reached(Exception):

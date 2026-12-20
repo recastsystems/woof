@@ -6,7 +6,7 @@ refuses HEAD.  :func:`urllib.request.urlopen` opens a new TCP and TLS
 connection for each of them and sends ``Connection: close``.
 
 Named breakage (WOOF canary gate 2026-11-10, row icon-offgrid-3-1-0.5,
-run_e515f5f4331317e5): ICON global's start needs are about 234 bz2 objects
+the recorded run): ICON global's start needs are about 234 bz2 objects
 on opendata.dwd.de.  From a US box a fresh TLS connection to that host
 costs about 2.6 s and a request on an open one about 0.17 s (measured with
 curl, 2026-11-10), so the worker's readiness probe took 52-58 s
@@ -24,7 +24,7 @@ object's GET (no ``Range``) to a host whose ``host_policy`` row says
 ``"keep_alive": true``: it streams on a kept-alive connection, which goes
 back to the pool once its body has been read to the end.
 
-Named breakage for the GETs (WOOF run_7e63dba1265397ed, 26 Nov 2026, ICON-D2
+Named breakage for the GETs (a recorded run, 26 Nov 2026, ICON-D2
 600 x 500 km, 6 h, from a us-east-2 box): 4,796 one-message objects of
 0.07-0.8 MB from opendata.dwd.de, ten at a time, each in its own object-door
 process on a new TCP and TLS connection.  Every object paid about 1.2 s before its first useful byte

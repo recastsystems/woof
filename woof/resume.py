@@ -20,11 +20,16 @@ expects.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+from woof.checkpoint_retention import (  # noqa: F401 -- re-exported: the doors import them from here too
+    DEFAULT_KEEP_CHECKPOINTS, KEEP_CHECKPOINTS_ENV, add_retention_argument, checkpoint_sets_argument)
 
 #: ``restart_filename``'s instant, made discoverable: the strftime pattern
 #: is ``%Y-%m-%d_%H_%M_%S`` and tree members append ``__<set id>``.
@@ -111,44 +116,6 @@ def discover_checkpoint_sets(outdir) -> list[CheckpointSet]:
         reverse=True)
 
 
-#: How many complete checkpoint sets a run keeps in its output directory.
-#: Read by every checkpoint writer after it publishes a new set.  Unset
-#: keeps every set, which is what the engine's own consumers of an older
-#: set rely on (a branch or a downscale from an explicit earlier
-#: checkpoint).  ``woof run-plan`` -- the door the page and the recipes
-#: start runs through -- sets it from ``run_options.keep_checkpoints``, and
-#: ``woof go`` from ``--keep-checkpoints`` on every route, the GFS chain
-#: that builds no run plan included; both default to
-#: :data:`DEFAULT_KEEP_CHECKPOINTS`.  0 keeps every set; on ``go`` that is
-#: ``--keep-checkpoints 0``.  A downscaled child reads it too, and keeps
-#: :data:`DEFAULT_KEEP_CHECKPOINTS` when it is unset
-#: (:func:`woof.offline_child_run.child_checkpoint_retention`), because a
-#: child is re-run rather than resumed and the next downscale binds to its
-#: newest set.
-KEEP_CHECKPOINTS_ENV = "WOOF_KEEP_CHECKPOINTS"
-
-#: The sets a run-plan, go or downscale run keeps unless told otherwise.  One is
-#: enough to resume: a new set is published whole before an older one is
-#: removed, so there is always one complete set on disk.  Keeping every
-#: hourly set was the breakage: about 187 bytes per grid cell per hour,
-#: which filled a 58 GB disk nine hours into a 12 hour 1 km run.
-DEFAULT_KEEP_CHECKPOINTS = 1
-
-
-def checkpoint_sets_argument(text: str) -> int:
-    """``--keep-checkpoints`` on the child doors: a whole number of sets, 0 keeping every one."""
-    import argparse
-
-    try:
-        value = int(text)
-    except ValueError:
-        value = -1
-    if value < 0:
-        raise argparse.ArgumentTypeError(
-            f"{text!r} is not a whole number of checkpoint sets; 0 keeps every set")
-    return value
-
-
 def checkpoint_retention() -> int | None:
     """Complete sets to keep, from :data:`KEEP_CHECKPOINTS_ENV`; None keeps all."""
     raw = os.environ.get(KEEP_CHECKPOINTS_ENV, "").strip()
@@ -166,6 +133,57 @@ def checkpoint_retention() -> int | None:
     return keep or None
 
 
+@contextlib.contextmanager
+def retention_scope(keep: int | None, *, named=None):
+    """Hand a forecast ``keep`` as its checkpoint retention, then put back what was there.
+
+    The forecast's checkpoint writer reads the number of sets to keep from
+    :data:`KEEP_CHECKPOINTS_ENV` (0 keeps every set), in this process when it
+    is hosted here and in the stage subprocess, which inherits this
+    environment, when it is not.  ``None`` inherits a hosting caller's
+    policy, or selects the ordinary one-set default when unset.
+
+    ``named`` is a ``--checkpoint-at`` value: such a run writes only the
+    instants a later leg restarts from, so with no number asked for each of
+    them stays.  Keeping the newest alone removed the earlier named set the
+    moment the later one was whole.
+    """
+    previous = os.environ.get(KEEP_CHECKPOINTS_ENV)
+    if keep is None and not (previous or "").strip():
+        keep = 0 if named else DEFAULT_KEEP_CHECKPOINTS
+    if keep is not None:
+        os.environ[KEEP_CHECKPOINTS_ENV] = str(int(keep))
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(KEEP_CHECKPOINTS_ENV, None)
+        else:
+            os.environ[KEEP_CHECKPOINTS_ENV] = previous
+
+
+def newest_set_by_default(main):
+    """A prepared runner's ``main`` keeps the newest set, as ``woof go`` does.
+
+    ``woof go`` and ``woof run-plan`` hand the runner their own retention;
+    started by ``woof sim`` or by itself it kept every hourly set: 12 sets,
+    11.8 GB of the 30.8 GB a 12 h 12 km and 3 km run wrote, of which a resume
+    reads the last.  ``main`` applies its own ``--keep-checkpoints`` inside
+    this scope (:func:`apply_retention_argument`).
+    """
+    @functools.wraps(main)
+    def run(*args, **kwargs):
+        with retention_scope(None):
+            return main(*args, **kwargs)
+    return run
+
+
+def apply_retention_argument(args) -> None:
+    """A typed ``--keep-checkpoints`` outranks what the runner inherited."""
+    if getattr(args, "keep_checkpoints", None) is not None:
+        os.environ[KEEP_CHECKPOINTS_ENV] = str(int(args.keep_checkpoints))
+
+
 def retire_superseded_checkpoints(outdir, keep: int | None = None) -> list[Path]:
     """Remove every checkpoint set older than the newest ``keep`` complete ones.
 
@@ -174,25 +192,83 @@ def retire_superseded_checkpoints(outdir, keep: int | None = None) -> list[Path]
     (:func:`_whole_on_disk`); a torn set newer than the kept ones is left
     alone (resume skips it with its reason), and anything older than the
     kept ones goes.  Returns the removed files.
+
+    A retired set's ``.member.json`` binding (the ensemble member identity
+    record ``restart_roster.bind_checkpoint_member`` writes beside a set's
+    root) goes with it, and so does a binding older than every kept set
+    whose own set is already gone.  The first call for a run folder says
+    its retention in the run's log, and every retirement says what went.
+    THE BREAKAGE THIS PREVENTS (WOOF 10-member 3 -> 1 km 48 h ensemble,
+    2026-11-17/18): the members kept exactly the two sets
+    ``--keep-checkpoints 2`` asked for, but every retired set's binding
+    stayed (470 of them beside 40 restart files) and the log said nothing,
+    so the box was read as keeping all 48 hourly sets, the 222 GB of kept
+    member histories under ``run/members`` were taken for restart sets,
+    and nobody could tell from the run what retention it had.
     """
+    outdir = Path(outdir)
     keep = checkpoint_retention() if keep is None else (int(keep) or None)
+    _say_retention(outdir, keep)
     if not keep:
         return []
     sets = discover_checkpoint_sets(outdir)
     if not sets:
         return []
-    kept, removed = 0, []
+    kept, removed, kept_sets, said = 0, [], [], []
     for item in sets:
         if kept < keep:
             kept += _whole_on_disk(item)
+            kept_sets.append(item)
             continue
+        count, size = 0, 0
         for path in item.members.values():
             try:
+                bytes_ = path.stat().st_size
                 path.unlink()
             except FileNotFoundError:
                 continue
             removed.append(path)
+            count, size = count + 1, size + bytes_
+        for path in item.members.values():
+            path.with_suffix(".member.json").unlink(missing_ok=True)
+        if count:
+            said.append((item, count, size))
+    oldest = min(item.valid_time for item in kept_sets)
+    for binding in outdir.glob("gpuwmrst_d*.member.json"):
+        root = binding.with_name(binding.name[:-len(".member.json")] + ".npz")
+        match = _CHECKPOINT_NAME.fullmatch(root.name)
+        if (match is not None and not root.exists()
+                and datetime.strptime(match.group("instant"), _INSTANT_FORMAT) < oldest):
+            binding.unlink(missing_ok=True)
+    for item, count, size in said:
+        print(f"checkpoint retention: {_retention_folder(outdir)} retired the "
+              f"{item.valid_time:%Y-%m-%d %H:%M:%S} set ({count} files, "
+              f"{size / 1e6:.1f} MB); it keeps the newest {keep}", flush=True)
     return removed
+
+
+#: Run folders whose retention this process has said in its log.
+_RETENTION_SAID: set[str] = set()
+
+
+def _retention_folder(outdir: Path) -> str:
+    return "/".join(Path(outdir).parts[-2:])
+
+
+def _say_retention(outdir: Path, keep: int | None) -> None:
+    """One line a run folder, the first time its retention is applied."""
+    key = os.path.abspath(outdir)
+    if key in _RETENTION_SAID:
+        return
+    _RETENTION_SAID.add(key)
+    asked = os.environ.get(KEEP_CHECKPOINTS_ENV, "").strip() or "unset"
+    if keep:
+        how = (f"keeps the newest {keep} complete restart set{'' if keep == 1 else 's'}; an older set and its "
+               "member binding go once a newer set is whole")
+    else:
+        how = "keeps every restart set"
+    print(f"checkpoint retention: {_retention_folder(outdir)} {how} "
+          f"({KEEP_CHECKPOINTS_ENV}={asked})", flush=True)
 
 
 def _whole_on_disk(item: CheckpointSet) -> bool:
@@ -719,8 +795,10 @@ def offline_child_resume_refusal(child: OfflineChildRun) -> str:
     the parent's own cadence, the child-grid surface seed.  All of it is
     ``woof downscale``'s preparation; ``woof run`` has none of it and
     would integrate the child's root with no lateral forcing at all.
-    ``woof downscale`` carries no continuation flag either, so a child
-    is re-run rather than continued.
+    ``woof downscale --restart`` is the door that continues a stopped
+    child from its own checkpoint (:mod:`woof.offline_child_resume`), so
+    a child with a checkpoint of its own is sent there, and one without
+    is re-run.
 
     The way out depends on what the directory holds, and the reading
     that decides it is the report's VERDICT, never the report's
@@ -754,10 +832,21 @@ def offline_child_resume_refusal(child: OfflineChildRun) -> str:
             "and only `woof downscale` prepares that forcing.")
         if child.failure:
             stopped += f"  Its report.json says why:  {child.failure}"
+        own = [item for item in discover_checkpoint_sets(outdir)
+               if len(item.members) == 1]
+        if own:
+            # The child's own checkpoints: `woof downscale --restart`
+            # continues it into this folder (woof.offline_child_resume).
+            remedy = (
+                "\n  remedy: continue it with the `woof downscale` command "
+                f"that started it, adding  --restart latest  (--out {outdir}; "
+                f"its newest checkpoint is {own[0].handle.name})")
+        else:
+            remedy = ("\n  remedy: run `woof downscale` again with the "
+                      "same arguments and a fresh --out (it wrote no "
+                      "checkpoint of its own to continue from)")
         action = (
-            stopped
-            + "\n  remedy: run `woof downscale` again with the "
-              "same arguments and a fresh --out"
+            stopped + remedy
             + (f", or draw the {frames} frame(s) already written:  {draw}"
                if frames else "."))
     return layered(
@@ -767,10 +856,11 @@ def offline_child_resume_refusal(child: OfflineChildRun) -> str:
         "declares.  A downscaled child declares neither of the two things "
         "it actually runs on: its initial state is interpolated out of "
         "the parent history archive and its lateral boundaries are built "
-        "from the parent frames, both by `woof downscale`, which has no "
-        "flag that continues a child from its own checkpoint.  The "
-        "checkpoints in this directory are still real and still useful: "
-        "they are what the NEXT downscale reads as parent evidence.  On a "
+        "from the parent frames, both by `woof downscale`, so it is "
+        "`woof downscale --restart` that continues a child from its own "
+        "checkpoint: it prepares that forcing again and restores the "
+        "checkpoint into it.  The checkpoints in this directory are also "
+        "what the NEXT downscale reads as parent evidence.  On a "
         "shell that does not expand a pattern for a native command "
         "(PowerShell), name the frames instead of the wrfout_d* above.")
 

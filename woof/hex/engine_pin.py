@@ -1,18 +1,13 @@
-"""
-Current public pin: gpuwm 2.9.7 at public engine commit
-4726b689c6db142577eca3968a1f74256e3c057f, tag v2.9.7. The measurement
-repin-297-20261025.json verifies all published platform wheels, the complete
-sixteen-path seam, composed glacier digest, contract surface and helper set.
-The dependency is gpuwm>=3.0.10,<3.1. The release installation minimum is 3.0.10 (3.0.9 for woof hex 0.7.3, 0.7.2 and 0.7.1, 3.0.8 for 0.7.0, 3.0.0 up to woof hex 0.6.2; 0.7.1's fast mode calls the GFS v17 fast graph that 3.0.9 adds; 0.7.4's seam record is measured on 3.0.10): woof hex 0.5.0 and
-gpuwm 3.0.0 release together, and 3.0 carries the init, cumulus and radiation fixes the scheme picks need
-(declared species in rw_mpas_init, TEMPO with Grell-Freitas/Kain-Fritsch and RTE+RRTMGP) and KIM's
-orographic statistics builder. 3.0.0 runs on the engine-2.9.12-source radiation helper set (measured).
-The 2.9.12 floor supplied the matching source and helper fixes.
-The older 2.9.11 floor supplied wind-farm forcing and map view labels; 2.9.10 first supplied
-woof.output_formats, which every forecast door parser imports for --output-format). The sealed 2.9.3 public packet has
-its own complete measured PACKET_ENGINES row, recorded separately in
-verification/engine-verdicts/prepared-engines.json. Historical pin records
-below remain measurements of their original inputs.
+"""Which woof this port runs on.
+
+The engines this release supports, and the features that need a newer one than the minimum, are rows of
+``data/engine-support.v1.json`` (:data:`ENGINE_SUPPORT`). The pip range is :func:`gpuwm_requirement`: that file's
+installation minimum up to the next major. No engine inside the range is refused for being newer than the tested
+ones: where one changes something a run needs, the door that needs it says so by name.
+
+What follows is the history of the seam measurement, oldest statements as they were made. Since 2026-10-10 a byte
+difference from the measured engine is evidence in the receipt and refuses nothing (:func:`identity_of`).
+
 Which published woof this port can run on: measured once, derived after.
 
 THE BREAKAGE THIS MODULE PREVENTS, measured on a real install on 2026-08-27
@@ -224,6 +219,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 from typing import Any
@@ -737,7 +733,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.7.5",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "woof/config.py",
@@ -869,7 +865,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.3",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "woof/config.py",
@@ -891,7 +887,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.4",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "woof/config.py",
@@ -979,7 +975,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.8.9",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "docs/mpas-seam.md",
             "woof/config.py",
@@ -1021,7 +1017,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.9.2",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "woof/config.py",
             "woof/core/gf.py",
@@ -1041,7 +1037,7 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
     ),
     PublishedEngine(
         version="2.9.3",
-        on_pypi=True,
+        on_pypi=False,
         moved=(
             "woof/config.py",
             "woof/core/gf.py",
@@ -1478,6 +1474,64 @@ PUBLISHED_ENGINES: tuple[PublishedEngine, ...] = (
         moved=(),
         offline_build_road=True,
     ),
+    PublishedEngine(
+        version="3.0.15",
+        on_pypi=True,
+        moved=(
+            "woof/config.py",
+            "woof/core/kernels/__init__.py",
+            "woof/core/microphysics.py",
+            "woof/core/mpas_column_batch.py",
+            "woof/core/physics.py",
+            "woof/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.16",
+        on_pypi=True,
+        moved=(
+            "woof/config.py",
+            "woof/core/kernels/__init__.py",
+            "woof/core/microphysics.py",
+            "woof/core/mpas_column_batch.py",
+            "woof/core/noahmp_runtime.py",
+            "woof/core/physics.py",
+            "woof/core/rrtmg_legacy.py",
+            "woof/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.17",
+        on_pypi=True,
+        moved=(
+            "woof/config.py",
+            "woof/core/kernels/__init__.py",
+            "woof/core/microphysics.py",
+            "woof/core/mpas_column_batch.py",
+            "woof/core/noahmp_runtime.py",
+            "woof/core/physics.py",
+            "woof/core/rrtmg_legacy.py",
+            "woof/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
+    PublishedEngine(
+        version="3.0.18",
+        on_pypi=True,
+        moved=(
+            "woof/config.py",
+            "woof/core/kernels/__init__.py",
+            "woof/core/microphysics.py",
+            "woof/core/mpas_column_batch.py",
+            "woof/core/noahmp_runtime.py",
+            "woof/core/physics.py",
+            "woof/core/rrtmg_legacy.py",
+            "woof/io/restart.py",
+        ),
+        offline_build_road=True,
+    ),
 )
 # --- END GENERATED: PUBLISHED_ENGINES ---
 
@@ -1710,13 +1764,74 @@ def engine(version: str) -> PublishedEngine | None:
     return None
 
 
+#: The woof versions this release runs on, in one file: the installation minimum, the engines its tests and a forecast
+#: ran on, and the features that need a newer engine than the minimum.  The code reads it here; README.md and the
+#: manual's reference chapter quote it, and tests/test_engine_support.py fails when a page and the file differ.
+#: (WOOF) The gpuwm release whose engine this WOOF carries.  The support file's versions are gpuwm's.  THE BREAKAGE THIS
+#: PREVENTS (1.2.10 refold, 19 Dec 2026): read against WOOF's own number, 1.2.10 is "older" than every one of them, so
+#: ``woof hex doctor`` named five features as missing and gfs_v17 was priced for a copy gpuwm 3.0.18 no longer makes.
+CARRIED_GPUWM = "3.0.18"
+SUPPORT_FILE = Path(__file__).resolve().parent / "data" / "engine-support.v1.json"
+ENGINE_SUPPORT: dict[str, Any] = json.loads(SUPPORT_FILE.read_text(encoding="utf-8"))
+
 #: The release-policy minimum (0.7.6): gpuwm 3.0.14. The seam is measured at 3.0.13 and 3.0.14 carries the same
 #: bytes, so the measured floor alone would admit 3.0.13; 0.7.6 relies on engine fixes first published in 3.0.14
 #: (the engine halves of 0.7.6 fixes: the sea-ice skin fix in rw-mpas and the engine sides of the speed and adjoint
 #: folds; and the compiled TEMPO twin that passes 24 of 24 on cc 12 cards with NVRTC 12), so the installation floor is
 #: 3.0.14 by policy.  THE BREAKAGE THIS PREVENTS: 0.7.6 installed beside gpuwm 3.0.13 would show defects 0.7.6 says
 #: are fixed, and its --compiled-tempo would fail 9 of 24 cases on those cards.
-GPUWM_INSTALL_MINIMUM = "3.0.14"
+GPUWM_INSTALL_MINIMUM: str = ENGINE_SUPPORT["install_minimum"]
+
+
+def supported_versions() -> tuple[str, ...]:
+    """The engines this release's tests and a forecast ran on, oldest first."""
+
+    return tuple(row["version"] for row in ENGINE_SUPPORT["supported"])
+
+
+def feature_needs(feature: str) -> str:
+    """The first woof that carries what ``feature`` (an id of the support file) needs."""
+
+    for row in ENGINE_SUPPORT["features"]:
+        if row["id"] == feature:
+            return row["needs"]
+    raise KeyError(f"{SUPPORT_FILE.name} has no feature {feature!r}")
+
+
+def carried_engine(version: str) -> str:
+    """The gpuwm number to read ``version`` as: the installed WOOF's is the engine it carries, another stays itself."""
+
+    return CARRIED_GPUWM if version == installed_version() else version
+
+
+def features_missing_on(version: str) -> tuple[dict[str, str], ...]:
+    """The support file's features that an installed woof ``version`` is too old for."""
+
+    have = _key(str(carried_engine(version)).split("+")[0])[:3]
+    return tuple(row for row in ENGINE_SUPPORT["features"] if have and have < _key(row["needs"]))
+
+
+def support_sentence() -> str:
+    """The one sentence the README and the manual carry about the engines."""
+
+    published = [row["version"] for row in ENGINE_SUPPORT["supported"] if row["published"]]
+    ahead = [row["version"] for row in ENGINE_SUPPORT["supported"] if not row["published"]]
+
+    def listed(names: list[str]) -> str:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+    text = f"It runs on the published woof {listed(published)}"
+    if ahead:
+        text += f", and its tests and a forecast ran on a woof {listed(ahead)} release candidate"
+    return text + f" (`{gpuwm_requirement()}`)."
+
+
+def support_table() -> str:
+    """The per-feature table of the manual's reference chapter, as Markdown."""
+
+    lines = ["| Feature | Needs | With an older woof it |", "|---|---|---|"]
+    lines += [f"| {row['feature']} | woof {row['needs']} | {row['older']} |" for row in ENGINE_SUPPORT["features"]]
+    return "\n".join(lines)
 
 
 def measured_gpuwm_floor() -> str:
@@ -2044,6 +2159,7 @@ __all__ = [
     "AdmittedEngine",
     "DISTRIBUTION",
     "EngineIdentity",
+    "ENGINE_SUPPORT",
     "EnginePinError",
     "GPUWM_INSTALL_MINIMUM",
     "PUBLISHED_ENGINES",
@@ -2054,6 +2170,8 @@ __all__ = [
     "checkout_version",
     "declared_version",
     "engine",
+    "feature_needs",
+    "features_missing_on",
     "gpuwm_ceiling",
     "gpuwm_floor",
     "gpuwm_requirement",
@@ -2068,6 +2186,9 @@ __all__ = [
     "pinned_engine",
     "remedy",
     "seam_manifest",
+    "support_sentence",
+    "support_table",
+    "supported_versions",
     "version_from_moved",
     "wanted_version",
 ]

@@ -3,7 +3,7 @@
 ## 4.1 The registered meshes
 
 The port runs **registered** meshes: each entry in the registry
-(`src/hexcore/drivers/mpas_mesh_binding.py`) declares the mesh's shape, its file digests,
+(`woof/hex/drivers/mpas_mesh_binding.py`) declares the mesh's shape, its file digests,
 and its admitted timestep, and a forecast binds the named mesh against the
 real files before anything touches the GPU. An unregistered mesh, a wrong
 name, or a swapped file is refused by name: the registry runner's
@@ -54,14 +54,14 @@ five, and a row declaring anything else is refused by name (chapter 6).
 
 **Timestep admission** checks the declared `dt` against the static file's own
 complete `dcEdge` array (`dt <= 0.90 * min(dcEdge) / 125 m/s` for the outer
-step; `src/hexcore/timestep_admission.py`). An unsafe declaration is
+step; `woof/hex/timestep_admission.py`). An unsafe declaration is
 refused with the actual minimum edge length, the requested dt, the computed
 bound, and the remedy: it is never silently reduced. The quickstart's bind
 line shows the gate working:
 `min(dcEdge)=97076.508 m; dt=120.000 s; limit=698.951 s`.
 
 **Dual-edge admission** checks `min(dvEdge/dcEdge)` against a floor of 0.02
-(`src/hexcore/dual_edge_admission.py`). The TRiSK tangential operators
+(`woof/hex/dual_edge_admission.py`). The TRiSK tangential operators
 divide by `dvEdge` (`pv_apvm_v841_f32` forms
 `grad_pv_tangential = Δpv / dvEdge`) so a mesh with a collapsed Voronoi
 edge amplifies a tangential gradient by `dcEdge/dvEdge` and blows up inside
@@ -73,7 +73,7 @@ dislocation class. Bind prints the reading, here for `u96.64002`:
 tangential amplification 2.534x; floor 0.02`.
 
 **Cell-coordination admission** checks that no cell carries fewer than five
-edges (`src/hexcore/cell_coordination_admission.py`) and records the whole
+edges (`woof/hex/cell_coordination_admission.py`) and records the whole
 histogram either way. A Goldberg polyhedron has pentagons and hexagons; a
 four-sided cell is a generator defect that no closure invariant detects, and
 one of them killed a forecast with a ~197 K standing error at model top.
@@ -234,7 +234,7 @@ without applying either gate its own build applies. Two designs measured
 fifth of a second:
 
 ```sh
-woof hex mesh-plan --spec my-case.json --card rtx-5070-ti
+woof hex mesh-plan --spec my-case.json --card 16gb
 ```
 
 #### Where that gradient is measured (changed 2026-08-29)
@@ -310,7 +310,11 @@ refused by the registry before any dycore sees it.
 ## 4.4 The geographical data the static is built from
 
 The static builder samples a WPS-GEOG archive (terrain, land use, soil,
-green-ness, albedo). The engine stages it:
+green-ness, albedo). `woof hex regional`, `country`, `global` and
+`mesh-plan --generate` fetch the datasets the static reads when the machine has
+none and no `--geog` is given; one line says what and how large before the
+download starts, and `WOOF_GEOG_FETCH=off` turns it off. To stage it
+beforehand:
 
 ```sh
 woof fetch-geog --root <WPS_GEOG-root> --list     # what is staged / what would download
@@ -436,8 +440,8 @@ sampled peaks of 28,974 and 29,182 MiB while sharing the cards. An
 independent forecast on the same layout sampled 29,240 and 29,260 MiB.
 The H100 regional ledger estimated 29,308 and 29,306 MiB before margin,
 which was 0.23% and 0.16% above the independent forecast's sampled peaks.
-[Walkthrough samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-walkthrough.json),
-[independent forecast admission and samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-current-direct.json)
+[Walkthrough samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-walkthrough.json),
+[independent forecast admission and samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-current-direct.json)
 
 On the 603,529-cell Kentucky HRRRv5 case, samples of the forecast processes
 peaked at 56,528 and 56,152 MiB. The revised ledger estimates 56,783 and
@@ -446,7 +450,7 @@ including halos, and adds fixed costs per rank. The forecast assembles
 global history in host memory. The H100 row was fitted to the measured
 two-process HRRRv5 regional cases with 59 levels. The admission receipt
 names the row that applies to your forecast.
-[Kentucky ledger reconciliation](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-h100-ledger.json)
+[Kentucky ledger reconciliation](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-h100-ledger.json)
 
 **The footprint is not a line in cell count, and you cannot size a mesh with
 a pocket calculator.** It has this shape:

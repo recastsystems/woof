@@ -1,6 +1,7 @@
 """WRF's one-moment radiation flags precede all radius carrier reads."""
 from types import SimpleNamespace
 import pytest
+from conftest import requires_gpu
 
 
 @pytest.mark.parametrize('use_mp_re',[0,1])
@@ -31,9 +32,8 @@ def test_modern_adapter_retains_ice_and_snow_without_scheme_radii():
 
 
 @pytest.mark.gpu
+@requires_gpu
 def test_modern_one_moment_merged_snow_path():
-    from conftest import requires_gpu
-    if requires_gpu.args[0]:pytest.skip('GPU unavailable')
     import cupy as cp
     import numpy as np
     from woof.core.rrtmgp import hydrometeor_paths

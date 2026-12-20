@@ -1074,6 +1074,56 @@ def test_snow_preparation_cuda_matches_unmodified_wrf_bit_for_bit():
 
 @pytest.mark.gpu
 @requires_gpu
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("snow", ["wrf_45", "wrf_461"])
+def test_a_full_canopy_sheds_its_drip_to_the_ground_once(monkeypatch, snow, closed):
+    """Water in = water out of the snow preparation, for a full canopy.
+
+    Three columns at a 20 s step: rain on a pack with no fresh snow, rain and
+    snow together on partial cover, rain on bare ground.  WRF drops the drip
+    of the first (9% of this rain) and, adding metres to metres per second,
+    returns 20 times the second's; only the third closes.  A fast WOOF-ArWen run
+    closes all three; the WRF words stay for strict numerics and the oracles,
+    and this test fails if they move.
+    """
+    import cupy as cp
+    from woof.core import ruc_tier
+    from woof.core.ruc import RUC_SNOW_PREP_COLUMN_INPUTS
+    from woof.core.ruc_gpu import ruc_snow_preparation_cuda
+
+    monkeypatch.setattr(ruc_tier, "canopy_drip_closed", lambda: closed)
+    field, delt = _snow_prep_oracle(), 20.0
+    residual = {}
+    for name, swe, rain, fresh in (("rain on snow", 0.02, 2.0e-6, 0.0),
+                                   ("rain and snow", 2.0e-4, 1.0e-6, 1.0e-6),
+                                   ("rain on ground", 0.0, 2.0e-6, 0.0)):
+        values, keywords = _snow_prep_case(
+            cp, field, 0, RUC_SNOW_PREP_COLUMN_INPUTS)
+        depth = 4.0 * swe
+        for key, value in dict(
+                snwe=swe, snhei=depth, snowfrac=min(1.0, depth / 0.08),
+                rhosn=250.0, prcpms=rain, newsnms=fresh, vegfra=90.0, lai=4.0,
+                cst=float(values["sat"].ravel()[0]), tabs=273.9, seaice=0.0,
+                snowrat=1.0, grauprat=0.0, icerat=0.0, curat=0.0).items():
+            values[key] = cp.full_like(values[key], value)
+        keywords.update(delt=delt, snow=snow)
+        out = ruc_snow_preparation_cuda(values, **keywords)
+        get = lambda key: float(cp.asnumpy(getattr(out, key)).ravel()[0])
+        water_in = swe + float(values["cst"].ravel()[0]) + (rain + fresh) * delt
+        water_out = get("snwe") + get("cst") + get("infwater") * delt
+        if swe == 0.0 and fresh == 0.0:
+            water_out += get("drip")      # the snow-free soil column reads it
+        residual[name] = (water_out - water_in) / ((rain + fresh) * delt)
+    assert abs(residual["rain on ground"]) < 2e-3, residual
+    if closed:
+        assert all(abs(value) < 2e-3 for value in residual.values()), residual
+    else:
+        assert residual["rain on snow"] < -0.1, residual
+        assert residual["rain and snow"] > 1.0, residual
+
+
+@pytest.mark.gpu
+@requires_gpu
 def test_snow_preparation_cuda_matches_cpu_across_all_cover_options():
     """The two unverifiable snow-cover options must at least agree.
 

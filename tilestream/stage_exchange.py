@@ -167,8 +167,19 @@ class StageExchange:
             channels.append(multigpu._SeamChannel(
                 seam, run.devices[src], run.devices[dst], bands, size,
                 run._paths[(run.devices[src], run.devices[dst])]))
+        hosts = getattr(run, "hosts", None)
+        # On several hosts the rounds are the domain's (a host may hold no
+        # seam of its own in a round), and the seams to other hosts take
+        # NCCL legs of the same bands (tilestream.crosshost).
+        phase_ids = (run.phase_ids if hosts
+                     else sorted({ch.seam.phase for ch in channels}))
         self.phases = [[(k, ch) for k, ch in enumerate(channels) if ch.seam.phase == phase]
-                       for phase in sorted({ch.seam.phase for ch in channels})]
+                       for phase in phase_ids]
+        self.remote = None
+        if hosts:
+            from tilestream.crosshost import CrossHostSeams
+            self.remote = CrossHostSeams(run, "stage")
+            self.remote.build(arrays, names, "sweep")
         self.arrived = []
         for ch in channels:
             with cp.cuda.Device(ch.src_dev):
@@ -180,8 +191,12 @@ class StageExchange:
                 with cp.cuda.Device(dev):
                     row.append(cp.cuda.Event(disable_timing=True))
             self.round_done.append(row)
+        # Built inside rank 0's step, with every rank at the barrier.
+        multigpu.settle_new_buffers(run.devices)
         self.names = names
-        self.seam_bytes = sum(ch.nbytes for ch in channels)
+        self.seam_bytes = sum(ch.nbytes for ch in channels) + (
+            0 if self.remote is None else
+            sum(h.nbytes for h in self.remote.halves if h.role == "send"))
         self.channels = channels
 
     def exchange(self, rank: int) -> None:
@@ -232,6 +247,12 @@ class StageExchange:
                         ch.unpack_batched(arrays[d], stream)
                     else:
                         ch.unpack(arrays[d], stream.ptr)
+            if self.remote is not None:
+                self.remote.issue(
+                    p, gate=lambda g, p=p: (self.stepped[g] if p == 0
+                                            else self.round_done[p - 1][g]),
+                    arrays=arrays, copy_streams=run.copy_streams,
+                    unpack_streams=run.unpack_streams)
             if p < len(self.phases) - 1:
                 for g, dev in enumerate(run.devices):
                     with cp.cuda.Device(dev):
@@ -252,8 +273,11 @@ class StageExchange:
         self.exchanges += 1
 
     def report(self) -> dict:
-        return dict(fields=list(self.names or ()), seam_bytes_per_exchange=self.seam_bytes,
-                    exchanges=self.exchanges)
+        out = dict(fields=list(self.names or ()), seam_bytes_per_exchange=self.seam_bytes,
+                   exchanges=self.exchanges)
+        if getattr(self, "remote", None) is not None:
+            out["cross_host"] = self.remote.report()
+        return out
 
 
 def required_halo(cfg, *, stage_exchange: bool) -> int:

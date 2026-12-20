@@ -61,7 +61,9 @@ def test_hip_warm_image_still_rejects_external_header_escapes(tmp_path, monkeypa
     from woof.kernel_warm_pack import WarmImages
     external = tmp_path / 'external'
     external.mkdir()
-    (external / 'array.h').write_text('#include "/outside/unknown.h"\n')
+    # An angled name outside the roots is still refused. A literal quoted one is bound by its
+    # bytes since d5dc758cf8, so '#include "/outside/unknown.h"' no longer tests a refusal.
+    (external / 'array.h').write_text('#include </outside/unknown.h>\n')
     monkeypatch.setattr(hip, 'active', lambda: True)
     monkeypatch.setattr(hip, 'toolchain_identity', lambda: (str(tmp_path/'rocm/bin/hipcc'), 'test'))
     monkeypatch.setattr(hip, 'compiler_dependencies', lambda _: {'sha': 'compiler'})

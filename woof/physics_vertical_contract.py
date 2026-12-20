@@ -172,7 +172,7 @@ from woof.core.wsm6_constants import WSM5_VERTICAL_LEVEL_BOUNDS
 from woof.core.wsm6_constants import WSM6_VERTICAL_LEVEL_BOUNDS
 # Sedimentation uses adjacent level geometry; workspace is sized from nz.
 GSFCGCE4ICE_VERTICAL_LEVEL_BOUNDS = (2, None)
-THOMPSON_VERTICAL_LEVEL_BOUNDS = (2, 256)
+THOMPSON_VERTICAL_LEVEL_BOUNDS = (2, 1024)
 #: Aerosol-aware Thompson (mp_physics=28).  Identical to the classic
 #: Thompson bound and NOT a copy of a number: the mp=28 sedimentation
 #: translation unit declares the same ``THOMPSON_AA_KMAX_GENERIC 256``
@@ -183,9 +183,11 @@ THOMPSON_VERTICAL_LEVEL_BOUNDS = (2, 256)
 #: so the two cannot drift.  Held as its own name rather than aliased to
 #: THOMPSON_VERTICAL_LEVEL_BOUNDS because the two schemes' kernels are
 #: separate translation units that a future change could size differently.
-THOMPSON_AEROSOL_VERTICAL_LEVEL_BOUNDS = (2, 256)
-UDM_VERTICAL_LEVEL_BOUNDS = (2, 256)
-RCON_VERTICAL_LEVEL_BOUNDS = (2, 256)
+THOMPSON_AEROSOL_VERTICAL_LEVEL_BOUNDS = (2, 1024)
+#: UDM and RCON: 1024 since 3.0.18 -- above 256 levels their column arrays
+#: move to a device workspace (woof.core.column_workspace).
+UDM_VERTICAL_LEVEL_BOUNDS = (2, 1024)
+RCON_VERTICAL_LEVEL_BOUNDS = (2, 1024)
 MORRISON_VERTICAL_LEVEL_BOUNDS = (2, 256)
 MORRISON_AERO_VERTICAL_LEVEL_BOUNDS = (2, 256)
 NSSL2_VERTICAL_LEVEL_BOUNDS = (3, 256)
@@ -278,7 +280,7 @@ GD_VERTICAL_LEVEL_BOUNDS = (6, None)
 #: tier ``woof.core.acoustic`` compiles the implicit w''-phi'' solve at.
 #: Bound to the launcher's ladder by
 #: ``tests/test_acoustic_nz_tiers.py::test_the_contract_bound_is_the_launcher_bound``.
-ACOUSTIC_VERTICAL_LEVEL_BOUNDS = (1, 256)
+ACOUSTIC_VERTICAL_LEVEL_BOUNDS = (1, 1024)
 
 RRTMGP_TOA_PRESSURE_PA = 1.005183574463
 WRF_LW_UPPER_DELTA_P_PA = 400.0

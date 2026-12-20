@@ -86,6 +86,8 @@ FIELD_ALIASES = {
     "QNC": ("NCONCD",),
     "QNI": ("NCCICE",),
     "QNR": ("SPNCR",),
+    # HRRR's vertical velocity is the decoder's OMEGA (the HRRR start's carried W); the index spells it VVEL.
+    "OMEGA": ("VVEL",),
 }
 
 #: Request-only single-level records, by decoder name: (index short name, index level).

@@ -53,11 +53,11 @@ from .cuda_fullstep_lts_active import (
     _RESET, _SOURCE as ACTIVE_SOURCE, _SPLIT_START_MASK, _WRITE, _ZERO, _Holder, _field)
 from .cuda_fullstep_lts_scalars import (
     AMOUNT_NAMES, END, MID, SCALAR_PLANES, START, STAT_NAMES, _FINISH, _KERNEL_NAMES as SCALAR_KERNELS,
-    _LOW_ORDER, _RESERVE_MARGIN, _SOURCE as SCALAR_SOURCE, _UntappedAudit, tap_kernel)
+    _AMOUNT_SOURCE, _LOW_ORDER, _RESERVE_MARGIN, _UntappedAudit, _ordered_kernel, _scalar_kernel, tap_kernel)
 from .fullstep_lts_classes import (
     child_flux_intervals, lts_acoustic_substeps, macro_schedule, plan_macros, plane_weights, planes_per_step, trajectory_plane)
 
-_MULTI_SOURCE = CUDA_FTZ_HELPERS + r"""
+_MULTI_SOURCE = CUDA_FTZ_HELPERS + _AMOUNT_SOURCE + r"""
 #define LTS_LOOP(total) \
     for (long long element = (long long)blockDim.x * blockIdx.x + threadIdx.x; \
          element < (long long)(total); element += (long long)gridDim.x * blockDim.x)
@@ -125,7 +125,8 @@ extern "C" __global__ void lts_guard_keep(
     const float *upwind, float *mass, float *vertical_residual, float *keep_out,
     unsigned long long *stats, double *amounts)
 {
-    LTS_LOOP((long long)ntr * n) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)n) {
         const int row = (int)(element % n);
         const long long tracer = element / n;
         const int c = cell[row];
@@ -164,7 +165,7 @@ extern "C" __global__ void lts_guard_keep(
             if (outflow <= 0.0) continue;
             atomicAdd(&stats[0], 1ULL);
             const double keep = reduce < outflow ? (outflow - reduce) / outflow : 0.0;
-            atomicAdd(&amounts[3 * tracer + 2], (1.0 - keep) * outflow / inverse_area);
+            subtotal += (1.0 - keep) * outflow / inverse_area;
             const float scale = (float)keep;
             keep_out[q] = scale;
             if (up > 0.0 && value > 0.0) {
@@ -181,6 +182,7 @@ extern "C" __global__ void lts_guard_keep(
             }
         }
     }
+    lts_partial(amounts, subtotal);
 }
 
 /* lts_donor_guard's edge half, for every row a card holds (owned or halo):
@@ -220,7 +222,8 @@ extern "C" __global__ void lts_cap_keep(
     const float *upwind, const float *residual, double *keep_low_out, double *keep_high_out,
     unsigned long long *stats, double *amounts)
 {
-    LTS_LOOP((long long)ntr * nlev * n) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)nlev * n) {
         const int row = (int)(element % n);
         const long long tk = element / n;
         const long long k = tk % nlev;
@@ -255,11 +258,11 @@ extern "C" __global__ void lts_cap_keep(
             atomicAdd(&stats[3], 1ULL);
         }
         if (keep_high < 1.0)
-            atomicAdd(&amounts[3 * (tk / nlev) + 1],
-                      (1.0 - keep_low) * low + (1.0 - keep_high) * high);
+            subtotal += (1.0 - keep_low) * low + (1.0 - keep_high) * high;
         keep_low_out[tk * ncells + cell[row]] = keep_low;
         keep_high_out[tk * ncells + cell[row]] = keep_high;
     }
+    lts_partial(amounts, subtotal);
 }
 
 /* lts_reserve_cap's edge half, for every row a card holds. */
@@ -318,6 +321,13 @@ _MULTI_KERNELS = ("lts_pack_f32", "lts_unpack_f32", "lts_pack_f64", "lts_unpack_
                   "lts_fill_f64")
 
 
+def _multi_kernel(cache: Any, name: str) -> Any:
+    def load(symbol: str) -> Any:
+        return cache.raw_kernel(symbol, _MULTI_SOURCE, module_key="hexcore.cuda_fullstep_lts_multi")
+
+    return _ordered_kernel(name, load)
+
+
 def _launch(kernel: Any, total: int, args: tuple[Any, ...]) -> None:
     if total > 0:
         kernel(((int(total) + 255) // 256,), (256,), args)
@@ -374,9 +384,9 @@ class _Lane:
             for name in ACTIVE_KERNELS:
                 self.k[name] = kernel_cache.raw_kernel(name, ACTIVE_SOURCE, module_key="hexcore.cuda_fullstep_lts_active")
             for name in SCALAR_KERNELS:
-                self.k[name] = kernel_cache.raw_kernel(name, SCALAR_SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars")
+                self.k[name] = _scalar_kernel(kernel_cache, name)
             for name in _MULTI_KERNELS:
-                self.k[name] = kernel_cache.raw_kernel(name, _MULTI_SOURCE, module_key="hexcore.cuda_fullstep_lts_multi")
+                self.k[name] = _multi_kernel(kernel_cache, name)
             planes = owner.truth_plane + 1
             f32 = cp.float32
             self.G_cell = cp.zeros((planes, len(CELL_FIELDS), nlev, max(plan.n_mail_cells, 1)), dtype=f32)
@@ -444,6 +454,18 @@ class _BlockExchanger:
         self._event = 0
         self._position = 0
         self.peer_seconds = 0.0
+        regional = getattr(block.driver, "regional_v841", None)
+        if regional is not None and block.transport is not None:
+            # The relaxation stencil reads neighbours after transport. Only
+            # refresh same-class peers here. The whole boundary zone is one
+            # class, and round_transport would advance its mailbox clock.
+            adjust = regional.bdy_adjust_scalars
+
+            def exchange_then_adjust(scalars, rk_step):
+                self.peer("D", [("scalars", scalars, "cell")])
+                return adjust(scalars, rk_step)
+
+            regional.bdy_adjust_scalars = exchange_then_adjust
 
     def begin(self, schedule: Any, direct: Sequence[bool], reset: Sequence[bool], event: int) -> None:
         self._schedule = schedule
@@ -673,6 +695,13 @@ class _Block:
         self.n_owned_edges = int(layout.n_owned_edges)
         self.n_local_cells = int(layout.n_local_cells)
         self.n_local_edges = int(layout.n_local_edges)
+        # the row stride of the driver's device arrays (native's one garbage element may follow the local entities)
+        self.cell_stride = int(driver.atmosphere.state.rho.shape[-1])
+        self.edge_stride = int(driver.atmosphere.state.rho_u.shape[-1])
+        if (self.cell_stride - self.n_local_cells, self.edge_stride - self.n_local_edges) not in ((0, 0), (1, 1)):
+            raise ValueError(
+                f"block {self.gid}: device arrays are {self.cell_stride} cells x {self.edge_stride} edges wide "
+                f"for a {self.n_local_cells} x {self.n_local_edges} local mesh")
         with cp.cuda.Device(self.device):
             def i32(values: np.ndarray) -> Any:
                 return cp.asarray(np.ascontiguousarray(values, dtype=np.int32))
@@ -705,7 +734,7 @@ class _Block:
             self.reflux_edge_cells = i32(tables.reflux_edge_cells.reshape(-1))
             self.packet_edge_list = i32(tables.packet_edge_local)
             self.packet_slot = i32(tables.packet_slot)
-            packet_mask = np.zeros(max(self.n_local_edges, 1), dtype=np.uint8)
+            packet_mask = np.zeros(max(self.edge_stride, 1), dtype=np.uint8)
             packet_mask[np.asarray(tables.packet_edge_local, dtype=np.int64)] = 1
             self.packet_mask = cp.asarray(packet_mask)
             self.guard_cell = i32(tables.guard_cell_local)
@@ -723,22 +752,15 @@ class _Block:
             self.keep_guard = self.keep_low = self.keep_high = None
             self.reserve = self.content_start = self.air_start = None
             if ntr:
-                self.keep_guard = cp.ones((ntr, nlev, self.n_local_cells), dtype=cp.float32)
-                self.keep_low = cp.ones((ntr, nlev, self.n_local_cells), dtype=cp.float64)
-                self.keep_high = cp.ones((ntr, nlev, self.n_local_cells), dtype=cp.float64)
+                self.keep_guard = cp.ones((ntr, nlev, self.cell_stride), dtype=cp.float32)
+                self.keep_low = cp.ones((ntr, nlev, self.cell_stride), dtype=cp.float64)
+                self.keep_high = cp.ones((ntr, nlev, self.cell_stride), dtype=cp.float64)
                 rows = max(self.n_cap_owned, 1)
                 self.reserve = cp.zeros((ntr, nlev, rows), dtype=cp.float64)
                 self.content_start = cp.zeros_like(self.reserve)
                 self.air_start = cp.zeros((nlev, rows), dtype=cp.float64)
                 self.stats = cp.zeros(len(STAT_NAMES), dtype=cp.uint64)
                 self.amounts = cp.zeros(3 * ntr, dtype=cp.float64)
-        # the row stride of the driver's device arrays (native's one garbage element may follow the local entities)
-        self.cell_stride = int(driver.atmosphere.state.rho.shape[-1])
-        self.edge_stride = int(driver.atmosphere.state.rho_u.shape[-1])
-        if (self.cell_stride - self.n_local_cells, self.edge_stride - self.n_local_edges) not in ((0, 0), (1, 1)):
-            raise ValueError(
-                f"block {self.gid}: device arrays are {self.cell_stride} cells x {self.edge_stride} edges wide "
-                f"for a {self.n_local_cells} x {self.n_local_edges} local mesh")
         self.flux_kept: Any | None = None
         self.flux_imposed = 0
         self.theta_imposed = 0
@@ -927,15 +949,15 @@ class FullStepLtsMulti:
         edges = block.n_local_edges - block.n_owned_edges
         holder = _Holder(state, saved)
         lane.run("lts_fill7", nlev * cells, (
-            i32(nlev), i32(cells), i32(block.n_local_cells), i32(lane.G_cell.shape[3]),
+            i32(nlev), i32(cells), i32(block.cell_stride), i32(lane.G_cell.shape[3]),
             i32(block.n_owned_cells), block.halo_cell_mail, block.halo_cell_class, spec, weight,
             i32(start_mask), lane.G_cell, *(_field(holder, name) for name in CELL_FIELDS)))
         lane.run("lts_fill2", (nlev + 1) * cells, (
-            i32(nlev + 1), i32(cells), i32(block.n_local_cells), i32(lane.G_face.shape[3]),
+            i32(nlev + 1), i32(cells), i32(block.cell_stride), i32(lane.G_face.shape[3]),
             i32(block.n_owned_cells), block.halo_cell_mail, block.halo_cell_class, spec, weight,
             i32(0), lane.G_face, *(_field(holder, name) for name in INTERFACE_FIELDS)))
         lane.run("lts_fill2", nlev * edges, (
-            i32(nlev), i32(edges), i32(block.n_local_edges), i32(lane.G_edge.shape[3]),
+            i32(nlev), i32(edges), i32(block.edge_stride), i32(lane.G_edge.shape[3]),
             i32(block.n_owned_edges), block.halo_edge_mail, block.halo_edge_class, spec, weight,
             i32(0), lane.G_edge, *(_field(holder, name) for name in EDGE_FIELDS)))
 
@@ -946,11 +968,11 @@ class FullStepLtsMulti:
         cells = block.n_local_cells - block.n_owned_cells
         edges = block.n_local_edges - block.n_owned_edges
         lane.run("lts_perturbation", nlev * cells, (
-            i32(nlev), i32(cells), i32(block.n_local_cells), i32(lane.G_cell.shape[3]),
+            i32(nlev), i32(cells), i32(block.cell_stride), i32(lane.G_cell.shape[3]),
             i32(block.n_owned_cells), block.halo_cell_mail, block.halo_cell_class, spec, weight,
             i32(len(CELL_FIELDS)), lane.G_cell, i32(2), acoustic.rho_pp, acoustic.rtheta_pp))
         lane.run("lts_perturbation", nlev * edges, (
-            i32(nlev), i32(edges), i32(block.n_local_edges), i32(lane.G_edge.shape[3]),
+            i32(nlev), i32(edges), i32(block.edge_stride), i32(lane.G_edge.shape[3]),
             i32(block.n_owned_edges), block.halo_edge_mail, block.halo_edge_class, spec, weight,
             i32(len(EDGE_FIELDS)), lane.G_edge, i32(1), acoustic.ru_p, acoustic.ru_p))
 
@@ -959,7 +981,7 @@ class FullStepLtsMulti:
         i32 = np.int32
         cells = block.n_local_cells - block.n_owned_cells
         lane.run("lts_fill_scalar", self.ntr * self.nlev * cells, (
-            i32(self.ntr), i32(self.nlev), i32(cells), i32(block.n_local_cells), i32(lane.G_s.shape[3]),
+            i32(self.ntr), i32(self.nlev), i32(cells), i32(block.cell_stride), i32(lane.G_s.shape[3]),
             i32(block.n_owned_cells), block.halo_cell_mail, block.halo_cell_class, spec, weight,
             lane.G_s, scalars))
 
@@ -969,15 +991,15 @@ class FullStepLtsMulti:
         nlev = self.nlev
         cells, edges = int(block.pub_cell_local.size), int(block.pub_edge_local.size)
         lane.run("lts_publish7", nlev * cells, (
-            i32(nlev), i32(cells), i32(block.n_local_cells), i32(lane.G_cell.shape[3]),
+            i32(nlev), i32(cells), i32(block.cell_stride), i32(lane.G_cell.shape[3]),
             block.pub_cell_local, block.pub_cell_mail, i32(plane), lane.G_cell,
             *(_field(atmosphere, name) for name in CELL_FIELDS)))
         lane.run("lts_publish2", (nlev + 1) * cells, (
-            i32(nlev + 1), i32(cells), i32(block.n_local_cells), i32(lane.G_face.shape[3]),
+            i32(nlev + 1), i32(cells), i32(block.cell_stride), i32(lane.G_face.shape[3]),
             block.pub_cell_local, block.pub_cell_mail, i32(plane), lane.G_face,
             *(_field(atmosphere, name) for name in INTERFACE_FIELDS)))
         lane.run("lts_publish2", nlev * edges, (
-            i32(nlev), i32(edges), i32(block.n_local_edges), i32(lane.G_edge.shape[3]),
+            i32(nlev), i32(edges), i32(block.edge_stride), i32(lane.G_edge.shape[3]),
             block.pub_edge_local, block.pub_edge_mail, i32(plane), lane.G_edge,
             *(_field(atmosphere, name) for name in EDGE_FIELDS)))
         lane.dirty.append((block.gid, "state", int(plane)))
@@ -987,7 +1009,7 @@ class FullStepLtsMulti:
         i32 = np.int32
         cells = int(block.pub_cell_local.size)
         lane.run("lts_publish_scalar", self.ntr * self.nlev * cells, (
-            i32(self.ntr), i32(self.nlev), i32(cells), i32(block.n_local_cells), i32(lane.G_s.shape[3]),
+            i32(self.ntr), i32(self.nlev), i32(cells), i32(block.cell_stride), i32(lane.G_s.shape[3]),
             block.pub_cell_local, block.pub_cell_mail, i32(plane), lane.G_s, scalars))
         lane.dirty.append((block.gid, "scalar", int(plane)))
 
@@ -1213,14 +1235,18 @@ class FullStepLtsMulti:
                         "the third-stage theta edge flux was not observed before recovery; the "
                         "theta register would close on a stale interval")
                 lane = block.lane
-                for edge, cells, slot, mass, theta in (
+                registers = [
                         (block.fine_edge, block.fine_cells, block.fine_slot, lane.reg_mass_fine, lane.reg_theta_fine),
                         (block.coarse_edge, block.coarse_cells, block.coarse_slot,
-                         lane.reg_mass_coarse, lane.reg_theta_coarse)):
+                         lane.reg_mass_coarse, lane.reg_theta_coarse)]
+                if getattr(block, "budget_edge", None) is not None:
+                    registers.append((block.budget_edge, block.budget_cells, block.budget_slot,
+                                      block.budget_mass, block.budget_theta))
+                for edge, cells, slot, mass, theta in registers:
                     count = int(edge.size)
                     lane.run("lts_capture", self.nlev * count, (
-                        np.int32(self.nlev), np.int32(count), np.int32(block.n_local_cells),
-                        np.int32(block.n_local_edges), np.int32(mass.shape[1]), edge, cells, slot,
+                        np.int32(self.nlev), np.int32(count), np.int32(block.cell_stride),
+                        np.int32(block.edge_stride), np.int32(mass.shape[1]), edge, cells, slot,
                         np.float64(block.split_seconds), driver.atmosphere.mesh.dv_edge, result[2],
                         saved_state.rho_u, block.theta_flux3, saved_diag.theta_m, mass, theta))
                 split_end = (block.step_start_tick
@@ -1352,7 +1378,7 @@ class FullStepLtsMulti:
 
     def _on_split_flux(self, block: _Block, arguments: tuple[Any, ...]) -> None:
         result = arguments[4]
-        if (not block.expect_mass_flux or int(arguments[1]) != block.n_local_edges
+        if (not block.expect_mass_flux or int(arguments[1]) != block.edge_stride
                 or int(result.shape[0]) != self.nlev):
             return
         block.expect_mass_flux = False
@@ -1360,7 +1386,7 @@ class FullStepLtsMulti:
         if count:
             i32 = np.int32
             block.lane.run("lts_accept_mass_flux", self.nlev * count, (
-                i32(self.nlev), i32(count), i32(block.n_local_edges), i32(self.nslots),
+                i32(self.nlev), i32(count), i32(block.edge_stride), i32(self.nslots),
                 block.packet_edge_list, block.packet_slot, np.float64(1.0 / block.step_seconds),
                 block.driver.atmosphere.mesh.dv_edge, block.lane.reg_mass_fine, result))
 
@@ -1371,7 +1397,7 @@ class FullStepLtsMulti:
         i32 = np.int32
         lane = block.lane
         ntr, nlev, ncells, nedges, max_edges = (int(v) for v in arguments[:5])
-        if ntr != self.ntr or nlev != self.nlev or ncells != block.n_local_cells:
+        if (ntr, nlev, ncells, nedges) != (self.ntr, self.nlev, block.cell_stride, block.edge_stride):
             raise RuntimeError("the flux-corrected stage ran on a shape the interface tables do not describe")
         counts, edges, signs, inverse_area, upwind, residual, mass = arguments[5:12]
         if block.vertical is None:
@@ -1441,7 +1467,7 @@ class FullStepLtsMulti:
         state = block.driver.atmosphere.state
         i32 = np.int32
         block.lane.run("lts_reserve_set", self.ntr * self.nlev * rows, (
-            i32(self.ntr), i32(self.nlev), i32(rows), i32(block.n_local_cells),
+            i32(self.ntr), i32(self.nlev), i32(rows), i32(block.cell_stride),
             block.cap_cell, block.cap_area, state.rho, state.scalars, block.reserve,
             block.content_start, block.air_start))
 
@@ -1467,8 +1493,8 @@ class FullStepLtsMulti:
         atmosphere = block.driver.atmosphere
         count = int(edges.size)
         block.lane.run("lts_edge_velocity", self.nlev * count, (
-            np.int32(self.nlev), np.int32(count), np.int32(block.n_local_cells),
-            np.int32(block.n_local_edges), edges, cells, atmosphere.state.rho,
+            np.int32(self.nlev), np.int32(count), np.int32(block.cell_stride),
+            np.int32(block.edge_stride), edges, cells, atmosphere.state.rho,
             atmosphere.state.rho_u, atmosphere.saved.normal_velocity))
 
     def _step_block(self, block: _Block, start_tick: int, length: int, event: int) -> None:
@@ -1551,7 +1577,7 @@ class FullStepLtsMulti:
         if count:
             applied = cp.empty((self.nlev, count), dtype=cp.float64)
             lane.run("lts_reflux", self.nlev * count, (
-                i32(self.nlev), i32(count), i32(block.reflux_width), i32(block.n_local_cells),
+                i32(self.nlev), i32(count), i32(block.reflux_width), i32(block.cell_stride),
                 i32(self.nslots), block.reflux_cell, block.reflux_slot, block.reflux_coef,
                 np.float64(self.reflux_scale[0]), np.float64(self.reflux_scale[1]),
                 lane.reg_mass_fine, lane.reg_mass_coarse, lane.reg_theta_fine, lane.reg_theta_coarse,
@@ -1576,7 +1602,7 @@ class FullStepLtsMulti:
         if count:
             rebuilt = driver._rebuild_saved_diagnostics(atmosphere)
             lane.run("lts_copy_columns", (self.nlev + 1) * count, (
-                i32(self.nlev + 1), i32(count), i32(block.n_local_cells), block.reflux_cell,
+                i32(self.nlev + 1), i32(count), i32(block.cell_stride), block.reflux_cell,
                 rebuilt.vertical_velocity, saved.vertical_velocity))
             del rebuilt
         if int(block.reflux_edge.size):
@@ -1671,28 +1697,35 @@ class FullStepLtsMulti:
                     return False
         return True
 
-    def totals(self) -> dict[str, Any]:
+    def attach_interior_budget(self, interior, dzw, cells_on_edge):
+        """Capture each block's owned boundary flux in local slots on its card."""
+        from .cuda_fullstep_lts_active import _bind_boundary_edges
+
         cp = self.cp
-        mass = theta = 0.0
-        tracer = np.zeros(self.ntr)
-        low = np.full(self.ntr, np.inf)
-        high = np.full(self.ntr, -np.inf)
+        mask = np.asarray(interior, dtype=bool)
+        pairs = np.asarray(cells_on_edge, dtype=np.int64)
+        counts = [0] * self.n_classes
         for block in self.blocks:
             with cp.cuda.Device(block.device):
-                state = block.driver.atmosphere.state
-                n = block.n_owned_cells
-                air = state.rho[:, :n].astype(cp.float64) * block.mass_weight
-                mass += float(cp.sum(air))
-                theta += float(cp.sum(state.rho_theta[:, :n].astype(cp.float64) * block.mass_weight))
-                for t in range(self.ntr):
-                    q = state.scalars[t, :, :n]
-                    tracer[t] += float(cp.sum(q.astype(cp.float64) * air))
-                    low[t] = min(low[t], float(cp.min(q)))
-                    high[t] = max(high[t], float(cp.max(q)))
-                del air
-        result: dict[str, Any] = {"dry_mass": mass, "rho_theta": theta}
-        if self.ntr:
-            result.update(tracer_mass=tracer.tolist(), tracer_min=low.tolist(), tracer_max=high.tolist())
+                count = _bind_boundary_edges(cp, block, mask, pairs, 0)
+                counts[block.index] += count
+                if count:
+                    block.budget_sign = cp.asarray(block.budget_sign)
+                    block.budget_dzw = cp.asarray(np.asarray(dzw, dtype=np.float64))
+                    block.budget_mass = cp.zeros((self.nlev, count), dtype=cp.float64)
+                    block.budget_theta = cp.zeros_like(block.budget_mass)
+                # The rank streams which read these arrays are non-blocking.
+                cp.cuda.get_current_stream().synchronize()
+        return dict(interior_cells=int(mask.sum()), boundary_edges=sum(counts), edges_per_class=counts)
+
+    def totals(self) -> dict[str, Any]:
+        from .cuda_fullstep_lts_active import _boundary_outflow, _owned_integrals
+
+        result = _owned_integrals(self.cp, self.blocks, self.ntr, blocks=True)
+        if "interior_dry_mass" in result:
+            outflow = _boundary_outflow(self.cp, self.blocks, blocks=True)
+            result.update(interior_boundary_outflow=outflow,
+                          interior_mass_plus_outflow=result["interior_dry_mass"] + outflow)
         return result
 
     def health(self) -> dict[str, Any]:

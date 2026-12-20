@@ -44,9 +44,19 @@ def test_horizontal_diffusion_wrf471_fixture_and_compiler_pins():
         assert np.any(fixture["wrf_thp_w"]!=0.)
 
 def _compare_tool():
+    cached=sys.modules.get("horizontal_compare")
+    if cached is not None: return cached
+    # horizontal_compare does `from cases import ...` for this folder's
+    # cases.py; tools/nssl2_wrf461_variant_oracle ships a top-level `cases`
+    # too, and a module collected earlier in the session may have imported it.
     directory=str(ROOT/"tools/wrf_diffusion_oracle")
-    if directory not in sys.path: sys.path.insert(0,directory)
-    return importlib.import_module("horizontal_compare")
+    other=sys.modules.pop("cases",None)
+    sys.path.insert(0,directory)
+    try:
+        return importlib.import_module("horizontal_compare")
+    finally:
+        sys.path.remove(directory)
+        if other is not None: sys.modules["cases"]=other
 
 @pytest.mark.gpu
 @requires_gpu
@@ -72,3 +82,11 @@ def test_horizontal_diffusion_wrf471_every_output_word_is_pinned(routine):
             # with the independently compiled WRF output in the fixture.
             words+=measured[key]["words"]
     print(f"horizontal_diffusion_{routine}: cases={len(manifest['cases'])*len(fields)} words={words}")
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

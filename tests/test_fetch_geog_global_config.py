@@ -3,7 +3,7 @@
 The breakage: ``woof fetch-geog --config
 arwen_global_gdas_t255_native_sl_si_24h --list`` exited 2 with "no such
 file or folder", so the geography download could not be scoped to a
-global config (gpuwm 3.0.5, beside woof global 0.3.0).
+global config (gpuwm 3.0.5, beside gpuwm-global 0.3.0).
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ native_adapter_options = { radiation = "rrtmgp", orographic_drag = "kim-gwdo" }
 
 @pytest.fixture
 def shipped(tmp_path, monkeypatch):
-    """woof global installed, shipping NAME."""
+    """gpuwm-global installed, shipping NAME."""
 
     root = tmp_path / "shipped"
     root.mkdir()
@@ -50,7 +50,7 @@ def test_a_shipped_name_is_found_in_the_installed_package_without_importing_it(
     package = site / "arwen_global"
     (package / "configs").mkdir(parents=True)
     (package / "__init__.py").write_text(
-        'raise RuntimeError("the engine imported woof global")\n',
+        'raise RuntimeError("the engine imported gpuwm-global")\n',
         encoding="utf-8")
     (package / "configs" / f"{NAME}.toml").write_text(
         GLOBAL_TOML, encoding="utf-8")

@@ -1338,7 +1338,11 @@ void ruc_soil_temperature_step(
     real* __restrict__ qsg_out,
     real* __restrict__ qcg_out,
     real* __restrict__ storage_out,
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     int ncolumn)
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    const real* cst_a, int ncolumn)
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
 {
     int column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= ncolumn) return;
@@ -1463,15 +1467,30 @@ void ruc_soil_temperature_step(
     real rain_temperature = fmaxf(freeze, tabs_a[column]);
     numerator = __fadd_rn(
         numerator, __fmul_rn(rain_heat_capacity, rain_temperature));
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     real bb = __fdiv_rn(numerator, tdenom);
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+
+    real qvg=0, qsg=0, qcg=0, ts1=0;
+    bool valid=false;
+    for (int pass=0;pass<2;++pass) {
+    real bb = __fdiv_rn(numerator,tdenom);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     real aa1 = __fadd_rn(aa, cc);
     real pp = __fmul_rn(patm_a[column], 1.0e3f);
     aa1 = __fdiv_rn(aa1, pp);
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     real qs1, ts1;
     bool valid = ruc_vilka(tn, aa1, bb, pp, tbq, &qs1, &ts1);
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    real qs1;
+    valid = ruc_vilka(tn, aa1, bb, pp, tbq, &qs1, &ts1);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     real tx2 = __fmul_rn(qvatm_a[column], __fsub_rn(one, h));
     real q1 = __fadd_rn(tx2, __fmul_rn(h, qs1));
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     real qvg, qsg, qcg;
+#endif /* ! GPUWM_RUC_SNOW_CLOSURE */
     if (valid && q1 >= qs1) {
         qvg = qs1;
         qsg = qs1;
@@ -1491,6 +1510,16 @@ void ruc_soil_temperature_step(
             qcg = 0.0f;
         }
     }
+#ifdef GPUWM_RUC_SNOW_CLOSURE
+
+    if (!valid || pass || fkq*vegfrac_a[column]*wetcan_a[column]*
+        (qsg-qvatm_a[column])*delt <= 1000.f*cst_a[column]) break;
+    real wet=fkq*vegfrac_a[column]*wetcan_a[column];
+    numerator-=xlv*(wet*qvatm_a[column]+1000.f*cst_a[column]/delt);
+    cc=xlv*(c-wet)/tdenom;
+    aa=xlv*aa_inner/tdenom;
+    }
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     if (!valid) {
         real invalid = nanf("");
         for (int level = 0; level < RUC_NZS; ++level) {
@@ -1659,7 +1688,15 @@ void ruc_soil_finalize(
             -edir1, __fsub_rn(qvatm[column], qvg[column]));
         ec1 = __fmul_rn(q1, wetcan[column]);
         ec1 = __fmul_rn(ec1, vegfrac[column]);
+#ifndef GPUWM_RUC_SNOW_CLOSURE
         cst = fmaxf(zero, __fsub_rn(cst, __fmul_rn(ec1, delt)));
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+
+        if (double(ec1)*delt >= cst) {
+            ec1=cst/delt;
+            cst=zero;
+        } else cst=double(cst)-double(ec1)*delt;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
         real total_evaporation = __fadd_rn(edir1, ec1);
         total_evaporation = __fadd_rn(total_evaporation, ett1);
         eeta = __fmul_rn(total_evaporation, 1.0e3f);
@@ -2529,8 +2566,13 @@ void ruc_snow_preparation(
     if (prcpms != zero) rainf = one;
 
     // :1553-1578 canopy interception (Lawrence et al. 2006 CLM eq. 1).
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     drip = zero;
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     real intwratio = zero;
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     if (vegfrac > 0.01f) {
         real canopy_gap = __fsub_rn(
             one, ruc_expf_glibc(__fmul_rn(-0.5f, lai)));
@@ -2548,12 +2590,41 @@ void ruc_snow_preparation(
             cst = sat;
             drip = __fsub_rn(dd1, sat);
         }
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    if (seaice < 0.5f) {
+        if (!(snwe>=0 && snhei>=0 && snowfrac>=0 && snowfrac<=1 &&
+              cst>=0 && sat>0 && vegfrac>=0 && vegfrac<=1 &&
+              newsn>=0 && prcpms>=0 &&
+              ((snwe>0 && snhei>0) ||
+               (snwe==0 && snhei==0 && snowfrac==0)))) {
+            snwe=nanf("");
+        }
+        const double rain=double(prcpms)*delt;
+        const double a=lai>0 ? 0.25*vegfrac*(1.0-ruc_expf_glibc(-0.5f*lai)) : 0.;
+        const double intercepted=rain*a;
+        const double store=cst+intercepted;
+        const double capacity=vegfrac>0 && lai>0 ? sat : 0.0;
+        const double overflow=fmax(0.0,store-capacity);
+        dd1=store;
+        interw=intercepted;
+        intwratio=intercepted>0 ? one : zero;
+        cst=fmin(store,capacity);
+        infwater=(rain-intercepted+overflow)/delt;
+        rainf=infwater>0 ? one : zero;
+        // All liquid is already in infwater. Leave no pending drip.
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     } else {
+#ifndef GPUWM_RUC_SNOW_CLOSURE
         cst = zero;
         drip = zero;
         interw = zero;
         intersn = zero;
         infwater = prcpms;
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+        // Sea ice has no vegetation or canopy-water sink.
+        if (cst!=0) snwe=nanf("");
+        infwater=prcpms;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     }
 
 #ifndef GPUWM_SNOW_WRF461
@@ -2567,22 +2638,42 @@ void ruc_snow_preparation(
 
     // :1580-1598 fresh snow onto the ground.
     if (newsn > zero) {
+#ifndef GPUWM_RUC_SNOW_CLOSURE
         snwe = fmaxf(zero, __fsub_rn(__fadd_rn(snwe, newsn), intersn));
         if (drip > zero) {
             if (snow_mosaic == one) {
                 dripliq = __fmul_rn(drip, intwratio);
                 dripsn = __fsub_rn(drip, dripliq);
                 snwe = __fadd_rn(snwe, dripsn);
+#ifdef GPUWM_RUC_CANOPY_DRIP
+                // Drip is metres of water and infwater metres per second;
+                // WRF adds the one to the other, delt times too much water.
+                infwater = __fadd_rn(infwater, __fdiv_rn(dripliq, delt));
+#else /* GPUWM_RUC_CANOPY_DRIP */
                 infwater = __fadd_rn(infwater, dripliq);
+#endif /* GPUWM_RUC_CANOPY_DRIP */
                 dripliq = zero;
                 dripsn = zero;
             } else {
                 snwe = __fadd_rn(snwe, drip);
             }
         }
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+        snwe=__fadd_rn(snwe,newsn);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
         snhei = __fdiv_rn(__fmul_rn(snwe, rhowater), rhosn);
         newsn = __fdiv_rn(__fmul_rn(newsn, rhowater), rhonewsn);
     }
+#ifdef GPUWM_RUC_CANOPY_DRIP
+    else if (snhei > zero && drip > zero) {
+        // Rain on a pack that gains no snow this step: the snow column never
+        // reads drip (WRF's soilmoist call passes 0.), so the water a full
+        // canopy sheds left the budget.  It reaches the pack with the rain.
+        // (Under GPUWM_RUC_SNOW_CLOSURE drip is always zero here.)
+        infwater = __fadd_rn(infwater, __fdiv_rn(drip, delt));
+        drip = zero;
+    }
+#endif /* GPUWM_RUC_CANOPY_DRIP */
 
     // WRF leaves both undefined when the snhei>0. branch does not run.
     real keep_snow_albedo = zero;
@@ -2662,7 +2753,11 @@ void ruc_snow_preparation(
         }
 
         if (seaice < 0.5f) {
+#ifndef GPUWM_RUC_SNOW_CLOSURE
             // :1682-1737 snow on soil.
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+        snow_mosaic = zero; // One thermodynamic skin, fractional optics.
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
             if (snow_mosaic == one) {
                 albsn = alb_snow;
                 // :1690-1696 is unreachable: :1662 clears snow_mosaic
@@ -3664,6 +3759,7 @@ real ruc_snow_thermal_diffusivity(
 }
 
 
+#ifndef GPUWM_RUC_SNOW_CLOSURE
 // module_sf_ruclsm.F:4836-5728 subroutine snowtemp: the snow energy budget
 // and the snow/soil heat-diffusion solve.  One thread carries one
 // independent nine-level column: the upward tridiagonal sweep (:5103-5115),
@@ -3684,6 +3780,9 @@ real ruc_snow_thermal_diffusivity(
 // h is fixed at 1 (:5209), so tx2 is exactly zero and q1 equals qs1 bit for
 // bit: the unsaturated retry at :5315-5328 cannot be entered.  It is
 // transcribed anyway.
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+// Coupled finite-volume snow and soil. Temperatures relative to Tf.
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
 extern "C" __global__
 void ruc_snow_temperature_step(
     const real* __restrict__ cap,
@@ -3750,11 +3849,16 @@ void ruc_snow_temperature_step(
     real* __restrict__ snheiprint_out,
     real* __restrict__ storage_out,
     int* __restrict__ ilnb_out,
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     int ncolumn)
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    const real* cst_a, const real* mean_a, double* mass, const real* mavail_a, int ncolumn)
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
 {
     int column = blockIdx.x * blockDim.x + threadIdx.x;
     if (column >= ncolumn) return;
 
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     const real zero = 0.0f;
     const real one = 1.0f;
     const real half = 0.5f;
@@ -3848,14 +3952,126 @@ void ruc_snow_temperature_step(
     real cotsn = zero;
     real rhtsn = zero;
     real tsnav = zero;
+#endif /* ! GPUWM_RUC_SNOW_CLOSURE */
 
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     // :5103-5115 upward tridiagonal sweep through the soil.
     real cotso[RUC_NZS];
     real rhtso[RUC_NZS];
     for (int level = 0; level < RUC_NZS; ++level) {
         cotso[level] = zero;
         rhtso[level] = zero;
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    const int i=column,n=ncolumn,last=RUC_NZS_M1;
+    const double tf=273.15f,L=335000.,ci=2090.,dt=delt;
+    const real *z=ruc_soil_layer_depth;
+    double p[RUC_NZS]={},r[RUC_NZS]={},k[RUC_NZS]={};
+    r[last]=tso_in[last*n+i]-tf;
+    bool failed=false;
+    // k[j] is conductance to node j+1. The last node is prescribed.
+    for(int j=last-1;j>=0;--j) {
+        int a=j*n+i;
+        k[j]=double(cap[a])*thdif[a]/(double(z[j+1])-z[j]);
+        if(!(cap[a]>0 && k[j]>=0 && isfinite(k[j]))) failed=true;
     }
+    for(int j=last-1;j>0;--j) {
+        double c=(double(cap[(j-1)*n+i])*(z[j]-z[j-1])+
+                  double(cap[j*n+i])*(z[j+1]-z[j]))/(2*dt);
+        double d=c+k[j-1]+k[j]*(1-p[j+1]);
+        p[j]=k[j-1]/d;
+        r[j]=(c*(tso_in[j*n+i]-tf)+k[j]*r[j+1])/d;
+    }
+    const double cg=double(cap[i])*z[1]/(2*dt);
+    const double A=cg+k[0]*(1-p[1]);
+    const double B=cg*(tso_in[i]-tf)+k[0]*r[1];
+    const double h=snhei_in[i],den=rhosn_in[i],prevT=soilt_in[i];
+    const double rate=(mass ? mass[i] : 1000.*snwepr_a[i])/dt;
+    const double fresh=double(newsnow_a[i])*rhonewsn_a[i]/dt;
+    const double veg=vegfrac_a[i],air=tabs_a[i]-tf;
+    const double gas=0.5*conflx[i]*rho_a[i]/dt;
+    const double fk=double(qkms_a[i])*rho_a[i];
+    const double hs=double(tkms_a[i])*1004.5*rho_a[i];
+    const double dz=0.5*(z[nroot_a[i]-1]+z[nroot_a[i]]);
+    const double tr=veg*drycan_a[i]*transum_a[i]/dz;
+    if(!(rate>0 && h>0 && den>0 && dt>0 && patm_a[i]>0 &&
+         veg>=0 && veg<=1 && cst_a[i]>=0 && fresh>=0 &&
+         fresh<=rate*(1+4.e-7) && fk>=0 && hs>=0)) failed=true;
+
+    // Piecewise linear snow with lumped sensible heat. Remap the
+    // old integral using TSNAV, keeping the interior and basal nodes.
+    bool deep=h>double(deltsn_a[i])+snth_a[i];
+    double a=deep ? deltsn_a[i]/h : 1.;
+    double wt=a/2,wm=deep ? 0.5 : 0.,wb=1-wt-wm;
+    double old=ci*fmax(0.,rate-fresh);
+    double em=wm*old*fmin(0.,soilt1_in[i]-tf);
+    double eb=wb*old*fmin(0.,tso_in[i]-tf);
+    double initial=old*mean_a[i]+ci*fresh*fmin(0.,air);
+    double rain=double(cvw)*prcpms_a[i]*fmax(0.,air);
+    double K=den*ruc_snow_thermal_diffusivity(
+        den,ci*den,rhonewsn_a[i],newsnow_a[i],h)*ci/h;
+    double j=deep ? K/a : 0., l=deep ? K/(1-a) : 0.;
+    double direct=deep ? 0. : K;
+    if(!(K>0 && isfinite(K) && a>0 && (!deep || a<1))) failed=true;
+
+    // x<0: cold skin. [0,1]: fraction of post-basal supply
+    // melting at Tf. x>1: exhausted, shared temperature excess.
+    const double fs=fmin(1.,fmax(0.,double(snowfrac_a[i])));
+    const double mavail=mavail_a ? fmin(1.,fmax(0.,double(mavail_a[i]))) : 0.;
+    double lo=-100.,hi=151.,x=0.,t=0,u=0,y=0,q=0,qvg_eff=0,beta=fs;
+    double remain=0,mt=0,mb=0,avg=0,ground=0,storage=0;
+    bool solved=false;
+    for(int it=0;it<60 && !failed;++it) {
+        double f=fmin(1.,fmax(0.,x));
+        t=x-f;
+        double P=fmax(0.,t);
+        double idx=20.*(t+100.);
+        int m=min(4999,int(idx));
+        q=(tbq[m]+(idx-m)*(double(tbq[m+1])-tbq[m]))/(1000.*patm_a[i]);
+        double pot=fk*(q-qvatm_a[i]);
+        double demand=pot>0 ? fs*(1-veg)*pot : fs*pot;
+        double vapor=fmin(demand,rate);
+        beta=(pot>0 && (1-veg)*pot>0) ? vapor/((1-veg)*pot) : fs;
+        double v=fmax(0.,pot);
+        double soil_evap=pot>0 ? (1-fs)*(1-veg)*mavail*pot : (1-fs)*pot;
+        double liquid=fmin(v*veg*wetcan_a[i],1000.*cst_a[i]/dt)+tr*v+soil_evap;
+        qvg_eff=pot>0 ? (qvatm_a[i]+(fs+(1-fs)*mavail)*(q-qvatm_a[i])) : q;
+        double M=rate-vapor;
+        // U=P gives L*b = d + e/(Z-gamma*b).
+        // e<=0 whenever gamma>0. Select the smaller physical root.
+        double gamma=wm*ci*(1-f);
+        double Zmin=deep ? j+l : 1.;
+        double Z=Zmin+gamma*M;
+        double d=B+eb-A*P+direct*(t-P)-l*P;
+        double e=l*(em+j*t+l*P);
+        double N=d*Z+e;
+        if(N<=0) mb=0;
+        else if(d+e/Zmin>=L*M) mb=M;
+        else {
+            double H=L*Z+d*gamma;
+            double disc=H*H-4*L*gamma*N;
+            if(!(disc>=0)) { failed=true; break; }
+            mb=2*N/(H+sqrt(disc));
+        }
+        mt=f*(M-mb);
+        remain=(1-f)*(M-mb);
+        double Dm=Zmin+wm*ci*remain;
+        double rhs=B+eb+direct*t+l*(em+j*t)/Dm-L*mb;
+        double lhs=A+wb*ci*remain+direct+l*(j+wm*ci*remain)/Dm;
+        u=(mb>0 && mb<M) ? P : rhs/lhs;
+        y=deep ? (em+j*t+l*u)/Dm : u;
+        avg=wt*t+wm*y+wb*u;
+        ground=A*u-B;
+        storage=gas*(1004.5*(t+tf-prevT)+xlvm*(qvg_eff-qvg_in[i]))
+               +ci*remain*avg-initial-rain;
+        double latent=xlvm*vapor+(xlvm-L)*liquid;
+        double residual=rnet_a[i]-hs*(t-air)-latent-storage-ground-L*(mb+mt);
+        if(!isfinite(residual) || !(mb>=0 && mb<=M)) { failed=true; break; }
+        if(fabs(residual)<1.e-7) { solved=true; break; }
+        if(residual>0) lo=x; else hi=x;
+        x=(it==0 && residual>0) ? 1. : 0.5*(lo+hi);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
+    }
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     rhtso[0] = tso[RUC_NZS_M1];
     for (int step = 0; step < RUC_NZS_M2; ++step) {
         int kn = RUC_NZS_M1 - step;
@@ -4381,6 +4597,9 @@ void ruc_snow_temperature_step(
         break;
     }
 
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    if(!solved || (remain>0 && (t>0 || u>1.e-9 || y>1.e-9))) failed=true;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     if (failed) {
         real invalid = nanf("");
         for (int level = 0; level < RUC_NZS; ++level) {
@@ -4405,10 +4624,15 @@ void ruc_snow_temperature_step(
         snweprint_out[column] = invalid;
         snheiprint_out[column] = invalid;
         storage_out[column] = invalid;
+#ifndef GPUWM_RUC_SNOW_CLOSURE
         ilnb_out[column] = snow_layers;
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+        ilnb_out[column]=deep ? 2 : 1;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
         return;
     }
 
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     // :5572-5613 melt water changes the snow density.  WRF only prints a
     // diagnostic when snwe <= rsm and leaves the density alone.
     if (smelt > zero && rsm > zero && snwe > rsm) {
@@ -4445,7 +4669,9 @@ void ruc_snow_temperature_step(
     s = __fmul_rn(d9, __fsub_rn(tso[0], tso[1]));
 
     snhei = __fdiv_rn(__fmul_rn(snwe, thousand), rhosn);
+#endif /* ! GPUWM_RUC_SNOW_CLOSURE */
 
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     // :5636-5684 melt from the bottom of the pack on thawed ground.
     if (tso[0] > freeze && snhei > zero) {
         real hsn;
@@ -4540,6 +4766,33 @@ void ruc_snow_temperature_step(
     snheiprint_out[column] = snheiprint;
     storage_out[column] = storage;
     ilnb_out[column] = snow_layers;
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    tso_out[i]=tf+u;
+    double node=u;
+    for(int k0=1;k0<=last;++k0) {
+        node=p[k0]*node+r[k0];
+        tso_out[k0*n+i]=tf+node;
+    }
+    soilt_out[i]=tf+t;
+    soilt1_out[i]=tf+y;
+    tsnav_out[i]=remain>0 ? avg : t;
+    qvg_out[i]=qvg_eff;
+    qsg_out[i]=q;
+    qcg_out[i]=0;
+    dew_out[i]=qkms_a[i]*fmax(0.,qvatm_a[i]-q);
+    if(mass) mass[i]=remain*dt;
+    snwe_out[i]=snweprint_out[i]=remain*dt/1000.;
+    snhei_out[i]=snheiprint_out[i]=remain*dt/den;
+    rhosn_out[i]=den;
+    beta_out[i]=beta;
+    smelt_out[i]=(mt+mb)/1000.;
+    snoh_out[i]=L*(mt+mb);
+    snflx_out[i]=ground;
+    s_out[i]=k[0]*(u-(p[1]*u+r[1]));
+    rsm_out[i]=0; // No untracked liquid in solid SWE.
+    storage_out[i]=storage;
+    ilnb_out[i]=deep ? 2 : 1;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
 }
 
 
@@ -4589,6 +4842,7 @@ void ruc_snow_soil_canopy_setup(
 
     const real one = 1.0f;
     real ras = __fmul_rn(rho_a[column], 1.0e-3f);
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     real umveg = __fsub_rn(one, vegfrac_a[column]);
     real epot = -__fmul_rn(
         qkms_a[column], __fsub_rn(qvatm_a[column], qsg_a[column]));
@@ -4602,6 +4856,9 @@ void ruc_snow_soil_canopy_setup(
         beta = __fdiv_rn(snwepr, fmaxf(1.0e-8f, epdt));
         snwe = 0.0f;
     }
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    real snwe=snwe_a[column], beta=one;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     real ratio = fmaxf(0.0f, __fdiv_rn(cst_a[column], sat_a[column]));
     real wetcan = fminf(0.25f, ruc_powf_rn(ratio, cn_a[column]));
 
@@ -4758,6 +5015,10 @@ void ruc_snow_soil_finalize(
     real* __restrict__ hfx_out,
     real* __restrict__ sublim_out,
     real* __restrict__ fltot_out,
+#ifdef GPUWM_RUC_SNOW_CLOSURE
+    const real* __restrict__ snowfrac_a,
+    const real* __restrict__ mavail_a,
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     int ncolumn)
 {
     int column = blockIdx.x * blockDim.x + threadIdx.x;
@@ -4811,6 +5072,7 @@ void ruc_snow_soil_finalize(
     real dew = dew_in[column];
     real eeta;
     real cst;
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     if (q1 < zero) {
         ett1 = zero;
         dew = __fmul_rn(qkms_a[column], deficit);
@@ -4822,7 +5084,20 @@ void ruc_snow_soil_finalize(
                 vegfrac_a[column]));
         qfx_out[column] = __fmul_rn(xlvm, eeta);
         eeta = -__fmul_rn(rho_a[column], dew);
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+
+    const double fs = snowfrac_a ? fmin(1.0, fmax(0.0, double(snowfrac_a[column]))) : 1.0;
+    const double mavail = mavail_a ? fmin(1.0, fmax(0.0, double(mavail_a[column]))) : 0.0;
+    real edir_snow = zero;
+    if (q1<0) {
+        ett1=0;
+        dew=qkms_a[column]*deficit;
+        eeta=-rho_a[column]*dew;
+        cst=cst_in[column]; // Frost was credited to SWE once.
+        qfx_out[column]=float(xlvm*fs+(xlvm-335000.0)*(1.0-fs))*eeta;
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     } else {
+#ifndef GPUWM_RUC_SNOW_CLOSURE
         edir1 = __fmul_rn(__fmul_rn(q1, umveg), beta_a[column]);
         ec1 = __fmul_rn(
             __fmul_rn(q1, wetcan_a[column]), vegfrac_a[column]);
@@ -4832,6 +5107,17 @@ void ruc_snow_soil_finalize(
         eeta = __fmul_rn(total, 1.0e3f);
         qfx_out[column] = __fmul_rn(xlvm, eeta);
         eeta = __fmul_rn(total, 1.0e3f);
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+        edir_snow=q1*umveg*beta_a[column];
+        real edir_soil=float(double(q1)*double(umveg)*(1.0-fs)*mavail);
+        edir1=edir_snow+edir_soil;
+        double wet=double(q1)*wetcan_a[column]*vegfrac_a[column];
+        bool limited=wet*delt>=cst_in[column];
+        ec1=limited ? cst_in[column]/delt : wet;
+        cst=limited ? 0 : cst_in[column]-wet*delt;
+        eeta=1000.f*(edir1+ec1+ett1);
+        qfx_out[column]=1000.f*(xlvm*edir_snow+(xlvm-335000.f)*(edir_soil+ec1+ett1));
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     }
     cst_out[column] = cst;
     dew_out[column] = dew;
@@ -4839,10 +5125,18 @@ void ruc_snow_soil_finalize(
     edir1_out[column] = edir1;
     ec1_out[column] = ec1;
     eeta_out[column] = eeta;
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     sublim_out[column] = __fmul_rn(edir1, 1.0e3f);
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    sublim_out[column] = __fmul_rn(edir_snow, 1.0e3f);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
 
     real balance = __fsub_rn(rnet_a[column], hft);
+#ifndef GPUWM_RUC_SNOW_CLOSURE
     balance = __fsub_rn(balance, __fmul_rn(xlvm, eeta));
+#else /* GPUWM_RUC_SNOW_CLOSURE */
+    balance = __fsub_rn(balance, qfx_out[column]);
+#endif /* GPUWM_RUC_SNOW_CLOSURE */
     balance = __fsub_rn(balance, snflx_a[column]);
     balance = __fsub_rn(balance, snoh_a[column]);
     balance = __fsub_rn(balance, storage_a[column]);

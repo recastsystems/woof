@@ -110,6 +110,23 @@ def test_radii_tiling_passes_full_outer_chunk_land_for_16385_columns(monkeypatch
     wp._radii_ad(ap, {}, {})
     assert recorded_calls == [(16385, 0, 16383, True), (16385, 16384, 16384, True)]
 
+    # 3. The damped reverse holds the radii: neither the tangent nor the adjoint goes through TEMPO's radii, what the
+    #    radiation handed back for them ends here, and the two stay one transpose pair.
+    from woof.ad.gfs_v17.radiation.step import RADII
+    recorded_calls.clear()
+    wp.stabilize_policy = SimpleNamespace(enabled=True)
+    wp._radii_tl(dp, {"temperature": np.ones((nz, n)), "exner": np.zeros((nz, n)), "pressure": np.zeros((nz, n))}, {})
+    for _, name in RADII:
+        ap.shapes[name] = (nz, n)
+        ap(name)[...] = 1.0
+    aatm, ascal = {}, {}
+    wp._radii_ad(ap, aatm, ascal)
+    assert recorded_calls == [] and aatm == {} and ascal == {}
+    assert all(not dp[name].any() and not ap[name].any() for _, name in RADII)
+    wp.stabilize_policy = SimpleNamespace(enabled=False)
+    wp._radii_ad(ap, {}, {})
+    assert recorded_calls == [(16385, 0, 16383, True), (16385, 16384, 16384, True)]
+
 
 # ---------------------------------------------------------------------------
 # P0-05: Base StepPhysicsOperator forward_step(record_trajectory=False) + after_microphysics
@@ -611,9 +628,10 @@ def test_make_cached_pool_always_loads_gfs_weasd_and_gfs_snowd(tmp_path, monkeyp
 
 
 def test_trim_physics_vram_never_clobbers_callable_twin_method():
-    """P1-07: _trim_physics_vram guards callable _twin() methods and retries OOM with a fresh engine."""
+    """P1-07: the physics trim (Window._trim_physics_card) guards callable _twin() methods and run_ad retries OOM
+    with a fresh engine."""
     import inspect
-    src = inspect.getsource(W.Window.run_ad)
+    src = inspect.getsource(W.Window.run_ad) + inspect.getsource(W.Window._trim_physics_card)
     assert "not callable(getattr(_tw, _attr, None))" in src
     assert "self._new_ad_engine()" in src
     # Verify real SamfChainSlotTwin has callable _twin method that must NOT be overwritten with None
@@ -836,10 +854,12 @@ def test_s2s_f32_table_rejects_stale_id_reuse_and_isolates_per_thread_default_st
         _FakeDev.id = 0
 
         # Per-thread default stream (ptr == 2) must give distinct buffers to distinct threads
-        bufs = []
+        # both alive at once: an ended thread's number may be given to the next one
+        bufs, both = [], threading.Barrier(2)
 
         def _w():
             bufs.append(LK._s2s_ad_buffers(64, 4, 4, 4, 2)[0])
+            both.wait(30)
 
         th1 = threading.Thread(target=_w)
         th2 = threading.Thread(target=_w)

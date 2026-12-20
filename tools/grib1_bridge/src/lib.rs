@@ -50,6 +50,8 @@ pub mod missing_value_chain;
 // on every CPU and C library (gpuwm/core/portable_math.py).
 pub mod portable_math;
 pub mod parallel;
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod no_detached_workers;
 pub mod glibc239_math;
 pub mod prepared_io;
 pub mod vertical_plan;

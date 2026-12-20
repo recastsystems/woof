@@ -1,0 +1,1215 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+index b9bb764cf75da5f45a9c8c459e305e82811048ad..92a91a53df5e33b3202f4c49de9691f3fcbeb449 100644
+--- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
++++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+@@ -164,15 +164,17 @@ pub struct StoreVariableStyleTemplate {
+     pub style: StoreVariableStyle,
+ }
+ 
+-/// The power of a thousand that puts `max_abs` in 1-1000, or 0 when it is
+-/// already there.  Powers of a thousand, not of ten, so the decade in the
++/// The power of a thousand that puts `max_abs` in 1-1000, or 0 from 0.01 up
++/// to 10,000, where the plain number is as short: 0.8 hPa, 5640 gpm.  (A
++/// pressure difference of 0.9 hPa was drawn against `1e-3 hPa`, its ticks
++/// running to 1000.)  Powers of a thousand, not of ten, so the decade in the
+ /// units is one a reader recognises (1e-3, 1e-6, 1e3) rather than an
+ /// arbitrary shift.
+ pub fn display_exponent(max_abs: f64) -> i32 {
+     if !max_abs.is_finite() || max_abs <= 0.0 {
+         return 0;
+     }
+-    if (1.0..1000.0).contains(&max_abs) {
++    if (0.01..10_000.0).contains(&max_abs) {
+         return 0;
+     }
+     ((max_abs.log10() / 3.0).floor() * 3.0) as i32
+@@ -199,6 +201,17 @@ pub fn grams_per_kilogram(units: &str) -> Option<(f64, &'static str)> {
+     matches!(compact.as_str(), "kgkg-1" | "kg/kg").then_some((1000.0, "g kg-1"))
+ }
+ 
++/// The units a field is DRAWN in where a map speaks another unit than the
++/// file, and the factor that gets there: a mass mixing ratio in grams per
++/// kilogram ([`grams_per_kilogram`]), a pressure stored in pascals in
++/// hectopascals.  Keyed on the units attribute alone.
++pub fn drawn_units(units: &str) -> Option<(f64, &'static str)> {
++    grams_per_kilogram(units).or_else(|| {
++        let name = units.trim().to_ascii_lowercase();
++        matches!(name.as_str(), "pa" | "pascal" | "pascals").then_some((0.01, "hPa"))
++    })
++}
++
+ /// `1e-6 kg kg^{-1}`: the units with the decade the values were moved onto.
+ pub fn scaled_units(units: &str, exponent: i32) -> String {
+     if exponent == 0 {
+@@ -251,11 +264,12 @@ pub fn generic_style_for_store_variable(
+     let range = usable_generic_range(finite_range);
+     // A mass mixing ratio is drawn in grams per kilogram before any
+     // decade is taken: the units decide, never the name.
+-    let (grams_factor, base_units) = match grams_per_kilogram(stored_units) {
++    // A pressure in pascals is drawn in hectopascals the same way.
++    let (units_factor, base_units) = match drawn_units(stored_units) {
+         Some((factor, units)) => (factor, units),
+         None => (1.0, stored_units),
+     };
+-    let range = (range.0 * grams_factor, range.1 * grams_factor);
++    let range = (range.0 * units_factor, range.1 * units_factor);
+     // The decade the legend will speak in, taken from the data's own range
+     // before the levels are cut, so every level and the convert that rides
+     // with them agree by construction.
+@@ -269,7 +283,7 @@ pub fn generic_style_for_store_variable(
+     );
+     // The convert carries both moves as one decade: a thousand-fold into
+     // grams is three decades, and the legend states the rest.
+-    let total_exponent = exponent - (grams_factor.log10().round() as i32);
++    let total_exponent = exponent - (units_factor.log10().round() as i32);
+     if total_exponent != 0 {
+         style.convert = UnitConvert::ScaleByDecade(total_exponent);
+     }
+@@ -1579,6 +1593,21 @@ mod tests {
+         assert_eq!(seen[0].1, UnitConvert::ScaleByDecade(-9));
+     }
+ 
++    #[test]
++    fn a_pressure_in_pascals_is_drawn_in_hectopascals() {
++        for units in ["Pa", "pascal", "Pascals"] {
++            let style = generic_style_for_store_variable("mslp", units, Some((98_700.0, 103_950.0)));
++            assert_eq!(style.display_units, "hPa", "{units}");
++            let scale = style.scale.resolved_discrete();
++            assert!((scale.levels[0] - 987.0).abs() < 1e-3, "{:?}", scale.levels);
++            assert!((f64::from(style.convert.apply(101_325.0)) - 1013.25).abs() < 1e-3);
++        }
++        // Omega is not a pressure, and a height chart reads in plain metres.
++        assert_eq!(drawn_units("Pa s-1"), None);
++        let height = generic_style_for_store_variable("z500", "gpm", Some((4_870.0, 5_930.0)));
++        assert_eq!((height.display_units.as_str(), height.convert), ("gpm", UnitConvert::None));
++    }
++
+     #[test]
+     fn a_kilogram_per_kilogram_plane_is_labelled_in_grams_per_kilogram() {
+         // Every spelling a file carries, and only those.
+diff --git a/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs b/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
+index 084591119e4fd3b85c89d6074b10b946f647f450..7bca879036eeaaa4f1d67682e2f645e90ac4c8cb 100644
+--- a/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
++++ b/tools/rustwx/crates/rustwx-render/src/chrome_plan.rs
+@@ -529,6 +529,10 @@ pub(crate) fn draw_plan_colorbar(
+     lo: f64,
+     hi: f64,
+ ) {
++    let (x, y, w, h) = colorbar::draw_pointed_ends(
++        img, cmap, (bar.x, bar.y, bar.w, bar.h), side == BarSide::Right, presentation,
++    );
++    let bar = PlanRect { x, y, w, h };
+     match side {
+         BarSide::Right => colorbar::draw_vertical_colorbar(
+             img, cmap, bar.x, bar.y, bar.w, bar.h, mode, presentation,
+diff --git a/tools/rustwx/crates/rustwx-render/src/colorbar.rs b/tools/rustwx/crates/rustwx-render/src/colorbar.rs
+index 71d45252940ad3e08e2cac1decfd78478b1ac204..3699edff72a1d7bb1ba43560dec2151f96b416de 100644
+--- a/tools/rustwx/crates/rustwx-render/src/colorbar.rs
++++ b/tools/rustwx/crates/rustwx-render/src/colorbar.rs
+@@ -198,6 +198,92 @@ pub fn draw_vertical_colorbar(
+     }
+ }
+ 
++/// A colour bar's rectangle, `(x, y, width, height)`.
++type BarRect = (u32, u32, u32, u32);
++
++/// `bar` with room cut off for the pointed ends `pointed` asks for (low,
++/// high): the bar that is left, and the low and the high end's rectangle.
++pub(crate) fn pointed_rects(
++    bar: BarRect,
++    vertical: bool,
++    pointed: [bool; 2],
++) -> (BarRect, Option<BarRect>, Option<BarRect>) {
++    let (x, y, w, h) = bar;
++    let (length, across) = if vertical { (h, w) } else { (w, h) };
++    let point = across.min(length / 8);
++    let [low, high] = pointed.map(|is_pointed| if is_pointed { point } else { 0 });
++    let left = length - low - high;
++    let (bar, low_end, high_end) = if vertical {
++        ((x, y + high, w, left), (x, y + high + left, w, low), (x, y, w, high))
++    } else {
++        ((x + low, y, left, h), (x, y, low, h), (x + low + left, y, high, h))
++    };
++    (bar, (low > 0).then_some(low_end), (high > 0).then_some(high_end))
++}
++
++/// Draw the pointed ends `cmap` asks for, each in the colour a value past it
++/// takes, and return the rectangle left for the bar and its ticks.
++pub(crate) fn draw_pointed_ends(
++    img: &mut RgbaImage,
++    cmap: &LeveledColormap,
++    bar: BarRect,
++    vertical: bool,
++    presentation: ColorbarPresentation,
++) -> BarRect {
++    let (bar, low_end, high_end) = pointed_rects(bar, vertical, cmap.pointed);
++    let [under, over] = cmap.end_colors();
++    for (end, high, color) in [(low_end, false, under), (high_end, true, over)] {
++        if let Some((x, y, w, h)) = end {
++            draw_pointed_end(img, x, y, w, h, vertical, high, color, presentation.frame_color);
++        }
++    }
++    bar
++}
++
++/// A pointed end of a vertical (`vertical`) or horizontal bar: the triangle
++/// that fills `(x, y, width, height)`, its point at the bar's high end
++/// (`high`) or its low one, in `color` with `frame` along its two free sides.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn draw_pointed_end(
++    img: &mut RgbaImage,
++    x: u32,
++    y: u32,
++    width: u32,
++    height: u32,
++    vertical: bool,
++    high: bool,
++    color: Rgba,
++    frame: Rgba,
++) {
++    let (length, across) = if vertical { (height, width) } else { (width, height) };
++    if length == 0 || across == 0 {
++        return;
++    }
++    let frame = if frame == Rgba::TRANSPARENT { COLORBAR_FRAME } else { frame };
++    let middle = (f64::from(across) - 1.0) / 2.0;
++    for along in 0..length {
++        // `along` counts from the point to the bar.
++        let half = middle * (f64::from(along) + 1.0) / f64::from(length);
++        let low = (middle - half).round() as u32;
++        let top = ((middle + half).round() as u32).min(across - 1);
++        for side in low..=top {
++            let edge = side == low || side == top || along == 0;
++            let color = if edge { frame } else { color };
++            // The point is at the top of a vertical bar's high end and at
++            // the right of a horizontal one's.
++            let (px, py) = match (vertical, high) {
++                (true, true) => (x + side, y + along),
++                (true, false) => (x + side, y + height - 1 - along),
++                (false, true) => (x + width - 1 - along, y + side),
++                (false, false) => (x + along, y + side),
++            };
++            if px < img.width() && py < img.height() {
++                img.put_pixel(px, py, color.to_image_rgba());
++            }
++        }
++    }
++}
++
+ /// The colorbar color at fractional position `rel` in `[0, 1]` (0 = the
+ /// lowest legend level, 1 = the highest) — exactly the per-pixel sampling
+ /// [`draw_colorbar`]/[`draw_vertical_colorbar`] paint, exposed so external
+@@ -402,6 +488,7 @@ mod tests {
+             mask_below: None,
+             categories: false,
+             equal_bands: false,
++            pointed: [false; 2],
+         };
+         let mut img = RgbaImage::new(200, 8);
+ 
+@@ -436,6 +523,7 @@ mod tests {
+             mask_below: None,
+             categories: false,
+             equal_bands: false,
++            pointed: [false; 2],
+         };
+         let mut img = RgbaImage::new(12, 120);
+ 
+diff --git a/tools/rustwx/crates/rustwx-render/src/colormap.rs b/tools/rustwx/crates/rustwx-render/src/colormap.rs
+index d8dd97d7ef6fc61010de5cb269140d4d4fb205ce..8a0a54a247d705bb64740e57499832c7894fc855 100644
+--- a/tools/rustwx/crates/rustwx-render/src/colormap.rs
++++ b/tools/rustwx/crates/rustwx-render/src/colormap.rs
+@@ -199,9 +199,39 @@ pub struct LeveledColormap {
+     /// in the bottom ~40 px with no tick below 1 in, and the 0.1-60 in
+     /// snowfall bars did the same below 5 in (R10 look, 2.9.4).
+     pub equal_bands: bool,
++    /// The colour bar's low and high end are drawn pointed, in the colour a
++    /// value past that end takes: something on the map lies past it.
++    pub pointed: [bool; 2],
+ }
+ 
+ impl LeveledColormap {
++    /// One colour a band, the fill and the legend the same list: what a map
++    /// whose cells are read against the bar one by one is painted with.
++    ///
++    /// WHAT BREAKAGE THIS PREVENTS (gate law): a colour on the map that the
++    /// bar does not have. The dense plot styles cut each band of a stepped
++    /// scale in sixteen for the fill and leave the bar its own bands, each in
++    /// the colour of its lower edge. A cell was then painted between two of
++    /// the bar's colours, and the colour of a value past the top was nowhere
++    /// on the bar.
++    pub(crate) fn listed(
++        palette: &[Rgba],
++        levels: &[f64],
++        extend: Extend,
++        mask_below: Option<f64>,
++    ) -> Self {
++        let mut cmap = Self::categories(palette, levels, extend, mask_below);
++        cmap.categories = false;
++        cmap
++    }
++
++    /// The colours values past the low and the high end of the bar take.
++    pub fn end_colors(&self) -> [Rgba; 2] {
++        let first = self.colors.first().copied().unwrap_or(Rgba::TRANSPARENT);
++        let last = self.colors.last().copied().unwrap_or(Rgba::TRANSPARENT);
++        [self.under_color.unwrap_or(first), self.over_color.unwrap_or(last)]
++    }
++
+     /// A category colormap: one interval per code, one colour per interval,
+     /// and nothing densified. `levels` are the band edges, so for integer
+     /// codes they sit halfway between codes. The palette is spread across
+@@ -241,6 +271,7 @@ impl LeveledColormap {
+             mask_below,
+             categories: true,
+             equal_bands: false,
++            pointed: [false; 2],
+         }
+     }
+ 
+@@ -327,6 +358,7 @@ impl LeveledColormap {
+                 mask_below,
+                 categories: false,
+                 equal_bands: false,
++                pointed: [false; 2],
+             };
+         }
+ 
+@@ -358,6 +390,7 @@ impl LeveledColormap {
+             mask_below,
+             categories: false,
+             equal_bands: false,
++            pointed: [false; 2],
+         }
+     }
+ 
+diff --git a/tools/rustwx/crates/rustwx-render/src/difference.rs b/tools/rustwx/crates/rustwx-render/src/difference.rs
+index ee4d411c55882f56249440e461f4546fb846a3e5..e0387b5643d5e9807176571b5c7a468018767ce8 100644
+--- a/tools/rustwx/crates/rustwx-render/src/difference.rs
++++ b/tools/rustwx/crates/rustwx-render/src/difference.rs
+@@ -109,6 +109,15 @@ pub struct DifferenceRow {
+     pub product: String,
+     pub units: String,
+     pub half_range: f64,
++    /// The bar is this one whatever the frame holds. Without it a frame that
++    /// would be drawn all neutral has its bar fitted to it.
++    ///
++    /// WHAT BREAKAGE THIS PREVENTS (gate law): the hours of one map on
++    /// different bars. A caller that measured every lead and asked for one
++    /// bar got +/-0.1 hPa at 6 h and +/-0.5 hPa after, and the strongest
++    /// colours stood at the hour with the smallest differences.
++    #[serde(default)]
++    pub fixed: bool,
+ }
+ 
+ impl DifferenceTable {
+@@ -396,6 +405,9 @@ pub fn half_range(
+     values: &[f32],
+ ) -> (f64, RangeRule) {
+     if let Some(row) = table.row_for(product_key, units) {
++        if row.fixed {
++            return (row.half_range, RangeRule::Table);
++        }
+         let (max_abs, _, _) = difference_extent(values);
+         // Decide from the table's percentile of |A - B| over the cells that
+         // differ, not from the single largest value: one cell past the
+@@ -913,6 +925,19 @@ pub(crate) fn drawing_stepped() -> bool {
+     DRAWING_STEPPED.with(std::cell::Cell::get)
+ }
+ 
++/// Whether a value of the panel lies past the low and the high end of its
++/// bar: that end is drawn pointed.
++pub(crate) fn past_ends(values: &[f32], levels: &[f64]) -> [bool; 2] {
++    let (Some(low), Some(high)) = (levels.first(), levels.last()) else {
++        return [false; 2];
++    };
++    let mut finite = values.iter().copied().filter(|value| value.is_finite()).map(f64::from);
++    finite.try_fold([false; 2], |past, value| {
++        let past = [past[0] || value < *low, past[1] || value > *high];
++        if past == [true; 2] { Err(past) } else { Ok(past) }
++    }).unwrap_or_else(|both| both)
++}
++
+ fn draw_stepped(
+     request: &MapRenderRequest,
+     path: &Path,
+@@ -1281,6 +1306,55 @@ mod tests {
+         let (half, rule) = half_range(table, "composite_reflectivity", "dBZ", &[0.0, 4.0, -10.0]);
+         assert!(matches!(rule, RangeRule::Adaptive { .. }), "{rule:?}");
+         assert!(half < 50.0);
++        // A caller's row marked fixed is the bar of every frame.
++        let own = DifferenceTable::overlaid(
++            r#"{"rows": [{"product": "var_mslp", "units": "hPa", "half_range": 1.5, "fixed": true}]}"#,
++        )
++        .unwrap();
++        for frame in [[0.02f32; 4], [0.4; 4], [9.0; 4]] {
++            let (half, rule) = half_range(&own, "hex60km_var_mslp", "hPa", &frame);
++            assert_eq!((half, rule), (1.5, RangeRule::Table));
++        }
++    }
++
++    /// WHAT BREAKAGE THIS PREVENTS (gate law): a band's colour was looked up
++    /// by its edge's position along the scale. On a +/-1.5 hPa bar the edges
++    /// fall just under a multiple of a tenth, the bands below zero took the
++    /// colour of the band before, and no difference was drawn pale blue.
++    #[test]
++    fn every_band_of_a_difference_bar_has_its_own_colour_at_any_range() {
++        let table = DifferenceTable::builtin();
++        let bands: Vec<crate::Rgba> = table.band_colors().into_iter().map(Into::into).collect();
++        for step in [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0] {
++            for power in [0.01, 0.1, 1.0, 10.0] {
++                let half = step * power;
++                let mut request = MapRenderRequest::new(
++                    field(grid(3, 3, 0.0), "hPa", vec![(half * 1.2) as f32; 9]),
++                    ColorScale::Discrete(difference_scale(table, half)),
++                );
++                request.render_density =
++                    RenderDensity { fill: LevelDensity::default(), palette_multiplier: 1 };
++                for style in [StaticPlotStyle::OperationalFast, StaticPlotStyle::OperationalQuality2x] {
++                    DRAWING_STEPPED.with(|flag| flag.set(true));
++                    let cmap = crate::fill_colormap(&request, false, style);
++                    DRAWING_STEPPED.with(|flag| flag.set(false));
++                    assert_eq!(cmap.colors, bands, "+/-{half}");
++                    assert_eq!(cmap.legend_colors, bands, "+/-{half}");
++                    assert_eq!(cmap.levels, cmap.legend_levels, "+/-{half}");
++                    assert_eq!(cmap.pointed, [false, true], "+/-{half}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_bar_is_pointed_at_the_end_a_value_lies_past() {
++        let levels = [-1.5, 0.0, 1.5];
++        assert_eq!(past_ends(&[f32::NAN, -1.5, 1.5], &levels), [false, false]);
++        assert_eq!(past_ends(&[0.2, -1.6, f32::NAN], &levels), [true, false]);
++        assert_eq!(past_ends(&[2.0, 0.0], &levels), [false, true]);
++        assert_eq!(past_ends(&[2.0, -2.0, 0.0], &levels), [true, true]);
++        assert_eq!(past_ends(&[2.0], &[]), [false, false]);
+     }
+ 
+     #[test]
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index 897143b79dfa6d90bf43057ee2943f33742b2d30..ce2f14ddaa40edc8bd700e631553d6e2aa1792e6 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -239,6 +239,7 @@ fn contour_fill_overlay(layer: &ContourFillLayer, ny: usize, nx: usize) -> Optio
+             mask_below: None,
+             categories: false,
+             equal_bands: false,
++            pointed: [false; 2],
+         },
+     })
+ }
+@@ -989,6 +990,52 @@ pub fn render_planned_sheet(
+     Ok(canvas)
+ }
+ 
++/// The colours a request is filled with, and its bar's.
++pub(crate) fn fill_colormap(
++    request: &MapRenderRequest,
++    overlay_only: bool,
++    plot_style: StaticPlotStyle,
++) -> LeveledColormap {
++    // A theme may name this product's colormap; the scale keeps its own
++    // levels, extend mode and mask, only the colours are replaced.
++    let themed_scale =
++        theme::active_theme().product_scale_override(&request.field.product, &request.scale);
++    let cmap = if overlay_only {
++        blank_fill_colormap()
++    } else if difference::drawing_stepped()
++        || request.mesh_cells.as_ref().is_some_and(|mesh| mesh.listed)
++    {
++        // Read against the bar band by band: one colour a band, on the map
++        // and on the bar, under every plot style.
++        let scale = themed_scale.as_ref().unwrap_or(&request.scale).resolved_discrete();
++        let colors: Vec<Rgba> = scale.colors.into_iter().map(Into::into).collect();
++        LeveledColormap::listed(&colors, &scale.levels, scale.extend.into(), scale.mask_below)
++    } else {
++        build_colormap(
++            themed_scale.as_ref().unwrap_or(&request.scale),
++            ColormapBuildOptions {
++                render_density: plot_style.render_density(request.render_density),
++                // A theme that names both a product's band edges and one
++                // colour per band (the tc wind ladder) draws those bands as
++                // listed, with a tick on every edge (34, 50, 64 ... kt).
++                legend: if theme::active_theme().product_has_banded_scale(&request.field.product) {
++                    LegendControls { mode: LegendMode::Thresholds, ..request.legend }
++                } else {
++                    request.legend
++                },
++            },
++        )
++    };
++    match request.mesh_cells.as_ref() {
++        Some(mesh) if !overlay_only => LeveledColormap { pointed: mesh.past_ends, ..cmap },
++        _ if difference::drawing_stepped() => LeveledColormap {
++            pointed: difference::past_ends(&request.field.values, &cmap.levels),
++            ..cmap
++        },
++        _ => cmap,
++    }
++}
++
+ pub fn render_image(request: &MapRenderRequest) -> Result<RgbaImage, RustwxRenderError> {
+     RustRenderer.render_image(request)
+ }
+@@ -1119,34 +1166,7 @@ fn with_render_state_profile_with_style<T>(
+         request.visual_mode
+     };
+     let presentation = RenderPresentation::for_mode_with_style(visual_mode, plot_style);
+-    // A theme may name this product's colormap; the scale keeps its own
+-    // levels, extend mode and mask, only the colours are replaced.
+-    let themed_scale =
+-        theme::active_theme().product_scale_override(&request.field.product, &request.scale);
+-    let cmap = if overlay_only {
+-        blank_fill_colormap()
+-    } else {
+-        build_colormap(
+-            themed_scale.as_ref().unwrap_or(&request.scale),
+-            ColormapBuildOptions {
+-                // A difference panel keeps the stepped bands it asked for
+-                // under every plot style (`difference::drawing_stepped`).
+-                render_density: if difference::drawing_stepped() {
+-                    request.render_density
+-                } else {
+-                    plot_style.render_density(request.render_density)
+-                },
+-                // A theme that names both a product's band edges and one
+-                // colour per band (the tc wind ladder) draws those bands as
+-                // listed, with a tick on every edge (34, 50, 64 ... kt).
+-                legend: if theme::active_theme().product_has_banded_scale(&request.field.product) {
+-                    LegendControls { mode: LegendMode::Thresholds, ..request.legend }
+-                } else {
+-                    request.legend
+-                },
+-            },
+-        )
+-    };
++    let cmap = fill_colormap(request, overlay_only, plot_style);
+     let category_map = cmap.categories;
+     let cell_sharp = planned_cells_draw_sharp(request, cmap.mask_below.is_some());
+     let projected_domain = request.projected_domain.as_ref();
+diff --git a/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs b/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs
+index 465c5ab4805ea7fde793b8014983e547a0111679..80e0fc009ba2fe5f94332854782cc127fdab8312 100644
+--- a/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs
++++ b/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs
+@@ -38,11 +38,19 @@ pub struct MeshCell {
+ #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+ pub struct MeshCellsLayer {
+     pub cells: Vec<MeshCell>,
++    /// Paint the cells and the colour bar from one list, a colour a band,
++    /// whatever the plot style ([`crate::LeveledColormap`]'s `listed`).
++    #[serde(default)]
++    pub listed: bool,
++    /// A cell on the map has a value past the scale's low end, its high end:
++    /// the colour bar's end is drawn pointed there.
++    #[serde(default)]
++    pub past_ends: [bool; 2],
+ }
+ 
+ impl MeshCellsLayer {
+     pub fn new(cells: Vec<MeshCell>) -> Self {
+-        Self { cells }
++        Self { cells, ..Self::default() }
+     }
+ 
+     pub fn len(&self) -> usize {
+diff --git a/tools/rustwx/crates/rustwx-render/src/rasterize.rs b/tools/rustwx/crates/rustwx-render/src/rasterize.rs
+index e75a34012693f5165f9c2e5dde2905e319c70c0d..65abbeebbbe744e9143e7b629d1439c21235c4dc 100644
+--- a/tools/rustwx/crates/rustwx-render/src/rasterize.rs
++++ b/tools/rustwx/crates/rustwx-render/src/rasterize.rs
+@@ -1387,7 +1387,7 @@ mod tests {
+             levels: vec![10.0, 20.0, 30.0],
+             colors: vec![Rgba::new(70, 80, 90), Rgba::new(100, 110, 120)],
+             legend_levels: vec![], legend_colors: vec![], under_color: None, over_color: None,
+-            mask_below: Some(10.0), categories: false, equal_bands: false,
++            mask_below: Some(10.0), categories: false, equal_bands: false, pointed: [false; 2],
+         };
+         let coloured = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[3] != 0).count();
+         // 101 x 101 points in a 20 x 20 image: one point at 12, between pixel centres.
+@@ -1689,7 +1689,7 @@ mod cuda_replay {
+             colors: vec![Rgba::new(1,2,3), Rgba::new(10,20,30), Rgba::new(40,50,60),
+                 Rgba::new(70,80,90), Rgba::new(100,110,120), Rgba::new(130,140,150)],
+             legend_levels: vec![], legend_colors: vec![], under_color: Some(Rgba::new(4,5,6)),
+-            over_color: Some(Rgba::new(250,251,252)), mask_below: Some(0.1), categories: false, equal_bands: false,
++            over_color: Some(Rgba::new(250,251,252)), mask_below: Some(0.1), categories: false, equal_bands: false, pointed: [false; 2],
+         };
+         let axes = RectilinearPixelAxes { x0: -9.25, y0: 780.75, dx: 18.875, dy: -14.75 };
+         let mut total = 0;
+@@ -1747,7 +1747,7 @@ mod inverse_cuda_replay {
+         data[42]=f64::NAN; data[43]=f64::INFINITY;
+         let cmap=LeveledColormap { levels:vec![-30.0,-10.0,0.0,10.0,30.0],
+             colors:vec![Rgba::new(10,20,30),Rgba::new(40,50,60),Rgba::new(70,80,90),Rgba::new(100,110,120)],
+-            legend_levels:vec![],legend_colors:vec![],under_color:None,over_color:None,mask_below:None,categories:false,equal_bands:false };
++            legend_levels:vec![],legend_colors:vec![],under_color:None,over_color:None,mask_below:None,categories:false,equal_bands:false,pointed:[false;2] };
+         let projector=ProjectionProjector::Robinson(crate::projection::RobinsonProjection::new(30.0));
+         let extent=MapExtent { x_min:-18000000.0,x_max:18000000.0,y_min:-9000000.0,y_max:9000000.0 };
+         let mut bytes=0;
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 71e618faad7728ae7922cee44fee39f9de4af4a9..7d70acba80b7792c96e194d91e717cd3fafa50a3 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -255,6 +255,7 @@ impl Default for RenderOpts {
+                 mask_below: None,
+                 categories: false,
+                 equal_bands: false,
++                pointed: [false; 2],
+             },
+             background: Rgba::WHITE,
+             colorbar: true,
+@@ -6588,15 +6589,22 @@ fn draw_chrome_and_colorbar(
+         );
+         let levels = colorbar_levels_for_ticks(&opts.cmap);
+         let ticks = legend_ticks(&opts.cmap, opts.cbar_tick_step);
++        let (bar_x, bar_y, bar_w, bar_h) = colorbar::draw_pointed_ends(
++            img,
++            &opts.cmap,
++            (cbar_x, cbar_y, cbar_w, layout.cbar_h),
++            matches!(colorbar_orientation, ColorbarOrientation::VerticalRight),
++            opts.presentation.colorbar,
++        );
+         match colorbar_orientation {
+             ColorbarOrientation::HorizontalBottom => {
+                 colorbar::draw_colorbar(
+                     img,
+                     &opts.cmap,
+-                    cbar_x,
+-                    cbar_y,
+-                    cbar_w,
+-                    layout.cbar_h,
++                    bar_x,
++                    bar_y,
++                    bar_w,
++                    bar_h,
+                     opts.colorbar_mode,
+                     opts.presentation.colorbar,
+                 );
+@@ -6611,21 +6619,21 @@ fn draw_chrome_and_colorbar(
+                             .collect();
+                         colorbar::draw_colorbar_ticks(
+                             img,
+-                            cbar_x,
+-                            cbar_y,
+-                            cbar_w,
++                            bar_x,
++                            bar_y,
++                            bar_w,
+                             &tick_positions,
+                             opts.presentation.colorbar.tick_color,
+                         );
+-                        let tick_y = cbar_y.saturating_sub(layout.label_gap) as i32;
++                        let tick_y = bar_y.saturating_sub(layout.label_gap) as i32;
+                         let label_color = opts.presentation.colorbar.label_color;
+                         for (_, lx, label) in filter_tick_labels_at(
+                             &ticks,
+                             &tick_positions,
+-                            cbar_x,
+-                            cbar_w,
+-                            cbar_x,
+-                            cbar_x.saturating_add(cbar_w),
++                            bar_x,
++                            bar_w,
++                            bar_x,
++                            bar_x.saturating_add(bar_w),
+                             img.width(),
+                             layout.text_scale,
+                         ) {
+@@ -6646,10 +6654,10 @@ fn draw_chrome_and_colorbar(
+                 colorbar::draw_vertical_colorbar(
+                     img,
+                     &opts.cmap,
+-                    cbar_x,
+-                    cbar_y,
+-                    cbar_w,
+-                    layout.cbar_h,
++                    bar_x,
++                    bar_y,
++                    bar_w,
++                    bar_h,
+                     opts.colorbar_mode,
+                     opts.presentation.colorbar,
+                 );
+@@ -6664,25 +6672,25 @@ fn draw_chrome_and_colorbar(
+                             .collect();
+                         colorbar::draw_vertical_colorbar_ticks(
+                             img,
+-                            cbar_x,
+-                            cbar_y,
+-                            cbar_w,
+-                            layout.cbar_h,
++                            bar_x,
++                            bar_y,
++                            bar_w,
++                            bar_h,
+                             &tick_positions,
+                             opts.presentation.colorbar.tick_color,
+                         );
+                         let label_color = opts.presentation.colorbar.label_color;
+-                        let label_x = cbar_x
+-                            .saturating_add(cbar_w)
++                        let label_x = bar_x
++                            .saturating_add(bar_w)
+                             .saturating_add(6u32.saturating_mul(layout.text_scale.max(1)))
+                             as i32;
+                         for (_, ly, label) in filter_vertical_tick_labels_at(
+                             &ticks,
+                             &tick_positions,
+-                            cbar_y,
+-                            layout.cbar_h,
+-                            cbar_y,
+-                            cbar_y.saturating_add(layout.cbar_h),
++                            bar_y,
++                            bar_h,
++                            bar_y,
++                            bar_y.saturating_add(bar_h),
+                             img.height(),
+                             layout.text_scale,
+                         ) {
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index a604cff9208e563574429fc5e2dc369f4ba67f75..7303f690e4828c68e300f71b701095d342bdb622 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -3479,3 +3479,153 @@ fn a_thinned_line_has_no_short_gaps_or_leftovers() {
+     assert!(kept[70..160].iter().all(|kept| !*kept), "20 px left alone are dropped");
+     assert!(kept[160..].iter().all(|kept| *kept), "a short line of its own stays");
+ }
++
++/// A mesh map is read cell by cell against its bar, so a cell's colour must
++/// be the bar's colour at its value, under every plot style: one value inside
++/// each band, and one past each end against the pointed end.
++///
++/// WHAT BREAKAGE THIS PREVENTS (gate law): a 60 km height difference map
++/// (20 Dec 2026) painted cells 46 m below the control in a blue that lay between
++/// two bands of its bar, and the bar's end colours were on no cell.
++#[test]
++fn a_mesh_cell_has_the_colour_its_bar_shows_under_every_plot_style() {
++    use crate::{
++        Color, ColorScale, CoreField2D, CoreGridShape, CoreLatLonGrid, CoreProductKey,
++        DiscreteColorScale, ExtendMode, LegendControls, LegendMode, MapRenderRequest, MeshCell,
++        MeshCellsLayer, ProductVisualMode, ProjectedDomain, ProjectedExtent,
++    };
++    let (width, height) = (1200u32, 900u32);
++    let ramp = |from: [u8; 3], to: [u8; 3], count: usize| -> Vec<Color> {
++        let ends = [from, to].map(|[r, g, b]| Rgba::with_alpha(r, g, b, 255));
++        crate::theme::resample(&ends, count)
++    };
++    // The whole map is one cell, so any pixel of the map is its colour.
++    let draw = |scale: &DiscreteColorScale, listed: bool, mode, past, value: f64, style| {
++        let grid = CoreLatLonGrid::new(
++            CoreGridShape::new(2, 2).unwrap(),
++            vec![30.0, 30.0, 40.0, 40.0],
++            vec![-100.0, -90.0, -100.0, -90.0],
++        )
++        .unwrap();
++        let field =
++            CoreField2D::new(CoreProductKey::named("cells"), "m", grid, vec![f32::NAN; 4]).unwrap();
++        let mut request =
++            MapRenderRequest::from_core_field(field, ColorScale::Discrete(scale.clone()));
++        (request.width, request.height) = (width, height);
++        request.visual_mode = ProductVisualMode::FilledMeteorology;
++        request.title = Some("cells".into());
++        request.legend = LegendControls { mode, ..Default::default() };
++        request.domain_frame = None;
++        request.projected_domain = Some(ProjectedDomain {
++            x: vec![0.0, 4.0, 0.0, 4.0],
++            y: vec![0.0, 0.0, 3.0, 3.0],
++            extent: ProjectedExtent { x_min: 0.0, x_max: 4.0, y_min: 0.0, y_max: 3.0 },
++        });
++        let ring = vec![(-9.0, -9.0), (9.0, -9.0), (9.0, 9.0), (-9.0, 9.0)];
++        request.mesh_cells = Some(MeshCellsLayer {
++            listed,
++            past_ends: past,
++            ..MeshCellsLayer::new(vec![MeshCell { ring, value: Some(value) }])
++        });
++        let image = crate::render_image_with_style(&request, style).unwrap();
++        assert_eq!((image.width(), image.height()), (width, height), "{style:?}");
++        let presentation =
++            RenderPresentation::for_mode_with_style(ProductVisualMode::FilledMeteorology, style);
++        let layout = compute_effective_layout(
++            width, height, true, true, presentation, request.chrome_scale, false,
++        );
++        let (x, y, w) =
++            colorbar_anchor_rect(&layout, presentation.colorbar.orientation, None, None);
++        let vertical =
++            matches!(presentation.colorbar.orientation, ColorbarOrientation::VerticalRight);
++        let bar = (x, y, w, layout.cbar_h);
++        (image, layout, bar, vertical)
++    };
++    let rgb = |image: &RgbaImage, x: u32, y: u32| {
++        let [r, g, b, _] = image.get_pixel(x, y).0;
++        [i32::from(r), i32::from(g), i32::from(b)]
++    };
++    let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).max().unwrap();
++    // The colour the bar shows at `value`, and the cell's.
++    let pair = |scale: &DiscreteColorScale, listed, mode, past: [bool; 2], value: f64, style| {
++        let (image, layout, bar, vertical) = draw(scale, listed, mode, past, value, style);
++        let (inner, low_end, high_end) = crate::colorbar::pointed_rects(bar, vertical, past);
++        let (lo, hi) = (scale.levels[0], *scale.levels.last().unwrap());
++        let (x, y, w, h) = match (value < lo, value > hi) {
++            (true, _) => low_end.expect("a pointed low end"),
++            (_, true) => high_end.expect("a pointed high end"),
++            _ => inner,
++        };
++        let at = if value < lo || value > hi { 0.5 } else { (value - lo) / (hi - lo) };
++        let (px, py) = if vertical {
++            (x + w / 2, y + ((1.0 - at) * f64::from(h)) as u32)
++        } else {
++            (x + (at * f64::from(w)) as u32, y + h / 2)
++        };
++        let cell = rgb(&image, layout.map_x + layout.map_w / 2, layout.map_y + layout.map_h / 2);
++        (cell, rgb(&image, px, py))
++    };
++    let styles = [
++        StaticPlotStyle::Default,
++        StaticPlotStyle::CleanAtlas,
++        StaticPlotStyle::CleanAtlasFast,
++        StaticPlotStyle::Operational,
++        StaticPlotStyle::OperationalFast,
++        StaticPlotStyle::OperationalQuality2x,
++    ];
++
++    // A difference: 20 bands from -50 to 50, a colour a band.
++    let mut colors = ramp([5, 48, 97], [247, 247, 247], 10);
++    colors.extend(ramp([247, 247, 247], [103, 0, 31], 10));
++    let difference = DiscreteColorScale {
++        levels: (0..=20).map(|index| f64::from(index) * 5.0 - 50.0).collect(),
++        colors: colors.clone(),
++        extend: ExtendMode::Both,
++        mask_below: None,
++    };
++    for style in styles {
++        for band in 0..20 {
++            let value = difference.levels[band] + 2.5;
++            let (cell, legend) =
++                pair(&difference, true, LegendMode::Stepped, [true, true], value, style);
++            let own = Rgba::from(colors[band]);
++            let own = [i32::from(own.r), i32::from(own.g), i32::from(own.b)];
++            assert_eq!(cell, legend, "{style:?}: {value} on the map and on the bar");
++            assert_eq!(cell, own, "{style:?}: {value} is drawn in band {band}'s colour");
++        }
++        for (value, end) in [(-46.0 - 50.0, 0), (96.0, 19)] {
++            let (cell, legend) =
++                pair(&difference, true, LegendMode::Stepped, [true, true], value, style);
++            let own = Rgba::from(colors[end]);
++            let own = [i32::from(own.r), i32::from(own.g), i32::from(own.b)];
++            // The 2x style sharpens the small triangle by one shade.
++            let shade = i32::from(style == StaticPlotStyle::OperationalQuality2x);
++            assert!(
++                apart(cell, legend) <= shade,
++                "{style:?}: {value} past the end is {cell:?}, the pointed end {legend:?}"
++            );
++            assert_eq!(cell, own, "{style:?}: {value} past the end takes the end band's colour");
++        }
++    }
++
++    // A field: nine bands, the bar a ramp through the fill's own table. The
++    // two agree to one step of that table.
++    let field = DiscreteColorScale {
++        levels: (0..=9).map(f64::from).collect(),
++        colors: ramp([68, 1, 84], [253, 231, 37], 9),
++        extend: ExtendMode::Neither,
++        mask_below: None,
++    };
++    for style in styles {
++        for band in 0..9 {
++            let value = f64::from(band) + 0.5;
++            let (cell, legend) =
++                pair(&field, false, LegendMode::SmoothRamp, [false, false], value, style);
++            let step = if style.render_density(Default::default()).palette_multiplier > 1 { 4 } else { 30 };
++            assert!(apart(cell, legend) <= step, "{style:?}: {value} is {cell:?}, the bar {legend:?}");
++        }
++        let (cell, legend) =
++            pair(&field, false, LegendMode::SmoothRamp, [false, true], 11.0, style);
++        assert!(apart(cell, legend) <= 1, "{style:?}: past the top {cell:?}, the bar {legend:?}");
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 27a096c3843def48fe4d8db575503ddf06340fd1..93b9791cb4160f4aacf01abe6d3e9e2171bb529c 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -161,7 +161,7 @@ gpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\tobs_radar_lowest_tilt\tobs
+ /// readers compare whole. THE BREAKAGE IT PREVENTS: a release shipped a renderer without its own map fixes, and
+ /// nothing in the build could tell.
+ const MAPS_ABI: &str = "gpuwm-rw-wrfbatch-maps-v1\theight-lines\tlabel-decimal\tcontours-end-at-frame\t\
+-barbs-by-cells-shown\tquivers\tcurved-quivers";
++barbs-by-cells-shown\tmesh-difference-range\tquivers\tcurved-quivers";
+ 
+ #[derive(Debug, Clone)]
+ struct Args {
+@@ -468,8 +468,8 @@ fn print_product_catalog() -> Result<(), CliError> {
+          stored variable no named product draws ('all' draws named products only)"
+     );
+     println!(
+-        "mesh products: mesh:<history variable>[:colmax|:colmin|:level=K][~log] and \
+-meshdiff:<...> (need --mesh-grid FILE.nc; meshdiff also --mesh-reference)"
++        "mesh products: mesh:<history variable>[:colmax|:colmin|:level=K][@LO[..HI]][~log] and \
++meshdiff:<...>[@R] (@R: the bar runs -R to R) (need --mesh-grid FILE.nc; meshdiff also --mesh-reference)"
+     );
+     for slug in &slugs {
+         // Deliberately NOT the `PRODUCT\t...` record the store-aware listing
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/mesh.rs b/tools/rustwx/crates/rw-wrfbatch/src/mesh.rs
+index 2eeaf4b9daa1e5fde962f3f91697af4a5ddf8513..d886ee65725ca985cd42fa613b6ae3384389ac12 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/mesh.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/mesh.rs
+@@ -64,7 +64,7 @@ use std::path::{Path, PathBuf};
+ // `var:` route needs exactly the same arithmetic on exactly the same
+ // grounds and two copies would be two answers.  Re-exported here so this
+ // module's own path keeps working.
+-pub use rustwx_products::viewer::{display_exponent, grams_per_kilogram, scaled_units};
++pub use rustwx_products::viewer::{display_exponent, drawn_units, scaled_units};
+ 
+ use rustwx_render::{
+     ColorScale, CoreField2D, CoreGridShape, CoreLatLonGrid, CoreProductKey, DiscreteColorScale,
+@@ -123,13 +123,24 @@ pub struct MeshProduct {
+     pub level: LevelSelect,
+     pub log: bool,
+     /// `@LO[..HI]`: the fill's range in the field's own units.  `LO` is also
+-    /// the mask: a cell below it takes the theme's empty fill.
++    /// the mask: a cell below it takes the theme's empty fill.  On a
++    /// difference `@R` is the bar's reach either side of zero, and nothing
++    /// is masked ([`MeshProduct::reach`]).
+     pub range: Option<(f64, Option<f64>)>,
+     /// True for `meshdiff:`.
+     pub difference: bool,
+ }
+ 
+ impl MeshProduct {
++    /// The reach a `meshdiff:` token names for its bar, in the field's own
++    /// units: `@R` draws -R to R, so every frame and every lead of a set can
++    /// share one bar.  A floor means nothing on a signed field, so `@-R..R`
++    /// is the same ask.
++    pub fn reach(&self) -> Option<f64> {
++        let (lo, hi) = self.range.filter(|_| self.difference)?;
++        Some(lo.abs().max(hi.map_or(0.0, f64::abs)))
++    }
++
+     /// `mesh_qi_colmax` / `meshdiff_qi_colmax`: the product half of the
+     /// output filename, request-safe and stable across runs.
+     pub fn slug(&self) -> String {
+@@ -254,6 +265,11 @@ pub fn parse_mesh_product(token: &str) -> Result<MeshProduct, String> {
+                     "'{token}': a range is @LO or @LO..HI, not three values"
+                 ));
+             }
++            if difference && lo.abs().max(hi.map_or(0.0, f64::abs)) == 0.0 {
++                return Err(format!(
++                    "'{token}': a difference's range is its reach either side of zero, above 0"
++                ));
++            }
+             (head, Some((lo, hi)))
+         }
+     };
+@@ -973,6 +989,18 @@ fn render_one(
+     slug: &str,
+ ) -> Result<PathBuf, String> {
+     let boundary = config.grid.boundary_mask.as_deref();
++    // The range is read from the cells the map shows.  With --mesh-bounds it
++    // was the whole mesh's: a storm on the other side of the globe set the
++    // bar of a map that did not show it.
++    let extent = &placeholder_domain.extent;
++    let on_map = |ring: &[(f64, f64)]| {
++        let (mut x, mut y) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
++        for &(px, py) in ring.iter().filter(|(px, py)| px.is_finite() && py.is_finite()) {
++            x = (x.0.min(px), x.1.max(px));
++            y = (y.0.min(py), y.1.max(py));
++        }
++        x.1 > extent.x_min && x.0 < extent.x_max && y.1 > extent.y_min && y.0 < extent.y_max
++    };
+     let mut finite_min = f64::INFINITY;
+     let mut finite_max = f64::NEG_INFINITY;
+     let mut cells = Vec::with_capacity(ring_starts.len());
+@@ -988,7 +1016,7 @@ fn render_one(
+             .unwrap_or(false);
+         let value = values.get(index).copied().filter(|value| value.is_finite());
+         if let Some(value) = value {
+-            if !on_boundary {
++            if !on_boundary && on_map(&ring) {
+                 finite_min = finite_min.min(value);
+                 finite_max = finite_max.max(value);
+             }
+@@ -1000,7 +1028,7 @@ fn render_one(
+     }
+     if !finite_min.is_finite() || !finite_max.is_finite() {
+         return Err(format!(
+-            "'{}': every cell of {} is masked or not finite on this frame",
++            "'{}': every cell of {} on this map is masked or not finite on this frame",
+             product.token, product.field
+         ));
+     }
+@@ -1008,7 +1036,7 @@ fn render_one(
+     // The band this panel is drawn on: the named range clamps first, in
+     // the field's own units, and only then is the decade taken, so one
+     // exponent covers the cells, the levels and the legend.
+-    let band = mesh_band(units, finite_min, finite_max, product.range);
++    let band = panel_band(product, units, finite_min, finite_max);
+ 
+     // The named range's floor is also the mask, so a cell below it shows
+     // the mesh rather than the ramp's bottom colour.  It is applied in the
+@@ -1027,13 +1055,19 @@ fn render_one(
+             cell.value = cell.value.map(|value| value * band.factor);
+         }
+     }
++    let drawn = (finite_min * band.factor, finite_max * band.factor);
+     let finite_min = band.display_min;
+     let finite_max = band.display_max;
+     let display_units = band.display_units.clone();
+ 
+     let category = mesh_category_style(product, &band);
++    let mut legend = category.as_ref().map(|style| style.colormap_options);
++    let mut tick_step = None;
+     let scale = if product.difference {
+-        diverging_scale(finite_min.abs().max(finite_max.abs()))
++        let reach = finite_min.abs().max(finite_max.abs());
++        let reach = if product.range.is_some() { reach } else { nice_ceiling(reach) };
++        tick_step = Some(4.0 * reach / DIFFERENCE_BANDS as f64);
++        diverging_scale(reach)
+     } else if let Some(style) = category.as_ref() {
+         style.scale.clone()
+     } else {
+@@ -1045,8 +1079,12 @@ fn render_one(
+             &display_units,
+             Some((finite_min as f32, finite_max as f32)),
+         );
++        // The bar is drawn from the fill's own table, as the `var:` route
++        // draws this same ramp.
++        legend = Some(style.colormap_options);
+         style.scale
+     };
++    let past_ends = past_ends(&scale, drawn, category.is_some());
+ 
+     // The renderer's raster pass needs a structured field; the mesh carries
+     // every value, so the placeholder is a 2x2 of NaN at the frame's corners.
+@@ -1081,12 +1119,21 @@ fn render_one(
+     request.height = config.height;
+     request.visual_mode = ProductVisualMode::FilledMeteorology;
+     request.title = Some(product.title(&display_units, labels));
+-    request.cbar_tick_step = None;
+-    if let Some(style) = category.as_ref() {
+-        request.legend = style.colormap_options.legend;
+-        request.render_density = style.colormap_options.render_density;
++    request.cbar_tick_step = tick_step;
++    if let Some(options) = legend {
++        request.legend = options.legend;
++        request.render_density = options.render_density;
++    }
++    let mut caption = format!("valid {}", caption_time(valid_label));
++    if product.difference {
++        // As every other difference map says it: what the bar's pointed end
++        // stands for is a number, not "more".
++        caption.push_str(&format!(
++            "   max abs diff {} {display_units}",
++            rustwx_render::difference::magnitude_label(drawn.0.abs().max(drawn.1.abs())),
++        ));
+     }
+-    request.subtitle_left = Some(format!("valid {}", caption_time(valid_label)));
++    request.subtitle_left = Some(caption.trim_end().to_string());
+     request.subtitle_right = Some(
+         config
+             .theme
+@@ -1094,7 +1141,11 @@ fn render_one(
+             .clone()
+             .unwrap_or_else(|| format!("source: {}", config.source_label)),
+     );
+-    request.mesh_cells = Some(MeshCellsLayer::new(cells));
++    request.mesh_cells = Some(MeshCellsLayer {
++        listed: product.difference,
++        past_ends,
++        ..MeshCellsLayer::new(cells)
++    });
+     // The domain frame is derived from the RASTER, and this family's raster
+     // is a placeholder; a frame drawn from it would outline nothing.  The
+     // mesh's own edges are its outline.
+@@ -1133,6 +1184,23 @@ fn render_one(
+     Ok(output)
+ }
+ 
++/// Whether the map shows a value past the scale's low end and past its high
++/// end: `drawn` is the smallest and the largest value on the map.  A category
++/// plane has no ends to lie past.
++fn past_ends(scale: &ColorScale, drawn: (f64, f64), category: bool) -> [bool; 2] {
++    let levels = scale.resolved_discrete().levels;
++    let (Some(&lo), Some(&hi)) = (levels.first(), levels.last()) else {
++        return [false; 2];
++    };
++    // The levels of a ramp went through f32; a value on the end is not past it.
++    let slack = (hi - lo).abs() * 1.0e-6;
++    let masked = scale.resolved_discrete().mask_below.is_some();
++    if category {
++        return [false; 2];
++    }
++    [!masked && drawn.0 < lo - slack, drawn.1 > hi + slack]
++}
++
+ /// The category legend for a panel that draws a plane of category codes as
+ /// its own codes: one band per code, labelled with the code, coloured
+ /// exactly as its cells are.  `None` for a difference, a logarithm, a
+@@ -1173,6 +1241,19 @@ struct MeshBand {
+     mask_below: Option<f64>,
+ }
+ 
++/// A panel's band from its token and the smallest and largest value the map
++/// shows.  A difference's named range is its reach either side of zero, and
++/// hides nothing.
++fn panel_band(product: &MeshProduct, units: &str, finite_min: f64, finite_max: f64) -> MeshBand {
++    match product.reach() {
++        Some(reach) => MeshBand {
++            mask_below: None,
++            ..mesh_band(units, finite_min, finite_max, Some((-reach, Some(reach))))
++        },
++        None => mesh_band(units, finite_min, finite_max, product.range),
++    }
++}
++
+ /// Settle a panel's range and then its decade, in that order.
+ ///
+ /// WHAT BREAKAGE THIS PREVENTS (gate law): levels cut on one
+@@ -1213,35 +1294,42 @@ fn mesh_band(
+         }
+         None => (finite_min, finite_max, None),
+     };
+-    // A mass mixing ratio is drawn in grams per kilogram, keyed on the
+-    // file's units attribute, before the decade is taken: the section
+-    // route speaks g kg-1 and this route spoke kg kg-1 of the same air.
+-    let (grams_factor, units) = match grams_per_kilogram(units) {
++    // A mass mixing ratio is drawn in grams per kilogram and a pressure in
++    // hectopascals, keyed on the file's units attribute, before the decade
++    // is taken: the section route speaks g kg-1 and this route spoke
++    // kg kg-1 of the same air.
++    let (units_factor, units) = match drawn_units(units) {
+         Some((factor, units)) => (factor, units),
+         None => (1.0, units),
+     };
+-    let (lo, hi) = (lo * grams_factor, hi * grams_factor);
++    let (lo, hi) = (lo * units_factor, hi * units_factor);
+     let exponent = display_exponent(lo.abs().max(hi.abs()));
+-    let factor = 10f64.powi(-exponent) * grams_factor;
++    let factor = 10f64.powi(-exponent) * units_factor;
+     MeshBand {
+         exponent,
+         factor,
+         display_units: scaled_units(units, exponent),
+-        display_min: lo * factor / grams_factor,
+-        display_max: hi * factor / grams_factor,
++        display_min: lo * factor / units_factor,
++        display_max: hi * factor / units_factor,
+         mask_below,
+     }
+ }
+ 
+-/// A zero-centred diverging scale over `max_abs`, on the theme's diverging
+-/// ramp when it names one.
++/// A difference bar's bands, half either side of zero.  Ten a side put every
++/// second band edge on a labelled tick of a 1, 1.5, 2, 3, 4, 5, 6 or 8 reach.
++const DIFFERENCE_BANDS: usize = 20;
++
++/// A zero-centred diverging scale that reaches `reach` either side, on the
++/// theme's diverging ramp when it names one, the band either side of zero in
++/// the ramp's middle colour, as on every other difference bar
++/// (`rustwx_render::difference`).
+ ///
+ /// The one ramp a difference panel invents, and therefore one of the two a
+ /// theme may replace wholesale.  Symmetric by construction: a difference
+ /// plot whose zero is not the ramp's midpoint reports a sign that is not
+ /// there.
+-pub fn diverging_scale(max_abs: f64) -> ColorScale {
+-    const BANDS: usize = 16;
++pub fn diverging_scale(reach: f64) -> ColorScale {
++    const BANDS: usize = DIFFERENCE_BANDS;
+     const FALLBACK: [[u8; 3]; 9] = [
+         [5, 48, 97],
+         [33, 102, 172],
+@@ -1253,21 +1341,24 @@ pub fn diverging_scale(max_abs: f64) -> ColorScale {
+         [178, 24, 43],
+         [103, 0, 31],
+     ];
+-    let span = nice_ceiling(max_abs);
+     let levels: Vec<f64> = (0..=BANDS)
+-        .map(|index| -span + 2.0 * span * index as f64 / BANDS as f64)
++        .map(|index| reach * (2.0 * index as f64 - BANDS as f64) / BANDS as f64)
+         .collect();
+-    let colors = rustwx_render::active_theme()
+-        .diverging_colors(BANDS)
+-        .unwrap_or_else(|| {
++    let ramp = |count: usize| {
++        rustwx_render::active_theme().diverging_colors(count).unwrap_or_else(|| {
+             rustwx_render::theme::resample(
+                 &FALLBACK
+                     .iter()
+                     .map(|[r, g, b]| rustwx_render::Rgba::with_alpha(*r, *g, *b, 255))
+                     .collect::<Vec<_>>(),
+-                BANDS,
++                count,
+             )
+-        });
++        })
++    };
++    let mut colors = ramp(BANDS);
++    let middle = ramp(3)[1];
++    colors[BANDS / 2 - 1] = middle;
++    colors[BANDS / 2] = middle;
+     ColorScale::Discrete(DiscreteColorScale {
+         levels,
+         colors,
+@@ -1401,14 +1492,18 @@ mod tests {
+ 
+     #[test]
+     fn the_diverging_scale_is_symmetric_about_zero_on_a_nice_step() {
+-        let ColorScale::Discrete(scale) = diverging_scale(0.00083) else {
++        let ColorScale::Discrete(scale) = diverging_scale(nice_ceiling(0.00083)) else {
+             panic!("a discrete scale");
+         };
+-        assert_eq!(scale.levels.len(), 17);
++        assert_eq!(scale.levels.len(), 21);
+         assert!((scale.levels[0] + 0.001).abs() < 1.0e-12, "{:?}", scale.levels[0]);
+-        assert!((scale.levels[16] - 0.001).abs() < 1.0e-12);
+-        let middle = scale.levels[8];
+-        assert!(middle.abs() < 1.0e-12, "the midpoint is zero, not {middle}");
++        assert!((scale.levels[20] - 0.001).abs() < 1.0e-12);
++        assert_eq!(scale.levels[10], 0.0, "the midpoint is zero");
++        // A value that rounds to no difference is drawn in the ramp's
++        // middle colour whatever its sign, and no other band is.
++        assert_eq!(scale.colors.len(), 20);
++        assert_eq!(scale.colors[9], scale.colors[10]);
++        assert_eq!(scale.colors.iter().filter(|color| **color == scale.colors[9]).count(), 2);
+         assert_eq!(nice_ceiling(0.0), 1.0);
+         assert_eq!(nice_ceiling(3.0), 5.0);
+         assert_eq!(nice_ceiling(12.0), 20.0);
+@@ -1424,6 +1519,8 @@ mod tests {
+         assert_eq!(display_exponent(45.0), 0);
+         assert_eq!(display_exponent(2.0), 0);
+         assert_eq!(scaled_units("dBZ", 0), "dBZ");
++        assert_eq!(display_exponent(0.83), 0);
++        assert_eq!(display_exponent(5_640.0), 0);
+         // A big one moves the other way.
+         assert_eq!(display_exponent(4.2e7), 6);
+         assert_eq!(display_exponent(0.0), 0);
+@@ -1476,6 +1573,29 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_difference_range_reaches_both_ways_and_hides_nothing() {
++        let product = parse_mesh_product("meshdiff:mslp@1.5").expect("parses");
++        assert_eq!(product.reach(), Some(1.5));
++        let band = panel_band(&product, "hPa", -2.6, 0.4);
++        assert_eq!((band.display_units.as_str(), band.exponent, band.mask_below), ("hPa", 0, None));
++        assert_eq!((band.display_min, band.display_max), (-1.5, 1.5));
++        let scale = diverging_scale(band.display_max);
++        assert_eq!(past_ends(&scale, (-2.6, 0.4), false), [true, false]);
++        assert_eq!(past_ends(&scale, (-1.5, 1.5), false), [false, false]);
++        // The same field in pascals is the same map.
++        let pascals = panel_band(&parse_mesh_product("meshdiff:mslp@150").expect("parses"), "Pa", -260.0, 40.0);
++        assert_eq!(pascals.display_units, "hPa");
++        assert!((pascals.display_max - 1.5).abs() < 1.0e-12 && (pascals.factor - 0.01).abs() < 1.0e-12);
++        // No range named: hectopascals still, with ticks to 1 and not to 1000.
++        let free = panel_band(&parse_mesh_product("meshdiff:mslp").expect("parses"), "hPa", -0.83, 0.2);
++        assert_eq!((free.display_units.as_str(), nice_ceiling(free.display_min.abs())), ("hPa", 1.0));
++        assert_eq!(parse_mesh_product("meshdiff:x@-3..3").expect("parses").reach(), Some(3.0));
++        assert_eq!(parse_mesh_product("mesh:x@3").expect("parses").reach(), None);
++        let err = parse_mesh_product("meshdiff:x@0").expect_err("no reach");
++        assert!(err.contains("above 0"), "{err}");
++    }
++
+     #[test]
+     fn an_unranged_panel_keeps_the_decade_of_its_own_data() {
+         // 4e-3 kg kg-1 is 4 g kg-1: grams first, and then no decade.

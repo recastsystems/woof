@@ -474,15 +474,60 @@ def test_the_loader_rule_carries_all_four_generation_selectors():
     from woof.physics_source_defaults import (GENERATION_SELECTORS, MP_SCOPED_RECIPE_SETTINGS,
                                                omitted_generation_selectors)
     # The MYNN generation joined in development branch (tests/test_mynn_generation_door.py).
+    # RUC's snow scheme joined in 3.0.16 (the next test), scoped to RUC land, which none of these suites names.
     assert GENERATION_SELECTORS == ("mynn_sfclay_variant", "thompson_version", "thompson_fork_snow_fall",
-                                    "bl_mynn_version")
+                                    "bl_mynn_version", "ruc_snow")
     # both Thompson keys are read under the aerosol-aware scheme alone, so the fill scopes them alike
     assert MP_SCOPED_RECIPE_SETTINGS["thompson_fork_snow_fall"] == MP_SCOPED_RECIPE_SETTINGS["thompson_version"] == (28,)
     hrrr_suite = {"mp_physics": 28, "bl_pbl_physics": 5, "ra_physics": 4, "ra_rrtmg_variant": "rrtmg_legacy"}
     for source in ("hrrr", "hrrr-native", "hrrr-prs", "rap", "rap-native"):
         filled = omitted_generation_selectors(hrrr_suite, [{}], source)
-        assert set(filled) == set(GENERATION_SELECTORS), source
+        assert set(filled) == set(GENERATION_SELECTORS) - {"ruc_snow"}, source
         assert filled["bl_mynn_version"] == "gsd_41"
         filled = omitted_generation_selectors({"mp_physics": 28}, [{}], source)
-        assert set(filled) == set(GENERATION_SELECTORS) - {"bl_mynn_version"}, source
+        assert set(filled) == set(GENERATION_SELECTORS) - {"bl_mynn_version", "ruc_snow"}, source
         assert filled["thompson_fork_snow_fall"] == "wrf_39_noaa"
+
+
+def _without_ruc_keys(text):
+    """A hand-written HRRR file: RUC land, none of the ruc_* form keys."""
+    return "\n".join(line for line in text.splitlines()
+                     if not line.startswith("ruc_")) + "\n"
+
+
+@pytest.mark.parametrize("source", ("hrrr", "hrrr-native", "hrrr-prs"))
+def test_a_hand_written_hrrr_file_runs_hrrrs_snow_scheme(source):
+    """Breakage it prevents (18 Dec 2025 18Z Arctic front, 2.5 km, 480 x 480):
+    a file naming an HRRR source and RUC land with no ``ruc_snow`` ran WRF
+    v4.6.1's snow on HRRR's snow and soil, and the air behind the front came
+    out about 1 F too warm at the stations."""
+    from woof.domain_wizard import experiment_from_text
+    from woof.physics_source_defaults import omitted_generation_selectors
+    text = _without_ruc_keys(_recipe(
+        source, profile="thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"))
+    assert "ruc_snow" not in tomllib.loads(text)["shared"]
+    run = experiment_from_text(text, source="hand-written").root.run
+    assert run.sf_surface_physics == 3
+    assert run.ruc_snow == "wrf_45"
+    # The 2 m form stays public WRF's: stations did not prefer HRRR's
+    # (3.0.16 contents 13), and only the authoring doors write it.
+    assert run.ruc_2m_diagnostic == "flux"
+    kept = experiment_from_text(
+        text.replace("[shared]\n", '[shared]\nruc_snow = "wrf_461"\n', 1),
+        source="written").root.run
+    assert kept.ruc_snow == "wrf_461"
+    # RUC on every domain, or no fill: the key is a [shared] one and no
+    # other land surface reads it.
+    ruc = {"sf_surface_physics": 3}
+    assert omitted_generation_selectors(ruc, [{}], source)["ruc_snow"] == "wrf_45"
+    assert omitted_generation_selectors({}, [ruc, ruc], source)["ruc_snow"] == "wrf_45"
+    for shared, domains in (({"sf_surface_physics": 2}, [{}]), ({}, [{}]),
+                            (ruc, [{}, {"sf_surface_physics": 2}]), ({}, [])):
+        assert "ruc_snow" not in omitted_generation_selectors(shared, domains, source)
+
+
+@pytest.mark.parametrize("source", ("rap", "rap-native", "gfs", "era5", "rrfs", None))
+def test_other_starts_keep_the_generic_snow_scheme(source):
+    from woof.physics_source_defaults import omitted_generation_selectors
+    assert "ruc_snow" not in omitted_generation_selectors(
+        {"sf_surface_physics": 3}, [{}], source)

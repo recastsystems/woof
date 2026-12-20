@@ -67,6 +67,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .errors import ConfigurationRefusal
+from .netcdf_lock import NETCDF
 
 IntArray = NDArray[np.int32]
 FloatArray = NDArray[np.float64]
@@ -584,7 +585,7 @@ def classify_from_grid_file(
 
     from netCDF4 import Dataset
 
-    with Dataset(str(path), "r") as dataset:
+    with NETCDF, Dataset(str(path), "r") as dataset:
         missing = [
             name
             for name in ("dcEdge", "edgesOnCell", "nEdgesOnCell", "cellsOnEdge")
@@ -641,7 +642,7 @@ def classify_from_grid_file_with_rates(
     from netCDF4 import Dataset
 
     cell_rate = load_cell_rates(rates_path)
-    with Dataset(str(path), "r") as dataset:
+    with NETCDF, Dataset(str(path), "r") as dataset:
         dc_edge = np.asarray(dataset.variables["dcEdge"][:], dtype=np.float64)
         edges_on_cell = np.asarray(dataset.variables["edgesOnCell"][:])
         n_edges_on_cell = np.asarray(dataset.variables["nEdgesOnCell"][:])

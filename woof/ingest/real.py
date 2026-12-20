@@ -4,7 +4,12 @@ Setup and hydrostatic recurrences are float64.  The pressure-column vertical
 interpolations follow WRF real's ratified defaults (interp_theta=F,
 lagrange_order=2, use_surface=T with force_sfc_in_vinterp=1 and
 zap_close_levels=500) through the common CUDA/parallel-CPU preprocessing
-contract, and the completed prognostic state is FP32 on device.
+contract, and the completed prognostic state is FP32 on device.  A source on
+terrain-following model levels (native HRRR among them) keeps every level
+above the surface instead: real.exe's two removals were written for isobaric
+levels next to the ground, and on model levels they dropped the source's own
+lowest state (:func:`source_column_assembly`).  Exact mode
+(``physics.mode = "exact"``) keeps real.exe's assembly for every source.
 """
 
 from __future__ import annotations
@@ -356,6 +361,235 @@ _HRRR_DISPOSITION_OPERATOR = {
     "below_ground_extrapolation": "constant-deepest-assembled-point",
     "above_source_top": "fatal",
 }
+
+#: real.exe's column assembly (Registry.EM_COMMON defaults
+#: ``zap_close_levels = 500``, ``force_sfc_in_vinterp = 1``): a source level
+#: within 500 Pa of the level below it (the surface for the first) is not
+#: assembled, nor is one below the lowest target level.
+WRF_COLUMN_ASSEMBLY = {"force_sfc_in_vinterp": 1, "zap_close_levels": 500.0}
+
+#: The assembly of a source on terrain-following model levels: every source
+#: level above the surface is assembled.  Defect it fixes (start-lowest-levels,
+#: 3.0.16): real.exe's two removals were written for ISOBARIC input, where a
+#: level a few hPa above the ground is the source's interpolation or
+#: extrapolation and the surface value is the better anchor.  On native HRRR
+#: they removed HRRR's model levels 1 and 2 (about 10 and 38 m above the
+#: ground, both within 500 Pa of the surface), which are HRRR's own state, and
+#: drew the target's lowest levels on a straight line from the 2 m value to
+#: HRRR's level 3.  On HRRR 14 Dec 2026 15Z (a 3 km, 1,200 x 960 km Pacific
+#: Northwest domain) our three lowest levels started 0.29/0.26/0.18 K cooler
+#: than HRRR's own column over the sea and 0.82/0.63/0.35 K over land
+#: (medians), and the lowest level over the sea warmed back by 0.2 K in the
+#: first 30 minutes.
+MODEL_LEVEL_COLUMN_ASSEMBLY = {"force_sfc_in_vinterp": 0, "zap_close_levels": 0.0}
+
+#: Schema of :func:`source_column_assembly`'s receipt.
+COLUMN_ASSEMBLY_SCHEMA = "gpuwm-real-column-assembly-v1"
+
+#: A source level whose pressure varies over the domain by more than this is
+#: not isobaric: the met_em reader's own rule (woof.ingest.metem
+#: ISOBARIC_TOLERANCE_PA), applied to the mapped PRES field.
+COLUMN_ASSEMBLY_ISOBARIC_TOLERANCE_PA = 1.0
+
+#: The disposition receipt's operator on a model-level source: real.exe's,
+#: with nothing removed above the surface.
+_HRRR_DISPOSITION_OPERATOR_MODEL_LEVELS = {
+    **_HRRR_DISPOSITION_OPERATOR,
+    "force_sfc_in_vinterp": 0,
+    "zap_close_levels_pa": 0.0,
+    "zap_predicate": "none: every source level above the surface is assembled",
+    "column_assembly": "model-level-source-v1",
+}
+_HRRR_DISPOSITION_OPERATORS = (
+    _HRRR_DISPOSITION_OPERATOR, _HRRR_DISPOSITION_OPERATOR_MODEL_LEVELS)
+
+
+def _physics_mode_of(cfg) -> str:
+    """``cfg``'s physics mode; for a caller with no configuration (None) the
+    mode an unnamed ``physics.mode`` resolves to in this process."""
+    from woof.correct_mode import PHYSICS_MODE_DEFAULT, resolution_of
+    return PHYSICS_MODE_DEFAULT if cfg is None else resolution_of(cfg).mode
+
+
+def lowest_level_gap_fraction(pressure, surface_pressure) -> float | None:
+    """How far a model-level source's lowest level lies below its surface:
+    the domain's median of ``(PSFC - PRES) / PRES`` on the level nearest the
+    ground.  A terrain-following coordinate holds it nearly constant, so the
+    median is the source's own even where some columns were mapped badly.
+    ``None`` when it is not a positive number.
+    """
+
+    level = max(range(pressure.shape[0]),
+                key=lambda index: float(pressure[index].max()))
+    lowest = _host(pressure[level]).astype(np.float64)
+    surface = _host(surface_pressure).astype(np.float64)
+    fraction = round(float(np.median((surface - lowest) / lowest)), 9)
+    return fraction if np.isfinite(fraction) and fraction > 0.0 else None
+
+
+def assembled_surface_pressure(surface, lowest, assembly):
+    """The surface level's pressure a source column is assembled with.
+
+    ``surface`` is the mapped surface pressure, ``lowest`` the column's
+    lowest source level, both on the same points, and ``assembly`` the row
+    :func:`source_column_assembly` made.  A model-level source's surface and
+    its level pressures reach the target grid through different horizontal
+    operators (metgrid's own table), so over steep ground the surface can land
+    within a few Pa of the lowest level, or above it.  real.exe's 500 Pa
+    removal hid that; a model-level column keeps every level, and WRF's
+    overlapping parabolas through two nearly coincident points overshoot by
+    the ratio of the spacings.  Breakage it prevents (3.0.16): RAP's hybrid
+    levels over Scotland started with potential temperature between 127 and
+    678 K, and the rap-native start over the Cascades was refused ("the
+    cold-start moment closure produced a non-finite or negative nr").
+
+    Where the surface lies closer to the lowest level than half the source's
+    own gap, it takes that gap.  Every other column, every isobaric source and
+    exact mode keep the mapped surface.  Only the vertical stencil reads this
+    pressure: the start's surface pressure and dry mass are not touched.
+    """
+
+    fraction = (None if assembly is None
+                else assembly.get("lowest_level_gap_fraction"))
+    if fraction is None:
+        return surface
+    # Through FP32, the precision a row block hands its whole-domain receipt.
+    lowest = lowest.astype(np.float32).astype(np.float64)
+    gap = lowest * float(fraction)
+    close = (surface - lowest) < 0.5 * gap
+    if not bool(close.any()):
+        return surface
+    array_module = (np if isinstance(surface, np.ndarray)
+                    else sys.modules[type(surface).__module__.split(".")[0]])
+    return array_module.where(close, lowest + gap, surface)
+
+
+def source_column_assembly(pressure, cfg, *, source_levels=None,
+                           surface_pressure=None) -> dict[str, object]:
+    """How this source's columns are assembled before WRF's vertical operator.
+
+    ``pressure`` is the source's PRES field on the target mass grid
+    (``(level, y, x)``, any array module), or None for a source on fixed
+    isobaric levels.  The levels are terrain-following when some level's
+    pressure varies over the domain by more than
+    :data:`COLUMN_ASSEMBLY_ISOBARIC_TOLERANCE_PA`; read on the whole domain,
+    once, so every row block and every backend assembles alike.
+
+    ``source_levels`` (``"isobaric"`` or ``"model"``) is the snapshot's own
+    word for it, when a step after the mapping changed ``PRES`` so that it no
+    longer says (:attr:`woof.ingest.horiz.HorizontalSnapshot.source_levels`):
+    a roster member's anomaly scales an isobaric source's ``PRES`` with its
+    surface (:mod:`woof.ensemble.roster_anomaly`), and read off the scaled
+    field that source would take the model-level assembly, which on RRFS
+    refuses the start (the cold-start moment closure's non-finite ``nc``) and
+    on HRRR pressure levels puts levels 5-8 off by up to 257 K.
+
+    A model-level source keeps every level above the surface
+    (:data:`MODEL_LEVEL_COLUMN_ASSEMBLY`) in the default ``physics.mode =
+    "correct"``.  An isobaric source, and every source in ``physics.mode =
+    "exact"`` (a strict ``GPUWM_WRF_EXACT=1`` process forces it), keeps
+    real.exe's assembly (:data:`WRF_COLUMN_ASSEMBLY`), so those starts are
+    unchanged by it.
+
+    ``surface_pressure`` (the source's PSFC on the same points) adds the
+    source's own lowest-level gap to a model-level row
+    (:func:`lowest_level_gap_fraction`), which
+    :func:`assembled_surface_pressure` holds the surface level to.
+    """
+
+    spread = None
+    shape = tuple(getattr(pressure, "shape", ()))
+    if pressure is not None and len(shape) == 3:
+        # One level at a time, on the array's own device: a host-tiled
+        # root's PRES is never copied whole for this.
+        spread = 0.0
+        for level in range(shape[0]):
+            plane = pressure[level]
+            spread = max(spread, float(plane.max()) - float(plane.min()))
+    if source_levels is None:
+        model_levels = (spread is not None
+                        and spread > COLUMN_ASSEMBLY_ISOBARIC_TOLERANCE_PA)
+    elif source_levels in ("isobaric", "model"):
+        model_levels = source_levels == "model"
+    else:
+        raise ValueError(
+            f"source_levels must be None, 'isobaric' or 'model', got {source_levels!r}")
+    mode = _physics_mode_of(cfg)
+    model_assembly = model_levels and mode != "exact"
+    # vinterp_ground_floor (experimental, opt-in): an isobaric source's
+    # below-ground levels stay out of an above-ground target's stencil.  A
+    # model-level source places no level below its ground, so it is read on
+    # isobaric columns only, and never in exact mode.
+    ground_floor = (bool(getattr(cfg, "vinterp_ground_floor", False))
+                    and not model_levels and mode != "exact")
+    options = MODEL_LEVEL_COLUMN_ASSEMBLY if model_assembly else WRF_COLUMN_ASSEMBLY
+    if model_assembly:
+        policy = ("model-level source: every level above the surface is "
+                  "assembled (zap_close_levels 0 Pa, force_sfc_in_vinterp 0); "
+                  "a mapped surface closer to the lowest level than half the "
+                  "source's own gap takes that gap")
+    elif model_levels:
+        policy = ("model-level source in physics.mode = 'exact': real.exe's "
+                  "assembly (zap_close_levels 500 Pa, force_sfc_in_vinterp 1)")
+    else:
+        policy = ("isobaric source: real.exe's assembly (zap_close_levels "
+                  "500 Pa, force_sfc_in_vinterp 1)")
+    return {
+        "schema": COLUMN_ASSEMBLY_SCHEMA,
+        "source_levels": "model" if model_levels else "isobaric",
+        "level_pressure_spread_pa": (None if spread is None
+                                     else round(spread, 3)),
+        "physics_mode": mode,
+        "force_sfc_in_vinterp": int(options["force_sfc_in_vinterp"]),
+        "zap_close_levels_pa": float(options["zap_close_levels"]),
+        **({"ground_floor": True} if ground_floor else {}),
+        **({"lowest_level_gap_fraction": lowest_level_gap_fraction(
+            pressure, surface_pressure)}
+           if model_assembly and surface_pressure is not None else {}),
+        "policy": policy,
+    }
+
+
+def column_assembly_options(assembly) -> dict[str, object]:
+    """The vertical operator's two assembly keywords for an assembly receipt."""
+    if assembly is None:
+        return dict(WRF_COLUMN_ASSEMBLY)
+    return {"force_sfc_in_vinterp": int(assembly["force_sfc_in_vinterp"]),
+            "zap_close_levels": float(assembly["zap_close_levels_pa"])}
+
+
+class _AssembledVerticalPlan:
+    """A prepared vertical geometry whose every apply carries one assembly.
+
+    Every field of a column (temperature, moisture, pressure, wind, the
+    hydrometeors, numbers, tracers and the receipt's replays) must be
+    assembled alike, so the assembly rides the plan rather than each call.
+    """
+
+    def __init__(self, plan, options):
+        self.plan = plan
+        self.options = dict(options)
+
+    def apply(self, field, surface_value, **options):
+        return self.plan.apply(field, surface_value,
+                               **{**self.options, **options})
+
+    def __getattr__(self, name):
+        if name in ("plan", "options"):
+            raise AttributeError(name)
+        return getattr(self.plan, name)
+
+
+def _assembled_plan(plan, assembly):
+    """``plan`` itself under real.exe's assembly (every plan's default)."""
+    options = column_assembly_options(assembly)
+    if assembly is not None and assembly.get("ground_floor"):
+        # vinterp_ground_floor rides the plan beside the two assembly
+        # keywords, so every field of the column takes it alike.
+        options["ground_floor"] = True
+    if plan is None or options == WRF_COLUMN_ASSEMBLY:
+        return plan
+    return _AssembledVerticalPlan(plan, options)
 
 #: What each admitted id's WRF Registry ``moist:`` package can RECEIVE, keyed
 #: by the id, WRF v4.6.1 (commit d66e442fccc04111067e29274c9f9eaccc3cef28).
@@ -835,9 +1069,9 @@ def _thompson_cold_start_moment_closure_reference(state, state_xp, cfg: RunConfi
     it where the mass is present and the number is not (WRF v4.7.1
     ``module_initialize_real.F:4829-4852``): cloud droplets from
     ``make_DropletNumber`` (:func:`_cold_start_droplet_number`, mp=28
-    only, the one package with a droplet number), rain from
+    and RCON's mp=29, the packages with a droplet number), rain from
     ``make_RainNumber`` and ice from ``make_IceNumber``
-    (:func:`_cold_start_rain_ice_number`, mp=8 and mp=28).  The entry
+    (:func:`_cold_start_rain_ice_number`, mp=8, 28 and 29).  The entry
     block below then rediagnoses them.  A number the state already holds
     above zero, an installed analysed NC/NR/NI, is kept as real.exe keeps
     it.  Before the seed the entry block was handed zero numbers and
@@ -891,13 +1125,14 @@ def _thompson_cold_start_moment_closure_reference(state, state_xp, cfg: RunConfi
 
     # mp=8 carries no droplet number (its cloud number is the constant
     # Nt_c), so real.exe's P_QNC test is false there and only rain and ice
-    # are seeded and closed.  The pairs are the table the lateral boundary
-    # reads too (woof.boundary_fields.COLD_START_SEEDED_NUMBERS), so the
+    # are seeded and closed.  TEMPO (900) takes mp=28's three pairs under
+    # correct-mode HN1.  The pairs are the table the lateral boundary
+    # reads too (woof.boundary_fields.cold_start_number_pairs), so the
     # ring carries exactly the numbers this closure seeds.
-    from woof.boundary_fields import COLD_START_SEEDED_NUMBERS
+    from woof.boundary_fields import cold_start_number_pairs
     kinds = {"qc": "cloud", "qr": "rain", "qi": "ice"}
     pairs = tuple((kinds[mass], mass, number) for mass, number
-                  in COLD_START_SEEDED_NUMBERS[int(cfg.mp_physics)])
+                  in cold_start_number_pairs(cfg))
     for name, mass_field, number_field in pairs:
         mass_device = getattr(state, mass_field)
         number_device = getattr(state, number_field)
@@ -1121,8 +1356,13 @@ def _host_float32(value) -> np.ndarray:
 
 
 def _hrrr_operator_geometry(
-        source_pressure, surface_pressure, target_pressure, active_mask):
+        source_pressure, surface_pressure, target_pressure, active_mask, *,
+        force_sfc_in_vinterp=1, zap_close_levels=500.0):
     """Classify WRF's assembled Q-column support in exact FP32 geometry.
+
+    ``force_sfc_in_vinterp`` and ``zap_close_levels`` are the column
+    assembly the operator ran (:func:`source_column_assembly`); real.exe's
+    by default.
 
     ``active_mask`` is the union of positive samples across retained source
     species.  Assembly is field-independent; restricting target-stencil
@@ -1171,9 +1411,14 @@ def _hrrr_operator_geometry(
             "hydrometeor disposition has no source level above surface")
     first_above = np.argmax(above, axis=0).astype(np.int32)
     level = np.arange(nsource, dtype=np.int32)[:, None]
-    force_candidate = (
-        (level >= first_above[None, :])
-        & (pd <= target_column[0][None, :]))
+    force = int(force_sfc_in_vinterp)
+    zap = np.float32(zap_close_levels)
+    if force > 0:
+        force_candidate = (
+            (level >= first_above[None, :])
+            & (pd <= target_column[force - 1][None, :]))
+    else:
+        force_candidate = np.zeros((nsource, ncolumn), dtype=np.bool_)
     has_force_candidate = np.any(force_candidate, axis=0)
     first_force_candidate = np.argmax(force_candidate, axis=0)
     knext = np.where(
@@ -1195,7 +1440,7 @@ def _hrrr_operator_geometry(
         below = has_below_ground & (k < first_above)
         close_below = (
             below & (k == first_above - 1)
-            & ((pressure - psfc) < np.float32(500.0)))
+            & ((pressure - psfc) < zap))
         operator_class[k, below & ~close_below] = 0
         operator_class[k, close_below] = zap_code
 
@@ -1203,7 +1448,7 @@ def _hrrr_operator_geometry(
         forced = above_surface & (k < knext)
         close_above = (
             above_surface & (k == knext)
-            & ((psfc - pressure) < np.float32(500.0)))
+            & ((psfc - pressure) < zap))
         operator_class[k, above_surface & ~forced & ~close_above] = 0
         operator_class[k, forced] = force_code
         operator_class[k, close_above] = zap_code
@@ -1213,7 +1458,7 @@ def _hrrr_operator_geometry(
         close_lowest = (
             candidate_lowest
             & ((last_surface_branch_pressure - pressure)
-               < np.float32(500.0))
+               < zap)
             & (k < nsource - 1))
         accepted_lowest = candidate_lowest & ~close_lowest
         operator_class[k, accepted_lowest] = 0
@@ -1656,6 +1901,36 @@ def _thread_holds_cuda_context(cupy) -> bool:
         return False
 
 
+class _ReceiptJob:
+    """A receipt job's result, and the thread that makes it, joined together.
+
+    ``result()`` waits for the value (or re-raises the job's error) and then
+    joins the job's thread, which has nothing left to do but exit.  Dropped
+    instead, the thread's last reference could go on another thread while it
+    exited (a free-threaded CPython releases objects on whichever thread
+    merges their counts), CPython detaches it there, and glibc before 2.40
+    (BZ #19951; the live image has 2.39) can read freed memory in that
+    pthread_detach: the race behind the 6 Dec 2026 member preparation that
+    ended on SIGSEGV.
+    """
+
+    def __init__(self, future, thread):
+        self._future = future
+        self._thread = thread
+
+    def done(self) -> bool:
+        return self._future.done()
+
+    def result(self, timeout=None):
+        try:
+            return self._future.result(timeout)
+        finally:
+            thread = self._thread
+            if thread is not None and self._future.done():
+                thread.join()
+                self._thread = None
+
+
 def _start_receipt_job(function, *args, **kwargs):
     """Run one receipt builder on its own thread, on this thread's card.
 
@@ -1710,21 +1985,23 @@ def _start_receipt_job(function, *args, **kwargs):
         else:
             job.set_result(value)
 
-    threading.Thread(target=run, name="gpuwm-receipt", daemon=True).start()
-    return job
+    thread = threading.Thread(target=run, name="gpuwm-receipt", daemon=True)
+    thread.start()
+    return _ReceiptJob(job, thread)
 
 
 def build_hrrr_hydrometeor_vertical_disposition(
         source_fields: Mapping[str, object], source_level_order,
         source_pressure, surface_pressure, target_pressure,
         initialized_fields: Mapping[str, object], *,
-        operator_replay) -> dict[str, object]:
+        operator_replay, column_assembly=None) -> dict[str, object]:
     args = (source_fields, source_level_order, source_pressure,
             surface_pressure, target_pressure, initialized_fields)
     count = max((int(value.size) for value in source_fields.values()), default=0)
     if count < _RECEIPT_HASH_MIN_CELLS:
         return _build_hrrr_hydrometeor_vertical_disposition(
-            *args, operator_replay=operator_replay, hasher=_ReceiptHasher(None))
+            *args, operator_replay=operator_replay, hasher=_ReceiptHasher(None),
+            column_assembly=column_assembly)
     # One SHA-256 stream per replay, up to eight replays hashing side by
     # side.  Two workers left the receipt waiting on its hashes (11.8 s of
     # hashing at HRRR CONUS, 1797x1057x50 from RAP native, which held the
@@ -1734,15 +2011,19 @@ def build_hrrr_hydrometeor_vertical_disposition(
     with _column_pool(workers) as pool:
         return _build_hrrr_hydrometeor_vertical_disposition(
             *args, operator_replay=operator_replay,
-            hasher=_ReceiptHasher(pool, depth=workers))
+            hasher=_ReceiptHasher(pool, depth=workers),
+            column_assembly=column_assembly)
 
 
 def _build_hrrr_hydrometeor_vertical_disposition(
         source_fields: Mapping[str, object], source_level_order,
         source_pressure, surface_pressure, target_pressure,
         initialized_fields: Mapping[str, object], *,
-        operator_replay, hasher) -> dict[str, object]:
+        operator_replay, hasher, column_assembly=None) -> dict[str, object]:
     """Build exhaustive, source-ordered WRF Q-support evidence.
+
+    ``column_assembly`` is the assembly receipt the operator ran under
+    (:func:`source_column_assembly`); None is real.exe's.
 
     Every exact nonzero decoded FP32 source sample receives exactly one class:
     target-influencing, one of WRF's two column-assembly exclusions, or one
@@ -1784,8 +2065,10 @@ def _build_hrrr_hydrometeor_vertical_disposition(
                 f"hydrometeor disposition source {name} is invalid")
         raw_positive[name] = raw != 0.0
         active |= _ordered_levels(raw, order) != 0.0
+    assembly_options = column_assembly_options(column_assembly)
     geometry = _hrrr_operator_geometry(
-        source_pressure, surface_pressure, target_pressure, active)
+        source_pressure, surface_pressure, target_pressure, active,
+        **assembly_options)
     if geometry["source_pressure"].shape != first_shape:
         raise ValueError(
             "hydrometeor disposition pressure/source shapes differ")
@@ -2040,7 +2323,10 @@ def _build_hrrr_hydrometeor_vertical_disposition(
 
     receipt = {
         "schema": HRRR_HYDROMETEOR_VERTICAL_DISPOSITION_SCHEMA,
-        "operator": dict(_HRRR_DISPOSITION_OPERATOR),
+        "operator": dict(
+            _HRRR_DISPOSITION_OPERATOR
+            if assembly_options == WRF_COLUMN_ASSEMBLY
+            else _HRRR_DISPOSITION_OPERATOR_MODEL_LEVELS),
         "geometry": geometry_receipt,
         "species": species_receipts,
     }
@@ -2161,7 +2447,7 @@ def validate_hrrr_hydrometeor_vertical_disposition(
         raise ValueError("hydrometeor vertical disposition fields are invalid")
     if (disposition.get("schema")
             != HRRR_HYDROMETEOR_VERTICAL_DISPOSITION_SCHEMA
-            or disposition.get("operator") != _HRRR_DISPOSITION_OPERATOR
+            or disposition.get("operator") not in _HRRR_DISPOSITION_OPERATORS
             or not isinstance(disposition.get("geometry"), Mapping)
             or not isinstance(disposition.get("species"), Mapping)
             or not isinstance(disposition.get("evidence_sha256"), str)):
@@ -4159,6 +4445,10 @@ class RealInitResult:
     #: rows (:func:`woof.chem_source_init.fill_boundary_sources`): the
     #: frames, weights, files and operators.  Empty on a chem-off run.
     chem_initialization: tuple = ()
+    #: How the source columns were assembled before the vertical operator
+    #: (:func:`source_column_assembly`): model or isobaric levels, the
+    #: physics mode, and the two real.exe assembly values that ran.
+    vertical_column_assembly: dict[str, object] = field(default_factory=dict)
 
 
 def _wif_grid_latlon_from(grid, state):
@@ -4604,6 +4894,8 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                             if name in analyzed_number_fields or name in donor_numbers)
     main_numbers = tuple(name for name in decoded_numbers if name not in donor_numbers)
     number_targets = metgrid_number_targets(cfg) if decoded_numbers else {}
+    from woof.boundary_fields import cold_start_number_pairs
+    closure_pairs = cold_start_number_pairs(cfg)
     if cfg.mp_physics in THOMPSON_AEROSOL_FAMILY:
         # The aerosol-source selectors decide what this function is even
         # allowed to leave in nwfa/nifa, so they are checked HERE and not
@@ -4964,6 +5256,21 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                    for value in (number_fields[name], number_fields[name+"_SFC"])):
                 raise ValueError(f"analyzed number field {name} is non-finite or negative")
 
+    # The column assembly is decided once, on the whole domain: whether the
+    # source's levels are terrain-following is read off its whole PRES field,
+    # never a row block's, so every block and backend assembles alike, unless
+    # the snapshot says what its levels are (a roster member's anomaly on an
+    # isobaric source).  The aerosol donor's columns are its own source's.
+    column_assembly = source_column_assembly(
+        fields.get("PRES"), cfg,
+        source_levels=getattr(snapshot, "source_levels", None),
+        surface_pressure=fields.get("PSFC"))
+    donor_assembly = (source_column_assembly(
+        aerosol_snapshot.fields["PRES"], cfg,
+        source_levels=getattr(aerosol_snapshot, "source_levels", None),
+        surface_pressure=aerosol_snapshot.fields["PSFC"])
+                      if required_donor else None)
+
     # THE DOMAIN-WIDE DECISIONS a row block cannot make from its own rows:
     # the source level order and the FLAG_SH surface fallback are read at
     # the domain's first column (integ_moist, sfcprs3, real.exe's FLAG_SH
@@ -5136,7 +5443,9 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         # WRF's vert-interp source column carries the surface pseudo-level at
         # the met-source dry surface pressure pd_gc(:,1,:) = p_gc(:,1,:) - intq
         # (integ_moist:7130), i.e. the ORIGINAL met PSFC minus the vapor column.
-        surface_pd = fields_b["PSFC"] - intq
+        # A model-level column holds it off its lowest level.
+        surface_pd = assembled_surface_pressure(
+            fields_b["PSFC"] - intq, source_pd[0], column_assembly)
         if dry or use_sh_qv:
             surface_rh = None
         elif has_specific_humidity:
@@ -5191,8 +5500,9 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         mass_source_pd_f32 = plan_float32(source_pd)
         mass_surface_pd_f32 = plan_float32(surface_pd)
         mass_target_pd_f32 = plan_float32(dry_pressure)
-        mass_vertical_plan = preprocess.prepare_wrf_vertical(
-            mass_source_pd_f32, mass_surface_pd_f32, mass_target_pd_f32)
+        mass_vertical_plan = _assembled_plan(preprocess.prepare_wrf_vertical(
+            mass_source_pd_f32, mass_surface_pd_f32, mass_target_pd_f32),
+            column_assembly)
         temperature = mass_vertical_plan.apply(
             plan_float32(source_temperature),
             plan_float32(fields_b["T2"]),
@@ -5393,10 +5703,12 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                     column_workers=column_workers,
                     **({"level_order": donor_level_order, "row_offset": start}
                        if blocked else {}))
-                donor_plan = preprocess.prepare_wrf_vertical(
+                donor_plan = _assembled_plan(preprocess.prepare_wrf_vertical(
                     plan_float32(donor_pd),
-                    plan_float32(donor_fields["PSFC"] - donor_intq),
-                    mass_target_pd_f32)
+                    plan_float32(assembled_surface_pressure(
+                        donor_fields["PSFC"] - donor_intq, donor_pd[0],
+                        donor_assembly)),
+                    mass_target_pd_f32), donor_assembly)
                 donor_order_backend = backend_xp.asarray(donor_order, dtype=backend_xp.int32)
             for name in decoded_numbers:
                 if name not in number_targets:
@@ -5504,14 +5816,14 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         surface_pd_v = stagger_pressure(surface_pd[None], 1)[0]
         target_pd_u = stagger_pressure(dry_pressure, 2)
         target_pd_v = stagger_pressure(dry_pressure, 1)
-        u_plan = preprocess.prepare_wrf_vertical(
+        u_plan = _assembled_plan(preprocess.prepare_wrf_vertical(
             plan_float32(source_pd_u),
             plan_float32(surface_pd_u),
-            plan_float32(target_pd_u))
-        v_plan = preprocess.prepare_wrf_vertical(
+            plan_float32(target_pd_u)), column_assembly)
+        v_plan = _assembled_plan(preprocess.prepare_wrf_vertical(
             plan_float32(source_pd_v),
             plan_float32(surface_pd_v),
-            plan_float32(target_pd_v))
+            plan_float32(target_pd_v)), column_assembly)
         u = u_plan.apply(
             backend_ordered_levels(fields_b["UU"]),
             plan_float32(fields_b["U10"]),
@@ -5632,6 +5944,10 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             mass_target_pd_f32,
             initialized,
             operator_replay=replay_hydrometeor_support,
+            # real.exe's assembly is the builder's default; naming it only
+            # when it differs keeps the exact-mode call as it was.
+            **({} if column_assembly_options(column_assembly) == WRF_COLUMN_ASSEMBLY
+               else {"column_assembly": column_assembly}),
         ) if (retained_names and not supplied_mass_surfaces
               and not boundary_only) else None
         vertical_disposition = {}
@@ -5762,7 +6078,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         state = DomainState(cfg, array_module=state_xp, **state_kwargs)
         mark_timing("domain_state_allocation")
         host_base = base = host_base_whole
-        keep_theta = bool(retained_names) and cfg.mp_physics in (8, 28)
+        keep_theta = bool(retained_names) and bool(closure_pairs)
         keep_source_pd = bool(decoded_species) and not boundary_only and bool(
             retained_names or supplied_mass_surfaces)
         whole: dict[str, np.ndarray] = {}
@@ -5866,9 +6182,14 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             # whole arrays: the replay reads the whole domain's operator.
             source_pd_whole = whole.pop("mass_source_pd_f32", None)
             target_pd_whole = plan_float32(dry_pressure)
-            surface_pd_whole = plan_float32(fields["PSFC"] - intq)
-            receipt_plan = (preprocess.prepare_wrf_vertical(
-                source_pd_whole, surface_pd_whole, target_pd_whole)
+            surface_pd_whole = fields["PSFC"] - intq
+            if source_pd_whole is not None:
+                surface_pd_whole = assembled_surface_pressure(
+                    surface_pd_whole, source_pd_whole[0], column_assembly)
+            surface_pd_whole = plan_float32(surface_pd_whole)
+            receipt_plan = (_assembled_plan(preprocess.prepare_wrf_vertical(
+                source_pd_whole, surface_pd_whole, target_pd_whole),
+                column_assembly)
                 if source_pd_whole is not None else None)
             hydrometeor_initialization = hydrometeor_receipts(
                 order, source_pd_whole, surface_pd_whole, target_pd_whole,
@@ -6476,7 +6797,12 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
     # would hold here: the analyzed QNWFA just installed, the climatology,
     # or zero ahead of thompson_init's synthetic profile.
     mark_timing("surface_and_aerosol_initialization")
-    if hydrometeors and cfg.mp_physics in (8, 28):
+    if hydrometeors and closure_pairs:
+        # Thompson's rows in every mode, TEMPO's and graupel-hail's under HN1
+        # (woof.boundary_fields.cold_start_number_pairs).
+        closure_aerosol = (
+            getattr(state, "nwfa", None) if ("qc", "nc") in closure_pairs
+            else None)
         if state_xp is not host_numpy or getattr(preprocess, "bounded_cuda", False):
             # The state is on the card: the closure runs there, gathering
             # only the seeded cells (woof/ingest/closure_device.py), with
@@ -6485,8 +6811,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                 make_temperature_provider, thompson_cold_start_moment_closure)
             closure_receipt = thompson_cold_start_moment_closure(
                 state, state_xp, cfg, alpha, receipt=not boundary_only,
-                aerosol_number=(state.nwfa
-                                if cfg.mp_physics in THOMPSON_AEROSOL_FAMILY else None),
+                aerosol_number=closure_aerosol,
                 landmask=landmask,
                 temperature=make_temperature_provider(theta_h, total_pressure_h),
                 **({"chunk_cells": preprocess.chunk_cells} if bounded_cuda else {}))
@@ -6494,8 +6819,7 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
             with pm.worker_limit(column_workers):
                 closure_receipt = _thompson_cold_start_moment_closure(
                     state, state_xp, cfg, alpha, receipt=not boundary_only,
-                    aerosol_number=(state.nwfa
-                                    if cfg.mp_physics in THOMPSON_AEROSOL_FAMILY else None),
+                    aerosol_number=closure_aerosol,
                     landmask=landmask,
                     temperature_fields=(theta_h, total_pressure_h),
                     # Built only if a rain or ice cell is seeded; only the
@@ -6506,6 +6830,21 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
                     temperature=lambda: _temperature_from_potential_temperature(
                         theta_h, total_pressure_h,
                         column_workers=column_workers).astype(np.float32))
+        from woof.boundary_fields import handover_graupel_moments
+        graupel_names = handover_graupel_moments(cfg)
+        if graupel_names:
+            # Graupel number and volume, for TEMPO and graupel-hail, where the
+            # analysis has none (woof.ingest.handover_numbers.graupel_moments).
+            from woof.ingest import handover_numbers as _handover
+            graupel = _handover.close_numbers(
+                int(cfg.mp_physics), {"qg": state.qg},
+                {name: getattr(state, name) for name in graupel_names},
+                rho=lambda idx: 1.0 / _handover.take(
+                    alpha, idx, state.qg.shape).astype("float64"),
+                temperature=lambda idx: idx[0])
+            if graupel is not None and closure_receipt:
+                for key in ("graupel_number_seed", "graupel_volume_seed"):
+                    closure_receipt[key] = graupel[key]
         hydrometeor_initialization["cold_start_moment_closure"] = closure_receipt
     elif int(cfg.mp_physics) == 10:
         # Morrison: real.exe seeds no number, and a mass at N = 0 is sized
@@ -6617,7 +6956,8 @@ def initialize_real(snapshot: HorizontalSnapshot, cfg: RunConfig,
         surface_moisture_floor=surface_qv_floor,
         initial_perturbation=perturbation_receipt,
         prognostic_moisture_floor=prognostic_qv_floor,
-        chem_initialization=chem_initialization)
+        chem_initialization=chem_initialization,
+        vertical_column_assembly=column_assembly)
     if device_route and not boundary_only:
         result = _ops.export_result(result, base=host_base)
     return result

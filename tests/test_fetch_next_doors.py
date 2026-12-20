@@ -3,7 +3,7 @@
 The breakage: the ArWen Global README's first step (``woof fetch
 --source gdas --cycle 2026-09-01T00 --hours 0 --mode full-file --out
 cases/baseline-2026090100``) ended with "next: ... woof prep --source
-gdas ...", the regional route, with woof global installed (gpuwm 3.0.5).
+gdas ...", the regional route, with gpuwm-global installed (gpuwm 3.0.5).
 """
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def _fetched(out: Path, *, mode: str = "full-file", area=None) -> Path:
 
 @pytest.fixture
 def with_global(monkeypatch, tmp_path):
-    """woof global installed, shipping one config that reads the case."""
+    """gpuwm-global installed, shipping one config that reads the case."""
 
     configs = tmp_path / "shipped"
     configs.mkdir()
@@ -72,9 +72,9 @@ def test_a_whole_globe_analysis_names_the_global_door_first(with_global):
     out = _fetched(with_global / "cases" / "baseline-2026090100")
     lines = _lines(out)
     text = "\n".join(lines)
-    assert lines[0] == ("fetch gdas: next, for ArWen Global (woof global, "
+    assert lines[0] == ("fetch gdas: next, for ArWen Global (gpuwm-global, "
                         "installed):")
-    assert "woof global go CONFIG --outdir OUT" in text
+    assert "gpuwm-global go CONFIG --outdir OUT" in text
     # One config per grid, smallest first; the dt600 variant of T255 is not
     # listed beside its base, and the analytic smoke run is not listed.
     listed = [line.strip()[2:].strip() for line in lines
@@ -97,7 +97,7 @@ def test_an_analysis_no_shipped_config_reads_names_the_config_line(
         with_global):
     out = _fetched(with_global / "elsewhere")
     text = "\n".join(_lines(out))
-    assert "woof global go CONFIG --outdir OUT" in text
+    assert "gpuwm-global go CONFIG --outdir OUT" in text
     assert f'analysis_grib = "{(out / ANALYSIS).resolve().as_posix()}"' in text
 
 

@@ -82,6 +82,10 @@ That is the good case: a wheel, in site-packages, and pip can replace
 it. Only the third line needs the network: it reads `this install is
 behind it` when a newer release exists, and it is dropped altogether
 when the index cannot be reached, or when you pass `--offline`.
+The upgrade command follows the tool that installed the wheel, as its
+`INSTALLER` record says: an environment made by uv, which has no pip,
+is told `uv pip install --python '<that interpreter>' --upgrade woof`,
+and an install with no such record is given both commands.
 
 The other answer that matters is a tree pip did not install:
 

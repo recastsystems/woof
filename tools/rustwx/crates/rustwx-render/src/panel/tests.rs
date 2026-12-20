@@ -143,6 +143,44 @@ fn compose_panel_images_rejects_size_mismatch() {
 }
 
 #[test]
+fn render_panel_grid_stands_a_panel_its_header_made_taller_at_the_others_height() {
+    // 3.0.16 fold: a panel whose header its rows would cut is drawn with the header laid out whole on more rows, so
+    // it comes back taller than its cell, and the grid was refused ("panel 0 had size 126x270, expected 126x128").
+    let layout = PanelGridLayout::new(1, 2, 140, 100)
+        .unwrap()
+        .with_padding(PanelPadding {
+            top: 7,
+            ..Default::default()
+        })
+        .with_background(Color::rgba(240, 240, 240, 255));
+    let mut long = sample_request("sbecape", 140, 100);
+    long.title = Some("Surface-based CAPE with every word of a title far wider than its panel".into());
+    long.subtitle_left = Some("Init 04/03 18Z | F000 | Valid 04/03 18Z".into());
+    let short = sample_request("mlecape", 140, 100);
+    let (tall, plain) = (render_image(&long).unwrap(), render_image(&short).unwrap());
+    assert_eq!(plain.dimensions(), (140, 100));
+    assert!(tall.width() == 140 && tall.height() > 100, "{:?}", tall.dimensions());
+    let added = tall.height() - plain.height();
+
+    let canvas = render_panel_grid(&layout, &[long, short]).unwrap();
+    assert_eq!(canvas.dimensions(), (280, 7 + tall.height()));
+    // Each panel whole, at its cell's bottom; the rows above the shorter one in its own background.
+    for (x0, panel) in [(0, &tall), (140, &plain)] {
+        let top = 7 + tall.height() - panel.height();
+        for (x, y, pixel) in panel.enumerate_pixels() {
+            assert_eq!(canvas.get_pixel(x0 + x, top + y), pixel, "panel at x {x0}, pixel ({x}, {y})");
+        }
+    }
+    for y in 0..added {
+        for x in 0..140 {
+            assert_eq!(canvas.get_pixel(140 + x, 7 + y), plain.get_pixel(0, 0));
+        }
+    }
+    // The grid's own padding keeps its colour.
+    assert_eq!(canvas.get_pixel(5, 3).0, [240, 240, 240, 255]);
+}
+
+#[test]
 fn render_panel_grid_leaves_unused_slots_as_background() {
     let layout = PanelGridLayout::two_by_two(140, 100)
         .unwrap()

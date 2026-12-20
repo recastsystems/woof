@@ -19,6 +19,38 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
         }).ok()).as_ref()
 }
 
+/// Join every scoped worker, then re-raise the first worker panic.
+///
+/// Every `std::thread::scope` spawn in this crate and its bridge binaries
+/// hands its handles here.  A `ScopedJoinHandle` that is dropped instead of
+/// joined is detached (`pthread_detach`) while its thread may be exiting,
+/// and glibc before its single-CAS `joinstate` rewrite (BZ #19951; Ubuntu
+/// 24.04's 2.39 among them) can then read the exiting thread's freed
+/// descriptor.  Named breakage: on 6 Dec 2026 member 3 of a 10-member RRFS
+/// ensemble died on SIGSEGV inside `pthread_detach` on a `forcing-time`
+/// thread, after about 3,600 detaches from this library in that member's
+/// preparation; joined instead, the same pattern faulted 0 times on that
+/// glibc.  Every handle is joined before a panic is re-raised, so none is
+/// dropped on the way out either.
+pub fn join_all<T>(handles: Vec<std::thread::ScopedJoinHandle<'_, T>>) -> Vec<T> {
+    let mut values = Vec::with_capacity(handles.len());
+    let mut first_panic = None;
+    for handle in handles {
+        match handle.join() {
+            Ok(value) => values.push(value),
+            Err(payload) => {
+                if first_panic.is_none() {
+                    first_panic = Some(payload);
+                }
+            }
+        }
+    }
+    if let Some(payload) = first_panic {
+        std::panic::resume_unwind(payload);
+    }
+    values
+}
+
 pub fn run_ranges(length: usize, workers: usize, body: impl Fn(usize, usize) + Sync) {
     if length == 0 { return; }
     let workers = workers.max(1).min(resources::available_workers()).min(length);

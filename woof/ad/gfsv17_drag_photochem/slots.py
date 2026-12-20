@@ -8,6 +8,7 @@ in ``woof.ad.gfs_v17.generated.interstitials_gen``).
 from __future__ import annotations
 
 import ast
+from copy import copy
 import inspect
 import textwrap
 import os
@@ -22,11 +23,6 @@ from woof.core import ugwpv1_gsldrag as U
 #: imported only when a twin runs, so the names are repeated here and a test holds them equal).
 DRAG_KERNEL_OUTPUTS = ("du_oro", "dv_oro", "dt_oro", "du_ngw", "dv_ngw", "dt_ngw", "kdis_ngw", "dusfc", "dvsfc",
                        "tau_ngw")
-
-
-def _f64(x, copy=False):
-    """``x`` as binary64 on its own device (cupy or numpy)."""
-    return x.astype(np.float64, copy=copy) if hasattr(x, "astype") else np.array(x, dtype=np.float64)
 
 
 def _dv(pool, std):
@@ -48,6 +44,12 @@ def _dv(pool, std):
 
 def _forward_ast(obj) -> ast.FunctionDef:
     return ast.parse(textwrap.dedent(inspect.getsource(obj))).body[0]
+
+
+def _method_ast(cls, name) -> ast.FunctionDef:
+    """Method ``name`` as the class's own source file defines it (the file the twin's pin hashes), whatever stands in
+    for the attribute in this process."""
+    return next(st for st in _forward_ast(cls).body if isinstance(st, ast.FunctionDef) and st.name == name)
 
 
 def _const(node):
@@ -96,7 +98,7 @@ def drag_output_rules(run=None, binding=None, writes=None):
     and ``GfsV17Bindings.ugwpv1_gsldrag`` (``x = get(f, A)``; ``put(f, B, x)`` copies A to B; ``x[...] = 0.0``
     zeroes A).  An empty tuple: the forward leaves zero there."""
     sums = {}
-    for st in _statements(_forward_ast(run or U.GfsV17Drag.run).body):
+    for st in _statements((_forward_ast(run) if run else _method_ast(U.GfsV17Drag, "run")).body):
         if isinstance(st, ast.Assign) and len(st.targets) == 1:
             k = _out_key(st.targets[0])
             if k is None:
@@ -177,8 +179,11 @@ _bad = sorted({t for terms in DRAG_OUTPUTS.values() for t in terms} - set(DRAG_K
 if _bad:
     raise RuntimeError(f"ugwpv1_gsldrag twin: the forward forms {_bad}, which no generated derivative kernel forms "
                        "and which is not declared a level index")
-#: The record key of the forward's own drag (``Ugwpv1Gsldrag.capture``).
+#: The record key of the forward's own drag (``Ugwpv1Gsldrag.record_forward``); its launched columns, statistics and
+#: time step stand beside it under the names the launch gives them.
 DRAG_FORWARD = "__forward__ugwpv1_gsldrag"
+_DRAG_COLUMNS = (*U.SLOT_READS, "dx", "xlat_d", "sinlat")
+_DRAG_STATICS = (*U.STATIC_FIELDS, *U.STATIC_PLANES)
 
 
 def _binary64(drag):
@@ -196,11 +201,14 @@ def _binary64(drag):
 
 class Ugwpv1Gsldrag(SlotTwin):
     """ugwpv1_gsldrag_run (GSL ls+bl+TOFD + UGWP v1 NGW), wrapping GfsV17DragTwin (binary64) around the forward's
-    own drag: its effective settings (overrides and the whole mesh's resolution row), vertical coordinate,
-    statistics and geometry, taken from the forward when it ran (:meth:`capture`)."""
+    own drag: its effective settings (overrides and the whole mesh's resolution row), vertical coordinate, columns,
+    statistics, geometry and time step, as the forward launched them (:meth:`record_forward`)."""
     slot = "ugwpv1_gsldrag"
     forward = ("file:core/kernels/ugwpv1_gsldrag.cu", "file:core/ugwpv1_gsldrag.py",
-               "GfsV17Bindings.ugwpv1_gsldrag", "GfsV17Bindings._drag_from_pool")
+               "GfsV17Bindings.ugwpv1_gsldrag", "GfsV17Bindings._drag_from_pool",
+               "GfsV17Bindings._drag_statics_from_pool")
+    # What the forward reads from the pool.  The record holds none of these as such: it holds what the forward
+    # launched with, which the binding forms from them.
     reads = tuple(dict.fromkeys(
         list(U.SLOT_READS.values()) + [
             "sigma_pressure_hybrid_coordinate_a_coefficient",
@@ -231,25 +239,35 @@ class Ugwpv1Gsldrag(SlotTwin):
         self._twin = None
         self._src = None
 
-    def capture(self, binding) -> dict:
-        """The forward's drag as it ran (after the binding's call): the GfsV17DragSlot its bindings hold, with copies
-        of the statistics and geometry it packed."""
-        slot = getattr(getattr(binding, "__self__", None), "drag", None)
-        if slot is None or not all(hasattr(slot, a) for a in ("drag", "statics", "geometry")):
-            raise TypeError("ugwpv1_gsldrag twin: the forward binding holds no drag slot (GfsV17DragSlot) to "
-                            "differentiate; record it after the forward's call")
-        return {DRAG_FORWARD: {"drag": slot.drag,
-                               "statics": {k: _f64(v, copy=True) for k, v in slot.statics.items()},
-                               "geometry": {k: _f64(v, copy=True) for k, v in slot.geometry.items()}}}
+    @staticmethod
+    def record_forward(binding, state, ctx) -> dict:
+        """Run the bound forward once and return the arguments of its drag launch: the drag itself (settings and
+        vertical coordinate), and copies of the packed columns, the statistics and the time step, taken at the launch
+        (``record_drag``, GfsV17DragSlot) before a later slot or the next window writes into those arrays."""
+        from woof.ad.gfs_v17.pool import recorded_copy
+        snap = {}
+
+        def capture(drag, columns, statics, dt):
+            snap.update({k: recorded_copy(columns[k]) for k in _DRAG_COLUMNS})
+            snap.update({k: recorded_copy(statics[k]) for k in _DRAG_STATICS})
+            snap.update({DRAG_FORWARD: drag, "dt": dt})
+
+        recording = copy(ctx)
+        recording.extra = {**(getattr(ctx, "extra", None) or {}), "record_drag": capture}
+        binding(state, recording)
+        if not snap:
+            raise ValueError("ugwpv1_gsldrag twin: the forward binding launched no drag (GfsV17DragSlot) that reports "
+                             "to ctx.extra['record_drag'], so there is nothing to differentiate")
+        return snap
 
     @staticmethod
     def _forward(f):
-        rec = f.get(DRAG_FORWARD) if hasattr(f, "get") else None
-        if rec is None:
-            raise KeyError("ugwpv1_gsldrag twin: the record holds no capture of the forward's drag (its effective "
-                           "settings, statistics and geometry): record the slot with "
-                           "woof.ad.gfs_v17.pool.forward_record(twin, binding) after the forward's call")
-        return rec
+        drag = f.get(DRAG_FORWARD) if hasattr(f, "get") else None
+        if drag is None:
+            raise KeyError("ugwpv1_gsldrag twin: the record holds no launch of the forward's drag (its effective "
+                           "settings, columns, statistics and time step): record the slot with "
+                           "woof.ad.gfs_v17.pool.record_slot(binding, twin, state, ctx)")
+        return drag
 
     @staticmethod
     def _use_fast_ad() -> bool:
@@ -258,12 +276,14 @@ class Ugwpv1Gsldrag(SlotTwin):
     def _build_twin(self, f):
         import cupy as cp
         from .drag import GfsV17DragTwin
-        drag = self._forward(f)["drag"]
+        drag = self._forward(f)
         use_fast = self._use_fast_ad()
-        try:
-            dev_id = int(cp.cuda.Device().id)
-        except cp.cuda.runtime.CUDARuntimeError:
-            dev_id = -1   # no card in this process (host stand-ins in the CPU tests)
+        dev_id = -1       # no card in this process (host stand-ins in the CPU tests)
+        if hasattr(cp, "cuda"):
+            try:
+                dev_id = int(cp.cuda.Device().id)
+            except cp.cuda.runtime.CUDARuntimeError:
+                pass
         cache = getattr(self, "_twin_cache", None)
         if cache is None:
             cache = self._twin_cache = {}
@@ -286,16 +306,9 @@ class Ugwpv1Gsldrag(SlotTwin):
         return tw
 
     def _pack(self, f):
-        """The columns, statistics and time step exactly as GfsV17DragSlot packs them for the kernels."""
-        rec = self._forward(f)
-        cols = {k: B.need(f, std, self.slot) for k, std in U.SLOT_READS.items()}
-        phii = _f64(cols["phii"])
-        base = phii[0:1]
-        cols["phii"] = phii - base
-        cols["phil"] = _f64(cols["phil"]) - base
-        cols.update({k: rec["geometry"][k] for k in ("dx", "xlat_d", "sinlat")})
-        dtp = float(B.scalar(f, "timestep_for_physics"))
-        return cols, dict(rec["statics"]), dtp
+        """The columns, statistics and time step the forward launched with (:meth:`record_forward`)."""
+        self._forward(f)
+        return {k: f[k] for k in _DRAG_COLUMNS}, {k: f[k] for k in _DRAG_STATICS}, f["dt"]
 
     def forward_difference_hp(self, f, name, v, sizes=(1e-6, 1e-8)):
         """Centred differences of the slot's forward along ``v`` in the input ``name`` (a CCPP standard name), from

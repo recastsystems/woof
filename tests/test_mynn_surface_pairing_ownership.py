@@ -357,24 +357,29 @@ def test_mynn_noahmp_writer_order_matches_wrf_for_two_microphysics_schemes(
     captured = {}
     real = runtime._write_back_slab
 
-    def capture(fields, j, i, result, *, nsoil, dt):
+    def capture(fields, j, i, result, *, nsoil, dt, active=None):
         captured["j"] = _host(j)
         captured["i"] = _host(i)
+        captured["active"] = None if active is None else _host(active).copy()
         captured["result"] = {
             name: _host(result[name]).copy()
             for name in ("trad", "fsh", "ecan", "edir", "etran",
                          "fcev", "fgev", "fctr", "qsfc", "z0wrf")
         }
-        return real(fields, j, i, result, nsoil=nsoil, dt=dt)
+        return real(fields, j, i, result, nsoil=nsoil, dt=dt, active=active)
 
     monkeypatch.setattr(runtime, "_write_back_slab", capture)
     driver._run_noahmp(atmosphere, cfg, 1)
 
     shape = (cfg.ny, cfg.nx)
+    # The slab writer scatters only the active lanes of its chunk.
+    keep = (np.ones(captured["j"].shape, bool) if captured["active"] is None
+            else captured["active"].astype(bool))
+    assert int(keep.sum()) == cfg.nx * cfg.ny
     raw = {}
     for name, values in captured["result"].items():
         slab = np.empty(shape, np.float32)
-        slab[captured["j"], captured["i"]] = values
+        slab[captured["j"][keep], captured["i"][keep]] = values[keep]
         raw[name] = slab
     lsm = noahmp_flux_writeback(**raw)
     expected = noahmp_seam_ownership(mynn=after_mynn, lsm=lsm)

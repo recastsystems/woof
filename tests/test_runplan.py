@@ -18,6 +18,7 @@ and reusing it means a schema change breaks one fixture instead of two.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -256,8 +257,7 @@ def test_the_envelope_resolves_through_the_real_config_loader(tmp_path):
     assert resolution["configuration"]["experiment"]["name"] == exp.name
     assert resolution["configuration"]["case_data"]["output_title"] == (
         data.output_title)
-    assert resolution["plan"]["config_sha256"] == (
-        resolution["plan"]["config_sha256"])
+    assert resolution["plan"]["config_sha256"] == hashlib.sha256(config.read_bytes()).hexdigest()
     # It is JSON, all the way down -- no consumer needs a Python type.
     json.dumps(resolution)
 
@@ -1376,6 +1376,16 @@ def test_the_staged_chain_starts_the_forecast_at_the_prepared_head(
         deadline = time.monotonic() + 10
         while not (Path(bound["root"]) / "proof.json").exists():
             assert time.monotonic() < deadline, "the preparation never sealed"
+            time.sleep(0.01)
+        # Run on past the seal's own event, so a loaded host that reports the
+        # seal late cannot close the gap measured below; a seal reported only
+        # when the forecast ends is never seen here.
+        deadline = time.monotonic() + 10
+        while not any(record["event"] == "prepare_sealed"
+                      for record in read_events(observer.events.path,
+                                                allow_partial_tail=True)):
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.01)
         time.sleep(0.5)
 

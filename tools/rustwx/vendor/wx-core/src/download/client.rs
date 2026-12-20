@@ -749,6 +749,27 @@ fn mark_nomads_rate_limited(url: &str, reason: &str) {
     log_nomads_event(url, "cooldown", reason, None);
 }
 
+/// A hold shorter than this is ordinary spacing and is not announced.
+const NOMADS_HOLD_NOTICE: Duration = Duration::from_secs(30);
+
+/// The cooldown (its end, in ms) already announced by this process.
+static NOMADS_HOLD_SAID: std::sync::Mutex<u128> = std::sync::Mutex::new(0);
+
+/// The line that says NOMADS requests are held, once per cooldown; `None` for
+/// ordinary spacing and for a hold already announced. The Python governor
+/// (`nomads_governor._say_hold`) says the same.
+fn nomads_hold_notice(said: &mut u128, cooldown_until_ms: u128, wait_ms: u128) -> Option<String> {
+    if wait_ms < NOMADS_HOLD_NOTICE.as_millis() || *said == cooldown_until_ms {
+        return None;
+    }
+    *said = cooldown_until_ms;
+    Some(format!(
+        "woof: NOMADS answered that this machine asks too often; its NOMADS requests are held for \
+         {:.1} min, then go on by themselves.",
+        wait_ms as f64 / 60_000.0
+    ))
+}
+
 fn pace_request(url: &str) -> crate::error::Result<()> {
     if !is_nomads_url(url) {
         return Ok(());
@@ -783,6 +804,16 @@ fn pace_request(url: &str) -> crate::error::Result<()> {
             cooldown_until_ms.max(last_request_ms.saturating_add(min_gap.as_millis()));
         if sleep_until > now {
             drop(_lock);
+            if sleep_until == cooldown_until_ms {
+                let mut said = NOMADS_HOLD_SAID
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(line) =
+                    nomads_hold_notice(&mut said, cooldown_until_ms, sleep_until - now)
+                {
+                    eprintln!("{line}");
+                }
+            }
             std::thread::sleep(Duration::from_millis(
                 (sleep_until - now).min(u64::MAX as u128) as u64,
             ));
@@ -1724,6 +1755,16 @@ fn full_file_ranges(total_len: u64, chunk_size: u64) -> Vec<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_nomads_hold_is_said_once_and_ordinary_spacing_is_not() {
+        let mut said = 0;
+        assert_eq!(super::nomads_hold_notice(&mut said, 5, 2_500), None);
+        let line = super::nomads_hold_notice(&mut said, 900_000, 900_000).expect("a 15 minute hold is said");
+        assert!(line.contains("held for 15.0 min"), "{line}");
+        assert_eq!(super::nomads_hold_notice(&mut said, 900_000, 890_000), None);
+        assert!(super::nomads_hold_notice(&mut said, 1_900_000, 900_000).is_some());
+    }
+
     use super::{
         full_file_ranges, now_millis, parse_content_range_last, parse_content_range_total,
         read_nomads_state, write_nomads_state, DownloadClient, DownloadConfig, HeadOutcome,

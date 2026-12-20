@@ -16,6 +16,7 @@ import pytest
 cp = pytest.importorskip("cupy")
 
 from woof.core import gf as gf_module  # noqa: E402
+from woof.core import gfl as gfl_module  # noqa: E402
 from woof.core import mpas_column_batch as mcb  # noqa: E402
 
 import test_mpas_column_batch_gpu as base  # noqa: E402
@@ -24,17 +25,27 @@ STEPS = 3
 
 
 def _record_gf(monkeypatch):
-    """Record every GF result (rthcuten, rqvcuten, rainc) the seam gets."""
+    """Record every GF result (rthcuten, rqvcuten, rainc) the seam gets.
+
+    cu_physics=3 runs WRF v4.8.0's GFL by default (cu_gf_version, 49a3a9a298) and
+    GFDRV under cu_gf_version="wrf_461"; both adapters carry the active mask, so
+    both are recorded.
+    """
     calls = []
-    original = gf_module.GrellFreitas.__call__
 
-    def wrapped(self, **kwargs):
-        result = original(self, **kwargs)
-        calls.append({name: cp.asnumpy(getattr(result, name)).copy()
-                      for name in ("rthcuten", "rqvcuten", "rainc")})
-        return result
+    def record(cls):
+        original = cls.__call__
 
-    monkeypatch.setattr(gf_module.GrellFreitas, "__call__", wrapped)
+        def wrapped(self, **kwargs):
+            result = original(self, **kwargs)
+            calls.append({name: cp.asnumpy(getattr(result, name)).copy()
+                          for name in ("rthcuten", "rqvcuten", "rainc")})
+            return result
+
+        monkeypatch.setattr(cls, "__call__", wrapped)
+
+    record(gf_module.GrellFreitas)
+    record(gfl_module.GrellFreitasLi)
     return calls
 
 

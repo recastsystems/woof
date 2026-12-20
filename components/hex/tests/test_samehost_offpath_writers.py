@@ -74,7 +74,7 @@ def test_a_failed_build_is_raised_by_submit_and_close(tmp_path, fake_writer):
         raise FloatingPointError("snapshot rho/theta must be strictly positive")
 
     writer.submit(0, tmp_path / "h0.nc", bad)
-    deadline = time.time() + 10
+    deadline = time.time() + 120
     while writer._error is None and time.time() < deadline:
         time.sleep(0.01)
     with pytest.raises(RuntimeError, match="failed earlier"):
@@ -130,11 +130,11 @@ def test_frames_are_bounded_including_active_builds(tmp_path, fake_writer):
 
     def blocked():
         entered.set()
-        assert release.wait(10)
+        assert release.wait(120)
         return {"arrays": {}}, {}
 
     writer.submit(0, tmp_path / "h0.nc", blocked)
-    assert entered.wait(10)
+    assert entered.wait(120)
 
     def submit_next():
         writer.submit(1, tmp_path / "h1.nc", lambda: ({"arrays": {}}, {}))
@@ -146,7 +146,7 @@ def test_frames_are_bounded_including_active_builds(tmp_path, fake_writer):
         assert not submitted.wait(0.1)
     finally:
         release.set()
-        thread.join(10)
+        thread.join(120)
         writer.close()
     assert submitted.is_set() and writer.frames == 2
     writer.close()
@@ -165,7 +165,7 @@ def test_hashes_overlap_handoff_and_finish_before_publication(tmp_path, fake_wri
         return dump(*args)
 
     def sha(array):
-        assert copying.wait(10), "handoff must progress while hashing is active"
+        assert copying.wait(120), "handoff must progress while hashing is active"
         return _sha(array)
 
     monkeypatch.setattr(history_spool, "dump_payload", handoff)
@@ -198,10 +198,10 @@ def test_history_capture_bounds_storage_before_gather_and_publishes_closed_futur
     entered, release, gathered = Event(), Event(), Event()
     def first():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return {'arrays': {'a': np.arange(3, dtype='f4')}}, {}
     first_done = writer.submit(0, tmp_path / 'h0.nc', first)
-    assert entered.wait(5) and not first_done.done()
+    assert entered.wait(120) and not first_done.done()
     second_done = []
     def second():
         second_done.append(writer.capture(1, tmp_path / 'h1.nc',
@@ -211,7 +211,7 @@ def test_history_capture_bounds_storage_before_gather_and_publishes_closed_futur
     thread.start()
     assert not gathered.wait(0.05)  # bounded before another frame allocation
     release.set()
-    thread.join(5)
+    thread.join(60)  # a bound on a hang, not a timing: 5 s read the shared G0 run's load (0.7.10 fold, HX4)
     assert not thread.is_alive() and gathered.is_set()
     writer.close()
     assert first_done.result() == records['0'] and second_done[0].result() == records['1']
@@ -230,7 +230,7 @@ def test_failed_gather_releases_capture_slot_and_failed_build_completes_future(t
         raise FloatingPointError('gate refused')
     future = writer.submit(1, tmp_path / 'h1.nc', bad_build)
     with pytest.raises(FloatingPointError, match='gate refused'):
-        future.result(timeout=5)
+        future.result(timeout=120)
     with pytest.raises(RuntimeError, match='gate refused'):
         writer.close()
 
@@ -243,8 +243,8 @@ def test_idle_writer_releases_completed_frame_storage(tmp_path, fake_writer):
     future = writer.submit(0, tmp_path / 'h0.nc',
                            lambda array=array: ({'arrays': {'a': array}}, {}))
     del array
-    future.result(timeout=5)
-    deadline = time.monotonic() + 5
+    future.result(timeout=120)  # a bound on a hang: the frame ends with an fsync, which waits for a busy disk
+    deadline = time.monotonic() + 60
     while retained() is not None and time.monotonic() < deadline:
         time.sleep(0.001)
     try:

@@ -3236,13 +3236,74 @@ def _shared_tables_source(source: str) -> str:
     return source
 
 
+#: Urban thermal treatment, EXPERIMENTAL, off by default (HEX-T2-NIGHT part urban, 2026-12-10).
+#: MPAS-A 8.4.2 Noah sets the urban soil thermal conductivity to DF1 = 3.24 W/m/K after TDFCND, on the four
+#: ISURBAN lines of the kernel source above (each cites its own line of module_sf_noahlsm.F). On the convection_permitting zoom of 2026-12-08 06Z that ties the city skin to
+#: the top soil layer at 59 W/m2 per K (ground flux 98 W/m2 up all night against 59-68 on rural land), so the
+#: skin warms 0.5 K from 06 to 12Z where the city stations cooled 2.55 K (urban T2 +5.3 K over ASOS at 12Z,
+#: rural +2.0). WOOF_HEX_NOAH_URBAN_THERMAL chooses:
+#:   mpas (default)  MPAS-A as released; the kernel source is byte-identical to the port.
+#:   soil            no urban override: the cell's own soil conductivity (TDFCND) applies, as on other land.
+#:   df1:<W/m/K>     the override with another value, e.g. df1:1.0.
+#: Fast (default) numerics only. Strict numerics reproduces MPAS-A, so any value other than mpas is refused
+#: there: THE BREAKAGE THIS PREVENTS is a strict run that no longer matches its MPAS reference.
+URBAN_THERMAL_ENV = "WOOF_HEX_NOAH_URBAN_THERMAL"
+_URBAN_DF1_OVERRIDES = (
+    ("if ((VEGTYP == ISURBAN)) { DF1 = 0x1.9eb8520000000p+1f; }", "DF1", 2),
+    ("if ((VEGTYP == ISURBAN)) { DF1N = 0x1.9eb8520000000p+1f; }", "DF1N", 2),
+)
+
+
+def urban_thermal() -> str:
+    """The urban thermal mode named by WOOF_HEX_NOAH_URBAN_THERMAL (default mpas), normalised."""
+    import os
+    text = os.environ.get(URBAN_THERMAL_ENV, "").strip().lower()
+    if text in ("", "mpas"):
+        return "mpas"
+    if text == "soil":
+        return "soil"
+    if text.startswith("df1:"):
+        try:
+            value = float(text[4:])
+        except ValueError:
+            value = float("nan")
+        if value > 0.0 and value < 100.0:
+            return "df1:" + repr(float(np.float32(value)))
+    raise ValueError(f"{URBAN_THERMAL_ENV} must be mpas, soil or df1:<W/m/K between 0 and 100>, not {text!r}")
+
+
+def _urban_thermal_source(source: str) -> str:
+    """Apply the experimental urban thermal mode to the composed Noah source (identity for mpas)."""
+    choice = urban_thermal()
+    if choice == "mpas":
+        return source
+    if _hex_numerics.is_strict():
+        raise ValueError(f"{URBAN_THERMAL_ENV}={choice} is a fast-numerics experiment; strict numerics "
+                         "reproduces MPAS-A's urban DF1 = 3.24")
+    for line, name, count in _URBAN_DF1_OVERRIDES:
+        found = source.count(line)
+        if found != count:
+            raise ValueError(f"Noah urban {name} override found {found} times, expected {count}")
+        if choice == "soil":
+            replacement = f"/* urban {name} override off: {URBAN_THERMAL_ENV}=soil */"
+        else:
+            literal = float(np.float32(float(choice[4:]))).hex() + "f"
+            replacement = f"if ((VEGTYP == ISURBAN)) {{ {name} = {literal}; }} /* {URBAN_THERMAL_ENV}={choice} */"
+        source = source.replace(line, replacement)
+    import warnings
+    warnings.warn(f"hex Noah: EXPERIMENTAL urban thermal mode {choice} ({URBAN_THERMAL_ENV}); "
+                  "MPAS-A urban DF1 = 3.24 is not applied", stacklevel=2)
+    return source
+
+
 @lru_cache(maxsize=None)
 def _module_for(device: int, shared: bool):
     """One module per card: the stack limit is a per-device setting, so a
     process-wide cache reserved 8 KiB only on the first card and the second
     card faulted at the 1 KiB default with shared tables off."""
     import cupy as cp
-    source = _device_math_source() + _CORE_CUDA + _ENTRY_CUDA + _LANDUSE_CUDA + _MPAS_IO_CUDA + _STATE_CUDA
+    source = _urban_thermal_source(
+        _device_math_source() + _CORE_CUDA + _ENTRY_CUDA + _LANDUSE_CUDA + _MPAS_IO_CUDA + _STATE_CUDA)
     with cp.cuda.Device(device):
         if shared:
             return _compile_module(_shared_tables_source(source), reserve_stack=False)

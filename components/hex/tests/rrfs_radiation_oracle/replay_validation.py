@@ -6,10 +6,13 @@ from pathlib import Path
 import subprocess
 
 
+# All three banks recaptured 12 Dec 2026 on a development machine from the fork 1d6e370e built GNU strict, single precision, with the
+# clean-room Noah-MP licence stub (atmosphere_model ee7e3f7a, stub 2a59f66b): x1.2562, one step, MPI1, the same deck.
+# The earlier banks came from 0b822cc7, a build that compiled Noah-MP v5.0; that binary is retired.
 BANKS = {
-    'cloud': ('real-cloud-bank', '71e05f84562b5536dbe6d24c7c188d25fa5f462f811687e5aab6f0fc7008e13c'),
-    'scheme': ('real-radiation-bank', 'a60ca0489b0fb452ee2651686b77f4717cb339d494807da072ad973d2a26c75b'),
-    'driver': ('real-radiation-driver-bank', '9b752169b5ceacf9b164ebcc4683b1ee0033b930e6add76f1acb4a27a7182f41'),
+    'cloud': ('real-cloud-bank', '394aebd49e7b947e51a88b1331491f3eee6f40a28606aad2704d429d0ede6c16'),
+    'scheme': ('real-radiation-bank', 'fd1fa484e0d322494ffbfd0c620e4c0c98813caa1af89d9961cbb10b457b74ab'),
+    'driver': ('real-radiation-driver-bank', 'bfe971197058fed286bc23ae169c2d7cb1dda8ffa60f0a34d0348ab849da2029'),
 }
 REPLAYS = {
     'cloud': ('cloud-clean-replay.json', 'cloud_replay.py', 'r9.pristine-real-cloudiness-replay/v1'),

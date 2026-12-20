@@ -138,7 +138,7 @@ fn main() {
             unpack += clock.elapsed();
             let clock = Instant::now();
             if !declaration.is_lambert() {
-                let _ = mapped_engine::grib::regular_latlon_frame(message, &raw_values)
+                let _ = mapped_engine::grib::regular_latlon_frame(message, &raw_values, *index, source)
                     .expect("frame export");
             }
             export += clock.elapsed();

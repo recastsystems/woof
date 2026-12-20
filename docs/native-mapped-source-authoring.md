@@ -320,7 +320,11 @@ a `woof hex export --field-set full --window region-latlon:CLAT,CLON,W_KM,H_KM`
 frame set is a WOOF-ArWen domain's initial and boundary source. Lat-lon export
 frames carry CF 1-D `lat`, `lon`, `Time`, `bottom_top`, `bottom_top_stag` and
 `soil_layers_stag` coordinates (rw_mpas_convert writes them on every lat-lon
-window). The row declares no boundary cadence of its own -- the spacing is
+window). `woof domain --source hex-global` prints that export line with its
+window filled in: it holds the root domain's whole footprint and 10 cells of a
+60 km parent (5.4 degrees) on every side, room for the land/water matching
+search and the interpolation stencil of every root point. Use one `--out` per
+window. The row declares no boundary cadence of its own -- the spacing is
 whatever the export carries -- so `woof domain` takes it from `--cadence`,
 and the frames handed to `woof prep` are the ones covering the run's window
 (f00/f03/f06 of a 3-hourly export for a 6 h run from the export's first
@@ -333,9 +337,14 @@ three 60 km hex frames):
 woof domain --source hex-global --cadence 3 --point 36,-91 --root-dx 3 \
   --point-extent-km 900 --hours 6 --cycle 2026-10-16T00 --name hexarwen \
   --out hexarwen.toml
+#    it prints the export of the hex run (RUN) that covers this domain:
+#    woof hex export RUN --field-set full --window region-latlon:35.95,-91.00,1926,1945 --out data/hexarwen
 # 2. stage the geography this config reads (woof check names any dataset
-#    still missing, with this same remedy)
+#    still missing, with this same remedy), and the 3 km suite's tables: the
+#    Thompson fork set and the mp_physics 28 aerosol climatology, which a
+#    forecast that finds them missing downloads while it holds the card
 woof fetch-geog --config hexarwen.toml
+woof fetch-tables --wif --thompson-fork
 # 3. prepare from the frames covering the window; the manifest path is
 #    written by prep (authored), not supplied
 woof prep --source hex-global \
@@ -354,3 +363,36 @@ woof sim prepared --experiment-config hexarwen.toml \
   --wps-namelist hexarwen.namelist.wps --outdir prepared-forecast \
   --render-products all
 ```
+
+The frames are not the whole start. As for every source, the preparation
+replaces the land fields below on each domain's grid, d01 and every nest, and
+names each step on stderr (`note: snow: ...`, `note: soil moisture: ...`) and
+in the preparation receipt. A source that cannot be fetched or read leaves the
+frames' value for that run, with a warning; it never stops a preparation.
+
+- **Snow** (`woof/data/snow/snow-analysis.v1.json`). Where NOHRSC's masked
+  CONUS SNODAS analysis covers a land cell, its newest 06Z analysis at or
+  before the start, at most 36 h old, replaces the frames' snow water and depth
+  with the mean of the analysis pixels in the cell. Cells outside it keep the
+  frames' snow. `WOOF_SNOW_ANALYSIS=off` keeps the frames' snow everywhere.
+- **Soil moisture** (`woof/data/soil/land-state.v1.json`;
+  [how it is converted](soil-texture-downscaling.md#soil-water-from-another-land-model)). The frames carry
+  hex's Noah soil (0-10-40-100-200 cm). For a RUC land surface
+  (`sf_surface_physics = 3`, in the suite `woof domain` emits for this source
+  when the finest grid is convection-permitting, such as 3 km) each layer is
+  carried over as a soil-moisture index onto RUC's hydraulics.
+  Then, where HRRR's CONUS grid covers a land cell, HRRR's own RUC soil
+  moisture at the start (`wrfprsf00` of the HRRR cycle at the WOOF-ArWen start
+  time, from NOAA's HRRR archive on AWS; a start on the hour, from 30 Sep 2014)
+  replaces it. A Noah or Noah-MP land surface (the suite emitted for a 12 km
+  grid alone) takes the frames' moisture as it is.
+  `WOOF_SOIL_LAND_STATE=off` turns off both steps: the frames' moisture is
+  copied as stock WRF copies it.
+
+Two more inputs join at their own steps. `woof sim` starts Great Lakes cells
+from NOAA's GLSEA water temperature and ice (`lake_state_source = "auto"`, the
+default; `"forcing"` keeps the frames' lakes).
+The convection-permitting suite's aerosol-aware Thompson (`mp_physics = 28`)
+takes its initial and boundary aerosol from WRF's monthly water- and
+ice-friendly climatology, which `woof prep` stages (`woof fetch-tables
+--wif`).

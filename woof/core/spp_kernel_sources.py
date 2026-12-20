@@ -137,7 +137,7 @@ def specialized_source(name: str, *, capacity: int = 40, kernel_dir=None,
     if defines and name != "mynn_surface":
         raise ValueError(f"no SPP define route for {name!r}")
     for key, value in defines:
-        if (key, value) not in (("MYNN_SFCLAY_GSL_WRF39", 1), ("OCEAN_WAVE_ROUGHNESS", 1), ("OCEAN_SPP_SURFACE", 1)):
+        if (key, value) not in (("MYNN_SFCLAY_GSL_WRF39", 1), ("MYNN_SFCLAY_ANISO", 1), ("OCEAN_WAVE_ROUGHNESS", 1), ("OCEAN_SPP_SURFACE", 1)):
             raise ValueError(f"unknown MYNN surface SPP define {key}={value}")
     if name == "gf":
         if type(capacity) is not int or capacity < 1:

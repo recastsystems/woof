@@ -41,6 +41,11 @@ import pytest
 # default select it themselves (test_numerics.py).
 os.environ["WOOF_HEX_NUMERICS"] = "strict"
 os.environ["GPUWM_NUMERICS"] = "strict"
+# The mesh cache (woof.hex.mesh_cache, on by default under the cache root) is off for the battery: a test's stand-in
+# for the mesh stage must never store an entry in the runner's own cache. Its tests name a folder of their own.
+os.environ["WOOF_HEX_MESH_CACHE"] = "off"
+# No test downloads geography: a door run on a stand-in stage would fetch 2.7 GB on a machine that has none.
+os.environ["WOOF_GEOG_FETCH"] = "off"
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,6 +122,11 @@ os.environ.setdefault("WOOF_HEX_PREP_CACHE", "off")
 # Kernel caching has its own switch. Keep test compiles out of the user's
 # cache as well; cache tests opt in with an isolated directory.
 os.environ.setdefault("WOOF_HEX_KERNEL_PREWARM", "off")
+# The host-memory budget keeps its holders host-wide (first_look.budget_holders, /dev/shm): a test session
+# keeps its own, so its steps neither wait for nor count another session's.
+if "WOOF_HEX_HOST_BUDGET_DIR" not in os.environ:   # removed at the end: every run left one in the temporary folder
+    os.environ["WOOF_HEX_HOST_BUDGET_DIR"] = __import__("tempfile").mkdtemp(prefix="gpuwm-hex-budget-")
+    __import__("atexit").register(__import__("shutil").rmtree, os.environ["WOOF_HEX_HOST_BUDGET_DIR"], True)
 
 # The MPAS route's first-use physics-resources build is off for the battery.
 # THE BREAKAGE THIS PREVENTS: a test that registers hex-cuda slots without a
@@ -141,6 +151,8 @@ os.environ.setdefault("HEX_SITE_FILE", os.devnull)
 # test_engine_route_multihost left the halo transport on nccl, so a shared-memory rank test took the NCCL bootstrap;
 # test_derived_species_row left mp_tempo@900 registered, so the selector lookup and the frame labels met a row their
 # tests never made. tests/test_run_state_restored.py pins the restore.
+# The compiles' memory budget is the same kind of state (20 Dec 2026): a gfs_v17 door test left its run's price in
+# woof.hex.compile_memory, and the compile pool's default read 2 workers where 8 were due.
 # (WOOF) "WOOF_" too: the rename spells the hex knobs WOOF_HEX_*, and with GPUWM_ alone a door's
 # WOOF_HEX_PROCESS_TRANSPORT=nccl outlived its test (tests/test_run_state_restored.py)
 _RUN_KNOB_PREFIXES = ("GPUWM_", "WOOF_", "NCCL_", "BINDER_", "HEX_")
@@ -162,7 +174,12 @@ def _process_run_state_restored():
         os.environ.pop(name, None)
     from woof.hex import species_row
     engine_rows = dict(species_row._ENGINE_ROWS)
+    from woof.hex import compile_memory
+    compile_state = [(held, dict(held)) for held in (compile_memory._held_for_run, compile_memory._shared_by)]
+    numerics_state = _numerics_state()
     yield
+    for held, before in compile_state:
+        held.update(before)
     for name in set(_run_knobs()) - set(knobs):
         os.environ.pop(name, None)
     for name, value in knobs.items():
@@ -171,6 +188,35 @@ def _process_run_state_restored():
     if species_row._ENGINE_ROWS != engine_rows:
         species_row._ENGINE_ROWS.clear()
         species_row._ENGINE_ROWS.update(engine_rows)
+    _restore_numerics_state(numerics_state)
+
+
+# The process numerics mode of woof.hex.numerics and of the engine (woof.numerics) is module state, not environment:
+# THE BREAKAGE THIS PREVENTS (hex 0.7.7 fold, G0 on the installed pair): since hex asks the engine to agree on one
+# mode per process (numerics._check_engine -> woof.numerics.select), the engine mode bound strict by the battery's
+# first compile (GPUWM_NUMERICS=strict above) refused every later fast test in the same worker with "process numerics
+# is already strict; requested fast needs a fresh process" (shortwave dispatch, GF compile cache, FCT replay, the fast
+# front door), and the global door priced a gfs_v17 card under the wrong mode, depending only on test order. Each
+# test starts with the engine mode unbound, as in a fresh process (it is read from the environment at the first
+# compile), and ends with the numerics state it found.
+def _numerics_state():
+    from woof.hex import numerics as hex_numerics
+    try:
+        from woof import numerics as engine_numerics
+    except ModuleNotFoundError:
+        engine_numerics = None
+    state = (hex_numerics._mode, hex_numerics._bound,
+             engine_numerics, None if engine_numerics is None else getattr(engine_numerics, "_mode", None))
+    if engine_numerics is not None and hasattr(engine_numerics, "_mode"):
+        engine_numerics._mode = None
+    return state
+
+
+def _restore_numerics_state(state):
+    from woof.hex import numerics as hex_numerics
+    hex_numerics._mode, hex_numerics._bound = state[0], state[1]
+    if state[2] is not None and hasattr(state[2], "_mode"):
+        state[2]._mode = state[3]
 
 
 @pytest.fixture
@@ -243,8 +289,13 @@ def _cupy_scope(source: str) -> tuple[bool, frozenset[str]]:
 
     functions: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _touches(node):
-            functions.add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Some device tests reach CUDA through a helper. Their explicit
+            # ownership check must still put them on the gpu selector.
+            owned = any(isinstance(part, ast.Constant) and part.value == "HEX_TEST_CUDA"
+                        for decorator in node.decorator_list for part in ast.walk(decorator))
+            if owned or _touches(node):
+                functions.add(node.name)
     return whole_module, frozenset(functions)
 
 
@@ -522,6 +573,7 @@ _NOT_CARRIED_FILES = {
     "test_s2s_renderer_packaging.py": "gpuwm-hex's setup.py",
     "test_gpmetis_bundled.py": "gpuwm-hex's vendored METIS sources (third_party/); hex_gpmetis ships prebuilt",
     "test_repin_source_tables.py": "gpuwm-hex's repository layout, where its repin tool runs",
+    "test_no_woof_module_imports.py": "a rule of gpuwm-hex's own package, which must not import WOOF; here it is WOOF's",
 }
 _NOT_CARRIED_TESTS = {
     "test_engine_bridges_bundled.py::test_source_prebuilts_match_this_tree_so_publish_can_build":
@@ -544,6 +596,9 @@ _NOT_CARRIED_TESTS = {
     "test_physics_route_resources.py::test_the_pool_transport_takes_the_cpus_it_may_use":
         "gpuwm-hex's rust/physics-pool crate",
     "test_libm_batch_packaged.py::test_setup_names_the_bridge_by_the_runtime_source_key": "gpuwm-hex's setup.py",
+    "test_engine_support.py::test_the_minimum_the_range_and_the_list_agree": "gpuwm-hex's dependency on a gpuwm package",
+    "test_engine_support.py::test_the_pages_quote_the_sentence": "gpuwm-hex's dependency on a gpuwm package",
+    "test_engine_support.py::test_the_manual_quotes_the_feature_table": "gpuwm-hex's dependency on a gpuwm package",
 }
 #: a fixture that loads gpuwm-hex's setup.py
 _NOT_CARRIED_FIXTURES = {"hexsetup": "gpuwm-hex's setup.py"}
@@ -560,3 +615,34 @@ def _not_carried_folded(item: pytest.Item) -> str | None:
             or next((why for name, why in _NOT_CARRIED_FIXTURES.items()
                      if name in getattr(item, "fixturenames", ())), None))
     return None if what is None else f"{NOT_CARRIED_FOLDED}: {what}"
+
+
+@pytest.fixture(scope="module")
+def cpu_adjoint_imports():
+    """Permit the CPU adjoint doubles to load before replacing the array backend.
+
+    The gather and tape modules import CuPy even on the CPU leg. Do not
+    let this import (or modules retaining it) survive into another test.
+    """
+    import importlib.util
+    import sys
+    import numpy as np
+
+    if importlib.util.find_spec("cupy") is not None:
+        yield
+        return
+
+    before = set(sys.modules)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, "cupy", np)
+        try:
+            yield
+        finally:
+            for name in sorted(set(sys.modules) - before, reverse=True):
+                if not name.startswith("woof.hex."):
+                    continue
+                module = sys.modules.pop(name)
+                parent, _, key = name.rpartition(".")
+                package = sys.modules.get(parent)
+                if package and vars(package).get(key) is module:
+                    delattr(package, key)

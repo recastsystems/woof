@@ -339,9 +339,10 @@ pub unsafe extern "C" fn gpuwm_regular_cyclic_bilinear_f32(
         let output_address = output as usize;
         let error = AtomicI32::new(OK);
         std::thread::scope(|scope| {
+            let mut handles = Vec::new();
             for (start, stop) in worker_ranges(ntarget, workers) {
                 let error = &error;
-                scope.spawn(move || {
+                handles.push(scope.spawn(move || {
                     let output_ptr = output_address as *mut f32;
                     for target_index in start..stop {
                         if error.load(Ordering::Relaxed) != OK {
@@ -378,8 +379,9 @@ pub unsafe extern "C" fn gpuwm_regular_cyclic_bilinear_f32(
                             }
                         }
                     }
-                });
+                }));
             }
+            crate::parallel::join_all(handles);
         });
         let code = error.load(Ordering::Relaxed);
         if code == OK

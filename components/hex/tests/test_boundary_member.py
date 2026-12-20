@@ -71,6 +71,29 @@ def test_one_member_still_feeds_both_rows_when_no_boundary_member_is_given(tmp_p
     assert _table_argvs(value, monkeypatch)[1] and set(_table_argvs(value, monkeypatch)[1]) == {"4"}
 
 
+def test_a_receipt_beside_the_intermediate_is_not_a_second_one(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS (a 3 km region from a generated forecast, 19 Dec 2026): a generated row's export writes
+    MET:<time>.receipt.json beside its file, both were counted, and the region stopped at its first hour."""
+    value = _regional(tmp_path, "gfs", "2026-12-07T00")
+
+    class Done:
+        returncode = 0
+
+    def run(argv, **_kw):
+        out = Path(argv[argv.index("--out-dir") + 1])
+        (out / f"MET:{out.name}").write_bytes(b"")
+        (out / f"MET:{out.name}.receipt.json").write_text("{}")
+        return Done()
+
+    monkeypatch.setattr(door.subprocess, "run", run)
+    result = door._stage_intermediate_from_table(type("A", (), {"workers": 1})(), value,
+                                                 type("S", (), {"note": print}))
+    assert result["returncode"] == 0 and result["files"] >= 2
+    met = Path(value["paths"]["met"])
+    assert all((met / f"MET:f{lead:03d}").is_symlink() for lead in (0, 6))
+    assert not list(met.glob("MET:*.receipt.json"))
+
+
 @pytest.mark.parametrize("extra", [("--source", "gfs", "--boundary-source", "gefs", "--member", "4"),
                                    ("--source", "gefs", "--member", "3", "--boundary-cycle", "2026-12-06T18"),
                                    ("--source", "gefs", "--member", "3", "--boundary-source", "ifs-ens")])

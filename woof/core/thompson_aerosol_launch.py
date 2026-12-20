@@ -121,17 +121,22 @@ def hail_aware_scope(enabled: bool):
 
 
 @lru_cache(maxsize=None)
-def _hail_module(name: str):
-    """Compile the hail image with its measured noncontracting arithmetic."""
+def _hail_module(name: str, deep: tuple[tuple[str, int], ...] = ()):
+    """Compile the hail image with its measured noncontracting arithmetic.
+
+    ``deep`` raises the fallout capacity for a column deeper than 256
+    levels (woof.core.thompson_deep); empty, the image is the shipped one.
+    """
     import cupy as cp
     from woof import nvrtc_ptx_cache
     from woof.core.kernels import module_source_int_defines, MODULE_KEY_ROOT
     from woof.certify.kernel_manifest import record_module
     from woof.kernel_compile_notice import observe_module_compile
     from woof.physics_params import note_compiled
-    source = module_source_int_defines(name, HAIL_DEFINES)
+    source = module_source_int_defines(name, HAIL_DEFINES + tuple(deep))
     options = ("-std=c++17", "--ftz=false", "--fmad=false")
-    key = f"{MODULE_KEY_ROOT}:{name}[THOMPSON_AA_HAIL=1]"
+    key = f"{MODULE_KEY_ROOT}:{name}[THOMPSON_AA_HAIL=1]" + "".join(
+        f"[{define}={value}]" for define, value in deep)
     with observe_module_compile(key):
         image, _ = nvrtc_ptx_cache.compile_using_nvrtc(source, options, None, name + ".cu")
         module = cp.cuda.function.Module()
@@ -142,19 +147,35 @@ def _hail_module(name: str):
     return module
 
 
-def aerosol_kernel(module: str, func: str):
-    """``get_kernel(module, func)`` compiled for the active generation."""
+def aerosol_kernel(module: str, func: str,
+                   deep: tuple[tuple[str, int], ...] = ()):
+    """``get_kernel(module, func)`` compiled for the active generation.
+
+    ``deep`` (``woof.core.thompson_deep.capacity_defines``) compiles a
+    column fallout symbol at a capacity deeper than 256 levels on the same
+    route; empty, every route is exactly the shipped one.
+    """
+    deep = tuple(deep)
     if _HAIL_AWARE.get():
-        return _hail_module(module).get_function(func)
+        return (_hail_module(module, deep) if deep
+                else _hail_module(module)).get_function(func)
     if _ACTIVE_VERSION.get() == "wrf_39_noaa":
-        return get_kernel_int_defines(module, func, WRF39_DEFINES)
+        return get_kernel_int_defines(module, func, WRF39_DEFINES + deep)
     if not func.startswith("thompson_aa_probe_") and module != "thompson_aerosol_probe":
         # WOOF_THOMPSON_F32 (3.0.12): the unit's binary32 form ("<module>_f32").  Named
         # imports: the preparation package stages this module, and the classic router
         # (thompson_f32.install_launch_router) would pull the forecast executor into it.
         from woof.core.thompson_f32 import aerosol_get_kernel, enabled
         if enabled():
+            if deep:
+                from woof.core.thompson_deep import aerosol_binary32_module
+                from woof.core.thompson_f32 import _Binary32Launch
+                ((_, tier),) = deep
+                return _Binary32Launch(
+                    aerosol_binary32_module(module, tier).get_function(func))
             return aerosol_get_kernel(module, func)
+    if deep:
+        return get_kernel_int_defines(module, func, deep)
     return get_kernel(module, func)
 
 

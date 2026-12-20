@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from ..netcdf_lock import NETCDF
 
 TEMPO_START = "tempo-start"
 _TEMPO_START_VERSION = 1
@@ -56,7 +57,7 @@ def tempo_start_costs(grid: Path, init: Path) -> np.ndarray:
     """One relative TEMPO work estimate per grid cell, from the first init record."""
     from netCDF4 import Dataset
 
-    with Dataset(grid) as mesh, Dataset(init) as state:
+    with NETCDF, Dataset(grid) as mesh, Dataset(init) as state:
         grid_ids = mesh.variables.get("indexToCellID")
         state_ids = state.variables.get("indexToCellID")
         order_error = "TEMPO start costs need identical indexToCellID order in the grid and init"

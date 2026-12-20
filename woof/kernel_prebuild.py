@@ -76,25 +76,30 @@ def install_recorder(path=None) -> bool:
 
     cached = compiler._compile_with_cache_cuda
 
-    def recording_cached(source, options, arch, extra_source=None, backend="nvrtc",
-                         enable_cooperative_groups=False, name_expressions=None,
-                         log_stream=None, cache_in_memory=False, jitify=False,
-                         to_ltoir=False):
+    def recording_cached(*args, **kwargs):
+        # Bound by the live signature: CuPy 14.3 dropped extra_source and added its header switches
+        # (woof.kernel_aot.cached_route_arguments); a fixed 14.2 signature refused 14.3's keyword call.
         try:
-            _append(target, {
-                "route": "cupy", "source": source, "options": list(options),
-                "extra_source": extra_source, "backend": backend,
-                "enable_cooperative_groups": bool(enable_cooperative_groups),
+            from woof.kernel_aot import cached_route_arguments
+            bound = cached_route_arguments(cached, args, kwargs)
+            arch = bound.get("arch")
+            name_expressions = bound.get("name_expressions")
+            row = {
+                "route": "cupy", "source": bound["source"], "options": list(bound.get("options") or ()),
+                "extra_source": bound.get("extra_source"), "backend": bound.get("backend", "nvrtc"),
+                "enable_cooperative_groups": bool(bound.get("enable_cooperative_groups", False)),
                 "name_expressions": (None if name_expressions is None
                                      else list(name_expressions)),
-                "jitify": bool(jitify), "to_ltoir": bool(to_ltoir),
-                "cache_in_memory": bool(cache_in_memory),
-                "recorded_arch": None if arch is None else str(arch)})
+                "jitify": bool(bound.get("jitify", False)), "to_ltoir": bool(bound.get("to_ltoir", False)),
+                "cache_in_memory": bool(bound.get("cache_in_memory", False)),
+                "recorded_arch": None if arch is None else str(arch)}
+            for switch in _HEADER_SWITCHES:
+                if switch in bound:
+                    row[switch] = bool(bound[switch])
+            _append(target, row)
         except Exception:  # noqa: BLE001 - a record must never fail a compile
             pass
-        return cached(source, options, arch, extra_source, backend,
-                      enable_cooperative_groups, name_expressions, log_stream,
-                      cache_in_memory, jitify, to_ltoir)
+        return cached(*args, **kwargs)
 
     direct = nvrtc_ptx_cache.compile_using_nvrtc
 
@@ -119,6 +124,31 @@ def install_recorder(path=None) -> bool:
     nvrtc_ptx_cache.compile_using_nvrtc = recording_direct
     _INSTALLED = True
     return True
+
+
+#: CuPy 14.3's switches of its cached route: its bundled and toolkit header folders, added inside the function.
+_HEADER_SWITCHES = ("use_bundled_headers", "use_toolkit_headers")
+
+
+def _cached_call(compiler, row, arch) -> dict:
+    """A recorded cached-route request as keyword arguments of the loaded CuPy's ``_compile_with_cache_cuda``.
+
+    CuPy 14.2 takes ``extra_source`` (only its cache key reads it); 14.3 takes its header switches instead.  A
+    record carries what its recording CuPy passed, and each is given where the loaded function names it."""
+    import inspect
+    call = {"source": row["source"], "options": tuple(row["options"]), "arch": arch,
+            "extra_source": row.get("extra_source"), "backend": row.get("backend", "nvrtc"),
+            "enable_cooperative_groups": row.get("enable_cooperative_groups", False),
+            "name_expressions": row.get("name_expressions"), "log_stream": None,
+            "cache_in_memory": False, "jitify": row.get("jitify", False), "to_ltoir": row.get("to_ltoir", False)}
+    for switch in _HEADER_SWITCHES:
+        if switch in row:
+            call[switch] = bool(row[switch])
+    try:
+        accepted = inspect.signature(compiler._compile_with_cache_cuda).parameters
+    except (TypeError, ValueError):
+        return {key: value for key, value in call.items() if key not in _HEADER_SWITCHES}
+    return {key: value for key, value in call.items() if key in accepted}
 
 
 def _records(path: Path):
@@ -163,12 +193,7 @@ def build(record_paths, arches, *, cache_dir) -> dict:
                 if active():
                     compile_aot(row["source"],tuple(row["options"]),arch)
                 elif row["route"] == "cupy":
-                    compiler._compile_with_cache_cuda(
-                        row["source"], tuple(row["options"]), arch,
-                        row.get("extra_source"), row.get("backend", "nvrtc"),
-                        row.get("enable_cooperative_groups", False),
-                        row.get("name_expressions"), None,
-                        False, row.get("jitify", False), row.get("to_ltoir", False))
+                    compiler._compile_with_cache_cuda(**_cached_call(compiler, row, arch))
                 else:
                     nvrtc_ptx_cache.compile_using_nvrtc(
                         row["source"], tuple(row["options"]), arch,

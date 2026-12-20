@@ -1,0 +1,1498 @@
+--- a/gpuwm/core/kernels/thompson.cu
++++ b/gpuwm/core/kernels/thompson.cu
+@@ -3549,8 +3549,7 @@ extern "C" __global__ void thompson_warm_process_network(
+         const float taud = 0.5f * (
+             tau_diameter + fabsf(tau_diameter)) + 1.0e-12f;
+         const float tau = 3.72f / (cloud_mass * taud);
+-        autoconversion_rate = fmin(
+-            (double)(cloud_mass / dt), (double)(zeta / tau));
++        autoconversion_rate = (double)(zeta / tau);
+         autoconversion_number_rate = autoconversion_rate
+             / (double)(am_r * 12.0f * 10.0f
+                        * 50.0e-6f * 50.0e-6f * 50.0e-6f);
+@@ -3590,28 +3589,27 @@ extern "C" __global__ void thompson_warm_process_network(
+             const float rate = rhof * coefficient * collision_efficiency
+                 * cloud_mass * intercept
+                 * powf(rain_lambda + 195.0f, -4.0f);
+-            accretion_rate = fmin(
+-                (double)(cloud_mass / dt), (double)rate);
+-        }
+-    }
+-
+-    const double cloud_sink = autoconversion_rate + accretion_rate;
+-    const double cloud_rate_limit = (double)cloud_mass / (double)dt;
+-    if (cloud_sink > cloud_rate_limit && cloud_sink > 0.0) {
+-        const double ratio = cloud_rate_limit / cloud_sink;
+-        autoconversion_rate *= ratio;
+-        accretion_rate *= ratio;
+-        // WRF v4.6.1 intentionally does not rescale pnr_wau here.  The later
+-        // rain-number diameter bound consumes the original number rate.
+-    }
+-
+-    const float mass_tendency = (float)(
+-        (autoconversion_rate + accretion_rate) * (double)orho);
++            accretion_rate = (double)rate;
++        }
++    }
++
++const double bdt=(double)dt/rho;
++    const double dc=bdt*(fmax(0.0,-(-autoconversion_rate))+fmax(0.0,-(-accretion_rate)));
++    const double bc=dc>qc[idx] ? qc[idx]/dc : 1.0;
++    const double dr=bdt*(fmax(0.0,-(autoconversion_rate))+fmax(0.0,-(accretion_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double a0=fmin(fmin(1.0,(fmax(0.0,-(-autoconversion_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(autoconversion_rate))>0.0 ? br : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(-accretion_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(accretion_rate))>0.0 ? br : 1.0));
++    const double leftc=(dc>=qc[idx] ? 0.0 : qc[idx]-dc)+bdt*(fmax(0.0,-(-autoconversion_rate))*(bc-a0)+fmax(0.0,-(-accretion_rate))*(bc-a1));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(autoconversion_rate))*(br-a0)+fmax(0.0,-(accretion_rate))*(br-a1));
++    autoconversion_rate *= a0; autoconversion_number_rate *= a0;
++    accretion_rate *= a1;
++    const double newc=leftc+bdt*(fmax(0.0,-autoconversion_rate)+fmax(0.0,-accretion_rate));
++    const double newr=leftr+bdt*(fmax(0.0,autoconversion_rate)+fmax(0.0,accretion_rate));
+     const float number_tendency = (float)(
+         (autoconversion_number_rate - self_collection_number_rate)
+         * (double)orho);
+-    qc[idx] = fmaxf(0.0f, qc[idx] - mass_tendency * dt);
+-    qr[idx] = fmaxf(0.0f, qr[idx] + mass_tendency * dt);
++    qc[idx]=newc; qr[idx]=newr;
+     nr[idx] = fmaxf(0.0f, nr[idx] + number_tendency * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+ }
+@@ -3823,8 +3821,7 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+         const float taud = 0.5f
+             * (tau_diameter + fabsf(tau_diameter)) + 1.0e-12f;
+         const float tau = 3.72f / (cloud_mass * taud);
+-        autoconversion_rate = fmin(
+-            (double)(cloud_mass * inverse_dt), (double)(zeta / tau));
++        autoconversion_rate = (double)(zeta / tau);
+         autoconversion_number_rate = autoconversion_rate
+             / (double)(am_r * 12.0f * 10.0f
+                        * 50.0e-6f * 50.0e-6f * 50.0e-6f);
+@@ -3851,11 +3848,9 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 (rain_bin - 1) + 100 * (cloud_bin - 1)];
+             const float coefficient = pi * 0.25f * 4854.0f * 6.0f;
+             const float intercept = rain_number * (float)rain_lambda;
+-            rain_cloud_rate = fmin(
+-                (double)(cloud_mass * inverse_dt),
+-                (double)(rho_factor * coefficient * efficiency
++            rain_cloud_rate = (double)(rho_factor * coefficient * efficiency
+                     * cloud_mass * intercept
+-                    * powf((float)rain_lambda + 195.0f, -4.0f)));
++                    * powf((float)rain_lambda + 195.0f, -4.0f));
+         }
+     }
+ 
+@@ -3897,10 +3892,8 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+             const float moment = thompson_field_a(tc0, 2.55f)
+                 * powf(snow_second_moment,
+                        thompson_field_b(tc0, 2.55f));
+-            snow_cloud_rate = fmin(
+-                (double)(cloud_mass * inverse_dt),
+-                (double)(rho_factor * pi * 0.25f * 40.0f
+-                    * efficiency * cloud_mass * moment));
++            snow_cloud_rate = (double)(rho_factor * pi * 0.25f * 40.0f
++                    * efficiency * cloud_mass * moment);
+         }
+     }
+ 
+@@ -3973,15 +3966,6 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 rain_snow_graupel_rate = tmr_racs1[table_idx]
+                     + tcr_sacr1[table_idx] + tcs_racs1[table_idx]
+                     + tms_sacr1[table_idx];
+-                rain_snow_rain_rate = fmax(
+-                    (double)(-rain_mass * inverse_dt),
+-                    rain_snow_rain_rate);
+-                rain_snow_snow_rate = fmax(
+-                    (double)(-snow_mass * inverse_dt),
+-                    rain_snow_snow_rate);
+-                rain_snow_graupel_rate = fmin(
+-                    (double)((rain_mass + snow_mass) * inverse_dt),
+-                    rain_snow_graupel_rate);
+                 rain_snow_number_rate = tnr_racs1[table_idx]
+                     + tnr_racs2[table_idx] + tnr_sacr1[table_idx]
+                     + tnr_sacr2[table_idx];
+@@ -3992,9 +3976,6 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 rain_snow_snow_rate = -tcs_racs1[table_idx]
+                     - tms_sacr1[table_idx] + tmr_racs2[table_idx]
+                     + tcr_sacr2[table_idx];
+-                rain_snow_snow_rate = fmax(
+-                    (double)(-snow_mass * inverse_dt),
+-                    rain_snow_snow_rate);
+                 rain_snow_rain_rate = -rain_snow_snow_rate;
+             }
+         }
+@@ -4010,18 +3991,14 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 graupel_intercept_bin, graupel_mass_bin,
+                 rain_intercept_bin, rain_bin);
+             if (wet_bulb < 273.15f) {
+-                rain_graupel_graupel_rate = fmin(
+-                    (double)(rain_mass * inverse_dt),
+-                    tmr_racg[table_idx] + tcr_gacr[table_idx]);
++                rain_graupel_graupel_rate = tmr_racg[table_idx] + tcr_gacr[table_idx];
+                 rain_graupel_rain_rate =
+                     -rain_graupel_graupel_rate;
+                 rain_graupel_rain_number_rate = fmin(
+                     (double)(rain_number * inverse_dt),
+                     tnr_racg[table_idx] + tnr_gacr[table_idx]);
+             } else {
+-                rain_graupel_rain_rate = fmin(
+-                    (double)(graupel_mass * inverse_dt),
+-                    tcg_racg[table_idx]);
++                rain_graupel_rain_rate = tcg_racg[table_idx];
+                 rain_graupel_graupel_rate =
+                     -rain_graupel_rain_rate;
+                 rain_graupel_number_rate = fmin(
+@@ -4064,9 +4041,7 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 * (double)(wet_bulb - 273.15f)
+                 * (rain_snow_rain_rate + snow_cloud_rate);
+         }
+-        snow_melt_rate = fmin(
+-            (double)(snow_mass * inverse_dt),
+-            fmax(0.0, snow_melt_rate));
++        snow_melt_rate = fmax(0.0, snow_melt_rate);
+         if (snow_melt_rate > 0.0) {
+             snow_melt_number_rate =
+                 (double)snow_number / (double)snow_mass * snow_melt_rate
+@@ -4096,9 +4071,7 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 * pow(inverse_lambda, 2.945));
+         graupel_melt_rate = (double)(tempc * conductivity
+             - 2.5e6f * diffusivity * vapor_deficit) * melt_moment;
+-        graupel_melt_rate = fmin(
+-            (double)(graupel_mass * inverse_dt),
+-            fmax(0.0, graupel_melt_rate));
++        graupel_melt_rate = fmax(0.0, graupel_melt_rate);
+         if (graupel_melt_rate > 0.0) {
+             graupel_melt_number_rate = graupel_melt_rate
+                 * (double)graupel_number / (double)graupel_mass
+@@ -4149,8 +4122,6 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 * ssati * saturated_density
+                 * (0.86f * snow_first_moment
+                    + ventilation * snow_ventilation_moment));
+-            snow_vapor_rate = fmax(
+-                (double)(-snow_mass * inverse_dt), snow_vapor_rate);
+         }
+         if (l_qg && graupel_melt_rate <= 0.0) {
+             const double inverse_lambda = 1.0 / graupel_lambda;
+@@ -4163,9 +4134,6 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+                 * ssati * saturated_density) * graupel_intercept
+                 * (0.86 * pow(inverse_lambda, 2.0)
+                    + (double)ventilation * pow(inverse_lambda, 2.945));
+-            graupel_vapor_rate = fmax(
+-                (double)(-graupel_mass * inverse_dt),
+-                graupel_vapor_rate);
+             graupel_vapor_number_rate = graupel_vapor_rate
+                 * (double)graupel_number / (double)graupel_mass;
+         }
+@@ -4176,7 +4144,7 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+         if (vapor_sum < -1.0e-15 && vapor_sum < vapor_limit) {
+             const double ratio = vapor_limit / vapor_sum;
+             snow_vapor_rate *= ratio;
+-            graupel_vapor_rate *= ratio;
++            graupel_vapor_rate *= ratio; graupel_vapor_number_rate*=ratio;
+             // WRF deliberately leaves png_gde held when this shared vapor
+             // limiter rescales prg_gde.
+         }
+@@ -4193,60 +4161,47 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+     // WRF conservation order: cloud, rain, snow, graupel, then restore the
+     // paired collision transfers.  Number rates intentionally remain held
+     // when a mass limiter scales its corresponding process.
+-    double cloud_sink = autoconversion_rate + rain_cloud_rate
+-        + snow_cloud_rate + graupel_cloud_rate;
+-    if (cloud_sink > (double)(cloud_mass * inverse_dt)
+-            && cloud_sink > 0.0) {
+-        const double ratio = (double)(cloud_mass * inverse_dt) / cloud_sink;
+-        autoconversion_rate *= ratio;
+-        rain_cloud_rate *= ratio;
+-        snow_cloud_rate *= ratio;
+-        graupel_cloud_rate *= ratio;
+-        cloud_sink = (double)(cloud_mass * inverse_dt);
+-    }
+-
+-    double rain_sum = rain_snow_rain_rate + rain_graupel_rain_rate;
+-    if (rain_active
+-            && rain_sum < (double)(-rain_mass * inverse_dt)) {
+-        const double ratio =
+-            (double)(-rain_mass * inverse_dt) / rain_sum;
+-        rain_snow_rain_rate *= ratio;
+-        rain_graupel_rain_rate *= ratio;
+-    }
+-
+-    double snow_sum = snow_vapor_rate
+-        + rain_snow_snow_rate - snow_melt_rate;
+-    if (l_qs
+-            && snow_sum < (double)(-snow_mass * inverse_dt)) {
+-        const double ratio = (double)(-snow_mass * inverse_dt) / snow_sum;
+-        snow_vapor_rate *= ratio;
+-        rain_snow_snow_rate *= ratio;
+-        snow_melt_rate *= ratio;
+-    }
+-    double graupel_sum =
+-        graupel_vapor_rate + rain_graupel_graupel_rate
+-        - graupel_melt_rate;
+-    if (l_qg
+-            && graupel_sum < (double)(-graupel_mass * inverse_dt)) {
+-        const double ratio =
+-            (double)(-graupel_mass * inverse_dt) / graupel_sum;
+-        graupel_vapor_rate *= ratio;
+-        rain_graupel_graupel_rate *= ratio;
+-        graupel_melt_rate *= ratio;
+-    }
+-    double paired;
+-    if (wet_bulb > 273.15f) {
+-        paired = fmin(
+-            fabs(rain_snow_rain_rate), fabs(rain_snow_snow_rate));
+-        rain_snow_rain_rate = copysign(paired, rain_snow_rain_rate);
+-        rain_snow_snow_rate = -rain_snow_rain_rate;
+-    }
+-    paired = fmin(
+-        fabs(rain_graupel_rain_rate),
+-        fabs(rain_graupel_graupel_rate));
+-    rain_graupel_rain_rate = copysign(
+-        paired, rain_graupel_rain_rate);
+-    rain_graupel_graupel_rate = -rain_graupel_rain_rate;
++const double bdt=(double)dt/rho;
++    const double dc=bdt*(fmax(0.0,-(-autoconversion_rate))+fmax(0.0,-(-rain_cloud_rate))+fmax(0.0,-(-snow_cloud_rate))+fmax(0.0,-(-graupel_cloud_rate)));
++    const double bc=dc>qc[idx] ? qc[idx]/dc : 1.0;
++    const double dr=bdt*(fmax(0.0,-(autoconversion_rate))+fmax(0.0,-(rain_cloud_rate))+fmax(0.0,-(snow_melt_rate))+fmax(0.0,-(graupel_melt_rate))+fmax(0.0,-(+rain_snow_rain_rate))+fmax(0.0,-(+rain_graupel_rain_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(snow_cloud_rate))+fmax(0.0,-(-snow_melt_rate))+fmax(0.0,-(snow_vapor_rate))+fmax(0.0,-(+rain_snow_snow_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(graupel_cloud_rate))+fmax(0.0,-(-graupel_melt_rate))+fmax(0.0,-(graupel_vapor_rate))+fmax(0.0,-(+rain_snow_graupel_rate))+fmax(0.0,-(+rain_graupel_graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double dv=bdt*(fmax(0.0,-(-snow_vapor_rate))+fmax(0.0,-(-graupel_vapor_rate)));
++    const double bv=dv>qv[idx] ? qv[idx]/dv : 1.0;
++    const double a0=fmin(fmin(1.0,(fmax(0.0,-(-autoconversion_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(autoconversion_rate))>0.0 ? br : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(-rain_cloud_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(rain_cloud_rate))>0.0 ? br : 1.0));
++    const double a2=fmin(fmin(1.0,(fmax(0.0,-(-snow_cloud_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(snow_cloud_rate))>0.0 ? bs : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-graupel_cloud_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(graupel_cloud_rate))>0.0 ? bg : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(snow_melt_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(-snow_melt_rate))>0.0 ? bs : 1.0));
++    const double a5=fmin(fmin(1.0,(fmax(0.0,-(graupel_melt_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(-graupel_melt_rate))>0.0 ? bg : 1.0));
++    const double a6=fmin(fmin(1.0,(fmax(0.0,-(snow_vapor_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_vapor_rate))>0.0 ? bv : 1.0));
++    const double a7=fmin(fmin(1.0,(fmax(0.0,-(graupel_vapor_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-graupel_vapor_rate))>0.0 ? bv : 1.0));
++    const double a8=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_snow_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_snow_snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+rain_snow_graupel_rate))>0.0 ? bg : 1.0));
++    const double a9=fmin(fmin(1.0,(fmax(0.0,-(+rain_graupel_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_graupel_graupel_rate))>0.0 ? bg : 1.0));
++    const double leftc=(dc>=qc[idx] ? 0.0 : qc[idx]-dc)+bdt*(fmax(0.0,-(-autoconversion_rate))*(bc-a0)+fmax(0.0,-(-rain_cloud_rate))*(bc-a1)+fmax(0.0,-(-snow_cloud_rate))*(bc-a2)+fmax(0.0,-(-graupel_cloud_rate))*(bc-a3));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(autoconversion_rate))*(br-a0)+fmax(0.0,-(rain_cloud_rate))*(br-a1)+fmax(0.0,-(snow_melt_rate))*(br-a4)+fmax(0.0,-(graupel_melt_rate))*(br-a5)+fmax(0.0,-(+rain_snow_rain_rate))*(br-a8)+fmax(0.0,-(+rain_graupel_rain_rate))*(br-a9));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(snow_cloud_rate))*(bs-a2)+fmax(0.0,-(-snow_melt_rate))*(bs-a4)+fmax(0.0,-(snow_vapor_rate))*(bs-a6)+fmax(0.0,-(+rain_snow_snow_rate))*(bs-a8));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(graupel_cloud_rate))*(bg-a3)+fmax(0.0,-(-graupel_melt_rate))*(bg-a5)+fmax(0.0,-(graupel_vapor_rate))*(bg-a7)+fmax(0.0,-(+rain_snow_graupel_rate))*(bg-a8)+fmax(0.0,-(+rain_graupel_graupel_rate))*(bg-a9));
++    const double leftv=(dv>=qv[idx] ? 0.0 : qv[idx]-dv)+bdt*(fmax(0.0,-(-snow_vapor_rate))*(bv-a6)+fmax(0.0,-(-graupel_vapor_rate))*(bv-a7));
++    autoconversion_rate *= a0; autoconversion_number_rate *= a0;
++    rain_cloud_rate *= a1;
++    snow_cloud_rate *= a2;
++    graupel_cloud_rate *= a3;
++    snow_melt_rate *= a4; snow_melt_number_rate *= a4;
++    graupel_melt_rate *= a5; graupel_melt_number_rate *= a5;
++    snow_vapor_rate *= a6;
++    graupel_vapor_rate *= a7; graupel_vapor_number_rate *= a7;
++    rain_snow_rain_rate *= a8; rain_snow_snow_rate *= a8; rain_snow_graupel_rate *= a8; rain_snow_number_rate *= a8;
++    rain_graupel_rain_rate *= a9; rain_graupel_graupel_rate *= a9; rain_graupel_number_rate *= a9; rain_graupel_rain_number_rate *= a9;
++    const double newc=leftc+bdt*(fmax(0.0,-autoconversion_rate)+fmax(0.0,-rain_cloud_rate)+fmax(0.0,-snow_cloud_rate)+fmax(0.0,-graupel_cloud_rate));
++    const double newr=leftr+bdt*(fmax(0.0,autoconversion_rate)+fmax(0.0,rain_cloud_rate)+fmax(0.0,snow_melt_rate)+fmax(0.0,graupel_melt_rate)+fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate));
++    const double news=lefts+bdt*(fmax(0.0,snow_cloud_rate)+fmax(0.0,-snow_melt_rate)+fmax(0.0,snow_vapor_rate)+fmax(0.0,+rain_snow_snow_rate));
++    const double newg=leftg+bdt*(fmax(0.0,graupel_cloud_rate)+fmax(0.0,-graupel_melt_rate)+fmax(0.0,graupel_vapor_rate)+fmax(0.0,+rain_snow_graupel_rate)+fmax(0.0,+rain_graupel_graupel_rate));
++    const double newv=leftv+bdt*(fmax(0.0,-snow_vapor_rate)+fmax(0.0,-graupel_vapor_rate));
+ 
+     // Preserve WRF's two independent post-conservation branch decisions.
+     // Snow fallout blends with the rain velocity only for actual same-call
+@@ -4278,16 +4233,10 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+     const float qg_entry_wrf = qg[idx] > 1.0e-12f ? qg[idx] : 0.0f;
+     const float ng_entry_wrf = qg[idx] > 1.0e-12f
+         ? graupel_number_per_kg[idx] : 0.0f;
+-    qc[idx] = fmaxf(0.0f,
+-        qc[idx] - (float)(cloud_sink * (double)orho) * dt);
+-    qr[idx] = fmaxf(0.0f,
+-        qr[idx] + (float)(rain_rate * (double)orho) * dt);
++    qc[idx]=newc; qr[idx]=newr;
+     nr[idx] = fmaxf(0.0f,
+         nr[idx] + (float)(rain_number_rate * (double)orho) * dt);
+-    qs[idx] = fmaxf(0.0f,
+-        qs[idx] + (float)(snow_rate * (double)orho) * dt);
+-    qg[idx] = fmaxf(0.0f,
+-        qg[idx] + (float)(graupel_rate * (double)orho) * dt);
++    qs[idx]=news; qg[idx]=newg;
+     // Keep classic ng1d raw through source and fallout tendencies.  WRF
+     // diagnoses a separate qg-based number for fallout velocity and applies
+     // the private moment's sole size bound only in the final state pass.
+@@ -4298,16 +4247,8 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+     // vapour once, at the terminal apply (:3974).  Adding the tendency to the
+     // floored working value put 1.E-10 kg/kg into every level that entered
+     // at zero, and floored levels WRF returns untouched at :2020.
+-    qv[idx] = qv[idx] - (float)(vapor_rate * (double)orho) * dt;
++    qv[idx]=newv;
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+-    // :3067-3091.  Where the post-source rain concentration is at or below R1
+-    // WRF discards the call's rain sources and removes the entry rain:
+-    // qrten = -qr1d*odts, nrten = -nr1d*odts.  The number bound above zeroes
+-    // only the number; the mass has to go too.
+-    if (!(qr[idx] * rho > 1.0e-12f)) {
+-        qr[idx] = qr_entry_wrf + (-qr_entry_wrf * inverse_dt) * dt;
+-        nr[idx] = nr_entry_wrf + (-nr_entry_wrf * inverse_dt) * dt;
+-    }
+     // :3118-3160, the graupel mass/number balance, which WRF runs for
+     // non-hail-aware Thompson too.  At or below R1 the graupel and its
+     // private number are removed; otherwise the private number is reset so
+@@ -4317,7 +4258,6 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+     {
+         const float xrg = qg[idx] * rho;
+         if (!(xrg > 1.0e-12f)) {
+-            qg[idx] = qg_entry_wrf + (-qg_entry_wrf * inverse_dt) * dt;
+             graupel_number_per_kg[idx] =
+                 ng_entry_wrf + (-ng_entry_wrf * inverse_dt) * dt;
+         } else {
+@@ -4349,7 +4289,7 @@ extern "C" __global__ void thompson_warm_frozen_source_network(
+ 
+     const float inverse_cp = 1.0f
+         / (1004.0f * (1.0f + 0.887f * qv0));
+-    const double fusion_rate = -snow_melt_rate - graupel_melt_rate
++    const double fusion_rate = snow_cloud_rate + graupel_cloud_rate -snow_melt_rate - graupel_melt_rate
+         - rain_snow_rain_rate - rain_graupel_rain_rate;
+     temperature[idx] = temp0 + (float)(
+         ((334000.0 * fusion_rate) + (2.834e6 * vapor_rate))
+@@ -4568,7 +4508,7 @@ extern "C" __global__ void thompson_rain_freezing(
+         if (total_mass > (double)rain_mass0) {
+             const double ratio = (double)rain_mass0 / total_mass;
+             ice_mass_amount *= ratio;
+-            graupel_mass_amount *= ratio;
++            graupel_mass_amount *= ratio; ice_number_amount*=ratio; graupel_number_amount*=ratio;
+         }
+     } else if (rain_mass0 > 1.0e-12f && temp0 < 235.16f) {
+         // WRF instantaneously converts sub-table supercooled rain to cloud
+@@ -5007,8 +4947,7 @@ extern "C" __global__ void thompson_cold_cloud_source_network(
+         const float taud = 0.5f
+             * (tau_diameter + fabsf(tau_diameter)) + 1.0e-12f;
+         const float tau = 3.72f / (cloud_mass * taud);
+-        autoconversion_rate = fmin(
+-            (double)(cloud_mass / dt), (double)(zeta / tau));
++        autoconversion_rate = (double)(zeta / tau);
+         autoconversion_number_rate = autoconversion_rate
+             / (double)(am_r * 12.0f * 10.0f
+                        * 50.0e-6f * 50.0e-6f * 50.0e-6f);
+@@ -5045,8 +4984,7 @@ extern "C" __global__ void thompson_cold_cloud_source_network(
+             const float rate = density_factor * coefficient * efficiency
+                 * cloud_mass * intercept
+                 * powf(rain_lambda + 195.0f, -4.0f);
+-            accretion_rate = fmin(
+-                (double)(cloud_mass / dt), (double)rate);
++            accretion_rate = (double)rate;
+         }
+     }
+ 
+@@ -5063,9 +5001,7 @@ extern "C" __global__ void thompson_cold_cloud_source_network(
+             + (size_t)37 * ((size_t)cloud_number_bin
+             + (size_t)100 * ((size_t)temp_bin
+             + (size_t)45 * (size_t)nuclei_bin));
+-        cloud_freezing_rate = fmin(
+-            (double)(cloud_mass / dt),
+-            cloud_to_ice_mass[table_idx] / (double)dt);
++        cloud_freezing_rate = cloud_to_ice_mass[table_idx] / (double)dt;
+         cloud_freezing_number_rate = fmin(
+             (double)(cloud_number / dt),
+             fmin(cloud_freezing_rate / (2.0 * 1.0e-12),
+@@ -5145,8 +5081,6 @@ extern "C" __global__ void thompson_cold_cloud_source_network(
+             const float prefactor = pi * 0.25f * 40.0f;
+             snow_riming_rate = (double)(density_factor * prefactor
+                 * efficiency * cloud_mass * snow_riming_moment);
+-            snow_riming_rate = fmin(
+-                snow_riming_rate, (double)cloud_mass / (double)dt);
+         }
+     }
+ 
+@@ -5219,41 +5153,50 @@ extern "C" __global__ void thompson_cold_cloud_source_network(
+         }
+     }
+ 
+-    const double cloud_sink = autoconversion_rate + accretion_rate
+-        + cloud_freezing_rate + snow_riming_rate + graupel_riming_rate;
+-    const double cloud_limit = (double)cloud_mass / (double)dt;
+-    double cloud_ratio = 1.0;
+-    if (cloud_sink > cloud_limit && cloud_sink > 0.0) {
+-        cloud_ratio = cloud_limit / cloud_sink;
+-        autoconversion_rate *= cloud_ratio;
+-        accretion_rate *= cloud_ratio;
+-        cloud_freezing_rate *= cloud_ratio;
+-        snow_riming_rate *= cloud_ratio;
+-        graupel_riming_rate *= cloud_ratio;
+-    }
+-
+-    const double bounded_cloud_sink = autoconversion_rate + accretion_rate
+-        + cloud_freezing_rate + snow_riming_rate + graupel_riming_rate;
+-    qc[idx] = fmaxf(0.0f, qc[idx]
+-        - (float)(bounded_cloud_sink * (double)orho) * dt);
+-    qr[idx] = fmaxf(0.0f, qr[idx]
+-        + (float)((autoconversion_rate + accretion_rate)
+-                  * (double)orho) * dt);
++const double bdt=(double)dt/rho;
++    const double dc=bdt*(fmax(0.0,-(-autoconversion_rate))+fmax(0.0,-(-accretion_rate))+fmax(0.0,-(-cloud_freezing_rate))+fmax(0.0,-(-snow_riming_rate))+fmax(0.0,-(-graupel_riming_rate)));
++    const double bc=dc>qc[idx] ? qc[idx]/dc : 1.0;
++    const double dr=bdt*(fmax(0.0,-(autoconversion_rate))+fmax(0.0,-(accretion_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double di=bdt*(fmax(0.0,-(cloud_freezing_rate))+fmax(0.0,-(snow_hm_rate))+fmax(0.0,-(graupel_hm_rate)));
++    const double bi=di>qi[idx] ? qi[idx]/di : 1.0;
++    const double ds=bdt*(fmax(0.0,-(snow_riming_rate))+fmax(0.0,-(-snow_hm_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(graupel_riming_rate))+fmax(0.0,-(-graupel_hm_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double a0=fmin(fmin(1.0,(fmax(0.0,-(-autoconversion_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(autoconversion_rate))>0.0 ? br : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(-accretion_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(accretion_rate))>0.0 ? br : 1.0));
++    const double a2=fmin(fmin(1.0,(fmax(0.0,-(-cloud_freezing_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(cloud_freezing_rate))>0.0 ? bi : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-snow_riming_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(snow_riming_rate))>0.0 ? bs : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(-graupel_riming_rate))>0.0 ? bc : 1.0)),(fmax(0.0,-(graupel_riming_rate))>0.0 ? bg : 1.0));
++    const double a5=fmin(fmin(fmin(1.0,(fmax(0.0,-(snow_hm_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-snow_hm_rate))>0.0 ? bs : 1.0)),bc);
++    const double a6=fmin(fmin(fmin(1.0,(fmax(0.0,-(graupel_hm_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-graupel_hm_rate))>0.0 ? bg : 1.0)),bc);
++    const double leftc=(dc>=qc[idx] ? 0.0 : qc[idx]-dc)+bdt*(fmax(0.0,-(-autoconversion_rate))*(bc-a0)+fmax(0.0,-(-accretion_rate))*(bc-a1)+fmax(0.0,-(-cloud_freezing_rate))*(bc-a2)+fmax(0.0,-(-snow_riming_rate))*(bc-a3)+fmax(0.0,-(-graupel_riming_rate))*(bc-a4));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(autoconversion_rate))*(br-a0)+fmax(0.0,-(accretion_rate))*(br-a1));
++    const double lefti=(di>=qi[idx] ? 0.0 : qi[idx]-di)+bdt*(fmax(0.0,-(cloud_freezing_rate))*(bi-a2)+fmax(0.0,-(snow_hm_rate))*(bi-a5)+fmax(0.0,-(graupel_hm_rate))*(bi-a6));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(snow_riming_rate))*(bs-a3)+fmax(0.0,-(-snow_hm_rate))*(bs-a5));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(graupel_riming_rate))*(bg-a4)+fmax(0.0,-(-graupel_hm_rate))*(bg-a6));
++    autoconversion_rate *= a0; autoconversion_number_rate *= a0;
++    accretion_rate *= a1;
++    cloud_freezing_rate *= a2; cloud_freezing_number_rate *= a2;
++    snow_riming_rate *= a3;
++    graupel_riming_rate *= a4;
++    snow_hm_rate *= a5;
++    graupel_hm_rate *= a6;
++    const double newc=leftc+bdt*(fmax(0.0,-autoconversion_rate)+fmax(0.0,-accretion_rate)+fmax(0.0,-cloud_freezing_rate)+fmax(0.0,-snow_riming_rate)+fmax(0.0,-graupel_riming_rate));
++    const double newr=leftr+bdt*(fmax(0.0,autoconversion_rate)+fmax(0.0,accretion_rate));
++    const double newi=lefti+bdt*(fmax(0.0,cloud_freezing_rate)+fmax(0.0,snow_hm_rate)+fmax(0.0,graupel_hm_rate));
++    const double news=lefts+bdt*(fmax(0.0,snow_riming_rate)+fmax(0.0,-snow_hm_rate));
++    const double newg=leftg+bdt*(fmax(0.0,graupel_riming_rate)+fmax(0.0,-graupel_hm_rate));
++    hm_mass_rate=snow_hm_rate+graupel_hm_rate;
++    hm_number_rate=hm_mass_rate/1.0e-12;
+     nr[idx] = fmaxf(0.0f, nr[idx]
+         + (float)((autoconversion_number_rate - self_number_rate)
+                   * (double)orho) * dt);
+-    qi[idx] = fmaxf(0.0f, qi[idx]
+-        + (float)((cloud_freezing_rate + hm_mass_rate)
+-                  * (double)orho) * dt);
++    qc[idx]=newc; qr[idx]=newr; qi[idx]=newi; qs[idx]=news; qg[idx]=newg;
+     ni[idx] = fmaxf(0.0f, ni[idx]
+         + (float)((cloud_freezing_number_rate + hm_number_rate)
+                   * (double)orho) * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx]
+-        + (float)((snow_riming_rate - snow_hm_rate)
+-                  * (double)orho) * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx]
+-        + (float)((graupel_riming_rate - graupel_hm_rate)
+-                  * (double)orho) * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+     thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+ 
+@@ -5629,13 +5572,10 @@ extern "C" __global__ void thompson_rain_ice_collection(
+     double rain_mass_rate = (double)(density_factor * rain_mass_prefactor
+         * collection_efficiency * ice_number) * rain_intercept
+         * pow(shifted_lambda, -7.0);
+-    ice_mass_rate = fmin(ice_mass_rate, (double)ice_mass / (double)dt);
+-    rain_mass_rate = fmin(
+-        rain_mass_rate, (double)rain_mass / (double)dt);
+ 
+     const float ice_particle_mass = am_i
+         * ice_diameter * ice_diameter * ice_diameter;
+-    const double ice_number_rate = ice_mass_rate
++    double ice_number_rate = ice_mass_rate
+         / (double)ice_particle_mass;
+     double collision_number_rate = (double)(density_factor
+         * mass_prefactor * collection_efficiency * ice_number)
+@@ -5651,17 +5591,28 @@ extern "C" __global__ void thompson_rain_ice_collection(
+             self_efficiency * 2.0f * rain_number * rain_mass);
+     }
+ 
+-    const float ice_mass_tendency = (float)(ice_mass_rate * orho);
+-    const float rain_mass_tendency = (float)(rain_mass_rate * orho);
++const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(-rain_mass_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double dg=bdt*(fmax(0.0,-(rain_mass_rate))+fmax(0.0,-(ice_mass_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double di=bdt*(fmax(0.0,-(-ice_mass_rate)));
++    const double bi=di>qi[idx] ? qi[idx]/di : 1.0;
++    const double a0=fmin(fmin(fmin(fmin(1.0,(fmax(0.0,-(-rain_mass_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(rain_mass_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(ice_mass_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-ice_mass_rate))>0.0 ? bi : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(-rain_mass_rate))*(br-a0));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(rain_mass_rate))*(bg-a0)+fmax(0.0,-(ice_mass_rate))*(bg-a0));
++    const double lefti=(di>=qi[idx] ? 0.0 : qi[idx]-di)+bdt*(fmax(0.0,-(-ice_mass_rate))*(bi-a0));
++    rain_mass_rate *= a0; ice_mass_rate *= a0; ice_number_rate *= a0; collision_number_rate *= a0;
++    const double newr=leftr+bdt*(fmax(0.0,-rain_mass_rate));
++    const double newg=leftg+bdt*(fmax(0.0,rain_mass_rate)+fmax(0.0,ice_mass_rate));
++    const double newi=lefti+bdt*(fmax(0.0,-ice_mass_rate));
++    const float rain_mass_tendency=rain_mass_rate/rho;
+     const float ice_number_tendency = (float)(ice_number_rate * orho);
+     const float rain_number_tendency = (float)(
+         (collision_number_rate + self_number_rate) * (double)orho);
+-    qi[idx] = fmaxf(0.0f, qi[idx] - ice_mass_tendency * dt);
++    qi[idx]=newi; qr[idx]=newr; qg[idx]=newg;
+     ni[idx] = fmaxf(0.0f, ni[idx] - ice_number_tendency * dt);
+-    qr[idx] = fmaxf(0.0f, qr[idx] - rain_mass_tendency * dt);
+     nr[idx] = fmaxf(0.0f, nr[idx] - rain_number_tendency * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx]
+-        + (ice_mass_tendency + rain_mass_tendency) * dt);
+     thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+ 
+@@ -5756,22 +5707,28 @@ extern "C" __global__ void thompson_rain_snow_collection(
+         collision_number_rate = tnr_racs1[table_idx]
+             + tnr_racs2[table_idx] + tnr_sacr1[table_idx]
+             + tnr_sacr2[table_idx];
+-        rain_rate = fmax((double)(-rain_mass / dt), rain_rate);
+-        snow_rate = fmax((double)(-snow_mass / dt), snow_rate);
+-        graupel_rate = fmin(
+-            (double)((rain_mass + snow_mass) / dt), graupel_rate);
+         collision_number_rate = fmin(
+             (double)(rain_number / dt), collision_number_rate);
+     }
+ 
+-    const float qr_tendency = (float)(rain_rate * (double)orho);
+-    const float qs_tendency = (float)(snow_rate * (double)orho);
+-    const float qg_tendency = (float)(graupel_rate * (double)orho);
++const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(+rain_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(+snow_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(+graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double a0=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+graupel_rate))>0.0 ? bg : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(+rain_rate))*(br-a0));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(+snow_rate))*(bs-a0));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(+graupel_rate))*(bg-a0));
++    rain_rate *= a0; snow_rate *= a0; graupel_rate *= a0; collision_number_rate *= a0;
++    const double newr=leftr+bdt*(fmax(0.0,+rain_rate));
++    const double news=lefts+bdt*(fmax(0.0,+snow_rate));
++    const double newg=leftg+bdt*(fmax(0.0,+graupel_rate));
+     const float nr_tendency = (float)(
+         -(collision_number_rate + self_number_rate) * (double)orho);
+-    qr[idx] = fmaxf(0.0f, qr[idx] + qr_tendency * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx] + qs_tendency * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx] + qg_tendency * dt);
++    qr[idx]=newr; qs[idx]=news; qg[idx]=newg;
+     nr[idx] = fmaxf(0.0f, nr[idx] + nr_tendency * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+ 
+@@ -5855,19 +5812,27 @@ extern "C" __global__ void thompson_rain_graupel_collection(
+             graupel_intercept_bin, graupel_mass_bin,
+             rain_intercept_bin, rain_mass_bin);
+         graupel_rate = tmr_racg[table_idx] + tcr_gacr[table_idx];
+-        graupel_rate = fmin(
+-            (double)(rain_mass / dt), graupel_rate);
+         collision_number_rate = tnr_racg[table_idx]
+             + tnr_gacr[table_idx];
+         collision_number_rate = fmin(
+             (double)(rain_number / dt), collision_number_rate);
+     }
+ 
++const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(-graupel_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double dg=bdt*(fmax(0.0,-(graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double a0=fmin(fmin(1.0,(fmax(0.0,-(-graupel_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(graupel_rate))>0.0 ? bg : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(-graupel_rate))*(br-a0));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(graupel_rate))*(bg-a0));
++    graupel_rate *= a0; collision_number_rate *= a0;
++    const double newr=leftr+bdt*(fmax(0.0,-graupel_rate));
++    const double newg=leftg+bdt*(fmax(0.0,graupel_rate));
+     const float mass_tendency = (float)(graupel_rate * (double)orho);
+     const float number_tendency = (float)(
+         (collision_number_rate + self_number_rate) * (double)orho);
+-    qr[idx] = fmaxf(0.0f, qr[idx] - mass_tendency * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx] + mass_tendency * dt);
++    qr[idx]=newr; qg[idx]=newg;
+     nr[idx] = fmaxf(0.0f, nr[idx] - number_tendency * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+ 
+@@ -5974,12 +5939,6 @@ extern "C" __global__ void thompson_cold_rain_snow_graupel_network(
+         rain_snow_number_rate =
+             tnr_racs1[table_idx] + tnr_racs2[table_idx]
+             + tnr_sacr1[table_idx] + tnr_sacr2[table_idx];
+-        rain_snow_rain_rate = fmax(
+-            (double)(-rain_mass / dt), rain_snow_rain_rate);
+-        snow_rate = fmax((double)(-snow_mass / dt), snow_rate);
+-        rain_snow_graupel_rate = fmin(
+-            (double)((rain_mass + snow_mass) / dt),
+-            rain_snow_graupel_rate);
+         rain_snow_number_rate = fmin(
+             (double)(rain_number / dt), rain_snow_number_rate);
+     }
+@@ -6007,9 +5966,6 @@ extern "C" __global__ void thompson_cold_rain_snow_graupel_network(
+             rain_intercept_bin, rain_mass_bin);
+         rain_graupel_graupel_rate =
+             tmr_racg[table_idx] + tcr_gacr[table_idx];
+-        rain_graupel_graupel_rate = fmin(
+-            (double)(rain_mass / dt),
+-            rain_graupel_graupel_rate);
+         rain_graupel_rain_rate = -rain_graupel_graupel_rate;
+         rain_graupel_number_rate =
+             tnr_racg[table_idx] + tnr_gacr[table_idx];
+@@ -6017,25 +5973,23 @@ extern "C" __global__ void thompson_cold_rain_snow_graupel_network(
+             (double)(rain_number / dt),
+             rain_graupel_number_rate);
+     }
+-
+-    // WRF groups all rain-mass sinks before applying the species bound.  It
+-    // deliberately does not scale collision-number rates with this ratio.
+-    const double rain_sum =
+-        rain_snow_rain_rate + rain_graupel_rain_rate;
+-    const double rain_limit = (double)(-rain_mass / dt);
+-    if (rain_sum < rain_limit) {
+-        const double ratio = rain_limit / rain_sum;
+-        rain_snow_rain_rate *= ratio;
+-        rain_graupel_rain_rate *= ratio;
+-    }
+-
+-    // The official driver re-enforces only the rain/graupel pair after the
+-    // grouped bound.  Cold rain/snow is a three-way split and is left as-is.
+-    const double paired_rate = fmin(
+-        fabs(rain_graupel_rain_rate),
+-        fabs(rain_graupel_graupel_rate));
+-    rain_graupel_rain_rate = -paired_rate;
+-    rain_graupel_graupel_rate = paired_rate;
++const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(+rain_snow_rain_rate))+fmax(0.0,-(+rain_graupel_rain_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(+snow_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(+rain_snow_graupel_rate))+fmax(0.0,-(+rain_graupel_graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double a0=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_snow_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+rain_snow_graupel_rate))>0.0 ? bg : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(+rain_graupel_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_graupel_graupel_rate))>0.0 ? bg : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(+rain_snow_rain_rate))*(br-a0)+fmax(0.0,-(+rain_graupel_rain_rate))*(br-a1));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(+snow_rate))*(bs-a0));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(+rain_snow_graupel_rate))*(bg-a0)+fmax(0.0,-(+rain_graupel_graupel_rate))*(bg-a1));
++    rain_snow_rain_rate *= a0; snow_rate *= a0; rain_snow_graupel_rate *= a0; rain_snow_number_rate *= a0;
++    rain_graupel_rain_rate *= a1; rain_graupel_graupel_rate *= a1; rain_graupel_number_rate *= a1;
++    const double newr=leftr+bdt*(fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate));
++    const double news=lefts+bdt*(fmax(0.0,+snow_rate));
++    const double newg=leftg+bdt*(fmax(0.0,+rain_snow_graupel_rate)+fmax(0.0,+rain_graupel_graupel_rate));
+ 
+     const double rain_rate =
+         rain_snow_rain_rate + rain_graupel_rain_rate;
+@@ -6047,9 +6001,7 @@ extern "C" __global__ void thompson_cold_rain_snow_graupel_network(
+     const float qs_tendency = (float)(snow_rate * (double)orho);
+     const float qg_tendency = (float)(graupel_rate * (double)orho);
+     const float nr_tendency = (float)(-number_sink * (double)orho);
+-    qr[idx] = fmaxf(0.0f, qr[idx] + qr_tendency * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx] + qs_tendency * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx] + qg_tendency * dt);
++    qr[idx]=newr; qs[idx]=news; qg[idx]=newg;
+     nr[idx] = fmaxf(0.0f, nr[idx] + nr_tendency * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+ 
+@@ -6201,9 +6153,6 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+                 density_factor * rain_mass_prefactor
+                 * collection_efficiency * ice_number)
+                 * intercept * pow(shifted_lambda, -7.0);
+-            rain_ice_rain_rate = fmin(
+-                rain_ice_rain_rate,
+-                (double)rain_mass / (double)dt);
+             const float particle_mass = am_i
+                 * ice_diameter * ice_diameter * ice_diameter;
+             rain_ice_ice_number_rate =
+@@ -6221,10 +6170,6 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+                 rain_ice_ice_rate + rain_ice_rain_rate;
+         }
+     }
+-    // This slice has no other cloud-ice sink, so WRF's cloud-ice group bound
+-    // reduces to this one rate.  Its number and graupel channels stay held.
+-    rain_ice_ice_rate = fmin(
+-        rain_ice_ice_rate, (double)ice_mass / (double)dt);
+ 
+     double rain_snow_rain_rate = 0.0;
+     double snow_rate = 0.0;
+@@ -6251,12 +6196,6 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+         rain_snow_number_rate =
+             tnr_racs1[table_idx] + tnr_racs2[table_idx]
+             + tnr_sacr1[table_idx] + tnr_sacr2[table_idx];
+-        rain_snow_rain_rate = fmax(
+-            (double)(-rain_mass / dt), rain_snow_rain_rate);
+-        snow_rate = fmax((double)(-snow_mass / dt), snow_rate);
+-        rain_snow_graupel_rate = fmin(
+-            (double)((rain_mass + snow_mass) / dt),
+-            rain_snow_graupel_rate);
+         rain_snow_number_rate = fmin(
+             (double)(rain_number / dt), rain_snow_number_rate);
+     }
+@@ -6279,9 +6218,6 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+             rain_intercept_bin, rain_mass_bin);
+         rain_graupel_graupel_rate =
+             tmr_racg[table_idx] + tcr_gacr[table_idx];
+-        rain_graupel_graupel_rate = fmin(
+-            (double)(rain_mass / dt),
+-            rain_graupel_graupel_rate);
+         rain_graupel_rain_rate = -rain_graupel_graupel_rate;
+         rain_graupel_number_rate =
+             tnr_racg[table_idx] + tnr_gacr[table_idx];
+@@ -6289,27 +6225,33 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+             (double)(rain_number / dt),
+             rain_graupel_number_rate);
+     }
+-
+-    // Exact classic-WRF rain conservation group.  Only mass rates scale;
+-    // every diagnosed number channel remains on the incoming state.
+-    const double rain_sum = -freeze_graupel_rate - freeze_ice_rate
+-        - rain_ice_rain_rate
+-        + rain_snow_rain_rate + rain_graupel_rain_rate;
+-    const double rain_limit = (double)(-rain_mass / dt);
+-    if (rain_sum < rain_limit) {
+-        const double ratio = rain_limit / rain_sum;
+-        freeze_graupel_rate *= ratio;
+-        freeze_ice_rate *= ratio;
+-        rain_ice_rain_rate *= ratio;
+-        rain_snow_rain_rate *= ratio;
+-        rain_graupel_rain_rate *= ratio;
+-    }
+-
+-    const double paired_rate = fmin(
+-        fabs(rain_graupel_rain_rate),
+-        fabs(rain_graupel_graupel_rate));
+-    rain_graupel_rain_rate = -paired_rate;
+-    rain_graupel_graupel_rate = paired_rate;
++const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(+rain_snow_rain_rate))+fmax(0.0,-(+rain_graupel_rain_rate))+fmax(0.0,-(-rain_ice_rain_rate))+fmax(0.0,-(-freeze_ice_rate))+fmax(0.0,-(-freeze_graupel_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(+snow_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(+rain_snow_graupel_rate))+fmax(0.0,-(+rain_graupel_graupel_rate))+fmax(0.0,-(+rain_ice_graupel_rate))+fmax(0.0,-(freeze_graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double di=bdt*(fmax(0.0,-(-rain_ice_ice_rate))+fmax(0.0,-(freeze_ice_rate)));
++    const double bi=di>qi[idx] ? qi[idx]/di : 1.0;
++    const double a0=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_snow_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+rain_snow_graupel_rate))>0.0 ? bg : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(+rain_graupel_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_graupel_graupel_rate))>0.0 ? bg : 1.0));
++    const double a2=fmin(fmin(fmin(1.0,(fmax(0.0,-(-rain_ice_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_ice_graupel_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-rain_ice_ice_rate))>0.0 ? bi : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-freeze_ice_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_ice_rate))>0.0 ? bi : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(-freeze_graupel_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_graupel_rate))>0.0 ? bg : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(+rain_snow_rain_rate))*(br-a0)+fmax(0.0,-(+rain_graupel_rain_rate))*(br-a1)+fmax(0.0,-(-rain_ice_rain_rate))*(br-a2)+fmax(0.0,-(-freeze_ice_rate))*(br-a3)+fmax(0.0,-(-freeze_graupel_rate))*(br-a4));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(+snow_rate))*(bs-a0));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(+rain_snow_graupel_rate))*(bg-a0)+fmax(0.0,-(+rain_graupel_graupel_rate))*(bg-a1)+fmax(0.0,-(+rain_ice_graupel_rate))*(bg-a2)+fmax(0.0,-(freeze_graupel_rate))*(bg-a4));
++    const double lefti=(di>=qi[idx] ? 0.0 : qi[idx]-di)+bdt*(fmax(0.0,-(-rain_ice_ice_rate))*(bi-a2)+fmax(0.0,-(freeze_ice_rate))*(bi-a3));
++    rain_snow_rain_rate *= a0; snow_rate *= a0; rain_snow_graupel_rate *= a0; rain_snow_number_rate *= a0;
++    rain_graupel_rain_rate *= a1; rain_graupel_graupel_rate *= a1; rain_graupel_number_rate *= a1;
++    rain_ice_rain_rate *= a2; rain_ice_ice_rate *= a2; rain_ice_graupel_rate *= a2; rain_ice_ice_number_rate *= a2; rain_ice_rain_number_rate *= a2;
++    freeze_ice_rate *= a3; freeze_ice_number_rate *= a3;
++    freeze_graupel_rate *= a4; freeze_graupel_number_rate *= a4;
++    const double newr=leftr+bdt*(fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate)+fmax(0.0,-rain_ice_rain_rate)+fmax(0.0,-freeze_ice_rate)+fmax(0.0,-freeze_graupel_rate));
++    const double news=lefts+bdt*(fmax(0.0,+snow_rate));
++    const double newg=leftg+bdt*(fmax(0.0,+rain_snow_graupel_rate)+fmax(0.0,+rain_graupel_graupel_rate)+fmax(0.0,+rain_ice_graupel_rate)+fmax(0.0,freeze_graupel_rate));
++    const double newi=lefti+bdt*(fmax(0.0,-rain_ice_ice_rate)+fmax(0.0,freeze_ice_rate));
+ 
+     const double rain_rate = -freeze_graupel_rate - freeze_ice_rate
+         - rain_ice_rain_rate
+@@ -6325,18 +6267,11 @@ extern "C" __global__ void thompson_cold_rain_source_network(
+     const double ice_number_rate =
+         freeze_ice_number_rate - rain_ice_ice_number_rate;
+ 
+-    qr[idx] = fmaxf(0.0f, qr[idx]
+-        + (float)(rain_rate * (double)orho) * dt);
++    qr[idx]=newr; qi[idx]=newi; qs[idx]=news; qg[idx]=newg;
+     nr[idx] = fmaxf(0.0f, nr[idx]
+         - (float)(rain_number_sink * (double)orho) * dt);
+-    qi[idx] = fmaxf(0.0f, qi[idx]
+-        + (float)(ice_rate * (double)orho) * dt);
+     ni[idx] = fmaxf(0.0f, ni[idx]
+         + (float)(ice_number_rate * (double)orho) * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx]
+-        + (float)(snow_rate * (double)orho) * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx]
+-        + (float)(graupel_rate * (double)orho) * dt);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+     thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+ 
+@@ -6691,8 +6626,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+             ice_rate = ice_fraction * total_rate;
+             ice_to_snow_rate = (1.0 - ice_fraction) * total_rate;
+         } else {
+-            total_rate = fmax(
+-                (double)(-ice_mass * inverse_dt), total_rate);
+             total_rate = fmax(total_rate, (double)vapor_limit);
+             const float minimum_diameter = powf(
+                 1.0e-12f / am_i, 1.0f / 3.0f);
+@@ -6716,9 +6649,7 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+             autoconversion_number_rate = (double)(ice_number * 0.95f)
+                 * (double)inverse_dt;
+         } else if (mean_diameter >= 30.0e-6f) {
+-            autoconversion_rate = fmin(
+-                (double)(ice_mass * 0.99f) * (double)inverse_dt,
+-                ice_to_snow_mass[table_idx] * (double)inverse_dt);
++    autoconversion_rate=ice_to_snow_mass[table_idx]*(double)inverse_dt;
+             autoconversion_number_rate = fmin(
+                 (double)(ice_number * 0.95f) * (double)inverse_dt,
+                 ice_to_snow_number[table_idx] * (double)inverse_dt);
+@@ -6745,9 +6676,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+                 density_factor * rain_mass_prefactor
+                 * collection_efficiency * ice_number)
+                 * rain_intercept * pow(shifted_lambda, -7.0);
+-            rain_ice_rain_rate = fmin(
+-                rain_ice_rain_rate,
+-                (double)rain_mass * (double)inverse_dt);
+             rain_ice_ice_number_rate =
+                 rain_ice_ice_rate / (double)ice_particle_mass;
+             rain_ice_rain_number_rate = (double)(
+@@ -6838,14 +6766,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+             rain_snow_number_rate =
+                 tnr_racs1[table_idx] + tnr_racs2[table_idx]
+                 + tnr_sacr1[table_idx] + tnr_sacr2[table_idx];
+-            rain_snow_rain_rate = fmax(
+-                (double)(-rain_mass / dt), rain_snow_rain_rate);
+-            rain_snow_category_rate = fmax(
+-                (double)(-incoming_snow_mass / dt),
+-                rain_snow_category_rate);
+-            rain_snow_graupel_rate = fmin(
+-                (double)((rain_mass + incoming_snow_mass) / dt),
+-                rain_snow_graupel_rate);
+             rain_snow_number_rate = fmin(
+                 (double)(rain_number / dt), rain_snow_number_rate);
+         }
+@@ -6867,9 +6787,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+                 rain_intercept_bin, rain_mass_bin);
+             rain_graupel_graupel_rate =
+                 tmr_racg[table_idx] + tcr_gacr[table_idx];
+-            rain_graupel_graupel_rate = fmin(
+-                (double)(rain_mass / dt),
+-                rain_graupel_graupel_rate);
+             rain_graupel_rain_rate =
+                 -rain_graupel_graupel_rate;
+             rain_graupel_number_rate =
+@@ -6937,8 +6854,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+         if (snow_rate > 0.0) {
+             snow_rate = fmin(snow_rate, (double)vapor_limit);
+         } else {
+-            snow_rate = fmax(
+-                (double)(-snow_mass * inverse_dt), snow_rate);
+             snow_rate = fmax(snow_rate, (double)vapor_limit);
+         }
+ 
+@@ -7004,134 +6919,59 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+         graupel_rate = (double)(
+             0.5f * vapor_geometry * diffusivity * ssati
+             * saturated_density * moment_sum);
+-        graupel_rate = fmax(
+-            (double)(-graupel_mass * inverse_dt), graupel_rate);
+         graupel_rate = fmax(graupel_rate, (double)vapor_limit);
+     }
+ 
+-    double vapor_sum = nucleation_rate + ice_rate + ice_to_snow_rate
+-        + snow_rate + graupel_rate;
+-    if ((vapor_sum > 1.0e-15 && vapor_sum > (double)vapor_limit)
+-            || (vapor_sum < -1.0e-15
+-                && vapor_sum < (double)vapor_limit)) {
+-        const double ratio = (double)vapor_limit / vapor_sum;
+-        nucleation_rate *= ratio;
+-        ice_rate *= ratio;
+-        ice_to_snow_rate *= ratio;
+-        ice_number_rate *= ratio;
+-        snow_rate *= ratio;
+-        graupel_rate *= ratio;
+-        vapor_sum = (double)vapor_limit;
+-    }
+-
+-    const double ice_limit = (double)(-ice_mass * inverse_dt);
+-    const double ice_sum = ice_rate - autoconversion_rate
+-        - snow_collection_rate - rain_ice_ice_rate;
+-    if (qi[idx] > 1.0e-12f && ice_sum < (double)-1.0e-15f
+-            && ice_sum < ice_limit) {
+-        const double ratio = ice_limit / ice_sum;
+-        const double unbounded_ice_rate = ice_rate;
+-        ice_rate *= ratio;
+-        autoconversion_rate *= ratio;
+-        snow_collection_rate *= ratio;
+-        rain_ice_ice_rate *= ratio;
+-        vapor_sum += ice_rate - unbounded_ice_rate;
+-        // Classic WRF intentionally does not scale pni_ide, pni_iau, or
+-        // pni_sci, or pni_rci in this cloud-ice mass conservation pass.
+-    }
+-
+-    // Preserve the already admitted focused cold-ice ABI exactly when the
+-    // full cold-rain table group is disabled. Besides keeping that numerical
+-    // contract stable, this makes the production extension an explicit gate
+-    // rather than a silent behavior change to existing callers.
+-    if (!include_cold_rain) {
+-        const double rain_limit = (double)(-rain_mass * inverse_dt);
+-        if (-rain_ice_rain_rate < rain_limit) {
+-            rain_ice_rain_rate *= rain_limit / (-rain_ice_rain_rate);
+-        }
+-
+-        qi[idx] = fmaxf(0.0f, qi[idx]
+-            + (float)((nucleation_rate + ice_rate - autoconversion_rate
+-                       - snow_collection_rate - rain_ice_ice_rate)
+-                      * (double)orho) * dt);
+-        ni[idx] = fmaxf(0.0f, ni[idx]
+-            + (float)((nucleation_number_rate + ice_number_rate
+-                       - autoconversion_number_rate
+-                       - snow_collection_number_rate
+-                       - rain_ice_ice_number_rate)
+-                      * (double)orho) * dt);
+-        qs[idx] = fmaxf(0.0f, qs[idx]
+-            + (float)((ice_to_snow_rate + snow_rate + autoconversion_rate
+-                       + snow_collection_rate) * (double)orho) * dt);
+-        qg[idx] = fmaxf(0.0f, qg[idx]
+-            + (float)((graupel_rate + rain_ice_graupel_rate)
+-                      * (double)orho) * dt);
+-        qr[idx] = fmaxf(0.0f, qr[idx]
+-            - (float)(rain_ice_rain_rate * (double)orho) * dt);
+-        nr[idx] = fmaxf(0.0f, nr[idx]
+-            - (float)((rain_self_number_rate + rain_ice_rain_number_rate)
+-                      * (double)orho) * dt);
+-        thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+-        thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+-        qv[idx] = fmaxf(1.0e-10f,
+-            qv0 - (float)(vapor_sum * (double)orho) * dt);
+-        const float latent_vapor = 2.5e6f
+-            + (2106.0f - 4218.0f) * tempc;
+-        const float latent_fusion = 2.834e6f - latent_vapor;
+-        temperature[idx] = temp0 + (float)(
+-            (double)(2.834e6f * inverse_cp) * vapor_sum
+-            * (double)orho * (double)dt
+-            + (double)(latent_fusion * inverse_cp) * rain_ice_rain_rate
+-            * (double)orho * (double)dt);
+-        return;
+-    }
+-
+-    // WRF's rain bound sees every cold-rain mass transfer at once. Number
+-    // rates and the rain/ice paired graupel source intentionally remain held.
+-    const double rain_limit = (double)(-rain_mass * inverse_dt);
+-    const double rain_sum = -freeze_graupel_rate - freeze_ice_rate
+-        - rain_ice_rain_rate
+-        + rain_snow_rain_rate + rain_graupel_rain_rate;
+-    if (rain_active && rain_sum < rain_limit) {
+-        const double ratio = rain_limit / rain_sum;
+-        freeze_graupel_rate *= ratio;
+-        freeze_ice_rate *= ratio;
+-        rain_ice_rain_rate *= ratio;
+-        rain_snow_rain_rate *= ratio;
+-        rain_graupel_rain_rate *= ratio;
+-    }
+-
+-    // The following snow and graupel passes occur after rain conservation.
+-    // Only the WRF-listed members scale; paired sources outside each group
+-    // are deliberately not reconstructed here.
+-    const double snow_limit = (double)(-snow_mass * inverse_dt);
+-    const double snow_sum = snow_rate + rain_snow_category_rate;
+-    if (qs[idx] > 1.0e-12f && snow_sum < snow_limit) {
+-        const double ratio = snow_limit / snow_sum;
+-        const double unbounded_snow_vapor_rate = snow_rate;
+-        snow_rate *= ratio;
+-        rain_snow_category_rate *= ratio;
+-        vapor_sum += snow_rate - unbounded_snow_vapor_rate;
+-    }
+-
+-    const double graupel_limit = (double)(-graupel_mass * inverse_dt);
+-    const double graupel_sum =
+-        graupel_rate + rain_graupel_graupel_rate;
+-    if (qg[idx] > 1.0e-12f && graupel_sum < graupel_limit) {
+-        const double ratio = graupel_limit / graupel_sum;
+-        const double unbounded_graupel_vapor_rate = graupel_rate;
+-        graupel_rate *= ratio;
+-        rain_graupel_graupel_rate *= ratio;
+-        vapor_sum += graupel_rate - unbounded_graupel_vapor_rate;
+-    }
+-
+-    // Blossey re-enforcement follows every species cap. Rain/snow is not
+-    // paired in this cold branch; rain/graupel is restored symmetrically.
+-    const double paired_rate = fmin(
+-        fabs(rain_graupel_rain_rate),
+-        fabs(rain_graupel_graupel_rate));
+-    rain_graupel_rain_rate = -paired_rate;
+-    rain_graupel_graupel_rate = paired_rate;
++const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rate;
++    const double sat=(qv[idx]-qvsi)*(double)rho/dt;
++    const double sv=raw==0.0 ? 1.0 : (raw*sat<=0.0 ? 0.0 : (fabs(raw)>fabs(sat) ? sat/raw : 1.0));
++    nucleation_rate *= sv; ice_rate *= sv; ice_to_snow_rate *= sv; snow_rate *= sv; graupel_rate *= sv; nucleation_number_rate *= sv; ice_number_rate *= sv;
++    const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(+rain_snow_rain_rate))+fmax(0.0,-(+rain_graupel_rain_rate))+fmax(0.0,-(-rain_ice_rain_rate))+fmax(0.0,-(-freeze_ice_rate))+fmax(0.0,-(-freeze_graupel_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(+rain_snow_category_rate))+fmax(0.0,-(ice_to_snow_rate))+fmax(0.0,-(snow_rate))+fmax(0.0,-(autoconversion_rate))+fmax(0.0,-(snow_collection_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(+rain_snow_graupel_rate))+fmax(0.0,-(+rain_graupel_graupel_rate))+fmax(0.0,-(+rain_ice_graupel_rate))+fmax(0.0,-(freeze_graupel_rate))+fmax(0.0,-(graupel_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double di=bdt*(fmax(0.0,-(-rain_ice_ice_rate))+fmax(0.0,-(freeze_ice_rate))+fmax(0.0,-(nucleation_rate))+fmax(0.0,-(ice_rate))+fmax(0.0,-(-autoconversion_rate))+fmax(0.0,-(-snow_collection_rate)));
++    const double bi=di>qi[idx] ? qi[idx]/di : 1.0;
++    const double dv=bdt*(fmax(0.0,-(-nucleation_rate))+fmax(0.0,-(-ice_rate))+fmax(0.0,-(-ice_to_snow_rate))+fmax(0.0,-(-snow_rate))+fmax(0.0,-(-graupel_rate)));
++    const double bv=dv>qv[idx] ? qv[idx]/dv : 1.0;
++    const double a0=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_snow_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_snow_category_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+rain_snow_graupel_rate))>0.0 ? bg : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(+rain_graupel_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_graupel_graupel_rate))>0.0 ? bg : 1.0));
++    const double a2=fmin(fmin(fmin(1.0,(fmax(0.0,-(-rain_ice_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_ice_graupel_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-rain_ice_ice_rate))>0.0 ? bi : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-freeze_ice_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_ice_rate))>0.0 ? bi : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(-freeze_graupel_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_graupel_rate))>0.0 ? bg : 1.0));
++    const double a5=fmin(fmin(1.0,(fmax(0.0,-(nucleation_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-nucleation_rate))>0.0 ? bv : 1.0));
++    const double a6=fmin(fmin(1.0,(fmax(0.0,-(ice_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-ice_rate))>0.0 ? bv : 1.0));
++    const double a7=fmin(fmin(1.0,(fmax(0.0,-(ice_to_snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-ice_to_snow_rate))>0.0 ? bv : 1.0));
++    const double a8=fmin(fmin(1.0,(fmax(0.0,-(snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_rate))>0.0 ? bv : 1.0));
++    const double a9=fmin(fmin(1.0,(fmax(0.0,-(graupel_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-graupel_rate))>0.0 ? bv : 1.0));
++    const double a10=fmin(fmin(1.0,(fmax(0.0,-(autoconversion_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-autoconversion_rate))>0.0 ? bi : 1.0));
++    const double a11=fmin(fmin(1.0,(fmax(0.0,-(snow_collection_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_collection_rate))>0.0 ? bi : 1.0));
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(+rain_snow_rain_rate))*(br-a0)+fmax(0.0,-(+rain_graupel_rain_rate))*(br-a1)+fmax(0.0,-(-rain_ice_rain_rate))*(br-a2)+fmax(0.0,-(-freeze_ice_rate))*(br-a3)+fmax(0.0,-(-freeze_graupel_rate))*(br-a4));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(+rain_snow_category_rate))*(bs-a0)+fmax(0.0,-(ice_to_snow_rate))*(bs-a7)+fmax(0.0,-(snow_rate))*(bs-a8)+fmax(0.0,-(autoconversion_rate))*(bs-a10)+fmax(0.0,-(snow_collection_rate))*(bs-a11));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(+rain_snow_graupel_rate))*(bg-a0)+fmax(0.0,-(+rain_graupel_graupel_rate))*(bg-a1)+fmax(0.0,-(+rain_ice_graupel_rate))*(bg-a2)+fmax(0.0,-(freeze_graupel_rate))*(bg-a4)+fmax(0.0,-(graupel_rate))*(bg-a9));
++    const double lefti=(di>=qi[idx] ? 0.0 : qi[idx]-di)+bdt*(fmax(0.0,-(-rain_ice_ice_rate))*(bi-a2)+fmax(0.0,-(freeze_ice_rate))*(bi-a3)+fmax(0.0,-(nucleation_rate))*(bi-a5)+fmax(0.0,-(ice_rate))*(bi-a6)+fmax(0.0,-(-autoconversion_rate))*(bi-a10)+fmax(0.0,-(-snow_collection_rate))*(bi-a11));
++    const double leftv=(dv>=qv[idx] ? 0.0 : qv[idx]-dv)+bdt*(fmax(0.0,-(-nucleation_rate))*(bv-a5)+fmax(0.0,-(-ice_rate))*(bv-a6)+fmax(0.0,-(-ice_to_snow_rate))*(bv-a7)+fmax(0.0,-(-snow_rate))*(bv-a8)+fmax(0.0,-(-graupel_rate))*(bv-a9));
++    rain_snow_rain_rate *= a0; rain_snow_category_rate *= a0; rain_snow_graupel_rate *= a0; rain_snow_number_rate *= a0;
++    rain_graupel_rain_rate *= a1; rain_graupel_graupel_rate *= a1; rain_graupel_number_rate *= a1;
++    rain_ice_rain_rate *= a2; rain_ice_ice_rate *= a2; rain_ice_graupel_rate *= a2; rain_ice_ice_number_rate *= a2; rain_ice_rain_number_rate *= a2;
++    freeze_ice_rate *= a3; freeze_ice_number_rate *= a3;
++    freeze_graupel_rate *= a4; freeze_graupel_number_rate *= a4;
++    nucleation_rate *= a5; nucleation_number_rate *= a5;
++    ice_rate *= a6; ice_number_rate *= a6;
++    ice_to_snow_rate *= a7;
++    snow_rate *= a8;
++    graupel_rate *= a9;
++    autoconversion_rate *= a10; autoconversion_number_rate *= a10;
++    snow_collection_rate *= a11; snow_collection_number_rate *= a11;
++    const double newr=leftr+bdt*(fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate)+fmax(0.0,-rain_ice_rain_rate)+fmax(0.0,-freeze_ice_rate)+fmax(0.0,-freeze_graupel_rate));
++    const double news=lefts+bdt*(fmax(0.0,+rain_snow_category_rate)+fmax(0.0,ice_to_snow_rate)+fmax(0.0,snow_rate)+fmax(0.0,autoconversion_rate)+fmax(0.0,snow_collection_rate));
++    const double newg=leftg+bdt*(fmax(0.0,+rain_snow_graupel_rate)+fmax(0.0,+rain_graupel_graupel_rate)+fmax(0.0,+rain_ice_graupel_rate)+fmax(0.0,freeze_graupel_rate)+fmax(0.0,graupel_rate));
++    const double newi=lefti+bdt*(fmax(0.0,-rain_ice_ice_rate)+fmax(0.0,freeze_ice_rate)+fmax(0.0,nucleation_rate)+fmax(0.0,ice_rate)+fmax(0.0,-autoconversion_rate)+fmax(0.0,-snow_collection_rate));
++    const double newv=leftv+bdt*(fmax(0.0,-nucleation_rate)+fmax(0.0,-ice_rate)+fmax(0.0,-ice_to_snow_rate)+fmax(0.0,-snow_rate)+fmax(0.0,-graupel_rate));
++    const double vapor_sum=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rate;
+ 
+     const double rain_rate = -freeze_graupel_rate - freeze_ice_rate
+         - rain_ice_rain_rate
+@@ -7152,8 +6992,7 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+     const double fusion_rate = freeze_ice_rate + freeze_graupel_rate
+         + rain_ice_rain_rate + rain_snow_category_rate
+         + rain_snow_graupel_rate + rain_graupel_graupel_rate;
+-    const float post_source_qv = fmaxf(1.0e-10f,
+-        qv0 - (float)(vapor_sum * (double)orho) * dt);
++    const float post_source_qv=newv;
+     const float post_source_temperature = temp0 + (float)(
+         (double)(2.834e6f * inverse_cp) * vapor_sum
+         * (double)orho * (double)dt
+@@ -7163,11 +7002,7 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+         / (287.04f * post_source_temperature
+            * (post_source_qv + 0.622f));
+ 
+-    qi[idx] = fmaxf(0.0f, qi[idx]
+-        + (float)((nucleation_rate + freeze_ice_rate + ice_rate
+-                   - autoconversion_rate
+-                   - snow_collection_rate - rain_ice_ice_rate)
+-                  * (double)orho) * dt);
++    qi[idx]=newi; qr[idx]=newr; qs[idx]=news; qg[idx]=newg;
+     ni[idx] = fmaxf(0.0f, ni[idx]
+         + (float)((nucleation_number_rate + freeze_ice_number_rate
+                    + ice_number_rate
+@@ -7175,17 +7010,6 @@ extern "C" __global__ void thompson_frozen_vapor_network(
+                    - snow_collection_number_rate
+                    - rain_ice_ice_number_rate)
+                   * (double)orho) * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx]
+-        + (float)((ice_to_snow_rate + snow_rate + autoconversion_rate
+-                   + snow_collection_rate + rain_snow_category_rate)
+-                  * (double)orho) * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx]
+-        + (float)((graupel_rate + freeze_graupel_rate
+-                   + rain_ice_graupel_rate + rain_snow_graupel_rate
+-                   + rain_graupel_graupel_rate)
+-                  * (double)orho) * dt);
+-    qr[idx] = fmaxf(0.0f, qr[idx]
+-        + (float)(rain_rate * (double)orho) * dt);
+     nr[idx] = fmaxf(0.0f, nr[idx]
+         - (float)(rain_number_sink * (double)orho) * dt);
+     thompson_bound_ice_number(
+@@ -7442,8 +7266,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+             ice_rate = ice_fraction * total_rate;
+             ice_to_snow_rate = (1.0 - ice_fraction) * total_rate;
+         } else {
+-            total_rate = fmax(
+-                (double)(-ice_mass * inverse_dt), total_rate);
+             total_rate = fmax(total_rate, (double)vapor_limit);
+             const float minimum_diameter = powf(
+                 1.0e-12f / am_i, 1.0f / 3.0f);
+@@ -7467,9 +7289,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+             autoconversion_number_rate = (double)(ice_number * 0.95f)
+                 * (double)inverse_dt;
+         } else if (mean_diameter >= 30.0e-6f) {
+-            autoconversion_rate = fmin(
+-                (double)(ice_mass * 0.99f) * (double)inverse_dt,
+-                ice_to_snow_mass[table_idx] * (double)inverse_dt);
++    autoconversion_rate=ice_to_snow_mass[table_idx]*(double)inverse_dt;
+             autoconversion_number_rate = fmin(
+                 (double)(ice_number * 0.95f) * (double)inverse_dt,
+                 ice_to_snow_number[table_idx] * (double)inverse_dt);
+@@ -7496,9 +7316,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+                 density_factor * rain_mass_prefactor
+                 * collection_efficiency * ice_number)
+                 * rain_intercept * pow(shifted_lambda, -7.0);
+-            rain_ice_rain_rate = fmin(
+-                rain_ice_rain_rate,
+-                (double)rain_mass * (double)inverse_dt);
+             rain_ice_ice_number_rate =
+                 rain_ice_ice_rate / (double)ice_particle_mass;
+             rain_ice_rain_number_rate = (double)(
+@@ -7589,14 +7406,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+             rain_snow_number_rate =
+                 tnr_racs1[table_idx] + tnr_racs2[table_idx]
+                 + tnr_sacr1[table_idx] + tnr_sacr2[table_idx];
+-            rain_snow_rain_rate = fmax(
+-                (double)(-rain_mass / dt), rain_snow_rain_rate);
+-            rain_snow_category_rate = fmax(
+-                (double)(-incoming_snow_mass / dt),
+-                rain_snow_category_rate);
+-            rain_snow_graupel_rate = fmin(
+-                (double)((rain_mass + incoming_snow_mass) / dt),
+-                rain_snow_graupel_rate);
+             rain_snow_number_rate = fmin(
+                 (double)(rain_number / dt), rain_snow_number_rate);
+         }
+@@ -7618,9 +7427,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+                 rain_intercept_bin, rain_mass_bin);
+             rain_graupel_graupel_rate =
+                 tmr_racg[table_idx] + tcr_gacr[table_idx];
+-            rain_graupel_graupel_rate = fmin(
+-                (double)(rain_mass / dt),
+-                rain_graupel_graupel_rate);
+             rain_graupel_rain_rate =
+                 -rain_graupel_graupel_rate;
+             rain_graupel_number_rate =
+@@ -7699,8 +7505,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+             const float taud = 0.5f
+                 * (tau_diameter + fabsf(tau_diameter)) + 1.0e-12f;
+             const float tau = 3.72f / (cloud_mass * taud);
+-            cloud_autoconversion_rate = fmin(
+-                (double)(cloud_mass / dt), (double)(zeta / tau));
++            cloud_autoconversion_rate = (double)(zeta / tau);
+             cloud_autoconversion_number_rate =
+                 cloud_autoconversion_rate
+                 / (double)(am_r * 12.0f * 10.0f
+@@ -7729,8 +7534,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+             const float rate = density_factor * coefficient * efficiency
+                 * cloud_mass * intercept
+                 * powf((float)rain_lambda + 195.0f, -4.0f);
+-            cloud_rain_accretion_rate = fmin(
+-                (double)(cloud_mass / dt), (double)rate);
++            cloud_rain_accretion_rate = (double)rate;
+         }
+ 
+         // Bigg cloud-drop freezing and its paired crystal source.
+@@ -7745,9 +7549,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+                 + (size_t)37 * ((size_t)cloud_number_bin
+                 + (size_t)100 * ((size_t)temp_bin
+                 + (size_t)45 * (size_t)nuclei_bin));
+-            cloud_freezing_rate = fmin(
+-                (double)(cloud_mass / dt),
+-                cloud_to_ice_mass[table_idx] / (double)dt);
++            cloud_freezing_rate = cloud_to_ice_mass[table_idx] / (double)dt;
+             cloud_freezing_number_rate = fmin(
+                 (double)(cloud_number / dt),
+                 fmin(cloud_freezing_rate / (2.0 * 1.0e-12),
+@@ -7834,8 +7636,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+                 const float prefactor = pi * 0.25f * 40.0f;
+                 snow_riming_rate = (double)(density_factor * prefactor
+                     * efficiency * cloud_mass * snow_riming_moment);
+-                snow_riming_rate = fmin(
+-                    snow_riming_rate, (double)cloud_mass / (double)dt);
+             }
+         }
+ 
+@@ -7976,8 +7776,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+         if (snow_rate > 0.0) {
+             snow_rate = fmin(snow_rate, (double)vapor_limit);
+         } else {
+-            snow_rate = fmax(
+-                (double)(-snow_mass * inverse_dt), snow_rate);
+             snow_rate = fmax(snow_rate, (double)vapor_limit);
+         }
+ 
+@@ -8082,157 +7880,81 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+         graupel_rate = (double)(
+             0.5f * vapor_geometry * diffusivity * ssati
+             * saturated_density * moment_sum);
+-        graupel_rate = fmax(
+-            (double)(-graupel_mass * inverse_dt), graupel_rate);
+         graupel_rate = fmax(graupel_rate, (double)vapor_limit);
+     }
+ 
+-    double vapor_sum = nucleation_rate + ice_rate + ice_to_snow_rate
+-        + snow_rate + graupel_rate;
+-    if ((vapor_sum > 1.0e-15 && vapor_sum > (double)vapor_limit)
+-            || (vapor_sum < -1.0e-15
+-                && vapor_sum < (double)vapor_limit)) {
+-        const double ratio = (double)vapor_limit / vapor_sum;
+-        nucleation_rate *= ratio;
+-        ice_rate *= ratio;
+-        ice_to_snow_rate *= ratio;
+-        ice_number_rate *= ratio;
+-        snow_rate *= ratio;
+-        graupel_rate *= ratio;
+-        vapor_sum = (double)vapor_limit;
+-    }
+-
+-    // WRF conserves cloud water immediately after the shared frozen-vapor
+-    // pass.  The paired number and H-M tendencies intentionally remain held
+-    // when these mass rates are rescaled.
+-    const double cloud_limit = (double)(-cloud_mass * inverse_dt);
+-    const double cloud_sum = -cloud_autoconversion_rate
+-        - cloud_freezing_rate - cloud_rain_accretion_rate
+-        - snow_riming_rate - snow_graupel_conversion_rate
+-        - graupel_riming_rate;
+-    if (include_cold_cloud && qc[idx] > 1.0e-12f
+-            && cloud_sum < cloud_limit) {
+-        const double ratio = cloud_limit / cloud_sum;
+-        cloud_autoconversion_rate *= ratio;
+-        cloud_freezing_rate *= ratio;
+-        cloud_rain_accretion_rate *= ratio;
+-        snow_riming_rate *= ratio;
+-        snow_graupel_conversion_rate *= ratio;
+-        graupel_riming_rate *= ratio;
+-    }
+-
+-    const double ice_limit = (double)(-ice_mass * inverse_dt);
+-    const double ice_sum = ice_rate - autoconversion_rate
+-        - snow_collection_rate - rain_ice_ice_rate;
+-    if (qi[idx] > 1.0e-12f && ice_sum < (double)-1.0e-15f
+-            && ice_sum < ice_limit) {
+-        const double ratio = ice_limit / ice_sum;
+-        const double unbounded_ice_rate = ice_rate;
+-        ice_rate *= ratio;
+-        autoconversion_rate *= ratio;
+-        snow_collection_rate *= ratio;
+-        rain_ice_ice_rate *= ratio;
+-        vapor_sum += ice_rate - unbounded_ice_rate;
+-        // Classic WRF intentionally does not scale pni_ide, pni_iau, or
+-        // pni_sci, or pni_rci in this cloud-ice mass conservation pass.
+-    }
+-
+-    // Preserve the already admitted focused cold-ice ABI exactly when the
+-    // full cold-rain table group is disabled. Besides keeping that numerical
+-    // contract stable, this makes the production extension an explicit gate
+-    // rather than a silent behavior change to existing callers.
+-    if (!include_cold_rain && !include_cold_cloud) {
+-        const double rain_limit = (double)(-rain_mass * inverse_dt);
+-        if (-rain_ice_rain_rate < rain_limit) {
+-            rain_ice_rain_rate *= rain_limit / (-rain_ice_rain_rate);
+-        }
+-
+-        qi[idx] = fmaxf(0.0f, qi[idx]
+-            + (float)((nucleation_rate + ice_rate - autoconversion_rate
+-                       - snow_collection_rate - rain_ice_ice_rate)
+-                      * (double)orho) * dt);
+-        ni[idx] = fmaxf(0.0f, ni[idx]
+-            + (float)((nucleation_number_rate + ice_number_rate
+-                       - autoconversion_number_rate
+-                       - snow_collection_number_rate
+-                       - rain_ice_ice_number_rate)
+-                      * (double)orho) * dt);
+-        qs[idx] = fmaxf(0.0f, qs[idx]
+-            + (float)((ice_to_snow_rate + snow_rate + autoconversion_rate
+-                       + snow_collection_rate) * (double)orho) * dt);
+-        qg[idx] = fmaxf(0.0f, qg[idx]
+-            + (float)((graupel_rate + rain_ice_graupel_rate)
+-                      * (double)orho) * dt);
+-        qr[idx] = fmaxf(0.0f, qr[idx]
+-            - (float)(rain_ice_rain_rate * (double)orho) * dt);
+-        nr[idx] = fmaxf(0.0f, nr[idx]
+-            - (float)((rain_self_number_rate + rain_ice_rain_number_rate)
+-                      * (double)orho) * dt);
+-        thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+-        thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+-        qv[idx] = fmaxf(1.0e-10f,
+-            qv0 - (float)(vapor_sum * (double)orho) * dt);
+-        const float latent_vapor = 2.5e6f
+-            + (2106.0f - 4218.0f) * tempc;
+-        const float latent_fusion = 2.834e6f - latent_vapor;
+-        temperature[idx] = temp0 + (float)(
+-            (double)(2.834e6f * inverse_cp) * vapor_sum
+-            * (double)orho * (double)dt
+-            + (double)(latent_fusion * inverse_cp) * rain_ice_rain_rate
+-            * (double)orho * (double)dt);
+-        return;
+-    }
+-
+-    // WRF's rain bound sees every cold-rain mass transfer at once. Number
+-    // rates and the rain/ice paired graupel source intentionally remain held.
+-    const double rain_limit = (double)(-rain_mass * inverse_dt);
+-    const double rain_sum = -freeze_graupel_rate - freeze_ice_rate
+-        - rain_ice_rain_rate
+-        + rain_snow_rain_rate + rain_graupel_rain_rate;
+-    if (rain_active && rain_sum < rain_limit) {
+-        const double ratio = rain_limit / rain_sum;
+-        freeze_graupel_rate *= ratio;
+-        freeze_ice_rate *= ratio;
+-        rain_ice_rain_rate *= ratio;
+-        rain_snow_rain_rate *= ratio;
+-        rain_graupel_rain_rate *= ratio;
+-    }
+-
+-    // The following snow and graupel passes occur after rain conservation.
+-    // Only the WRF-listed members scale; paired sources outside each group
+-    // are deliberately not reconstructed here.
+-    const double snow_limit = (double)(-snow_mass * inverse_dt);
+-    const double snow_sum = snow_rate - snow_hm_rate
+-        + rain_snow_category_rate;
+-    if (qs[idx] > 1.0e-12f && snow_sum < snow_limit) {
+-        const double ratio = snow_limit / snow_sum;
+-        const double unbounded_snow_vapor_rate = snow_rate;
+-        snow_rate *= ratio;
+-        snow_hm_rate *= ratio;
+-        rain_snow_category_rate *= ratio;
+-        vapor_sum += snow_rate - unbounded_snow_vapor_rate;
+-    }
+-
+-    const double graupel_limit = (double)(-graupel_mass * inverse_dt);
+-    const double graupel_sum = graupel_rate - graupel_hm_rate
+-        + rain_graupel_graupel_rate;
+-    if (qg[idx] > 1.0e-12f && graupel_sum < graupel_limit) {
+-        const double ratio = graupel_limit / graupel_sum;
+-        const double unbounded_graupel_vapor_rate = graupel_rate;
+-        graupel_rate *= ratio;
+-        graupel_hm_rate *= ratio;
+-        rain_graupel_graupel_rate *= ratio;
+-        vapor_sum += graupel_rate - unbounded_graupel_vapor_rate;
+-    }
+-
+-    // Blossey re-enforcement follows every species cap. Rain/snow is not
+-    // paired in this cold branch; rain/graupel is restored symmetrically.
+-    const double paired_rate = fmin(
+-        fabs(rain_graupel_rain_rate),
+-        fabs(rain_graupel_graupel_rate));
+-    rain_graupel_rain_rate = -paired_rate;
+-    rain_graupel_graupel_rate = paired_rate;
+-    hm_mass_rate = snow_hm_rate + graupel_hm_rate;
++const double raw=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rate;
++    const double sat=(qv[idx]-qvsi)*(double)rho/dt;
++    const double sv=raw==0.0 ? 1.0 : (raw*sat<=0.0 ? 0.0 : (fabs(raw)>fabs(sat) ? sat/raw : 1.0));
++    nucleation_rate *= sv; ice_rate *= sv; ice_to_snow_rate *= sv; snow_rate *= sv; graupel_rate *= sv; nucleation_number_rate *= sv; ice_number_rate *= sv;
++    const double bdt=(double)dt/rho;
++    const double dr=bdt*(fmax(0.0,-(+rain_snow_rain_rate))+fmax(0.0,-(+rain_graupel_rain_rate))+fmax(0.0,-(-rain_ice_rain_rate))+fmax(0.0,-(-freeze_ice_rate))+fmax(0.0,-(-freeze_graupel_rate))+fmax(0.0,-(cloud_autoconversion_rate))+fmax(0.0,-(cloud_rain_accretion_rate)));
++    const double br=dr>qr[idx] ? qr[idx]/dr : 1.0;
++    const double ds=bdt*(fmax(0.0,-(+rain_snow_category_rate))+fmax(0.0,-(ice_to_snow_rate))+fmax(0.0,-(snow_rate))+fmax(0.0,-(autoconversion_rate))+fmax(0.0,-(snow_collection_rate))+fmax(0.0,-(snow_riming_rate))+fmax(0.0,-(-snow_hm_rate)));
++    const double bs=ds>qs[idx] ? qs[idx]/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(+rain_snow_graupel_rate))+fmax(0.0,-(+rain_graupel_graupel_rate))+fmax(0.0,-(+rain_ice_graupel_rate))+fmax(0.0,-(freeze_graupel_rate))+fmax(0.0,-(graupel_rate))+fmax(0.0,-(graupel_riming_rate))+fmax(0.0,-(snow_graupel_conversion_rate))+fmax(0.0,-(-graupel_hm_rate)));
++    const double bg=dg>qg[idx] ? qg[idx]/dg : 1.0;
++    const double di=bdt*(fmax(0.0,-(-rain_ice_ice_rate))+fmax(0.0,-(freeze_ice_rate))+fmax(0.0,-(nucleation_rate))+fmax(0.0,-(ice_rate))+fmax(0.0,-(-autoconversion_rate))+fmax(0.0,-(-snow_collection_rate))+fmax(0.0,-(cloud_freezing_rate))+fmax(0.0,-(snow_hm_rate))+fmax(0.0,-(graupel_hm_rate)));
++    const double bi=di>qi[idx] ? qi[idx]/di : 1.0;
++    const double dv=bdt*(fmax(0.0,-(-nucleation_rate))+fmax(0.0,-(-ice_rate))+fmax(0.0,-(-ice_to_snow_rate))+fmax(0.0,-(-snow_rate))+fmax(0.0,-(-graupel_rate)));
++    const double bv=dv>qv[idx] ? qv[idx]/dv : 1.0;
++    const double dc=bdt*(fmax(0.0,-(-cloud_autoconversion_rate))+fmax(0.0,-(-cloud_rain_accretion_rate))+fmax(0.0,-(-cloud_freezing_rate))+fmax(0.0,-(-snow_riming_rate))+fmax(0.0,-(-graupel_riming_rate))+fmax(0.0,-(-snow_graupel_conversion_rate)));
++    const double bc=dc>(include_cold_cloud ? qc[idx] : 0.0f) ? (include_cold_cloud ? qc[idx] : 0.0f)/dc : 1.0;
++    const double a0=fmin(fmin(fmin(1.0,(fmax(0.0,-(+rain_snow_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_snow_category_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(+rain_snow_graupel_rate))>0.0 ? bg : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(+rain_graupel_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_graupel_graupel_rate))>0.0 ? bg : 1.0));
++    const double a2=fmin(fmin(fmin(1.0,(fmax(0.0,-(-rain_ice_rain_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(+rain_ice_graupel_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-rain_ice_ice_rate))>0.0 ? bi : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-freeze_ice_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_ice_rate))>0.0 ? bi : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(-freeze_graupel_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(freeze_graupel_rate))>0.0 ? bg : 1.0));
++    const double a5=fmin(fmin(1.0,(fmax(0.0,-(nucleation_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-nucleation_rate))>0.0 ? bv : 1.0));
++    const double a6=fmin(fmin(1.0,(fmax(0.0,-(ice_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-ice_rate))>0.0 ? bv : 1.0));
++    const double a7=fmin(fmin(1.0,(fmax(0.0,-(ice_to_snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-ice_to_snow_rate))>0.0 ? bv : 1.0));
++    const double a8=fmin(fmin(1.0,(fmax(0.0,-(snow_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_rate))>0.0 ? bv : 1.0));
++    const double a9=fmin(fmin(1.0,(fmax(0.0,-(graupel_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-graupel_rate))>0.0 ? bv : 1.0));
++    const double a10=fmin(fmin(1.0,(fmax(0.0,-(autoconversion_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-autoconversion_rate))>0.0 ? bi : 1.0));
++    const double a11=fmin(fmin(1.0,(fmax(0.0,-(snow_collection_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_collection_rate))>0.0 ? bi : 1.0));
++    const double a12=fmin(fmin(1.0,(fmax(0.0,-(cloud_autoconversion_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(-cloud_autoconversion_rate))>0.0 ? bc : 1.0));
++    const double a13=fmin(fmin(1.0,(fmax(0.0,-(cloud_rain_accretion_rate))>0.0 ? br : 1.0)),(fmax(0.0,-(-cloud_rain_accretion_rate))>0.0 ? bc : 1.0));
++    const double a14=fmin(fmin(1.0,(fmax(0.0,-(cloud_freezing_rate))>0.0 ? bi : 1.0)),(fmax(0.0,-(-cloud_freezing_rate))>0.0 ? bc : 1.0));
++    const double a15=fmin(fmin(1.0,(fmax(0.0,-(snow_riming_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(-snow_riming_rate))>0.0 ? bc : 1.0));
++    const double a16=fmin(fmin(1.0,(fmax(0.0,-(graupel_riming_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-graupel_riming_rate))>0.0 ? bc : 1.0));
++    const double a17=fmin(fmin(1.0,(fmax(0.0,-(snow_graupel_conversion_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(-snow_graupel_conversion_rate))>0.0 ? bc : 1.0));
++    const double a18=fmin(fmin(fmin(1.0,(fmax(0.0,-(-snow_hm_rate))>0.0 ? bs : 1.0)),(fmax(0.0,-(snow_hm_rate))>0.0 ? bi : 1.0)),bc);
++    const double a19=fmin(fmin(fmin(1.0,(fmax(0.0,-(-graupel_hm_rate))>0.0 ? bg : 1.0)),(fmax(0.0,-(graupel_hm_rate))>0.0 ? bi : 1.0)),bc);
++    const double leftr=(dr>=qr[idx] ? 0.0 : qr[idx]-dr)+bdt*(fmax(0.0,-(+rain_snow_rain_rate))*(br-a0)+fmax(0.0,-(+rain_graupel_rain_rate))*(br-a1)+fmax(0.0,-(-rain_ice_rain_rate))*(br-a2)+fmax(0.0,-(-freeze_ice_rate))*(br-a3)+fmax(0.0,-(-freeze_graupel_rate))*(br-a4)+fmax(0.0,-(cloud_autoconversion_rate))*(br-a12)+fmax(0.0,-(cloud_rain_accretion_rate))*(br-a13));
++    const double lefts=(ds>=qs[idx] ? 0.0 : qs[idx]-ds)+bdt*(fmax(0.0,-(+rain_snow_category_rate))*(bs-a0)+fmax(0.0,-(ice_to_snow_rate))*(bs-a7)+fmax(0.0,-(snow_rate))*(bs-a8)+fmax(0.0,-(autoconversion_rate))*(bs-a10)+fmax(0.0,-(snow_collection_rate))*(bs-a11)+fmax(0.0,-(snow_riming_rate))*(bs-a15)+fmax(0.0,-(-snow_hm_rate))*(bs-a18));
++    const double leftg=(dg>=qg[idx] ? 0.0 : qg[idx]-dg)+bdt*(fmax(0.0,-(+rain_snow_graupel_rate))*(bg-a0)+fmax(0.0,-(+rain_graupel_graupel_rate))*(bg-a1)+fmax(0.0,-(+rain_ice_graupel_rate))*(bg-a2)+fmax(0.0,-(freeze_graupel_rate))*(bg-a4)+fmax(0.0,-(graupel_rate))*(bg-a9)+fmax(0.0,-(graupel_riming_rate))*(bg-a16)+fmax(0.0,-(snow_graupel_conversion_rate))*(bg-a17)+fmax(0.0,-(-graupel_hm_rate))*(bg-a19));
++    const double lefti=(di>=qi[idx] ? 0.0 : qi[idx]-di)+bdt*(fmax(0.0,-(-rain_ice_ice_rate))*(bi-a2)+fmax(0.0,-(freeze_ice_rate))*(bi-a3)+fmax(0.0,-(nucleation_rate))*(bi-a5)+fmax(0.0,-(ice_rate))*(bi-a6)+fmax(0.0,-(-autoconversion_rate))*(bi-a10)+fmax(0.0,-(-snow_collection_rate))*(bi-a11)+fmax(0.0,-(cloud_freezing_rate))*(bi-a14)+fmax(0.0,-(snow_hm_rate))*(bi-a18)+fmax(0.0,-(graupel_hm_rate))*(bi-a19));
++    const double leftv=(dv>=qv[idx] ? 0.0 : qv[idx]-dv)+bdt*(fmax(0.0,-(-nucleation_rate))*(bv-a5)+fmax(0.0,-(-ice_rate))*(bv-a6)+fmax(0.0,-(-ice_to_snow_rate))*(bv-a7)+fmax(0.0,-(-snow_rate))*(bv-a8)+fmax(0.0,-(-graupel_rate))*(bv-a9));
++    const double leftc=(dc>=(include_cold_cloud ? qc[idx] : 0.0f) ? 0.0 : (include_cold_cloud ? qc[idx] : 0.0f)-dc)+bdt*(fmax(0.0,-(-cloud_autoconversion_rate))*(bc-a12)+fmax(0.0,-(-cloud_rain_accretion_rate))*(bc-a13)+fmax(0.0,-(-cloud_freezing_rate))*(bc-a14)+fmax(0.0,-(-snow_riming_rate))*(bc-a15)+fmax(0.0,-(-graupel_riming_rate))*(bc-a16)+fmax(0.0,-(-snow_graupel_conversion_rate))*(bc-a17));
++    rain_snow_rain_rate *= a0; rain_snow_category_rate *= a0; rain_snow_graupel_rate *= a0; rain_snow_number_rate *= a0;
++    rain_graupel_rain_rate *= a1; rain_graupel_graupel_rate *= a1; rain_graupel_number_rate *= a1;
++    rain_ice_rain_rate *= a2; rain_ice_ice_rate *= a2; rain_ice_graupel_rate *= a2; rain_ice_ice_number_rate *= a2; rain_ice_rain_number_rate *= a2;
++    freeze_ice_rate *= a3; freeze_ice_number_rate *= a3;
++    freeze_graupel_rate *= a4; freeze_graupel_number_rate *= a4;
++    nucleation_rate *= a5; nucleation_number_rate *= a5;
++    ice_rate *= a6; ice_number_rate *= a6;
++    ice_to_snow_rate *= a7;
++    snow_rate *= a8;
++    graupel_rate *= a9;
++    autoconversion_rate *= a10; autoconversion_number_rate *= a10;
++    snow_collection_rate *= a11; snow_collection_number_rate *= a11;
++    cloud_autoconversion_rate *= a12; cloud_autoconversion_number_rate *= a12;
++    cloud_rain_accretion_rate *= a13;
++    cloud_freezing_rate *= a14; cloud_freezing_number_rate *= a14;
++    snow_riming_rate *= a15;
++    graupel_riming_rate *= a16;
++    snow_graupel_conversion_rate *= a17; snow_graupel_conversion_number_rate *= a17;
++    snow_hm_rate *= a18;
++    graupel_hm_rate *= a19;
++    const double newr=leftr+bdt*(fmax(0.0,+rain_snow_rain_rate)+fmax(0.0,+rain_graupel_rain_rate)+fmax(0.0,-rain_ice_rain_rate)+fmax(0.0,-freeze_ice_rate)+fmax(0.0,-freeze_graupel_rate)+fmax(0.0,cloud_autoconversion_rate)+fmax(0.0,cloud_rain_accretion_rate));
++    const double news=lefts+bdt*(fmax(0.0,+rain_snow_category_rate)+fmax(0.0,ice_to_snow_rate)+fmax(0.0,snow_rate)+fmax(0.0,autoconversion_rate)+fmax(0.0,snow_collection_rate)+fmax(0.0,snow_riming_rate)+fmax(0.0,-snow_hm_rate));
++    const double newg=leftg+bdt*(fmax(0.0,+rain_snow_graupel_rate)+fmax(0.0,+rain_graupel_graupel_rate)+fmax(0.0,+rain_ice_graupel_rate)+fmax(0.0,freeze_graupel_rate)+fmax(0.0,graupel_rate)+fmax(0.0,graupel_riming_rate)+fmax(0.0,snow_graupel_conversion_rate)+fmax(0.0,-graupel_hm_rate));
++    const double newi=lefti+bdt*(fmax(0.0,-rain_ice_ice_rate)+fmax(0.0,freeze_ice_rate)+fmax(0.0,nucleation_rate)+fmax(0.0,ice_rate)+fmax(0.0,-autoconversion_rate)+fmax(0.0,-snow_collection_rate)+fmax(0.0,cloud_freezing_rate)+fmax(0.0,snow_hm_rate)+fmax(0.0,graupel_hm_rate));
++    const double newv=leftv+bdt*(fmax(0.0,-nucleation_rate)+fmax(0.0,-ice_rate)+fmax(0.0,-ice_to_snow_rate)+fmax(0.0,-snow_rate)+fmax(0.0,-graupel_rate));
++    const double newc=leftc+bdt*(fmax(0.0,-cloud_autoconversion_rate)+fmax(0.0,-cloud_rain_accretion_rate)+fmax(0.0,-cloud_freezing_rate)+fmax(0.0,-snow_riming_rate)+fmax(0.0,-graupel_riming_rate)+fmax(0.0,-snow_graupel_conversion_rate));
++    const double vapor_sum=nucleation_rate+ice_rate+ice_to_snow_rate+snow_rate+graupel_rate;
++    hm_mass_rate=snow_hm_rate+graupel_hm_rate;
++    hm_number_rate=hm_mass_rate/1.0e-12;
+ 
+     const double rain_rate = cloud_autoconversion_rate
+         + cloud_rain_accretion_rate
+@@ -8260,8 +7982,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+     // the rates read (:1800).  WRF floors the running vapour once, at the
+     // terminal apply (:3974); every later reader floors it for its working
+     // value (:3192).
+-    const float post_source_qv =
+-        qv[idx] - (float)(vapor_sum * (double)orho) * dt;
++    const float post_source_qv=newv;
+     const float post_source_temperature = temp0 + (float)(
+         (double)(2.834e6f * inverse_cp) * vapor_sum
+         * (double)orho * (double)dt
+@@ -8275,12 +7996,7 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+     const float qg_entry_wrf = qg[idx] > 1.0e-12f ? qg[idx] : 0.0f;
+     const float ng_entry_wrf = qg[idx] > 1.0e-12f
+         && track_graupel_number ? graupel_number_shadow[idx] : 0.0f;
+-    qi[idx] = fmaxf(0.0f, qi[idx]
+-        + (float)((nucleation_rate + hm_mass_rate
+-                   + cloud_freezing_rate + freeze_ice_rate + ice_rate
+-                   - autoconversion_rate
+-                   - snow_collection_rate - rain_ice_ice_rate)
+-                  * (double)orho) * dt);
++    qi[idx]=newi; qs[idx]=news; qg[idx]=newg; qr[idx]=newr;
+     ni[idx] = fmaxf(0.0f, ni[idx]
+         + (float)((nucleation_number_rate + hm_number_rate
+                    + cloud_freezing_number_rate + freeze_ice_number_rate
+@@ -8289,18 +8005,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+                    - snow_collection_number_rate
+                    - rain_ice_ice_number_rate)
+                   * (double)orho) * dt);
+-    qs[idx] = fmaxf(0.0f, qs[idx]
+-        + (float)((ice_to_snow_rate + snow_rate + autoconversion_rate
+-                   + snow_collection_rate + snow_riming_rate
+-                   + rain_snow_category_rate - snow_hm_rate)
+-                  * (double)orho) * dt);
+-    qg[idx] = fmaxf(0.0f, qg[idx]
+-        + (float)((graupel_rate + freeze_graupel_rate
+-                   + snow_graupel_conversion_rate
+-                   + graupel_riming_rate - graupel_hm_rate
+-                   + rain_ice_graupel_rate + rain_snow_graupel_rate
+-                   + rain_graupel_graupel_rate)
+-                  * (double)orho) * dt);
+     if (track_graupel_number) {
+         // The classic wrapper's private ng1d is not transported, but WRF
+         // retains its source tendency for same-call number sedimentation and
+@@ -8327,26 +8031,12 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+         graupel_number_shadow[idx] = initial_number_per_kg
+             + (float)(number_rate * (double)orho) * dt;
+     }
+-    qr[idx] = fmaxf(0.0f, qr[idx]
+-        + (float)(rain_rate * (double)orho) * dt);
+     nr[idx] = fmaxf(0.0f, nr[idx]
+         + (float)((cloud_autoconversion_number_rate - rain_number_sink)
+                   * (double)orho) * dt);
+-    qc[idx] = fmaxf(0.0f, qc[idx]
+-        - (float)((cloud_autoconversion_rate + cloud_freezing_rate
+-                   + cloud_rain_accretion_rate + snow_riming_rate
+-                   + snow_graupel_conversion_rate
+-                   + graupel_riming_rate) * (double)orho) * dt);
++    if(include_cold_cloud) qc[idx]=newc;
+     thompson_bound_ice_number(qi[idx] * rho, rho, &ni[idx]);
+     thompson_bound_rain_number(qr[idx] * rho, rho, &nr[idx]);
+-    // :3067-3091.  Where the post-source rain concentration is at or below R1
+-    // WRF discards the call's rain sources and removes the entry rain:
+-    // qrten = -qr1d*odts, nrten = -nr1d*odts.  The number bound above zeroes
+-    // only the number; the mass has to go too.
+-    if (!(qr[idx] * rho > 1.0e-12f)) {
+-        qr[idx] = qr_entry_wrf + (-qr_entry_wrf * inverse_dt) * dt;
+-        nr[idx] = nr_entry_wrf + (-nr_entry_wrf * inverse_dt) * dt;
+-    }
+     // :3118-3160, the graupel mass/number balance, which WRF runs for
+     // non-hail-aware Thompson too.  At or below R1 the graupel and its
+     // private number are removed; otherwise the private number is reset so
+@@ -8356,7 +8046,6 @@ extern "C" __global__ THOMPSON_COLD_NETWORK_BOUNDS void thompson_frozen_vapor_cl
+     {
+         const float xrg = qg[idx] * rho;
+         if (!(xrg > 1.0e-12f)) {
+-            qg[idx] = qg_entry_wrf + (-qg_entry_wrf * inverse_dt) * dt;
+             if (track_graupel_number) {
+                 graupel_number_shadow[idx] =
+                     ng_entry_wrf + (-ng_entry_wrf * inverse_dt) * dt;

@@ -232,6 +232,32 @@ def test_mixed_fit_pays_for_streamed_marginal_and_corridor_beside_resident():
     assert result.configured_mixed_envelope_bytes <= budget
 
 
+@pytest.mark.parametrize("root_n,child_n", [(704, 193), (704, 256), (960, 301)])
+def test_a_declared_budget_that_holds_a_streamed_tree_holds_it_at_every_larger_budget(root_n, child_n):
+    """``mode = "on"`` with ``vram_budget_bytes`` (``--tiles-vram-gib``).
+
+    Breakage: the child's tile was chosen without its coupling corridor and
+    the tree then refused for it ("The tiled tree needs 8,667,194,786 bytes
+    ... against a budget of 8,589,934,592"), so 704x704 over 256x256 ran in
+    10 GiB and was refused in 10.5 and 11; and a child reserved at its
+    resident price starved its parent (960x960 over 301x301 in 9 GiB).
+    """
+    exp = _tree(root_n, child_n)
+    nodes = st._config_tree_nodes(exp.domains)
+    machine = ap.Machine(64 * GIB, 256 * GIB)
+    for half in range(14, 33):
+        budget = half * GIB // 2
+        rows = {}
+        result = st.decide_tree(nodes, st.StreamingOptions(mode="on", vram_budget_bytes=budget),
+                                machine=machine, decisions=rows)
+        assert all(row.stream for row in rows.values())
+        assert (result.vram_spent_bytes + result.process_overhead_bytes
+                + result.radiation_transient_bytes) <= budget
+    with pytest.raises((st.StreamingRefused, ap.CannotPlan)):
+        st.decide_tree(nodes, st.StreamingOptions(mode="on", vram_budget_bytes=6 * GIB),
+                       machine=machine)
+
+
 def test_immutable_process_floor_prunes_many_auto_preferences(monkeypatch):
     exp = _tree(64, 32)
     children = tuple(replace(exp.domains[1], grid_id=gid,

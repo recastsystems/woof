@@ -115,13 +115,15 @@ def inert_options(regularisation, cfg) -> list[str]:
 
 def sensitivity(case: str, steps: int, measure: str, *, slots: int | None = None,
                 regularisation=None, held=(), checkpoints: str = "card", allow_unproven_arch: bool = False,
-                held_radiation: str = "allow", **stabilisers) -> dict:
+                held_radiation: str = "allow", precision: str | None = None, **stabilisers) -> dict:
     """dJ/dx at the window start of ``case`` for the measure (see the module text).
 
     ``regularisation``: a :class:`woof.ad.regional.Regularisation` (experimental,
     derivative-only options; None is the exact derivative).  ``held`` names held
     switches (``Adjoint``'s ``pbl_top`` ... ``radiation``; experimental, an
     approximate derivative); ``checkpoints`` is where ``slots`` keeps its stored states.
+    ``precision`` is the derivative's arithmetic (``woof.ad.regional.precision``;
+    experimental: ``"f32"`` or ``"auto"``; None is ``WOOF_AD_GRAD_PREC``, then ``"f64"``).
     ``stabilisers`` are the large-eddy cases' (``sgs_k``, ``eddy_viscosity``,
     ``filter6``, ``lowpass``, ``damping``; ``woof.ad.regional.les``).
     ``allow_unproven_arch``: run on a card architecture the derivative kernels were
@@ -166,7 +168,7 @@ def sensitivity(case: str, steps: int, measure: str, *, slots: int | None = None
     w /= float(w.sum())
     adj = session.Adjoint(state, cfg, regularisation=regularisation, checkpoints=checkpoints,
                           allow_unproven_arch=allow_unproven_arch, held_radiation=held_radiation,
-                          **{h: "held" for h in held}, **stabilisers)
+                          precision=precision, **{h: "held" for h in held}, **stabilisers)
     grads = adj.gradient(int(steps), {field: w}, slots=slots)
     end = session.get_field(adj.state, field).get().astype(np.float64)
     meta = {"case": case, "steps": int(steps), "measure": measure, "J": float(np.sum(end * w)),

@@ -390,7 +390,15 @@ def discover_histories(root: Path, *, label="WOOF", paths=None,
                        cycle=None, include_missing=False) -> list[dict]:
     """Discover only path metadata; native inventory checks the field content."""
     frames = []
-    for path in sorted(paths if paths is not None else root.rglob("wrfout_d*")):
+    if paths is None:
+        # A resumed run writes the frames after its checkpoint again, in
+        # its own segment folder; read each valid time once.
+        from woof.stage_reuse import drop_superseded_frames
+        paths = sorted(drop_superseded_frames(root, root.rglob("wrfout_d*")),
+                       key=lambda path: (path.name, str(path)))
+    else:
+        paths = sorted(paths)
+    for path in paths:
         path = Path(path)
         # Ready receipts share the frame basename. Importing a trailing JSON
         # receipt as NetCDF would replace a valid retained scheduling request.

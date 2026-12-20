@@ -505,7 +505,7 @@ def test_a_wider_verified_mapping_widens_the_answer_without_moving_the_table():
 
 
 # ---- the quick-look stream: T and PHB only when named ------------------------
-# Breakage (WOOF run_0e9d51235e54e762, 2026-10-28): 26.4 MB quick-look frames
+# Breakage (a recorded run, 2026-10-28): 26.4 MB quick-look frames
 # for eight chosen 200 x 150 x 49 fields, about 45 % of it the always-written
 # T and PHB.
 

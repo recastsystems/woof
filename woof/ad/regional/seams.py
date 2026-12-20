@@ -30,6 +30,7 @@ from woof.core import constants as c
 from woof.core import dycore as gdycore
 from woof.ingest import lateral_bc  # noqa: F401  (seam owners are imported for their names)
 
+from woof.ad.regional.precision import W
 from woof.ad.regional.recorder import det_sum_axis
 
 __all__ = ["SEAMS", "SeamDispatch", "set_recorder"]
@@ -150,7 +151,7 @@ def _hook_phys_exner(_orig_phys_exner, p, **kwargs):
         def _bwd_exner():
             cot = e.take_and_zero_grad(out)
             if cot is not None:
-                e.add_grad(p, cot * (rcp * out_snap.astype(cp.float64) / p_snap.astype(cp.float64)))
+                e.add_grad(p, cot * (rcp * out_snap.astype(W.dtype) / p_snap.astype(W.dtype)))
         e.record_custom_op("seam::physics_exner", _bwd_exner)
     return out
 
@@ -235,8 +236,8 @@ def _hook_cap_q2(_orig_cap_q2, q2, qv1, xland, *, xp, include_water=False):
         cot = e.take_and_zero_grad(q2)
         if cot is None:
             return
-        cap_val = 1.05 * qv1_pre.astype(cp.float64)
-        q2_64 = q2_pre.astype(cp.float64)
+        cap_val = 1.05 * qv1_pre.astype(W.dtype)
+        q2_64 = q2_pre.astype(W.dtype)
         clamped = (q2_64 > cap_val) if include_water else ((xland_pre < 1.5) & (q2_64 > cap_val))
         e.add_grad(q2, cp.where(clamped, 0.0, cot))
         e.add_grad(qv1, cp.where(clamped, 1.05 * cot, 0.0))
@@ -277,7 +278,7 @@ def _hook_couple_col(_orig_couple_col, state, cfg, *args, **kwargs):
         phys_drv = getattr(state, "physics", None)
         wrf_rth_adv = getattr(phys_drv, "_wrf_rthraten", None) if phys_drv is not None else None
         if rad_drv is None and isinstance(rtheta, cp.ndarray) and rtheta is wrf_rth_adv:
-            e._ad_pending_wrf_rth_mul = (rtheta, rtheta.astype(cp.float64), state)
+            e._ad_pending_wrf_rth_mul = (rtheta, rtheta.astype(W.dtype), state)
     return _orig_couple_col(state, cfg, *args, **kwargs)
 
 
@@ -341,10 +342,10 @@ def _hook_rad_forcing(_orig_rad_forcing, self):
             wrf_r = self._wrf_rthraten
             st = self.state
             mut = st.total_mu()
-            c1h64 = st.c1h.astype(cp.float64).reshape(-1, 1, 1)
-            c2h64 = st.c2h.astype(cp.float64).reshape(-1, 1, 1)
-            mass64 = c1h64 * mut.astype(cp.float64)[None] + c2h64
-            out64 = out.astype(cp.float64)
+            c1h64 = st.c1h.astype(W.dtype).reshape(-1, 1, 1)
+            c2h64 = st.c2h.astype(W.dtype).reshape(-1, 1, 1)
+            mass64 = c1h64 * mut.astype(W.dtype)[None] + c2h64
+            out64 = out.astype(W.dtype)
             e.pin(wrf_r); e.pin(st.mup); e.pin(out)
             def _bwd_rtf_div():
                 cot = e.take_and_zero_grad(out)
@@ -400,9 +401,9 @@ def _hook_compose_tend(_orig_compose_tend, self, cfg):
         if pending_mul is not None:
             e._ad_pending_wrf_rth_mul = None
             wrf_r, wrf_pre64, st = pending_mul
-            c1h64 = st.c1h.astype(cp.float64).reshape(-1, 1, 1)
-            c2h64 = st.c2h.astype(cp.float64).reshape(-1, 1, 1)
-            mass64 = c1h64 * (st.mub + st.mup).astype(cp.float64)[None] + c2h64
+            c1h64 = st.c1h.astype(W.dtype).reshape(-1, 1, 1)
+            c2h64 = st.c2h.astype(W.dtype).reshape(-1, 1, 1)
+            mass64 = c1h64 * (st.mub + st.mup).astype(W.dtype)[None] + c2h64
             e.pin(wrf_r); e.pin(st.mup)
             def _bwd_wrf_mul():
                 cot = e.take_and_zero_grad(wrf_r)
@@ -479,7 +480,7 @@ def _hook_th_prep(_orig_th_prep, thb, thp, phb, php, th, pii, *args, **kwargs):
             def _bwd_pii():
                 cot = e.take_and_zero_grad(pii)
                 if cot is not None:
-                    e.add_grad(p_ref, cot * (rcp * pii_snap.astype(cp.float64) / p_snap.astype(cp.float64)))
+                    e.add_grad(p_ref, cot * (rcp * pii_snap.astype(W.dtype) / p_snap.astype(W.dtype)))
             e.record_custom_op("seam::thompson_pii_exner", _bwd_pii)
     return _orig_th_prep(thb, thp, phb, php, th, pii, *args, **kwargs)
 
@@ -502,9 +503,9 @@ def _hook_cp_interp(_orig_cp_interp, x, xp, fp, *args, **kwargs):
             play_ref, oz_logp, oz_vmr = oz_ctx
             e._ad_ozone_interp_ctx = None
             # out = cp.interp(cp.log(play).ravel(), oz_logp, oz_vmr)
-            lp = cp.log(play_ref.astype(cp.float64)).ravel()
-            xp64 = cp.asarray(oz_logp, dtype=cp.float64)
-            fp64 = cp.asarray(oz_vmr, dtype=cp.float64)
+            lp = cp.log(play_ref.astype(W.dtype)).ravel()
+            xp64 = cp.asarray(oz_logp, dtype=W.dtype)
+            fp64 = cp.asarray(oz_vmr, dtype=W.dtype)
             # Compute exact piecewise-linear derivative d(ozone)/d(log_p)
             idx = cp.searchsorted(xp64, lp, side="right") - 1
             in_range = (lp >= xp64[0]) & (lp <= xp64[-1]) & (idx >= 0) & (idx < xp64.size - 1)
@@ -512,7 +513,7 @@ def _hook_cp_interp(_orig_cp_interp, x, xp, fp, *args, **kwargs):
             dx_seg = xp64[idx_c + 1] - xp64[idx_c]
             df_seg = fp64[idx_c + 1] - fp64[idx_c]
             slope = cp.where(in_range & (dx_seg != 0.0), df_seg / cp.where(dx_seg != 0.0, dx_seg, 1.0), 0.0)
-            play64 = play_ref.astype(cp.float64)
+            play64 = play_ref.astype(W.dtype)
             d_oz_d_play = (slope / play64.ravel()).reshape(play_ref.shape)
             e.pin(play_ref); e.pin(out)
             def _bwd_ozone_interp():
@@ -550,14 +551,48 @@ def _hook_columns(_orig_columns, array):
     return out
 
 
+@_seam('rrtmgp._bound_to_gas_tables')
+def _hook_bound_gas_tables(_orig_bound, play, temperature, tables):
+    """The bound of the radiation column to its gas tables (``rrtmgp._bound_to_gas_tables``): the identity inside the
+    tables' range, the edge outside it.
+
+    THE BREAKAGE THIS PREVENTS: the bound returns its layer pressures and temperatures (and, called again, the level
+    temperatures) as new arrays (``cupy.maximum`` / ``cupy.minimum``), which no launch observer sees.  Unrecorded, the
+    radiation's derivative with respect to layer pressure and temperature stopped at those copies: on
+    ``storm48calm-real``'s radiation step the surface longwave handed to Noah (GLW) had no derivative at all (finite
+    differences +12 along the gate's geopotential direction), so the skin temperature read 5 % low against
+    geopotential and theta and the white ``php`` row read a steady +2.1 % (``tests/test_ad_regional_gpu.py``,
+    ``test_regional_gates_real_domain_one_step[storm48calm-real]``).  A value inside the range is returned word for
+    word and passes its gradient on; a value moved onto an edge has none.
+    """
+    out = _orig_bound(play, temperature, tables)
+    e = _eng()
+    if e is None:
+        return out
+    for label, src, dst in (("play", play, out[0]), ("temperature", temperature, out[1])):
+        if not (isinstance(src, cp.ndarray) and isinstance(dst, cp.ndarray)) or dst is src:
+            continue
+        inside = dst == src
+        e.pin(src)
+        e.pin(dst)
+        e.mark_written(dst)
+
+        def _bwd_bound(src=src, dst=dst, inside=inside):
+            cot = e.take_and_zero_grad(dst)
+            if cot is not None:
+                e.add_grad(src, cp.where(inside, cot, cot.dtype.type(0)))
+        e.record_custom_op(f"seam::rrtmgp_bound_{label}", _bwd_bound)
+    return out
+
+
 @_seam('rrtmgp._interface_temperatures')
 def _hook_interp_tlev(_orig_interp_tlev, play, plev, tlay):
     out = _orig_interp_tlev(play, plev, tlay)
     e = _eng()
     if e is not None and isinstance(out, cp.ndarray):
-        pl = play.astype(cp.float64)
-        pe = plev.astype(cp.float64)
-        tl = tlay.astype(cp.float64)
+        pl = play.astype(W.dtype)
+        pe = plev.astype(W.dtype)
+        tl = tlay.astype(W.dtype)
         e.pin(play); e.pin(plev); e.pin(tlay); e.pin(out)
         def _bwd_tlev():
             cot = e.take_and_zero_grad(out)
@@ -613,12 +648,8 @@ def _hook_cldfra1(_orig_cldfra1, qv, qc, qi, qs, tlay, play, *args, **kwargs):
     if e is not None:
         res_arr = out[0] if isinstance(out, tuple) else out
         if isinstance(res_arr, cp.ndarray):
-            qv64 = qv.astype(cp.float64)
-            qc64 = qc.astype(cp.float64)
-            qi64 = qi.astype(cp.float64) if qi is not None else cp.zeros_like(qv64)
-            qs64 = qs.astype(cp.float64) if qs is not None else cp.zeros_like(qv64)
-            tl64 = tlay.astype(cp.float64)
-            pl64 = play.astype(cp.float64)
+            inputs = tuple(a.astype(W.dtype) if a is not None else cp.zeros(qv.shape, dtype=W.dtype)
+                           for a in (qv, qc, qi, qs, tlay, play))
             f_qi = kwargs.get("f_qi", True)
             f_qs = kwargs.get("f_qs", True)
             for a in (qv, qc, qi, qs, tlay, play, res_arr):
@@ -628,6 +659,11 @@ def _hook_cldfra1(_orig_cldfra1, qv, qc, qi, qs, tlay, play, *args, **kwargs):
                 cot = e.take_and_zero_grad(res_arr)
                 if cot is None or _cloud_fraction_held():
                     return          # held (an option, off by default): cloud fraction gets no derivative
+                # Double in the single-precision derivative too.  The fraction goes with the saturation deficit to
+                # the power 0.49, and single precision loses that difference in air that is all but saturated: three
+                # such cells of a 192 x 192 x 50 domain, 30 per cent off, held the whole snow gradient 19 per cent from
+                # the double one.
+                qv64, qc64, qi64, qs64, tl64, pl64, cot = (a.astype(cp.float64, copy=False) for a in (*inputs, cot))
                 qcldmin = 1.0e-12
                 tc = tl64 - 273.15
                 dw = tl64 - 35.86
@@ -690,11 +726,11 @@ def _hook_hydro_paths(_orig_hydro_paths, plev, qc, qr=None, qi=None, qs=None, **
         effc = kwargs.get("effc", None)
         effi = kwargs.get("effi", None)
         effs = kwargs.get("effs", None)
-        pe64 = plev.astype(cp.float64)
-        qc64 = qc.astype(cp.float64)
-        qi64 = qi.astype(cp.float64) if qi is not None else cp.zeros_like(qc64)
-        qs64 = qs.astype(cp.float64) if qs is not None else cp.zeros_like(qc64)
-        cf64 = cldfra.astype(cp.float64) if cldfra is not None else None
+        pe64 = plev.astype(W.dtype)
+        qc64 = qc.astype(W.dtype)
+        qi64 = qi.astype(W.dtype) if qi is not None else cp.zeros_like(qc64)
+        qs64 = qs.astype(W.dtype) if qs is not None else cp.zeros_like(qc64)
+        cf64 = cldfra.astype(W.dtype) if cldfra is not None else None
         for a in (plev, qc, out.clwp, out.ciwp, out.reliq, out.dgice, qi, qs, cldfra, effc, effi, effs):
             if isinstance(a, cp.ndarray):
                 e.pin(a)
@@ -736,12 +772,12 @@ def _hook_hydro_paths(_orig_hydro_paths, plev, qc, qr=None, qi=None, qs=None, **
             g_pe[:, :-1] -= g_mp * sgn * scale
             e.add_grad(plev, g_pe)
             if c_reliq is not None and effc is not None:
-                ec64 = effc.astype(cp.float64)
+                ec64 = effc.astype(W.dtype)
                 act = (qc64 > 1e-20) & (ec64 > 2.5) & (ec64 < 21.5)
                 e.add_grad(effc, cp.where(act, c_reliq, 0.0))
             if c_deice is not None and effi is not None and effs is not None:
-                ei64 = effi.astype(cp.float64)
-                es64 = effs.astype(cp.float64)
+                ei64 = effi.astype(W.dtype)
+                es64 = effs.astype(W.dtype)
                 frozen = qi64 + qs64
                 tiny = 1e-20
                 reice = cp.where(frozen > tiny, (qi64 * ei64 + qs64 * es64) / cp.maximum(frozen, tiny), 25.0)
@@ -764,12 +800,12 @@ def _hook_flux_to_rad(_orig_flux_to_rad, lw_up, lw_dn, sw_up, sw_dn, plev, exner
     res = _orig_flux_to_rad(lw_up, lw_dn, sw_up, sw_dn, plev, exner, ny=ny, nx=nx, **kwargs)
     e = _eng()
     if e is not None:
-        lw_u64 = lw_up.astype(cp.float64)
-        lw_d64 = lw_dn.astype(cp.float64)
-        sw_u64 = sw_up.astype(cp.float64)
-        sw_d64 = sw_dn.astype(cp.float64)
-        pe64 = plev.astype(cp.float64)
-        ex64 = exner.astype(cp.float64)
+        lw_u64 = lw_up.astype(W.dtype)
+        lw_d64 = lw_dn.astype(W.dtype)
+        sw_u64 = sw_up.astype(W.dtype)
+        sw_d64 = sw_dn.astype(W.dtype)
+        pe64 = plev.astype(W.dtype)
+        ex64 = exner.astype(W.dtype)
         for a in (lw_up, lw_dn, sw_up, sw_dn, plev, exner,
                   res.rthratenlw, res.rthratensw, res.swdown, res.glw, res.gsw):
             if isinstance(a, cp.ndarray):
@@ -907,7 +943,7 @@ def _hook_pd_fold_sources(_orig_pd_fold_sources, state, cfg, name, q0, chm0, dt_
         linked = getattr(e, "_ad_chm0_linked_ptrs", None)
         if linked is not None and cptr not in linked:
             linked.add(cptr)
-            c1h64 = state.c1h.astype(cp.float64).reshape(-1, 1, 1)
+            c1h64 = state.c1h.astype(W.dtype).reshape(-1, 1, 1)
             mup0_ref = state.mup0
             e.pin(chm0); e.pin(mup0_ref)
             def _bwd_chm0():
@@ -989,7 +1025,7 @@ def _hook_lbc_int(_orig_lbc_int, tendency, held, msft, active_width, *a, **kw):
             ckey = (mref.key(), e._write_ver.get(mref.bid, 0), aw, ny, nx)
             inv_msf_int = cache.get(ckey)
             if inv_msf_int is None:
-                inv_msf_int = cp.ascontiguousarray(1.0 / msft[aw:ny - aw, aw:nx - aw].astype(cp.float64))[None]
+                inv_msf_int = cp.ascontiguousarray(1.0 / msft[aw:ny - aw, aw:nx - aw].astype(W.dtype))[None]
                 cache[ckey] = inv_msf_int
         def _bwd_lbc_int():
             if not e.has_dirty_grad(tendency):
@@ -1068,9 +1104,9 @@ def _hook_couple_dry_msf(_orig_couple_dry_msf, state, specs):
                 buf = state.scratch(f0.shape, slot)
                 e.pin(buf)
                 if gdycore.BIGSTEP_ENABLED and stag == "y":
-                    fac = state.msfv_inv.astype(cp.float64)[None]
+                    fac = state.msfv_inv.astype(W.dtype)[None]
                 else:
-                    fac = (1.0 / msf_map[stag].astype(cp.float64))[None]
+                    fac = (1.0 / msf_map[stag].astype(W.dtype))[None]
                 entries.append((buf, fac))
         if entries:
             def _bwd_dry_msf():
@@ -1137,20 +1173,43 @@ def _hook_bg_radii(_orig_bg_radii, effc, effi, cldfra, tlay, xland, *args, **kwa
     ec_out, ei_out = _orig_bg_radii(effc, effi, cldfra, tlay, xland, *args, **kwargs)
     e = _eng()
     if e is not None:
-        ec_in_snap = effc.copy()
-        ei_in_snap = effi.copy()
-        ec_out_snap = ec_out.copy()
-        ei_out_snap = ei_out.copy()
-        e.pin(effc); e.pin(effi); e.pin(ec_out); e.pin(ei_out)
+        from woof.core import rrtmgp as rad
+
+        # Save the predicates. A prescribed radius may equal the input by
+        # coincidence, and the input buffers can be reused before reverse.
+        cloudy = cp.asarray(cldfra, dtype=rad.DTYPE) > 0
+        land = cp.asarray(xland, dtype=rad.DTYPE).reshape(-1, 1)
+        liquid = effc.astype(rad.DTYPE, copy=False) <= rad._CLOUDY_BACKGROUND_LIQUID_MAX_UM
+        if kwargs.get("supplied_liquid") is not None:
+            liquid |= cp.asarray(kwargs["supplied_liquid"])
+        liquid &= cloudy & ((land > 1.5) | (land < 1.5))
+        redo = None
+        if kwargs["scheme"] != "p3":
+            redo = effi.astype(rad.DTYPE, copy=False) <= rad._CLOUDY_BACKGROUND_ICE_MAX_UM
+            if kwargs.get("supplied_ice") is not None:
+                redo |= cp.asarray(kwargs["supplied_ice"])
+            redo &= cloudy
+            t = cp.asarray(tlay, dtype=rad.DTYPE)
+            idx = cp.clip(cp.trunc(t - rad.DTYPE(179)).astype(cp.int32), 1, 75)
+            active = redo & (ei_out > 5)
+            e.pin(tlay)
+        for a in (effc, effi, ec_out, ei_out):
+            e.pin(a)
+
         def _bwd_bg():
             c_ec = e.take_and_zero_grad(ec_out)
             if c_ec is not None:
-                same = (ec_out_snap == ec_in_snap)
-                e.add_grad(effc, cp.where(same, c_ec, 0.0))
+                e.add_grad(effc, cp.where(liquid, 0.0, c_ec))
             c_ei = e.take_and_zero_grad(ei_out)
             if c_ei is not None:
-                same = (ei_out_snap == ei_in_snap)
-                e.add_grad(effi, cp.where(same, c_ei, 0.0))
+                if redo is None:
+                    e.add_grad(effi, c_ei)
+                else:
+                    e.add_grad(effi, cp.where(redo, 0.0, c_ei))
+                    table = rad._cloud_ice_radius_table().astype(W.dtype)
+                    slope = table[idx] - table[idx - 1]
+                    e.add_grad(tlay, cp.where(active, c_ei * slope, 0.0))
+
         e.record_custom_op("seam::rrtmgp_cloudy_bg_radii", _bwd_bg)
     return ec_out, ei_out
 
@@ -1197,19 +1256,19 @@ def _hook_adv_tke(_orig_adv_tke, state, cfg, ru, rv, ww, dt_eff, final=False, fi
 def _record_tke_update(e, ctx) -> None:
     st, q, q0, tend, ft = ctx["state"], ctx["q"], ctx["q0"], ctx["tend"], ctx["ft"]
     dt = ctx["dt"]
-    c1h = st.c1h.astype(cp.float64)[:, None, None]
-    c2h = st.c2h.astype(cp.float64)[:, None, None]
-    mub = st.mub2d.astype(cp.float64)
-    chm0 = c1h * (mub + ctx["mup0_snap"].astype(cp.float64))[None] + c2h
-    chm = c1h * (mub + ctx["mup_snap"].astype(cp.float64))[None] + c2h
+    c1h = st.c1h.astype(W.dtype)[:, None, None]
+    c2h = st.c2h.astype(W.dtype)[:, None, None]
+    mub = st.mub2d.astype(W.dtype)
+    chm0 = c1h * (mub + ctx["mup0_snap"].astype(W.dtype))[None] + c2h
+    chm = c1h * (mub + ctx["mup_snap"].astype(W.dtype))[None] + c2h
     inv_chm = 1.0 / chm
-    q0s = ctx["q0_snap"].astype(cp.float64)
+    q0s = ctx["q0_snap"].astype(W.dtype)
     # tend holds the advective tendency (plus fixed_tendency on a non-PD stage, added outside any kernel);
     # in both forms chm * q = chm0 * q0 + dt * (advective tendency + fixed_tendency)
     if ctx["pd"] and ctx["ft_snap"] is not None:
-        num = chm0 * q0s + dt * (ctx["ft_snap"].astype(cp.float64) + tend.astype(cp.float64))
+        num = chm0 * q0s + dt * (ctx["ft_snap"].astype(W.dtype) + tend.astype(W.dtype))
     else:
-        num = chm0 * q0s + dt * tend.astype(cp.float64)
+        num = chm0 * q0s + dt * tend.astype(W.dtype)
     q_pre = num * inv_chm
     mup0_ref, mup_ref = st.mup0, st.mup
 
@@ -1239,7 +1298,7 @@ def _hook_bound_tke(_orig_bound_tke, tke, upper_bound):
     e.pin(tke)
     pre = tke.copy()
     _orig_bound_tke(tke, upper_bound)
-    inside = ((pre > 0.0) & (pre < float(upper_bound))).astype(cp.float64)
+    inside = ((pre > 0.0) & (pre < float(upper_bound))).astype(W.dtype)
 
     def _bwd_bound_tke():
         cot = e.take_and_zero_grad(tke)
@@ -1281,9 +1340,9 @@ def _hook_launch_kessler(_orig_launch_kessler, th, qv, qc, qr, rho, pii, zh, dz8
             e.pin(a)
         rcp = float(c.RD / c.CP)
         inv_g = 1.0 / float(c.G)
-        alt_snap = st.alt.astype(cp.float64)
-        p_snap = st.p.astype(cp.float64)
-        pii_snap = pii.astype(cp.float64)
+        alt_snap = st.alt.astype(W.dtype)
+        p_snap = st.p.astype(W.dtype)
+        pii_snap = pii.astype(W.dtype)
 
         def _bwd_kessler_prep():
             cth = e.take_and_zero_grad(th)                # th = thb + thp
@@ -1298,7 +1357,7 @@ def _hook_launch_kessler(_orig_launch_kessler, th, qv, qc, qr, rho, pii, zh, dz8
             czh = e.take_and_zero_grad(zh)                # zh, dz8w from z8w = (phb + php) / g
             cdz = e.take_and_zero_grad(dz8w)
             if czh is not None or cdz is not None:
-                gphp = cp.zeros(st.php.shape, dtype=cp.float64)
+                gphp = cp.zeros(st.php.shape, dtype=W.dtype)
                 if czh is not None:
                     gphp[:-1] += 0.5 * inv_g * czh
                     gphp[1:] += 0.5 * inv_g * czh
@@ -1336,15 +1395,15 @@ def _hook_apply_kessler(_orig_apply_kessler, state, cfg, dt, *, refl_10cm_due=Fa
     # h_diabatic = mpten / dt
     e.pin(th)
     thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
-    raw = th.astype(cp.float64) - (thb.astype(cp.float64) + thp_pre.astype(cp.float64))
+    raw = th.astype(W.dtype) - (thb.astype(W.dtype) + thp_pre.astype(W.dtype))
     lim = float(cfg.mp_tend_lim) * float(dt)
-    unclamped = (cp.abs(raw) < lim).astype(cp.float64)
+    unclamped = (cp.abs(raw) < lim).astype(W.dtype)
     inv_dt = 1.0 / float(dt)
 
     def _bwd_kessler_finish():
         cthp = e.take_and_zero_grad(state.thp)
         chd = e.take_and_zero_grad(hd) if hd is not None else None
-        g_mpten = cp.zeros(th.shape, dtype=cp.float64)
+        g_mpten = cp.zeros(th.shape, dtype=W.dtype)
         if cthp is not None:
             e.add_grad(pre_marker, cthp)
             g_mpten += cthp

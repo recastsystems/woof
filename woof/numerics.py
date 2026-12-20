@@ -76,6 +76,16 @@ def mode() -> str:
     return _mode
 
 
+def peek() -> str:
+    """The mode this process has, or would take at its first compile, without fixing it.
+
+    For import-time identity tables (woof.checkpoint_identity): reading mode() there fixed the
+    process to the environment's mode while the root CLI built its parser, so a launch that selects
+    its mode afterwards (``woof hydro run`` with ``numerics = "strict"`` in its table) was refused
+    with "needs a fresh process" in a fresh process."""
+    return _mode if _mode is not None else _resolve()
+
+
 def select(requested: str) -> str:
     """Select at launch, or verify a mode already fixed by kernel compilation."""
     if requested not in MODES:

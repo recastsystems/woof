@@ -273,6 +273,79 @@ pub fn wind_streamline_request() -> Option<bool> {
     WIND_STREAMLINE_REQUEST.read().ok().and_then(|slot| *slot)
 }
 
+/// A command line's request for speed-scaled wind arrows in place of barbs
+/// (`rw_wrfbatch --quivers`, `--curved-quivers`, `--quiver-reference KT`).
+///
+/// Off unless asked: `None`, the default, leaves every wind layer drawn as
+/// before.  Process-wide like the streamline request, for the same reason:
+/// every product lane that builds a barb layer must answer it the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindQuiverRequest {
+    /// Bend each arrow along the flow through its point.
+    pub curved: bool,
+    /// The key arrow's speed in knots; `None` takes the level's own
+    /// (`plot_design::wind_arrow_key_kt`), one speed for every hour of a run.
+    pub reference_kt: Option<f64>,
+}
+
+static WIND_QUIVER_REQUEST: std::sync::RwLock<Option<WindQuiverRequest>> = std::sync::RwLock::new(None);
+
+/// Ask for speed-scaled arrows (straight or curved), or clear the request.
+pub fn set_wind_quiver_request(request: Option<WindQuiverRequest>) {
+    if let Ok(mut slot) = WIND_QUIVER_REQUEST.write() {
+        *slot = request;
+    }
+}
+
+/// The arrow request in force, if a caller made one.
+pub fn wind_quiver_request() -> Option<WindQuiverRequest> {
+    WIND_QUIVER_REQUEST.read().ok().and_then(|slot| *slot)
+}
+
+/// Below this speed a point is calm and gets no arrow: the WMO's calm, under
+/// one knot.
+pub const QUIVER_CALM_KT: f64 = 1.0;
+
+/// The arrow style a barb layer in knots takes under the request in force:
+/// `None` (barbs, as before) unless a caller asked for arrows.  `level_kt` is
+/// the key arrow's speed where the caller named none.
+pub fn wind_quiver_style_kt(level_kt: f64) -> Option<rustwx_render::QuiverStyle> {
+    quiver_style_kt(wind_quiver_request(), level_kt)
+}
+
+/// The arrow style for a barb layer in knots under `request`.
+pub fn quiver_style_kt(request: Option<WindQuiverRequest>, level_kt: f64) -> Option<rustwx_render::QuiverStyle> {
+    request.map(|request| rustwx_render::QuiverStyle {
+        curved: request.curved,
+        reference_speed: Some(request.reference_kt.filter(|speed| speed.is_finite() && *speed > 0.0).unwrap_or(level_kt)),
+        units: "kt".to_string(),
+        calm_speed: QUIVER_CALM_KT,
+    })
+}
+
+#[cfg(test)]
+mod quiver_request_tests {
+    use super::*;
+
+    /// No request, no arrows: every barb layer is built exactly as before.
+    /// A request names the layer's own unit on the key and the WMO calm.
+    #[test]
+    fn a_quiver_request_becomes_the_barb_layers_arrow_style_and_none_is_none() {
+        assert_eq!(quiver_style_kt(None, 40.0), None);
+        let style = quiver_style_kt(Some(WindQuiverRequest { curved: true, reference_kt: Some(30.0) }), 40.0).unwrap();
+        assert!(style.curved);
+        assert_eq!(style.reference_speed, Some(30.0));
+        assert_eq!(style.units, "kt");
+        assert_eq!(style.calm_speed, QUIVER_CALM_KT);
+        let auto = quiver_style_kt(Some(WindQuiverRequest { curved: false, reference_kt: None }), 40.0).unwrap();
+        assert!(!auto.curved);
+        assert_eq!(auto.reference_speed, Some(40.0), "the level's own key, never one picked from the hour's winds");
+        // the request this test never set is still unset: nothing else moves it
+        assert_eq!(wind_quiver_request(), None);
+        assert_eq!(wind_quiver_style_kt(40.0), None);
+    }
+}
+
 /// Set when the caller asked for a zoomed map (`rw_wrfbatch --bounds`): every
 /// map frame is the requested W,E,S,N box, and an auto-layout canvas is
 /// planned from that box's projected shape, not from the whole grid's.

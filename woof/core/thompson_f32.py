@@ -15,10 +15,18 @@ With the switch on:
   (made once per table on its card and kept while the table lives); every other argument
   is passed as it is (the state is already binary32).
 
-What it changes: Thompson's rates and its table lookups round to binary32.  It is refused
-under strict numerics and ``GPUWM_WRF_EXACT=1``; the WRF 4.4 generated column route
-(thompson_column) and the aerosol-aware scheme (mp_physics=28) are not touched.
+What it changes: Thompson's rates and its table lookups round to binary32.  It runs the limiter the
+same run runs without it: every binary32 unit is rewritten from the source the ordinary route compiles,
+so in a fast run at WOOF-ArWen's doors that is the closed limiter (woof.core.thompson_closed), and with
+``WOOF_THOMPSON_CLOSED=0`` WRF's.  It is refused under strict numerics and ``GPUWM_WRF_EXACT=1``; the
+WRF 4.4 generated column route (thompson_column) is not touched.
 With the switch off nothing here runs and the forecast is byte-identical.
+
+THE BREAKAGE THIS PREVENTS (3.0.16 cut): the aerosol-aware units were rewritten from the
+ordinary files as written, so a run with the switch kept WRF's limiter, which creates water
+(woof.core.thompson_closed), where the run without it did not; on one aerosol column test rain number
+was 6.2 percent off the default route.  They are now composed from the closed form first
+(:func:`_closed_form`).
 """
 from __future__ import annotations
 
@@ -164,6 +172,11 @@ extern "C" __global__ void thompson_set_graph_dt(float v) { thompson_graph_dt = 
 extern "C" __global__ void thompson_set_graph_dt_active(int active) { thompson_graph_dt_active = active; }
 """
 
+#: The closed limiter's bound picks on compute capability 12.0 (woof.core.thompson_closed, SPEED) read
+#: binary64 bit patterns in inline PTX.  A binary32 unit takes their portable branch (fmax and ==, which
+#: they equal on every input): the PTX of a binary64 word does not compile on a binary32 operand.
+_SM120_PICKS = re.compile(r"__CUDA_ARCH__\s*==\s*1200")
+
 _KERNEL_HEADER = re.compile(r'(extern\s+"C"\s+__global__[^{]*\{)')
 _DT_PARAMETER = re.compile(r"\bfloat\s+dt\b")
 _DEFINE = re.compile(r"#define\s+([A-Za-z0-9_]+)\s+((?:[^\n]*\\\n)*[^\n]*)")
@@ -233,9 +246,23 @@ def set_graph_dt_active(units: tuple[str, ...], active: int) -> None:
         _unit_kernel(unit, "thompson_set_graph_dt_active")((1,), (1,), (np.int32(active),))
 
 
+def _closed_form(file_name: str, text: str) -> str:
+    """``text`` (the ordinary ``file_name``) as the ordinary route compiles it in this process: with
+    Thompson's closed limiter where it holds (woof.core.thompson_closed), under the same test that
+    woof.core.kernels._unit_text and _extra_header_text apply to the ordinary units."""
+    from woof.core import micro_w30, thompson_closed
+    if micro_w30.enabled() or thompson_closed.enabled():
+        return thompson_closed.patched(file_name, text)
+    return text
+
+
 def rewrite_source(source: str) -> str:
-    """The binary32 form of the classic Thompson unit's source (tables, rates, literals)."""
-    out = _DOUBLE.sub("float", source)
+    """The binary32 form of the classic Thompson unit's source (tables, rates, literals).
+
+    ``source`` is the unit as the ordinary route composes it (woof.core.kernels.module_source, which
+    carries the closed limiter where it holds)."""
+    out = _SM120_PICKS.sub("0", source)
+    out = _DOUBLE.sub("float", out)
     out = _FLOAT_LITERAL.sub(_literal_to_float, out)
     out = _inject_graph_dt_override(out)
     return "// WOOF_THOMPSON_F32=1: binary32 tables, rates and literals\n" + out
@@ -248,13 +275,16 @@ def rewrite_aerosol_source(unit_name: str, kernel_dir) -> str:
     made ``float``, floating literals made binary32, the binary64 round-to-nearest words and
     libm calls made their binary32 forms, ``thompson_aa_add/sub/mul/div`` made plain operators
     (so multiply-adds contract), and the binary64 software libm header replaced by CUDA's
-    binary32 libm.  ``common.cuh`` is prepended unchanged.  The ordinary units are untouched.
+    binary32 libm.  ``common.cuh`` is prepended unchanged.  The unit and the shared header are first
+    composed as the ordinary route composes them (:func:`_closed_form`: the closed limiter where it
+    holds), so the switch changes the rounding and not the limiter.  The ordinary units are untouched.
     """
     from pathlib import Path
     kdir = Path(kernel_dir)
     common = (kdir / "common.cuh").read_text(encoding="utf-8")
-    aa_common = (kdir / "thompson_aerosol_common.cuh").read_text(encoding="utf-8")
-    unit_src = (kdir / f"{unit_name}.cu").read_text(encoding="utf-8")
+    aa_common = _closed_form("thompson_aerosol_common.cuh",
+                             (kdir / "thompson_aerosol_common.cuh").read_text(encoding="utf-8"))
+    unit_src = _closed_form(f"{unit_name}.cu", (kdir / f"{unit_name}.cu").read_text(encoding="utf-8"))
     fast_libm_shim = """
 // GPUWM_THOMPSON_F32=1: CUDA's binary32 libm in place of the software binary64 words
 #define gfk_exp expf

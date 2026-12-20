@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from woof.smoke_radiation import apply_smoke_radiation, at_flag
+from conftest import requires_cupy
 
 
 def test_document_choice_uses_shared_scope_without_changing_transport():
@@ -53,6 +54,10 @@ def test_prepared_flag_names_identity_breakage(tmp_path):
                 tmp_path / "input.toml", {})
 
 
+# `woof go` refuses an install without cupy before it plans ("this command needs cupy"),
+# so this door case needs cupy importable; it opens no card. Red in the emulated Windows CPU
+# job, which installs no cupy (15 Dec 2026).
+@requires_cupy
 @pytest.mark.parametrize("mode", ["on", "off"])
 def test_go_door_reaches_resolved_config_and_namelist(tmp_path, monkeypatch, mode):
     from woof import go_cli

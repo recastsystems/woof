@@ -37,6 +37,7 @@ try:
     cp.cuda.runtime.getDeviceCount()
 except Exception:  # pragma: no cover - CPU-only host
     pytest.skip("no CUDA device", allow_module_level=True)
+pytestmark = pytest.mark.gpu
 
 CASES = [entry["name"] for entry in cases_index()]
 DEFECT_COLUMNS = _load_tool("gen_cases").DEFECT_COLUMNS

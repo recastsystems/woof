@@ -383,7 +383,8 @@ def _typed_attrs(path: Path):
     """Global and per-variable attributes with their stored types."""
     from woof.io.netcdf_serialization import netCDF4
 
-    with netCDF4.Dataset(path) as dataset:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), netCDF4.Dataset(path) as dataset:
         glob = {name: dataset.getncattr(name) for name in dataset.ncattrs()}
         per_var = {name: {a: var.getncattr(a) for a in var.ncattrs()}
                    for name, var in dataset.variables.items()}
@@ -1191,7 +1192,7 @@ def draw_run_windows(out: Path, closing, render_products) -> dict:
 
     Breakage it prevents: WOOF setup-following runs showed no 1 h rain on
     their moving 1 km and 333 m grids at any hour (production
-    run_54ce6aa98bdfdfe9, 2026-10-27).
+    the recorded run, 2026-10-27).
     """
     from woof.go_cli import render_command, render_inputs_file
     from woof.live_products import catalog_windowed_slugs, windowed_request
@@ -1297,6 +1298,12 @@ def _child_frame_footprints(frames) -> list[dict]:
         rows.append({"frame": frame.name, "first_mass_point": [lat, lon],
                      "shape": [ny, nx]})
     return rows
+
+
+def _moving_edge_record(segments):
+    """Keep zero and missing receipts distinct and in segment order."""
+    edges = [row.get("lateral_boundary_hydrometeors") for row in segments]
+    return {"by_segment": edges} if any(edge is not None for edge in edges) else None
 
 
 def moving_downscale_main(args) -> int:
@@ -1498,6 +1505,7 @@ def moving_downscale_main(args) -> int:
             "window_centre_latlon": cropped["centre_latlon"],
             "child_centre_latlon": [point_lat, point_lon],
             "warm_start": report.get("warm_start"),
+            "lateral_boundary_hydrometeors": report.get("lateral_boundary_hydrometeors"),
             "wall_seconds": time.perf_counter() - seg_started,
             "child_wall_seconds": report.get("wall_seconds"),
         })
@@ -1553,6 +1561,7 @@ def moving_downscale_main(args) -> int:
         encoding="utf-8")
     (out / "report.json").write_text(json.dumps({
         "result": record["result"], "pipeline": "gpuwm-moving-downscale",
+        "lateral_boundary_hydrometeors": _moving_edge_record(record["segments"]),
         "segments": len(runs), "planned_segments": len(segments),
         "frames": assembled["frames"], "maps": assembled["maps"],
         "final_restart": runs[-1].get("final_restart") if runs else None,

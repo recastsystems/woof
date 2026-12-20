@@ -4,8 +4,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
+import datetime
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -33,6 +35,104 @@ def read_settings(path):
     settings = dict(settings)
     settings["settings_path"] = str(path)
     return activation_settings(settings)
+
+
+#: What each key of a forecast configuration's own ``[hydro]`` table must be: the activation switch and the runtime
+#: settings docs/public/HYDRO.md ("Settings and runtime composition") lists.  Every shipped realization row's own
+#: ``settings`` keys are allowed beside these (:func:`forecast_table_keys`): an explicit key overrides the row's default
+#: (woof.hydro.config.configure), so a new row's key is a table row, not a code change here.
+FORECAST_TABLE_KEYS = {
+    "enabled": "boolean", "realization": "realization", "numerics": "numerics",
+    "interval_seconds": "seconds", "routing_interval_seconds": "seconds", "time_origin": "time",
+    "driver_factory": "factory", "output_factory": "factory", "fabric_manifest": "string",
+    "settings_bindings": "bindings", "reference_bindings": "bindings", "stages": "stages",
+}
+
+
+def forecast_table_keys():
+    """Every key a forecast's ``[hydro]`` table may set, with its kind (``"any"`` for a row key not listed above)."""
+    from .config import _TABLE
+    keys = dict(FORECAST_TABLE_KEYS)
+    for row in json.loads(_TABLE.read_text())["realizations"]:
+        for key in row.get("settings", {}):
+            keys.setdefault(key, "any")
+    return keys
+
+
+def check_line(config):
+    """``woof check``'s line on the configuration's own ``[hydro]`` table, or None when it has none."""
+    try:
+        with Path(config).open("rb") as stream:
+            table = tomllib.load(stream).get("hydro")
+    except (OSError, tomllib.TOMLDecodeError, TypeError):
+        return None
+    if not isinstance(table, dict):
+        return None
+    if activation_settings(dict(table)).get("enabled"):
+        return ("Hydro: on, asked by the configuration's [hydro] table; the launch finds or builds the "
+                "hydrofabric that covers the domain and refuses a domain none covers (--hydro off overrides).")
+    return "Hydro: off, as the configuration's [hydro] table says (--hydro on overrides)."
+
+
+def validate_forecast_table(table, *, source):
+    """Validate the ``[hydro]`` table of a forecast configuration and return its activation settings.
+
+    The experiment loaders call this and then drop the table: the hydro door reads it from the same file
+    (:func:`read_settings` from ``_launch_settings`` and :func:`forecast_scope`), so ``enabled = true`` there couples
+    hydro as ``--hydro on`` does, on ``woof go``, ``woof check`` and a runner started without ``go``.  Breakage it
+    prevents: a misspelled key (``enable = true``) or value (``numerics = "strcit"``) runs the forecast without hydro,
+    or in another mode, under the name of the file's settings.
+    """
+    from woof.explain import layered
+
+    if not isinstance(table, dict):
+        raise ValueError(f"[hydro] in {source} must be a TOML table, got {type(table).__name__}")
+    known = forecast_table_keys()
+    unknown = [key for key in table if key not in known]
+    if unknown:
+        import difflib
+
+        def near(key):
+            close = difflib.get_close_matches(key, sorted(known), n=1, cutoff=0.7)
+            return f" (did you mean {close[0]!r}?)" if close else ""
+        named = ", ".join(f"{key!r}{near(key)}" for key in unknown)
+        raise ValueError(layered(
+            f"[hydro] in {source} has no key {named}; no key is ignored, because a dropped key runs the hydro "
+            "defaults under the name of your settings.",
+            f"Keys of a forecast configuration's [hydro] table: {sorted(known)} (docs/public/CONFIGURATION.md, "
+            "[hydro]). Module options go under [[hydro.stages]] as [hydro.stages.options]."))
+    for key, value in table.items():
+        kind = known[key]
+        where = f"[hydro] {key} in {source}"
+        if kind == "boolean" and type(value) is not bool:
+            raise ValueError(f"{where} must be true or false, got {value!r}")
+        if kind == "numerics" and value not in ("fast", "strict"):
+            raise ValueError(f"{where} must be \"fast\" or \"strict\", got {value!r}")
+        if kind == "realization":
+            if not isinstance(value, str):
+                raise ValueError(f"{where} must be a realization row id (a string), got {value!r}")
+            from .config import resolve_configuration
+            try:
+                resolve_configuration(value)
+            except ValueError as error:
+                raise ValueError(f"{where}: {error}") from None
+        if kind == "seconds" and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"{where} must be a positive number of seconds, got {value!r}")
+        if kind == "time" and not isinstance(value, (str, datetime.date)):
+            raise ValueError(f"{where} must be a UTC time, got {value!r}")
+        if kind == "factory":
+            module, separator, name = value.partition(":") if isinstance(value, str) else ("", "", "")
+            if not separator or not name or not module.startswith("woof."):
+                raise ValueError(f"{where} must name a woof module:callable, got {value!r}")
+        if kind == "string" and not isinstance(value, str):
+            raise ValueError(f"{where} must be a string, got {value!r}")
+        if kind == "bindings" and (not isinstance(value, dict)
+                                   or any(not isinstance(item, str) for item in value.values())):
+            raise ValueError(f"{where} must be a table of strings, got {value!r}")
+        if kind == "stages" and (not isinstance(value, list) or any(not isinstance(item, dict) for item in value)):
+            raise ValueError(f"{where} must be an array of tables ([[hydro.stages]]), got {value!r}")
+    return activation_settings(dict(table))
 
 
 @contextmanager

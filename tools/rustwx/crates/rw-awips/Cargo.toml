@@ -1,0 +1,34 @@
+# Radar-display export for forecast offices: CF NetCDF and WMO GRIB2 volumes
+# of simulated S, C or X-band dual-polarisation fields, hail size and
+# precipitation type, with the localisation files AWIPS II needs to name them.
+#
+# The scattering is the radar simulator's (vendor/bowecho, wrf_band_scattering
+# and wrf_radar_physics), the grid and GRIB2 packing are the GRIB2 exporter's
+# and the vendored wx-core writer's, and the surface type is the map
+# renderer's classifier (rustwx-calc ptype).  `rw_simradar --awips-request`
+# runs it, so the scattering tables ship once.
+[package]
+name = "rw-awips"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+rust-version = "1.94"
+
+[lib]
+name = "rw_awips"
+path = "src/lib.rs"
+
+[dependencies]
+bowecho_simradar = { path = "../../vendor/bowecho/crates/bowecho_simradar" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+netcdf-writer = { path = "../netcdf-writer" }
+netcrust = { path = "../../vendor/netcrust" }
+rayon.workspace = true
+rustwx-calc = { path = "../rustwx-calc" }
+rw-grib2export = { path = "../rw-grib2export" }
+rw-mlexport = { path = "../rw-mlexport" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+wx-core = { path = "../../vendor/wx-core", version = "0.3.10", default-features = false }

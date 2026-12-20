@@ -6,8 +6,9 @@ import os
 import numpy as np
 import pytest
 pytestmark=pytest.mark.skipif(os.environ.get('GPUWM_NO_LOCAL_GPU')=='1',reason='CPU-only check')
+import _numerics_child
 @pytest.mark.parametrize('n',[12,24,42,60])
-def test_runtime_columns(n):
+def _runtime_columns_words(n):
  import cupy as cp
  from woof.core.gfdleta import GFDLEtaRadiation,_LAYOUT
  from woof.config import RunConfig
@@ -36,6 +37,17 @@ def test_runtime_columns(n):
    host=cp.asnumpy(a).reshape((-1,8)).T.view(np.uint32);got=host[cols,inds];want=z['reference'][mask];miss=np.flatnonzero(got!=want)
    if len(miss):bad.append((field,len(miss),[(int(cols[k])+1,int(inds[k])+1,f'{got[k]:08X}',f'{want[k]:08X}') for k in miss[:3]]))
   assert not bad,bad
+
+
+# The fixture words are WRF 4.6.1's own. The product reaches them on the WRF-exact
+# route (GPUWM_WRF_EXACT=1: --fmad=false and glibc-faithful math). Default runs
+# use hardware math and FMA contraction by design (docs/public/PHYSICS.md,
+# GFDL-Eta: "Default hardware math deliberately has its own numerics"), so the
+# word check runs in a child that selects WRF-exact numerics before the first
+# compile. Run in the default process it fails on every card.
+def test_runtime_columns():
+    _numerics_child.run(__file__, ['_runtime_columns_words'], 'strict', '1')
+
 
 
 def test_bare_99_pair_reaches_native_physics_driver():

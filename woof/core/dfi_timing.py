@@ -14,7 +14,11 @@ class PassTiming:
         self.driver.cuEventRecordWithFlags.restype = C.c_int
 
     def record(self, event):
-        code = self.driver.cuEventRecordWithFlags(event.ptr,self.stream.ptr,1)
+        # CU_EVENT_RECORD_EXTERNAL (1) makes an event node in a captured
+        # pass and is invalid outside a capture; a pass run as it goes
+        # (woof.core.dfi_graph.capture_enabled) records ordinarily.
+        flag = 1 if self.stream.is_capturing() else 0
+        code = self.driver.cuEventRecordWithFlags(event.ptr,self.stream.ptr,flag)
         if code:
             raise RuntimeError(f'DFI graph timing event failed ({code})')
 

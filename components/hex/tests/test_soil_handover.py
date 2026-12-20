@@ -137,6 +137,6 @@ def test_only_ruc_nodes_are_handed_over(tmp_path):
               nodes=False, source="NCEP GFS")
     assert carries_ruc_nodes(nodes) and not carries_ruc_nodes(layers)
     met, count, r = handover_or_fork(layers, tmp_path/"x.met", target_depths=list(RUC_DEPTHS_M), requested=4)
-    assert met == layers and count == 4 and r["path"] == "fork-interpolation" and not (tmp_path/"x.met").exists()
+    assert met == layers and count == 4 and r["path"] == "four-layer-step" and not (tmp_path/"x.met").exists()
     met, count, r = handover_or_fork(nodes, tmp_path/"y.met", target_depths=list(RUC_DEPTHS_M), requested=4)
     assert count == 9 and r["path"] == "native-nodes" and r["requested_nfgsoillevels"] == 4

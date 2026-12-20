@@ -217,6 +217,21 @@
             "staggering": "none",
             "units": "kg kg-1"
           },
+          "sea_ice_fraction": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "7d1c023122039d3f6835653463d32e76099335a245f4f057c5c0805c0efb3491",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "1"
+          },
           "skin_temperature": {
             "axes": [
               "y",
@@ -231,6 +246,21 @@
             ],
             "staggering": "none",
             "units": "K"
+          },
+          "snow_depth": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "e4e1428764e64afabd991ca7da8c91dd78521178dc69c37da050483457cdbd93",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "m"
           },
           "snow_mixing_ratio": {
             "axes": [
@@ -248,6 +278,21 @@
             ],
             "staggering": "none",
             "units": "kg kg-1"
+          },
+          "snow_water_equivalent": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "f2c08eab60f826e88d9308e8ec35506aa6d9a14e0b6e4dc54804756ed8cdc6fd",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "kg m-2"
           },
           "soil_temperature": {
             "axes": [
@@ -366,7 +411,7 @@
           "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
         },
         "member": null,
-        "portable_header_sha256": "ee84ccebf91b864ef310f84cb3db775822dd6bb88149c2c980f50f2d9f3e89bf",
+        "portable_header_sha256": "47adfc564b8ffdd68775ea2104b3f1b696573cf7937b2bf6e7dee453557277bc",
         "source_cycle": "2026-08-17T06:00:00",
         "valid_time": "2026-08-17T06:00:00",
         "vertical": {
@@ -591,6 +636,21 @@
             "staggering": "none",
             "units": "kg kg-1"
           },
+          "sea_ice_fraction": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "7d1c023122039d3f6835653463d32e76099335a245f4f057c5c0805c0efb3491",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "1"
+          },
           "skin_temperature": {
             "axes": [
               "y",
@@ -605,6 +665,21 @@
             ],
             "staggering": "none",
             "units": "K"
+          },
+          "snow_depth": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "b5bab5110784c4d2832fc9546c05a19e7fdb771671a76cf694465656f42b598c",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "m"
           },
           "snow_mixing_ratio": {
             "axes": [
@@ -622,6 +697,21 @@
             ],
             "staggering": "none",
             "units": "kg kg-1"
+          },
+          "snow_water_equivalent": {
+            "axes": [
+              "y",
+              "x"
+            ],
+            "location": "surface",
+            "missing_count": 0,
+            "sha256": "f694da606f2c7773fa27490c92c0449f0714b990af96dd8b1bbf1e236d51802d",
+            "shape": [
+              721,
+              1440
+            ],
+            "staggering": "none",
+            "units": "kg m-2"
           },
           "soil_temperature": {
             "axes": [
@@ -740,7 +830,7 @@
           "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
         },
         "member": null,
-        "portable_header_sha256": "229436cf0e94d1695b6821b8b34cc4bb16e4d88a1d460b7973e1d62705f82468",
+        "portable_header_sha256": "cf4e0546f8f9cb372a634452b01c74846be4b25e31a7dda7fbef50e2ea4a6d31",
         "source_cycle": "2026-08-17T06:00:00",
         "valid_time": "2026-08-17T07:00:00",
         "vertical": {
@@ -754,7 +844,7 @@
     "header_rule": "gpuwm-portable-frame-header-v1",
     "mapping": {
       "name": "rw-wps-gdas-pgrb2-0p25-grib2.mapping.json",
-      "sha256": "8df20187d7d953dce19875f0aaad215fbaa926134ee50610396864290a07b88e"
+      "sha256": "a9d5f56e19f11c21da3edbba2ce4ee97abafcfc8bba7a1655a657a98eb21f3c5"
     },
     "schema": "gpuwm-mapped-parity-digest-v2",
     "source": "gdas-pgrb2-0p25",
@@ -777,8 +867,11 @@
             "northward_wind",
             "northward_wind_10m",
             "rain_water_mixing_ratio",
+            "sea_ice_fraction",
             "skin_temperature",
+            "snow_depth",
             "snow_mixing_ratio",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity",
             "specific_humidity_2m",
@@ -1219,6 +1312,23 @@
                 "gdas.t06z.pgrb2.0p25.f000:552"
               ]
             },
+            "sea_ice_fraction": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "7d1c023122039d3f6835653463d32e76099335a245f4f057c5c0805c0efb3491",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f000:682"
+              ]
+            },
             "skin_temperature": {
               "axes": [
                 "y",
@@ -1234,6 +1344,24 @@
               ],
               "source_references": [
                 "gdas.t06z.pgrb2.0p25.f000:562"
+              ]
+            },
+            "snow_depth": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 2.30872,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "e4e1428764e64afabd991ca7da8c91dd78521178dc69c37da050483457cdbd93",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f000:577",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
               ]
             },
             "snow_mixing_ratio": {
@@ -1274,6 +1402,24 @@
                 "gdas.t06z.pgrb2.0p25.f000:521",
                 "gdas.t06z.pgrb2.0p25.f000:538",
                 "gdas.t06z.pgrb2.0p25.f000:553"
+              ]
+            },
+            "snow_water_equivalent": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 239.304,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "f2c08eab60f826e88d9308e8ec35506aa6d9a14e0b6e4dc54804756ed8cdc6fd",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f000:576",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
               ]
             },
             "soil_temperature": {
@@ -1442,8 +1588,11 @@
             "northward_wind",
             "northward_wind_10m",
             "rain_water_mixing_ratio",
+            "sea_ice_fraction",
             "skin_temperature",
+            "snow_depth",
             "snow_mixing_ratio",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity",
             "specific_humidity_2m",
@@ -1884,6 +2033,23 @@
                 "gdas.t06z.pgrb2.0p25.f001:552"
               ]
             },
+            "sea_ice_fraction": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "7d1c023122039d3f6835653463d32e76099335a245f4f057c5c0805c0efb3491",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f001:728"
+              ]
+            },
             "skin_temperature": {
               "axes": [
                 "y",
@@ -1899,6 +2065,24 @@
               ],
               "source_references": [
                 "gdas.t06z.pgrb2.0p25.f001:562"
+              ]
+            },
+            "snow_depth": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 2.30512,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "b5bab5110784c4d2832fc9546c05a19e7fdb771671a76cf694465656f42b598c",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f001:577",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
               ]
             },
             "snow_mixing_ratio": {
@@ -1939,6 +2123,24 @@
                 "gdas.t06z.pgrb2.0p25.f001:521",
                 "gdas.t06z.pgrb2.0p25.f001:538",
                 "gdas.t06z.pgrb2.0p25.f001:553"
+              ]
+            },
+            "snow_water_equivalent": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 239.464,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "f694da606f2c7773fa27490c92c0449f0714b990af96dd8b1bbf1e236d51802d",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t06z.pgrb2.0p25.f001:576",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
               ]
             },
             "soil_temperature": {
@@ -2114,13 +2316,13 @@
       ],
       "mapping": {
         "name": "rw-wps-gdas-pgrb2-0p25-grib2.mapping.json",
-        "sha256": "8df20187d7d953dce19875f0aaad215fbaa926134ee50610396864290a07b88e"
+        "sha256": "a9d5f56e19f11c21da3edbba2ce4ee97abafcfc8bba7a1655a657a98eb21f3c5"
       },
       "materialization": {
         "frame_count": 2,
         "frame_header_sha256_portable": [
-          "ee84ccebf91b864ef310f84cb3db775822dd6bb88149c2c980f50f2d9f3e89bf",
-          "229436cf0e94d1695b6821b8b34cc4bb16e4d88a1d460b7973e1d62705f82468"
+          "47adfc564b8ffdd68775ea2104b3f1b696573cf7937b2bf6e7dee453557277bc",
+          "cf4e0546f8f9cb372a634452b01c74846be4b25e31a7dda7fbef50e2ea4a6d31"
         ],
         "portable_rule": "gpuwm-portable-frame-header-v1",
         "verdict": "PASS"
@@ -2135,8 +2337,8 @@
     "verdict": "INSPECTED"
   },
   "measured_on": {
-    "machine": "AMD64",
-    "system": "Windows"
+    "machine": "x86_64",
+    "system": "Linux"
   },
   "schema": "gpuwm-mapped-parity-digest-v2",
   "source": "gdas-pgrb2-0p25"

@@ -97,14 +97,15 @@ def test_second_scheduler_refuses_immediately_without_another_launch(tmp_path):
                "--state-dir", str(root), "--poll-seconds", ".02"]
     first = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        until = time.monotonic() + 10
+        # Each scheduler is a whole interpreter importing woof.cli, which a loaded host can take seconds over.
+        until = time.monotonic() + 60
         while time.monotonic() < until:
             if any(x.get("phase") == "running" for x in SuiteLedger(root).state()["jobs"].values()):
                 break
             time.sleep(.02)
         else:
             pytest.fail("owned first scheduler did not reach running")
-        second = subprocess.run([*command, "--once"], capture_output=True, text=True, timeout=5)
+        second = subprocess.run([*command, "--once"], capture_output=True, text=True, timeout=60)
         assert second.returncode == 2 and "suite_scheduler_active" in second.stderr
         assert sum(e.get("phase") == "launch_intent" for e in SuiteLedger(root).settle()) == 1
     finally:
@@ -303,7 +304,7 @@ def test_retention_counts_control_and_preserves_active_anchors(tmp_path):
     assert anchor.exists() and protected.exists() and control.exists()
 
 
-def test_active_worker_prunes_completed_receipts_from_combined_cap(tmp_path):
+def test_active_worker_prunes_completed_receipts_from_combined_cap(tmp_path, monkeypatch):
     fixture = plan(tmp_path)
     fixture["retention"] = {"receipt_cap": "50KB"}
     fixture["rows"][0]["argv"] = [sys.executable, "-c",
@@ -321,6 +322,29 @@ def test_active_worker_prunes_completed_receipts_from_combined_cap(tmp_path):
         if record["event"] == "retained":
             audited.extend(record["deleted"])
     assert any(x["path"] == str(old) for x in audited)
+
+    # An active worker writes between the count before deleting (under the cap) and the count after it (over): another
+    # pass deletes the old receipt and no job halts. Until 3.0.16 the second count halted it, about one run in four here.
+    from woof.nwpsuite import retention
+    root = tmp_path / "between"
+    root.mkdir()
+    old = root / "old.json"
+    old.write_bytes(b"x" * 40000)
+    register(root, old, "receipts", row="old", cycle=CYCLE)
+    count, calls = retention.receipt_bytes, []
+
+    def counted(where, items=()):
+        if len(calls) == 1:
+            (root / "active.json").write_bytes(b"x" * 20000)
+        calls.append(1)
+        return count(where, items)
+    monkeypatch.setattr(retention, "receipt_bytes", counted)
+    report = retention.prune(root, {"receipt_cap": "50KB"})
+    assert not report["cap_unmet"] and report["receipt_bytes"] <= 50000
+    assert [row["path"] for row in report["deleted"]] == [str(old)] and not old.exists()
+    # with nothing left to delete the cap is reported unmet, and the call returns
+    (root / "active.json").write_bytes(b"x" * 60000)
+    assert retention.prune(root, {"receipt_cap": "50KB"})["cap_unmet"]
 
 
 def test_active_worker_stops_for_combined_control_and_active_cap(tmp_path):

@@ -956,6 +956,39 @@ def test_rejects_wps_input_layout_mismatch(tmp_path):
         import_namelists(*_pair(tmp_path, inp=inp))
 
 
+def test_layout_mismatch_names_every_key_and_the_matching_line(tmp_path):
+    """A pair whose nest starts and d01 size all differ (the shape of a WOOF
+    upload refused on 15 Dec 2026) is refused once, naming all four keys
+    and the namelist.input values that match namelist.wps; before, the
+    refusal named i_parent_start alone and each fix met the next one."""
+    inp = (INPUT_TEXT
+           .replace("i_parent_start = 1, 40", "i_parent_start = 1, 42")
+           .replace("j_parent_start = 1, 30", "j_parent_start = 1, 33")
+           .replace("e_we = 101, 61", "e_we = 111, 61")
+           .replace("e_sn = 81, 61", "e_sn = 91, 61"))
+    assert inp.count("= 1, 42") == 1 and inp.count("= 111, 61") == 1
+    with pytest.raises(ValueError) as refused:
+        import_namelists(*_pair(tmp_path, inp=inp))
+    text = str(refused.value)
+    for key, wps_says, input_says in (("i_parent_start", "[40]", "[42]"),
+                                      ("j_parent_start", "[30]", "[33]"),
+                                      ("e_we", "[101, 61]", "[111, 61]"),
+                                      ("e_sn", "[81, 61]", "[91, 61]")):
+        assert re.search(rf"nest layout mismatch for {key}: \S*namelist\.wps "
+                         rf"says {re.escape(wps_says)} but \S*namelist\.input "
+                         rf"says {re.escape(input_says)}\.", text), text
+    assert ("set in &domains of namelist.input: i_parent_start = 1, 40; "
+            "j_parent_start = 1, 30; e_we = 101, 61; e_sn = 81, 61.") in text
+    assert "parent_id" not in text and "parent_grid_ratio" not in text
+    # The line it gives is one the importer takes.
+    fixed = (inp.replace("i_parent_start = 1, 42", "i_parent_start = 1, 40")
+             .replace("j_parent_start = 1, 33", "j_parent_start = 1, 30")
+             .replace("e_we = 111, 61", "e_we = 101, 61")
+             .replace("e_sn = 91, 61", "e_sn = 81, 61"))
+    assert fixed == INPUT_TEXT
+    import_namelists(*_pair(tmp_path, inp=fixed))
+
+
 def test_rejects_hand_typed_child_dx(tmp_path):
     """The namelist-side 500-m fixture: &domains hand-types a child dx
     that contradicts the parent/ratio chain."""

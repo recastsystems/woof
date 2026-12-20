@@ -24,11 +24,13 @@ pub mod ladder_snap;
 pub mod lloyd;
 pub mod multigrid;
 pub mod order;
+pub mod pinch;
 pub mod polish;
 pub mod profile;
 pub mod ramp;
 pub mod surgery;
 pub mod validate;
+pub mod windtest;
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -43,6 +45,7 @@ pub use lloyd::LloydOptions;
 pub use validate::{Limits, MeshReport};
 pub use ladder_snap::{LadderSnap, RegionSnap};
 pub use multigrid::{MultigridOptions, MultigridReport};
+pub use pinch::{PinchOptions, PinchReport};
 pub use polish::{Geometry, PolishOptions, PolishReport};
 
 /// How the cell count was chosen.
@@ -163,6 +166,14 @@ pub struct GenerateRequest {
     /// Geometry 2 only: hand out a mesh that still has an obtuse triangle,
     /// for measuring one. Off: geometry 2 refuses such a mesh.
     pub v2_report_obtuse: bool,
+    /// The edge-ratio finish ([`pinch`]), on every geometry. On by default: a
+    /// mesh with an edge under `floor` is repaired, one without is the mesh it
+    /// always was, to the bit. `floor: 0.0` turns it off.
+    pub edge_ratio: PinchOptions,
+    /// The caller named the floor, so a mesh that still has an edge under it
+    /// is refused. Off: such a mesh is handed out (the emit gate's own 0.02
+    /// floor still holds) and the count and place are reported.
+    pub edge_ratio_required: bool,
 }
 
 impl Default for GenerateRequest {
@@ -194,6 +205,8 @@ impl Default for GenerateRequest {
             v2_acute_finish: true,
             acute: polish::AcuteOptions::default(),
             v2_report_obtuse: false,
+            edge_ratio: PinchOptions::default(),
+            edge_ratio_required: false,
         }
     }
 }
@@ -288,6 +301,13 @@ pub struct Receipt {
     /// and a version-1 file must stay the file it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finishing: Option<PolishReport>,
+    /// The smallest `dvEdge / dcEdge` before and after the edge-ratio finish,
+    /// and what the finish moved. Always in the side receipt. It is stamped
+    /// into the grid file only when the finish moved a cell
+    /// ([`provenance_json`]), so a mesh that met the floor by itself is the
+    /// file it was before the stage existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_ratio: Option<PinchReport>,
     pub mesh: MeshReport,
     pub deliverable_boundary: String,
 }
@@ -309,6 +329,9 @@ pub struct RebuildReceipt {
     pub triangulation_seconds: f64,
     pub derive_seconds: f64,
     pub validate_seconds: f64,
+    /// The edge-ratio finish, where the caller asked this route for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_ratio: Option<PinchReport>,
     pub mesh: MeshReport,
     pub deliverable_boundary: String,
 }
@@ -332,6 +355,26 @@ pub fn rebuild(
     mesh_density: Vec<f64>,
     nominal_min_dc: f64,
     limits: Limits,
+    progress: impl FnMut(&str),
+) -> MpasResult<Rebuilt> {
+    rebuild_finished(cell_xyz, mesh_density, nominal_min_dc, limits, None, progress)
+}
+
+/// [`rebuild`], with the edge-ratio finish ([`pinch`]) run on the centres
+/// first where the caller asks for it.
+///
+/// This is how a mesh that already exists loses its pinched edges without
+/// being generated again: the cell count, the numbering and every centre away
+/// from a pinch stay what they were. The spacing the finish holds neighbouring
+/// centres to is the source mesh's own ([`pinch::OwnSpacing`]), and so is the
+/// layout its cells settle back to ([`PinchOptions::hold_rest`]), because a
+/// file of centres carries no request.
+pub fn rebuild_finished(
+    cell_xyz: Vec<V3>,
+    mesh_density: Vec<f64>,
+    nominal_min_dc: f64,
+    limits: Limits,
+    edge_ratio: Option<PinchOptions>,
     mut progress: impl FnMut(&str),
 ) -> MpasResult<Rebuilt> {
     if cell_xyz.len() != mesh_density.len() {
@@ -341,16 +384,32 @@ pub fn rebuild(
             mesh_density.len()
         )));
     }
-    let points = hull::to_unit_sphere(&cell_xyz)?;
+    let mut points = hull::to_unit_sphere(&cell_xyz)?;
 
     let t0 = std::time::Instant::now();
-    let rings = hull::delaunay_rings(&points)?;
+    let mut rings = hull::delaunay_rings(&points)?;
     let triangulation_seconds = t0.elapsed().as_secs_f64();
     progress(&format!(
         "TRIANGULATED\t{}\t{:.2}",
         points.len(),
         triangulation_seconds
     ));
+
+    let edge_ratio = match edge_ratio {
+        Some(opts) => {
+            let own = pinch::OwnSpacing::of(&points, &rings);
+            let opts = PinchOptions { hold_rest: true, ..opts };
+            let (new_rings, report) =
+                pinch::finish_edge_ratio(&mut points, &rings, &own, &opts, &mut progress)?;
+            if let Some(r) = new_rings {
+                rings = r;
+            }
+            progress(&report.progress_line());
+            report.refuse_if_short()?;
+            Some(report)
+        }
+        None => None,
+    };
 
     let t1 = std::time::Instant::now();
     let mesh = MpasMesh::derive(points, mesh_density, &rings, nominal_min_dc)?;
@@ -386,6 +445,7 @@ pub fn rebuild(
         triangulation_seconds,
         derive_seconds,
         validate_seconds,
+        edge_ratio,
         mesh: report,
         deliverable_boundary:
             "grid file only; running this mesh also needs a matching static file (terrain, land use, soil, nVertLevels=55, nSoilLevels=4, FP32-bit-exact nominalMinDc)"
@@ -531,7 +591,7 @@ pub fn generate(
             r.shape, r.widths_per_doubling, r.regions_asked, r.ladder_rings_replaced
         ));
     }
-    let (points, outcome, seeding, graded_levels) = if uniform {
+    let (mut points, mut outcome, seeding, graded_levels) = if uniform {
         let ceiling = matches!(sizing, Sizing::DeviceBudget);
         let choice = icosa::snap_cells(target, ceiling)?;
         let mut pts = crate::mesh::profile::timed(
@@ -672,6 +732,7 @@ pub fn generate(
             min_dv_over_dc: q,
             min_dv_over_dc_edge: edge,
             wall_seconds: started.elapsed().as_secs_f64(),
+            eased_to_plain_at: None,
             rings,
         };
         progress(&format!(
@@ -718,6 +779,37 @@ pub fn generate(
             delivered_cells: pts.len(),
         };
         (pts, outcome, seeding, reports)
+    };
+
+    // --- no pinched edge leaves the generator --------------------------------
+    //
+    // Last, because every stage before it moves cell centres, and before the
+    // numbering, which follows where the centres end up. See `mesh::pinch`.
+    let edge_ratio = if request.edge_ratio.floor > 0.0 {
+        let mut opts = request.edge_ratio;
+        if request.geometry == Geometry::V2 && !uniform && request.v2_acute_finish {
+            opts.acute = Some((request.acute.flag_deg, request.acute.goal_deg));
+            opts.edge_floor = request.acute.edge_floor;
+        }
+        let (rings, report) = crate::mesh::profile::timed(
+            &crate::mesh::profile::PINCH,
+            points.len() as u64,
+            || pinch::finish_edge_ratio(&mut points, &outcome.rings, &grading, &opts, &mut progress),
+        )?;
+        if let Some(rings) = rings {
+            let (q, edge) = surgery::min_dv_over_dc(&points, &rings);
+            outcome.rings = rings;
+            outcome.min_dv_over_dc = q;
+            outcome.min_dv_over_dc_edge = edge;
+            outcome.min_dv_over_dc_trajectory.push(q);
+        }
+        progress(&report.progress_line());
+        if request.edge_ratio_required {
+            report.refuse_if_short()?;
+        }
+        Some(report)
+    } else {
+        None
     };
 
     // --- the memory order the file is numbered in ----------------------------
@@ -854,6 +946,7 @@ pub fn generate(
         graded_levels,
         ladder_snap,
         finishing,
+        edge_ratio,
         mesh: report,
         deliverable_boundary:
             "grid file only; running this mesh also needs a matching static file (terrain, land use, soil, nVertLevels=55, nSoilLevels=4, FP32-bit-exact nominalMinDc)"
@@ -888,6 +981,16 @@ pub fn provenance_json<T: Serialize>(receipt: &T) -> Result<String, serde_json::
     // the only thing that made the two arms' bytes differ.
     if let serde_json::Value::Object(map) = &mut value {
         map.remove("triangulation");
+        // A finish that moved nothing changed no word of the mesh, so it says
+        // nothing in the file: the side receipt carries its reading.
+        let moved = map
+            .get("edge_ratio")
+            .and_then(|r| r.get("cells_moved"))
+            .and_then(|n| n.as_u64())
+            .unwrap_or(0);
+        if moved == 0 {
+            map.remove("edge_ratio");
+        }
     }
     serde_json::to_string(&value)
 }

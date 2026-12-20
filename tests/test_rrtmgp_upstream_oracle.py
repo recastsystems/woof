@@ -112,3 +112,10 @@ def test_upstream_boundary_patch_is_the_three_documented_lines():
 def _strict_source_contract(monkeypatch):
     import woof.wrf_exact as exact
     monkeypatch.setattr(exact, "ENABLED", True)
+    # The gas tables are cached for the process.  A fast-mode test that ran
+    # first left its own solar source there, and both solar tests then failed
+    # by a last bit; one that runs next must not find this file's.
+    from woof.core.rrtmgp import load_gas_tables
+    load_gas_tables.cache_clear()
+    yield
+    load_gas_tables.cache_clear()

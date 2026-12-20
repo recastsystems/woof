@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "gdas-pgrb2-0p25-analysis-donor-grib2-native",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "35e0d4e2895b38a2702952fabc97fb9f53594b41dbb2d511e39a13458f72f8cf",
+      "mapping_sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -16,7 +16,10 @@
         "skin_temperature",
         "specific_humidity_2m",
         "soil_temperature",
-        "volumetric_soil_moisture"
+        "volumetric_soil_moisture",
+        "snow_water_equivalent",
+        "snow_depth",
+        "sea_ice_fraction"
       ],
       "grid_alignment": "exact_coordinate_subset",
       "time_alignment": "source_cycle_analysis_broadcast"

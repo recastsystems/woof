@@ -169,8 +169,7 @@ class ForkOutputDiagnostics(ResidentOutputDiagnostics):
     convective_maxima = convective_rrfs.ACCUMULATORS
     pool_names = ('mesh', 'state', 'diag', 'diag_physics')
 
-    def bind(self, writer):
-        super().bind(writer)
+    def _bind_vertex_order(self):
         if self.halo is None and self.session.layout.configs.get('config_apply_lbcs', False):
             # A limited-area cut on one card: native's single rank still renumbers its vertices in block-creator order
             # (first appearance over the cells, vertices whose cellsOnVertex(1) is the garbage cell reversed at the

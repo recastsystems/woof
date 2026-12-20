@@ -70,7 +70,7 @@ def test_step_dispatch_fix_no_silent_skip_in_analytical_fast_mode(monkeypatch):
     monkeypatch.setattr(STEP, "step_schedule", lambda microphysics=False: (("samfdeepcnv", 0),))
     monkeypatch.setattr(STEP, "registered_twins", lambda check_pins=True: {"samfdeepcnv": _DynamicOutputSlotTwin})
     monkeypatch.setattr(STEP, "coverage", lambda microphysics=False, outside=False: {"have": ["samfdeepcnv"], "missing": [], "stale": {}})
-    monkeypatch.setattr(STEP, "snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
+    monkeypatch.setattr("woof.ad.gfs_v17.pool.snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
     monkeypatch.setattr(STEP, "pool_shapes", lambda f: {k: v.shape for k, v in f.items() if hasattr(v, "shape")} | {STEP.OWN: frozenset()})
 
     fwd_calls = []
@@ -158,7 +158,7 @@ def test_interstitial3_interstitial4_ice_number_cancellation_repro(monkeypatch):
             "have": ["GFS_suite_interstitial_3", "GFS_suite_interstitial_4"], "missing": [], "stale": {}
         },
     )
-    monkeypatch.setattr(STEP, "snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
+    monkeypatch.setattr("woof.ad.gfs_v17.pool.snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
     monkeypatch.setattr(STEP, "pool_shapes", lambda f: {k: v.shape for k, v in f.items() if hasattr(v, "shape")} | {STEP.OWN: frozenset()})
 
     bindings = {
@@ -673,7 +673,7 @@ def test_r2_policy_direct_validation_and_step_edge_cases(monkeypatch):
     monkeypatch.setattr(STEP, "step_schedule", lambda microphysics=False: (("samfdeepcnv", 0),))
     monkeypatch.setattr(STEP, "registered_twins", lambda check_pins=True: {"samfdeepcnv": _DynamicOutputSlotTwin})
     monkeypatch.setattr(STEP, "coverage", lambda microphysics=False, outside=False: {"have": ["samfdeepcnv"], "missing": [], "stale": {}})
-    monkeypatch.setattr(STEP, "snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
+    monkeypatch.setattr("woof.ad.gfs_v17.pool.snapshot", lambda f, names: {n: np.array(f[n], copy=True) for n in names if n in f})
     monkeypatch.setattr(STEP, "pool_shapes", lambda f: {k: v.shape for k, v in f.items() if hasattr(v, "shape")} | {STEP.OWN: frozenset()})
     st_twin = STEP.GfsV17StepTwin({"samfdeepcnv": lambda st, ctx: None}, microphysics=False)
     st_twin.record(SimpleNamespace(fields={"qi": np.zeros((1, 2))}), SimpleNamespace(iteration=0))

@@ -54,8 +54,8 @@ def quicklook_scan(config: dict) -> dict:
     The drawn PPIs (0.5 and 0.9 deg reflectivity and velocity) are byte-identical either way (14 of 14 images on a
     lab-box A/B, frame wrfout_d02_2026-10-29_01_35_00, 3 sites), and the scan costs about a fifth: 3 cuts against 17.
     Full-history snapshots keep the whole requested volume. THE BREAKAGE THIS PREVENTS (WOOF, 2026-10-30): radar every
-    5 min scanned 17 cuts per site per snapshot, so on a 3 km run the radar, not the forecast, set the run's length and
-    price (run_e190e1a9ec413168: 3,130 s of forecast stage for a 131 s forecast; 783 c of an 846 c quote).
+    5 min scanned 17 cuts per site per snapshot, so on a 3 km run the radar, not the forecast, set the elapsed time.
+    The forecast stage took 3,130 s for a 131 s forecast.
     """
     if config.get("scan_strategy", "vcp212") != "vcp212" or config.get("timing", "history") != "history":
         return {}
@@ -228,7 +228,10 @@ def simulate(source, *, site, outdir, scan_strategy="vcp212", formats=("level2",
         if not resources.get("memory_admitted_now"):
             raise rustwx.SimulatedRadarRefusal(str(resources.get("memory_refusal")))
         events = []
-        manifest = rustwx.simulate_radar(paths, outdir=outdir, config=options.to_mapping(), events=events)
+        # Level II cannot carry a date before 1970 (rustwx.level2_dates_config): the volumes are then written and
+        # returned in the other formats asked for; reading a level2 entry raised KeyError after they were written.
+        written = rustwx.level2_dates_config(options.to_mapping(), paths)
+        manifest = rustwx.simulate_radar(paths, outdir=outdir, config=written, events=events)
         selected = {(event["domain"], event["valid_time"]) for event in events
                     if event.get("event") in ("volume_committed", "already_complete")}
         chosen = options.sites[0]
@@ -248,7 +251,7 @@ def simulate(source, *, site, outdir, scan_strategy="vcp212", formats=("level2",
         if not volumes:
             raise RuntimeError("native radar manifest contains no volume for the requested site and inputs")
         paths_by_format = {name: tuple(volume.paths[name] for volume in volumes)
-                           for name in options.formats}
+                           for name in written["formats"]}
         return RadarResult(paths_by_format, tuple(volumes), volumes[0].site, options.scan_strategy,
                            outdir / "radar" / "manifest.json", resources, transport)
 
@@ -373,7 +376,7 @@ class LiveSimulatedRadar:
     it lands). A 2D display frame, such as a quick-look frame between the
     full frames, is skipped and named at :meth:`close`; a run whose every
     frame lacks the columns refuses there, naming what they lack. THE
-    BREAKAGE THIS PREVENTS (WOOF run_19793057ff2979e3, 2026-10-29: 12 h,
+    BREAKAGE THIS PREVENTS (a recorded run, 2026-10-29: 12 h,
     2.25-0.75 km, full frames hourly, 5-min quick look, simulated radar):
     the first quick-look frame (d02 18:05Z) reached ``rw_simradar``, which
     refused it (radar_input_missing_columns: PH, W, U, V), and the stored
@@ -410,7 +413,12 @@ class LiveSimulatedRadar:
         self._progress_interval = min(float(progress_interval_seconds), self._idle_timeout / 4)
         if self._idle_timeout <= 0 or self._progress_interval <= 0:
             raise ValueError("radar idle timeout and progress interval must be positive")
-        self._isolate_failures = inloop_enabled() if isolate_failures is None else bool(isolate_failures)
+        # WOOF_RADAR_ISOLATE=1: a radar failure stops the radar and leaves radar-failure.json, and the forecast
+        # goes on, as in-loop radar always did. THE BREAKAGE THIS PREVENTS: with history-timed radar (no in-loop
+        # snapshots) one radar refusal stopped a 6 h forecast, twice, and no map was written, while the same
+        # refusal with in-loop radar kept its forecast.
+        self._isolate_failures = ((inloop_enabled() or os.environ.get("WOOF_RADAR_ISOLATE") == "1")
+                                  if isolate_failures is None else bool(isolate_failures))
         self._isolated = None
         self._active = False
         self._last_volume_progress = time.monotonic()
@@ -566,7 +574,7 @@ class LiveSimulatedRadar:
     @contextlib.contextmanager
     def _radar_wait(self):
         # WOOF watches the go log; ForecastWatchdog watches this owned heartbeat.
-        # A one-shot _write_beat did not reach both (run_8aa07fb55650754a).
+        # A one-shot _write_beat did not reach both (the recorded run).
         # Refresh only while the MODEL is blocked on radar, never for background
         # radar alone. Only completed volumes reset radar's independent timeout.
         from woof.supervisor import read_heartbeat, write_heartbeat, utc_now

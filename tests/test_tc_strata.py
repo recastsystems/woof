@@ -119,11 +119,14 @@ def test_native_selector_and_member_configs(tmp_path, monkeypatch):
     native = os.environ.get('WOOF_RW_WRFBATCH')
     if not native:
         pytest.skip('built native renderer not named')
+    from woof.earth2_members import noise_id
     doc = dict(schema='gpuwm.tc-tracks.v1', tracker=dict(backend='handwritten-test-fixture'), members=[], tracks=[])
     for i in range(3):
         mid=f'm{i}'
+        # An Earth-2 member is a noise id (n0000), the grammar its selection
+        # owner validates at plan review; a bare index is refused there.
         doc['members'].append(dict(member_id=mid, family='ai', source='earth2-fcn3',
-            init=TARGET['valid'], weight=1/3, ancestry=dict(member=str(i))))
+            init=TARGET['valid'], weight=1/3, ancestry=dict(member=noise_id(i))))
         if i == 2: continue
         fixes = [dict(TARGET, lead_hours=0, mslp_pa=99000., max_wind10_ms=25., flags=[]),
                  dict(valid='2031-02-04T00:00:00Z', lead_hours=24, lat=20.+i, lon=-71.,

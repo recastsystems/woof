@@ -16,6 +16,7 @@ try:
     cp.cuda.runtime.getDeviceCount()
 except Exception:                                     # pragma: no cover
     pytest.skip("no CUDA device", allow_module_level=True)
+pytestmark = pytest.mark.gpu
 
 from test_rrtmg_sw_oracle import (
     FIXDIR, _FIX_FILES, assert_bits, fixtures, tables)

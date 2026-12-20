@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import _numerics_child
 from woof.verify.temf_oracle import ALL_FIELDS, read_cases, step_digests
 
 pytestmark = pytest.mark.gpu
@@ -54,9 +55,24 @@ def _replay(grid: str, **kw) -> dict:
 
 
 @pytest.mark.parametrize("grid", GRIDS)
-def test_the_stock_arm_is_the_declared_shim_oracle_word_for_word(grid, digests):
+def test_the_stock_arm_is_the_declared_shim_oracle_word_for_word(grid):
+    from woof import wrf_exact
+    if not wrf_exact.ENABLED:
+        pytest.skip("0 ULP is graded under GPUWM_WRF_EXACT=1, where TEMF "
+                    "compiles --fmad=false (test_the_stock_arm_in_a_wrf_exact_child)")
+    digests = json.loads((FIXTURES / "digests.json").read_text())
     got = _replay(grid, verify_stock_wrf=True)
     assert _mismatches(digests["arms"]["stock"][grid], got) == {}
+
+
+def test_the_stock_arm_in_a_wrf_exact_child():
+    """Default TEMF contracts multiply-adds (--fmad=true); the oracle has none.
+    Every GPU leg grades the stock arm in a WRF-exact child."""
+    from woof import wrf_exact
+    if wrf_exact.ENABLED:
+        pytest.skip("this process is WRF-exact: the stock arm ran in place")
+    _numerics_child.run(__file__, ["test_the_stock_arm_is_the_declared_shim_oracle_word_for_word"],
+                        "strict", "1")
 
 
 def test_a_planted_one_bit_constant_change_is_caught(digests, monkeypatch):

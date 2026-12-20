@@ -202,8 +202,10 @@ def _parent_config(*, duration_seconds: float,
 
 def _child_config(parent_cfg, *, duration_seconds: float,
                   output_interval_seconds: float):
+    from woof.offline_child import child_envelope_km
     return validate_run_config(replace(
         parent_cfg,
+        lbc_hydrometeor_envelope_km=child_envelope_km(1000., parent_cfg.output_interval_s),
         nx=24, ny=24, dx=1000.0, dy=1000.0,
         dt=1.0, clock_dt=1.0, run_seconds=duration_seconds,
         output_interval_s=output_interval_seconds,
@@ -358,7 +360,11 @@ def run(outdir: str | Path, *, duration_seconds: float = 9.0,
     child = build_offline_child_domain_state(initial, child_cfg)
     attach = (attach_streaming_lateral_boundaries if streaming_lbc
               else attach_lateral_boundaries)
-    attach(child, boundary_result.boundaries)
+    from woof.offline_child import child_edge_plan, serve_child_edge
+    child_edge_plan(child_cfg, contract.interval_seconds, announce=True)
+    boundaries, edge_report = serve_child_edge(
+        boundary_result.boundaries, child_cfg, contract.interval_seconds)
+    attach(child, boundaries)
     boundary_device_resident_bytes = lateral_boundary_resident_bytes(child)
     initialize_physics(child, child_cfg)
     child_memory_initial = _memory_snapshot(cp)
@@ -446,6 +452,7 @@ def run(outdir: str | Path, *, duration_seconds: float = 9.0,
         "geometry_sha256": contract.geometry_sha256,
         "boundary_intervals": len(boundary_result.boundaries.intervals),
         "boundary_interval_seconds": contract.interval_seconds,
+        "lateral_boundary_hydrometeors": edge_report,
         "boundary_device_attachment": (
             "single-interval-streaming" if streaming_lbc else "all-eager"),
         "boundary_device_resident_bytes": boundary_device_resident_bytes,

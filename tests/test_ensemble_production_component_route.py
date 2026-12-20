@@ -218,6 +218,22 @@ def test_existing_member_directory_refuses_before_callbacks_and_preserves_conten
     assert not (tmp_path / "members/member-0000").exists()
 
 
+def test_session_provenance_claim_is_accepted_like_the_ordinary_runner(tmp_path):
+    # A recipe ensemble claims each member directory with member-provenance.json
+    # before execution (PreparedEnsembleSession.run_prepared). That claim made an
+    # admitted component route fail at the front door with FileExistsError.
+    session, runner, kwargs, trace, *_ = setup(tmp_path)
+    for member in (0, 1):
+        directory = tmp_path / f"members/member-{member:04d}"
+        directory.mkdir(parents=True)
+        (directory / "member-provenance.json").write_text('{"member": %d}' % member)
+    result = run_production_component_wave(session, runner, **kwargs)
+    assert set(result.member_results) == {0, 1}
+    for member in (0, 1):
+        claim = tmp_path / f"members/member-{member:04d}/member-provenance.json"
+        assert claim.read_text() == '{"member": %d}' % member
+
+
 def test_ordinary_memory_refusal_precedes_directory_or_member_scope(tmp_path):
     from dataclasses import replace
     session, runner, kwargs, trace, *_ = setup(tmp_path)

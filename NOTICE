@@ -1122,7 +1122,7 @@ below; a renderer shipped without it would satisfy clause 2 nowhere.
 
 Compiled artifacts (release bridge bundles and platform wheels)
 
-97 Rust executables and libraries (woof.bridge_assets
+98 Rust executables and libraries (woof.bridge_assets
 .BUNDLED_ARTIFACTS) are distributed in compiled form: as GitHub release
 bridge bundles, and staged into platform wheels at woof/libexec/bridges/.
 A platform wheel carries all of them except the on-demand set
@@ -1174,17 +1174,34 @@ objc2 and block2 crates, MIT).
 
 Vendored Rust crates
 
-Sixteen Rust consumer workspaces share one checked-in offline registry at
-tools/rustwx/vendor/crates-io. It holds 734 crate directories, including
-the pinned git packages resolved through that directory source, among
-them the one wrf-core revision every consumer resolves; path
-dependencies retain their source and provenance trees.
-The former private registry trees of grib1_bridge, rw_wps, zarr_bridge
-and arwen-ui-vendor have been folded into this shared source. No existing
-rustwx crate was overwritten; duplicate copies retain one canonical copy.
-Each crate retains its own licence and upstream notice files. Those files
-are also reproduced, deduplicated and indexed in the binary-form notices,
-because a compiled consumer never sees the vendor tree.
+Rust workspaces share the offline source registry at
+tools/rustwx/vendor/crates-io. The current source index is
+licenses/RUST-REGISTRY.txt. It lists each directory, package, version,
+manifest declaration and separately named licence and notice files at
+the package root. Some packages declare a grant in the manifest without
+a separate text at the package root. The project crate wrf-core is
+identified separately below. For self_cell the Apache-2.0 option applies.
+For r-efi the MIT option applies. Product-specific inventories and
+binary notices cover the dependencies resolved for each build.
+
+Local packages under tools/rustwx/vendor
+Directory | package or workspace declaration | root texts or manifest
+  bowecho | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT, NOTICE
+  ecape-rs | MIT | LICENSE
+  metrust | MIT | manifest
+  netcrust | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT
+  recast-radar-tools | MIT OR Apache-2.0 | LICENSE-APACHE, LICENSE-MIT, NOTICE
+  sharppyrs | BSD-3-Clause | LICENSE
+  sharprs | MIT AND BSD-3-Clause | LICENSE
+  wx-core | MIT | manifest
+  wx-field | MIT | manifest
+  wx-math | MIT | manifest
+  wx-radar | MIT | manifest
+
+The compatibility package under tools/rw_wps/vendor/netcrust declares
+MIT OR Apache-2.0. Its root contains LICENSE-MIT and LICENSE-APACHE.
+The decoder under tools/grib1_bridge/vendor/grib-core is project source
+as described in the historical inventory below.
 
 The Zarr inventory remains at
 tools/zarr_bridge/vendor-manifest.json. Shared packages are listed in each
@@ -1195,8 +1212,7 @@ The following grant census and missing-text record describe the original
 fold does not replace those historical grant declarations. Product
 inventories and their reproduced texts remain the current per-build record.
 
-The census contains no GPL, LGPL, AGPL, SSPL, CDDL, EPL or MPL grant.
-The single copyleft token anywhere in it is r-efi's disjunctive
+The only copyleft option recorded in that historical census was r-efi's
 "MIT OR Apache-2.0 OR LGPL-2.1-or-later"; WOOF elects MIT and the
 copyleft branch is not taken.
 
@@ -1355,6 +1371,18 @@ terms of their own:
     (ERA5, Hersbach et al. 2020, doi:10.1002/qj.3803). Neither the
     European Commission nor ECMWF is responsible for any use of this
     information.
+  * lake_depth.tar.bz2 (the optional CLM lake depth) is the Global Lake
+    Database (GLDB): Kourzeneva E., Asensio H., Martin E. and Faroux S.
+    (2012), "Global gridded dataset of lake coverage and lake depth for
+    use in numerical weather prediction and climate modelling", Tellus A
+    64, 15640, doi:10.3402/tellusa.v64i0.15640, which its authors publish
+    under CC BY (Choulga et al. 2019, Adv. Sci. Res. 16, 57); NCAR
+    distributes the WPS tiles and the mirror does not modify them.
+
+The dust door's archives are fetched from NCAR only and are not on the
+mirror: clayfrac_5m and sandfrac_5m are FAO-UNESCO Digital Soil Map of
+the World particle sizes (LeGrand et al. 2019, Geosci. Model Dev. 12,
+131; FAO's terms below), and NCAR states no producer or terms for erod.
 
 Held out of the default set and fetched from NCAR only when named:
 
@@ -1390,6 +1418,17 @@ cover carries terms of its own:
     Copernicus WorldDEM-30 (c) DLR e.V. 2010-2014 and (c) Airbus Defence
     and Space GmbH 2014-2018 provided under COPERNICUS by the European
     Union and ESA; all rights reserved.
+
+  * woof/data/soil/htessel-soil-class-ifs-9km-0p1.npz and
+    woof/data/soil/htessel-soil-class-era5-0p25.npz (ECMWF's soil class,
+    used to convert the soil water of a start from ECMWF) are the static
+    soil type fields of ERA5-Land (Munoz Sabater J. 2019,
+    doi:10.24381/cds.e2161bac) and ERA5 (Hersbach H. et al. 2020,
+    doi:10.24381/cds.adbb2d47), Copernicus Climate Change Service (C3S)
+    Climate Data Store, licensed CC BY 4.0
+    (https://creativecommons.org/licenses/by/4.0/). Modified: stored as
+    whole class numbers without the source's packing. Neither the European
+    Commission nor ECMWF is responsible for any use of this information.
 
 
 --------------------------------------------------------------------------

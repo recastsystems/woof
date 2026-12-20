@@ -181,11 +181,57 @@ pub fn write_frame(
     let kept = surface::Kept {
         nx, ny, nz, p, t_c: t, z, lat: &lat, lon: &lon, ps: &ps, terrain: &terrain, t2: &t2, q2: &q2, u10: &u10, v10: &v10,
     };
-    let (planes, notes, stages) = match surface::compute(f, src, ti, kept) {
+    let (mut planes, mut notes, mut stages) = match surface::compute(f, src, ti, kept) {
         Ok(s) => (s.planes, s.notes, s.stages),
         Err(e) => (vec![], json!({"absent": {"surface": format!("no surface planes: {e}")}}), vec![]),
     };
+    // The NBM snow-to-liquid ratio: the planes the NBM-ratio snowfall step settled for this run, read (crate::nbm).
+    match crate::nbm::plane(src, valid, nx, ny, &lat, &lon) {
+        Ok(v) => {
+            planes.push(surface::Plane { name: "snow_ratio_nbm", units: "1", data: v });
+            notes["snow_ratio_nbm"] = json!("the National Blend of Models snow-to-liquid ratio (SNOWLR) of the NBM step whose period holds this time, on the run's cells (the NBM-ratio snowfall map's own plane)");
+        }
+        Err(e) => {
+            if let Some(absent) = notes.get_mut("absent").and_then(|a| a.as_object_mut()) {
+                absent.insert("snow_ratio_nbm".into(), json!(e));
+            }
+        }
+    }
     f.clear_cache();
+    // The maps' own amounts by type since the start (crate::typed): the ensemble collector's totals the frame carries,
+    // else added up from the run's saved frames, so the point text's rain, freezing rain, sleet, snow and Kuchera are
+    // the maps' numbers at the point.
+    let typed_started = std::time::Instant::now();
+    let typed_result = crate::typed::planes(f, src, ti, nx * ny);
+    stages.push(("typed_ms", typed_started.elapsed().as_secs_f64() * 1e3));
+    match typed_result {
+        Ok((typed, from, left_out)) => {
+            let how = match from {
+                crate::typed::Source::Given => "the ensemble collector's own running total for this member (its maps' numbers)".to_string(),
+                crate::typed::Source::Frames { records, resumed } => format!(
+                    "added up from the run's {records} saved frames to this time by the maps' own rule{}",
+                    if resumed { " (resumed from the total at an earlier frame)" } else { "" }),
+            };
+            for (name, text) in crate::typed::notes() {
+                if typed.iter().any(|p| p.name == name) {
+                    notes[name] = json!(format!("{text}; {how}"));
+                }
+            }
+            if let Some(absent) = notes.get_mut("absent").and_then(|a| a.as_object_mut()) {
+                for (name, why) in left_out {
+                    absent.insert(name.into(), json!(why));
+                }
+            }
+            planes.extend(typed);
+        }
+        Err(e) => {
+            if let Some(absent) = notes.get_mut("absent").and_then(|a| a.as_object_mut()) {
+                for (name, _, _) in crate::typed::PLANES {
+                    absent.insert(name.into(), json!(e));
+                }
+            }
+        }
+    }
     let surface_ms = started.elapsed().as_secs_f64() * 1e3;
     let started = std::time::Instant::now();
     let mut fields = sounding_planes(&ps, &terrain, &t2, &td2, &u10, &v10);

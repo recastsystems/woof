@@ -501,11 +501,10 @@ class InflowPerturbation:
         """
         clock = parent.clock
         if self._refresh_ticks is None:
-            # Latched once, deliberately.  A leg boundary mints fresh
-            # clock OBJECTS and carries the tick count onto them
-            # (runtime._retarget_tree_schedule) without rebuilding this
-            # coupler, so re-reading the spec every force would make the
-            # bucket depend on which clock object is current.  The tick
+            # Latched once, deliberately.  A leg boundary gives the clock a
+            # new spec (runtime._retarget_tree_schedule) without rebuilding
+            # this coupler, so re-reading the spec every force would make
+            # the bucket depend on which leg is current.  The tick
             # lattice is stable across that surgery -- runtime.py's own
             # step_count arithmetic already depends on it -- so latching
             # and re-reading agree; latching says so structurally.

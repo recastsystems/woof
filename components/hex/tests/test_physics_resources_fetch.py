@@ -61,8 +61,9 @@ def test_offline_fetch_verifies_installs_and_relocates(tmp_path, monkeypatch):
     assert rb.resolve_resource('pool-reader',moved).read_bytes()==b'fixture, not a native binary\n'
     assert 'verify_seconds' in rf.fetch(moved,from_directory=source)['stages']
     rb.resolve_resource('pool-reader',moved).write_bytes(b'corrupt')
-    with pytest.raises(rb.PhysicsResourceError,match='differs from pinned'):
-        rf.fetch(moved,from_directory=source)
+    repaired=rf.fetch(moved,from_directory=source)   # a damaged release is fetched again, not refused
+    assert 'differs from pinned' in repaired['stages']['repaired_after']
+    assert rb.resolve_resource('pool-reader',moved).read_bytes()==b'fixture, not a native binary\n'
 
 
 def test_wrong_offline_bytes_never_publish(tmp_path,monkeypatch):
@@ -119,7 +120,8 @@ def test_doctor_reports_unstaged_resources_without_writes_or_fetch(tmp_path, mon
     # Check the real collector calls this probe, without unrelated import/device probes.
     for name in ('check_interpreter', 'check_python_dependencies', 'check_physics_seam',
                  'check_gpu_runtime', 'check_gpu_architecture', 'check_engines', 'check_assets',
-                 'check_on_demand_assets', 'check_kernel_pack', 'check_geography', 'check_suite_geography'):
+                 'check_on_demand_assets', 'check_kernel_pack', 'check_geography', 'check_suite_geography',
+                 'check_hrrrv5_downloads'):
         monkeypatch.setattr(doctor, name, lambda: [])
     assert [row.subject for row in doctor.collect()] == [row.subject for row in rows]
 
@@ -313,8 +315,8 @@ def test_offline_upstream_files_have_independent_pins_and_reverify(tmp_path,monk
     for relative in row['paths']:
         assert (root/relative).read_bytes()==data
     (root/row['paths'][1]).write_bytes(b'bad')
-    with pytest.raises(rb.PhysicsResourceError,match='differs from pinned'):
-        rf.fetch(cache,from_directory=source)
+    rf.fetch(cache,from_directory=source)
+    assert (root/row['paths'][1]).read_bytes()==data
 
 
 def test_online_upstream_uses_packaged_url_in_parallel_with_release(tmp_path,monkeypatch):
@@ -347,3 +349,19 @@ def test_upstream_failure_never_publishes(tmp_path,monkeypatch,damage):
     with pytest.raises(rb.PhysicsResourceError):
         rf.fetch(cache,from_directory=source)
     assert not (cache/'installed.json').exists()
+
+
+def test_a_deleted_file_is_fetched_again_not_refused(tmp_path,monkeypatch):
+    """THE BREAKAGE (0.7.8 clean install, 15 Dec 2026): a cache clean-up deleted one file of an installed release, and
+    `physics-resources fetch`, the command doctor names for it, stopped with "is absent" and repaired nothing."""
+    source,pins=sealed(tmp_path,monkeypatch)
+    cache=tmp_path/'cache'
+    rf.fetch(cache,from_directory=source)
+    path=rb.resolve_resource('pool-reader',cache)
+    path.unlink()
+    lines=[]
+    result=rf.fetch(cache,from_directory=source,log=lines.append)
+    assert path.read_bytes()==b'fixture, not a native binary\n'
+    assert 'is absent' in result['stages']['repaired_after'] and any('fetched again' in line for line in lines)
+    assert not list((cache/'releases').rglob('.damaged-*'))
+    rf.verify_installed_data(cache)

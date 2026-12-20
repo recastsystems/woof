@@ -16,7 +16,7 @@ def scientific_preprocessing(receipt):
 
 
 def write_runtime_preparation(directory, *, preprocessing, parallelism=None, forcing_stage_timings=None,
-                              input_preparation_seconds=None):
+                              input_preparation_seconds=None, root_initialize_steps=None):
     """Retain every execution measurement without binding it into a head hash."""
     document = {"schema": "gpuwm-preparation-runtime-v1",
                 "preprocessing_measurements": preprocess_measurements(preprocessing),
@@ -27,6 +27,9 @@ def write_runtime_preparation(directory, *, preprocessing, parallelism=None, for
         document["preparation_parallelism"] = parallelism
     if forcing_stage_timings is not None:
         document["forcing_stage_timings"] = forcing_stage_timings
+    if root_initialize_steps is not None:
+        # "Initialize root forcing states", step by step (mapped_direct._StepClock).
+        document["root_initialize_steps"] = root_initialize_steps
     path = Path(directory) / RUNTIME_NAME
     temporary = path.with_suffix(".json.pending")
     temporary.write_text(json.dumps(document, sort_keys=True, indent=2, allow_nan=False) + "\n", encoding="utf-8")

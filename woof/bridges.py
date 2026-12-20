@@ -139,6 +139,9 @@ BRIDGE_ABI_MARKERS = {
         b"gpuwm-ensemble-diagnostic-reduce.v1\tf32-words\tf64-two-pass\t"
         b"member-order\tsha256\tmember-weights-v1"),
     "rw_probgrid": b"gpuwm-rw-probgrid-products-v1\tsevere\tprobability\tlow",
+    # The NBM snow-to-liquid ratio step's command line and outputs; its
+    # ``--abi`` prints it and the binary carries it as bytes.
+    "rw_nbm_slr": b"gpuwm-rw-nbm-slr.v1 --frame --hours snowlr_index.json GPUWM_NBM_SNOW_RATIO_DIR",
     "rw_verify": b"gpuwm.verify-visuals.request.v1",
     "rw_scorecard": b"gpuwm.obs-scorecard.manifest.v1",
     "rw_compare": b"gpuwm.reference-input.v1",
@@ -2415,6 +2418,148 @@ def bridge_abi_matches(name: str, path: Path) -> tuple[bool, str]:
         "was built from a checkout that predates this release's "
         f"{name} contract, so it will refuse inputs woof writes "
         "correctly; rebuild it from a matching checkout")
+
+
+# Additive entry points do not necessarily change the integer ABI. Check
+# them in the loaded function table, including the symbols used as static
+# markers by doctor. A string in a binary need not be an exported function.
+_REQUIRED_EXPORTS = {
+    "gpuwm_preprocess_cpu": (
+        "gpuwm_lake_state_coverage_f64", "gpuwm_lake_state_sample_f64",
+        "gpuwm_lake_state_nearest_f64", "gpuwm_lake_state_scores_f64",
+        "gpuwm_lake_state_diagnostic_f64", "gpuwm_lake_state_zero_roundoff_f64",
+        "gpuwm_lake_ndbc_temperature_f64", "gpuwm_lake_water_nearest_f64",
+        "gpuwm_regular_interp_f32", "gpuwm_surface_match_reach_f32",
+        "gpuwm_wrf_vert_interp_f32", "gpuwm_wps_masked_chain_reach_f64",
+        "gpuwm_wps_land_unit_scan_f64", "gpuwm_masked_bilinear_stencil_f64",
+        "gpuwm_masked_bilinear_blend_f64", "gpuwm_water_bodies_f64",
+        "gpuwm_water_repair_f64", "gpuwm_component_owner_f64"),
+    "netcdf_writer": ("gpuwm_ncwrite_write_record", "gpuwm_ncwrite_create_netcdf4",
+                      "gpuwm_ncwrite_nc4_write_record", "gpuwm_ncwrite_resume"),
+    "arwen_dfi": ("aw_dfi_submit_compiled_pass", "aw_dfi_weights", "aw_dfi_lifecycle"),
+    "rw_nextgen_output": ("rw_nextgen_output_call", "rw_nextgen_output_free"),
+    "rw_cu99_launch": ("gpuwm_cu99_launch_tiles", "gpuwm_cu99_plan_step"),
+    "rw_p3": ("gpuwm_p3_init_2mom", "gpuwm_p3_init_table2", "gpuwm_p3_last_error"),
+    "tc_frames_io": ("tc_frames_read", "tc_frames_publish", "tc_frames_overlay"),
+}
+
+
+def _bridge_refusal(name: str, path: Path, reason: str) -> StaleBridgeError:
+    override = _artifact_env_var(name)
+    remedy = ("Reinstall the matching woof platform wheel or replace this "
+              "file with the matching build.")
+    if override and os.environ.get(override):
+        remedy = f"Unset {override} or point it at the matching build."
+    return StaleBridgeError(f"Native bridge {name} at {path} {reason}. {remedy}")
+
+
+def checked_library(name: str, path: Path):
+    """Return the checked library handle and its reported ABI version."""
+    import ctypes
+    from woof import bridge_assets
+
+    version, required = bridge_assets.library_abi_for(name)
+    try:
+        with quiet_loader_errors():
+            library = ctypes.CDLL(str(path))
+    except OSError as error:
+        raise _bridge_refusal(name, path, f"cannot load ({error})") from None
+    entries = _REQUIRED_EXPORTS.get(name, ())
+    if name in BRIDGE_ABI_MARKERS:
+        entries += (BRIDGE_ABI_MARKERS[name].decode("ascii"),)
+    for symbol in (version, *entries):
+        if not hasattr(library, symbol):
+            raise _bridge_refusal(name, path, f"lacks function {symbol}")
+    probe = getattr(library, version)
+    probe.argtypes = []
+    probe.restype = ctypes.c_uint32
+    observed = probe()
+    if observed != required:
+        raise _bridge_refusal(name, path, f"has ABI {observed}, requires ABI {required}")
+    return library, observed
+
+
+def _check_manifest(artifact, path: Path, manifest: Path) -> None:
+    """Check the selected file, even if it replaces a missing wheel file."""
+    import json
+    from woof import bridge_assets
+
+    if not manifest.is_file():
+        return
+    try:
+        bundle = json.loads(manifest.read_bytes())
+        if (bundle["schema"] != "gpuwm-wheel-bridge-bundle-v1"
+                or bundle["platform"] != bridge_assets.host_platform()):
+            raise ValueError("wrong schema or platform")
+        row, = (item for item in bundle["artifacts"]
+                if item["artifact"] == artifact.name)
+        if (row["filename"] != path.name or row["kind"] != artifact.kind
+                or row["bytes"] != path.stat().st_size
+                or row["sha256"] != bridge_assets.sha256_file(path)):
+            raise ValueError("wrong file or digest")
+    except (KeyError, TypeError, ValueError, OSError):
+        raise _bridge_refusal(artifact.name, path, f"does not match {manifest}") from None
+
+
+def check_startup_bridges() -> None:
+    """Validate first choices before preparation, worker launch or GPU use.
+
+    Leave absent optional artifacts to their consumers. Never refresh a
+    stale selection or try a lower candidate to make this check pass.
+    """
+    from woof import bridge_assets
+    from woof.netcdf_bridge import NETCDF_NAME, netcdf_candidates, reader_abi_problem
+
+    fallback = []
+    pins = None
+    platform = bridge_assets.host_platform() or (
+        "win-x86_64" if os.name == "nt" else "linux-x86_64")
+    for artifact in bridge_assets.BUNDLED_ARTIFACTS:
+        name = artifact.name
+        if name == NETCDF_NAME:
+            candidates = netcdf_candidates()
+        elif artifact.kind == "library":
+            filename = bridge_assets.artifact_filename(artifact, platform)
+            if sys.platform == "darwin":
+                filename = f"lib{name}.dylib"
+            candidates = artifact_candidates(artifact.env_var, filename,
+                                             crate_relative=artifact.crate)
+        else:
+            continue
+        if os.environ.get(artifact.env_var) and not candidates[0].is_file():
+            raise _bridge_refusal(name, candidates[0], f"set by {artifact.env_var} is missing")
+        path = next((p for p in candidates if p.is_file()), None)
+        if path is None:
+            continue
+        status = checkout_build_status(path)
+        if status is not None and not status.current:
+            raise _bridge_refusal(name, path, "predates its checkout sources")
+        if _staged_rung(path.parent) or _staged_rung(path):
+            # Match the selected artifact, even when a shared symlink
+            # points outside the staging directory or renames its target.
+            if pins is None:
+                try:
+                    pins = bridge_assets.load_pins()
+                except bridge_assets.BridgeAssetError:
+                    raise _bridge_refusal(name, path, "has no readable release pins") from None
+            bundle = pins.bundle_for(bridge_assets.host_platform())
+            if pins.release and bundle:
+                pin = next((p for p in bundle.binaries if p.artifact == name), None)
+                if pin is None or not bridge_assets.matches_pin(path, pin):
+                    raise _bridge_refusal(name, path, "does not match this release's checksum")
+            if not artifact.on_demand:
+                _check_manifest(artifact, path, packaged_bridge_dir() / "BUNDLE.json")
+            fallback.append(str(path))
+        _check_manifest(artifact, path, path.parent / "BUNDLE.json")
+        if name == NETCDF_NAME:
+            problem = reader_abi_problem(path.resolve())
+            if problem:
+                raise _bridge_refusal(name, path, problem)
+        else:
+            checked_library(name, path.resolve())
+    if fallback:
+        print("woof: using verified fallback bridges: " + ", ".join(fallback),
+              file=sys.stderr)
 
 
 def fetched_on_demand(artifact: str | None) -> bool:

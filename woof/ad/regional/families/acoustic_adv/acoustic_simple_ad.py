@@ -16,6 +16,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _CUDA_SRC = r"""
 #define G_CONST 9.81
 #define GAMMA_CONST 1.4
@@ -608,16 +610,11 @@ void calc_coefs_jvp(
 }
 """
 
-_MOD = None
+_MOD: dict = {}
 
 def _get_mod():
-    global _MOD
-    if _MOD is None:
-        from woof.certify.kernel_manifest import record_module
-        _MOD = cp.RawModule(code=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _MOD.compile()
-        record_module("woof.ad.regional:acoustic_simple_ad", source=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_MOD)
-    return _MOD
+    return load_unit(_MOD, "acoustic_simple_ad", _CUDA_SRC, ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:acoustic_simple_ad")
 
 def _ptr(arr):
     return arr.data.ptr if arr is not None else 0
@@ -626,7 +623,7 @@ def _cot(cotangents_out, idx):
     v = cotangents_out.get(idx)
     if v is None:
         return None
-    return cp.ascontiguousarray(v, dtype=cp.float64)
+    return cp.ascontiguousarray(v, dtype=W.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -646,9 +643,9 @@ def jvp_zero_sumflux(pre_args, tangents_in):
     nu, nv, nw = int(pre_args[3]), int(pre_args[4]), int(pre_args[5])
     out = {}
     for idx, n in ((0, nu), (1, nv), (2, nw)):
-        j = cp.zeros(pre_args[idx].shape, dtype=cp.float64)
+        j = cp.zeros(pre_args[idx].shape, dtype=W.dtype)
         if idx in tangents_in and n < j.size:
-            j.ravel()[n:] = cp.asarray(tangents_in[idx], dtype=cp.float64).ravel()[n:]
+            j.ravel()[n:] = cp.asarray(tangents_in[idx], dtype=W.dtype).ravel()[n:]
         out[idx] = j
     return out
 
@@ -672,11 +669,11 @@ def jvp_accumulate_sumflux(pre_args, tangents_in):
     nu, nv, nw = int(pre_args[6]), int(pre_args[7]), int(pre_args[8])
     out = {}
     for out_i, add_i, n in ((0, 3, nu), (1, 4, nv), (2, 5, nw)):
-        j = cp.zeros(pre_args[out_i].shape, dtype=cp.float64)
+        j = cp.zeros(pre_args[out_i].shape, dtype=W.dtype)
         if out_i in tangents_in:
-            j += cp.asarray(tangents_in[out_i], dtype=cp.float64)
+            j += cp.asarray(tangents_in[out_i], dtype=W.dtype)
         if add_i in tangents_in:
-            j.ravel()[:n] += cp.asarray(tangents_in[add_i], dtype=cp.float64).ravel()[:n]
+            j.ravel()[:n] += cp.asarray(tangents_in[add_i], dtype=W.dtype).ravel()[:n]
         out[out_i] = j
     return out
 
@@ -706,15 +703,15 @@ def jvp_finish_sumflux(pre_args, tangents_in):
     nu, nv, nw = int(pre_args[7]), int(pre_args[8]), int(pre_args[9])
     out = {}
     for out_i, add_i, n in ((0, 3, nu), (1, 4, nv), (2, 5, nw)):
-        j = cp.zeros(pre_args[out_i].shape, dtype=cp.float64)
+        j = cp.zeros(pre_args[out_i].shape, dtype=W.dtype)
         jf = j.ravel()
         if out_i in tangents_in:
-            t = cp.asarray(tangents_in[out_i], dtype=cp.float64).ravel()
+            t = cp.asarray(tangents_in[out_i], dtype=W.dtype).ravel()
             jf[:n] += t[:n] * inv_nsub
             if n < jf.size:
                 jf[n:] += t[n:]
         if add_i in tangents_in:
-            jf[:n] += cp.asarray(tangents_in[add_i], dtype=cp.float64).ravel()[:n]
+            jf[:n] += cp.asarray(tangents_in[add_i], dtype=W.dtype).ravel()[:n]
         out[out_i] = j
     return out
 
@@ -752,10 +749,10 @@ def bwd_calc_cq(meta_launch, pre_args, cotangents_out, grads_in):
 def jvp_calc_cq(pre_args, tangents_in):
     n_mass = int(pre_args[10])
     nz, ny, nx = int(pre_args[11]), int(pre_args[12]), int(pre_args[13])
-    j_u = cp.zeros(pre_args[7].shape, dtype=cp.float64)
-    j_v = cp.zeros(pre_args[8].shape, dtype=cp.float64)
-    j_w = cp.zeros(pre_args[9].shape, dtype=cp.float64)
-    d = [cp.ascontiguousarray(tangents_in[i], dtype=cp.float64) if i in tangents_in else None for i in range(7)]
+    j_u = cp.zeros(pre_args[7].shape, dtype=W.dtype)
+    j_v = cp.zeros(pre_args[8].shape, dtype=W.dtype)
+    j_w = cp.zeros(pre_args[9].shape, dtype=W.dtype)
+    d = [cp.ascontiguousarray(tangents_in[i], dtype=W.dtype) if i in tangents_in else None for i in range(7)]
     nmax = max(j_u.size, j_v.size, j_w.size)
     block = 256
     grid = (nmax + block - 1) // block
@@ -798,7 +795,7 @@ def bwd_calc_coefs(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[0], pre_args[1], pre_args[2],
             pre_args[7], pre_args[8], pre_args[9], pre_args[10],
             pre_args[11], pre_args[12], pre_args[13], pre_args[14],
-            np.int32(moist_cq), np.float64(dtau), np.float64(epssm), np.int32(top_lid),
+            np.int32(moist_cq), W.scalar(dtau), W.scalar(epssm), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.uint64(_ptr(cot_c2a)), np.uint64(_ptr(cot_a)),
             np.uint64(_ptr(cot_alpha)), np.uint64(_ptr(cot_gam)),
@@ -816,12 +813,12 @@ def jvp_calc_coefs(pre_args, tangents_in):
     epssm = float(pre_args[17])
     top_lid = int(pre_args[18])
     nz, ny, nx = int(pre_args[19]), int(pre_args[20]), int(pre_args[21])
-    j_c2a = cp.zeros(pre_args[3].shape, dtype=cp.float64)
-    j_a = cp.zeros(pre_args[4].shape, dtype=cp.float64)
-    j_alpha = cp.zeros(pre_args[5].shape, dtype=cp.float64)
-    j_gam = cp.zeros(pre_args[6].shape, dtype=cp.float64)
+    j_c2a = cp.zeros(pre_args[3].shape, dtype=W.dtype)
+    j_a = cp.zeros(pre_args[4].shape, dtype=W.dtype)
+    j_alpha = cp.zeros(pre_args[5].shape, dtype=W.dtype)
+    j_gam = cp.zeros(pre_args[6].shape, dtype=W.dtype)
     def _t(idx):
-        return cp.ascontiguousarray(tangents_in[idx], dtype=cp.float64) if idx in tangents_in else None
+        return cp.ascontiguousarray(tangents_in[idx], dtype=W.dtype) if idx in tangents_in else None
     d_p, d_alt, d_mup = _t(0), _t(1), _t(2)
     d_mub2d, d_cqw = _t(13), _t(14)
     d_a, d_al = _t(4), _t(5)
@@ -835,7 +832,7 @@ def jvp_calc_coefs(pre_args, tangents_in):
             pre_args[0], pre_args[1], pre_args[2],
             pre_args[7], pre_args[8], pre_args[9], pre_args[10],
             pre_args[11], pre_args[12], pre_args[13], pre_args[14],
-            np.int32(moist_cq), np.float64(dtau), np.float64(epssm), np.int32(top_lid),
+            np.int32(moist_cq), W.scalar(dtau), W.scalar(epssm), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.uint64(_ptr(d_p)), np.uint64(_ptr(d_alt)), np.uint64(_ptr(d_mup)),
             np.uint64(_ptr(d_mub2d)), np.uint64(_ptr(d_cqw)),

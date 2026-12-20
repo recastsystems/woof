@@ -77,8 +77,17 @@ HN1  A hydrometeor mass handed from one model to another (prep from a
      slope limit (Morrison: 2.8 mm rain; empty first maps, NaN reflectivity,
      40-55 dBZ edge strips).  Correct mode diagnoses the number from the mass
      with the child scheme's relations and forces a ring number back with
-     its mass (woof/ingest/handover_numbers.py).  Exact mode keeps
-     real.exe's zeros and WRF's tendency-only scalar ring.
+     its mass (woof/ingest/handover_numbers.py).  TEMPO (mp 900), which
+     real.exe seeds nothing for, sized such a mass at its own limits on its
+     first call (100 um droplets that rained an analysed stratus out in
+     minutes) and is closed the same way, as is Thompson graupel-hail
+     (mp 38), whose first call left every graupel mass as 25.4 mm hail.
+     Exact mode keeps
+     real.exe's zeros and WRF's tendency-only scalar ring.  P3 and
+     ISHMAEL are also handed mass alone every step by any convection scheme
+     and size it at their largest particle (P3: 48.8 mg); correct mode
+     numbers it ahead of the scheme (woof/core/fed_numbers.py), as
+     Morrison and NSSL do for themselves.
 
 MY1  WRF 4.6.1's MYNN (and every MYNN-EDMF before NCAR/MYNN-EDMF f3c9d9e,
      4 Nov 2026) limits a negative surface vapour flux with
@@ -95,6 +104,39 @@ MY1  WRF 4.6.1's MYNN (and every MYNN-EDMF before NCAR/MYNN-EDMF f3c9d9e,
      limiter and run it as WRF ships it, so a correct-mode run on them lists
      MY1 as uncorrected; GSD MYNN 4.1 (gsd_41) adds the flux with its sign
      and does not carry it.
+
+MY2  MYNN's vertical transport loses or makes column water on three of its
+     four generations.  GSD MYNN 4.1 (bl_mynn_version gsd_41, the HRRR
+     recipes') mixes TKE, heat, water and momentum per unit volume with no air
+     density in its diffusion or its plume fluxes, so what leaves a dense
+     layer arrives as less mass in a thinner one.  On 8,192 real columns of a
+     3 km forecast, one call lost 2.8e-4 kg m-2 of water against 1.7e-3
+     evaporated (Oklahoma, 20Z May; 16%) and 2.1e-5 against 4.9e-4 (Ohio
+     Valley, 18Z December; 4%).  Correct mode compiles the fork's solve with
+     the layer and interface densities WRF 4.x writes, closes the interface
+     under the top layer, which the solve never updates, and turns the moved
+     mass into mixing ratio with the starting state's dry-air factor
+     (kernels/mynn_pbl.cu, MYNN_COLUMN_MASS).  WRF 4.7.1's and 4.8.0's wrapper
+     returns cloud water and ice as s*(1 + sqv) where it divided by
+     1/(1 - sqv), losing sqv**2 of them every call with no mixing at all, and
+     vapour with the updated sqv; correct mode uses the same dry-air factor
+     (mynn471_gpu.post_run_mass).  WRF 4.6.1's closes to 0.1% of the flux and
+     does not read the key.
+
+MY3  MYNN's moisture repair (moisture_check) fills a layer's negative cloud
+     water, ice or snow from its vapour and adds the latent heat of the fill
+     to the ``th`` it is handed.  WRF 4.6.1 hands it thl, then builds theta
+     from that thl and the filled cloud water and ice, which carry the same
+     heat again: every cloud-water or ice fill heats its layer twice
+     NCAR/MYNN-EDMF e4476911 (v6.1.0, 7 Oct 2026)
+     builds theta before the repair and lets the repair add its heat to the
+     tendency; correct mode compiles the same order into the wrf_461 and
+     gsd_41 tendency kernel (kernels/mynn_pbl.cu, MYNN_FILL_HEAT_ONCE), in its
+     fast and WOOF-ArWen+ forms too.  The snow fill was already counted once (the
+     theta rebuild has no snow term) and still is.  WRF 4.7.1's MYNN carries
+     the same order and 4.8.0's builds theta from the pre-mixing cloud (the
+     other half of the same upstream fix); both are their own generated
+     sources and are listed as uncorrected (:data:`KEY_UNREAD`).
 
 WHICH SCHEMES CARRY EACH FINDING is data too (:attr:`Correction.carriers`),
 separate from which schemes a key corrects (:data:`KEY_SCOPE`).  A domain
@@ -198,10 +240,14 @@ CORRECTIONS: tuple[Correction, ...] = (
             "(or, for Morrison, far under its limiter) beside a handed-over "
             "mass is diagnosed from the mass with the child scheme's "
             "relations, and a specified ring forces the number back with "
-            "its mass"),
+            "its mass; P3 and ISHMAEL get the number of the mass a "
+            "convection scheme feeds them alone, too"),
         # Thompson (8, 28): the ring force-back and the downscale closure;
-        # Morrison (10): the prep, downscale and ring closure.
-        carriers=(("mp_physics", (8, 10, 28)),),
+        # Morrison (10), Thompson graupel-hail (38) and TEMPO (900): the
+        # prep, downscale and ring closure; P3 (50 to 53) and ISHMAEL (55):
+        # those, and the number of the mass a convection scheme feeds them
+        # (woof/core/fed_numbers.py).
+        carriers=(("mp_physics", (8, 10, 28, 38, 50, 51, 52, 53, 55, 900)),),
     ),
     Correction(
         finding="SN1",
@@ -246,6 +292,32 @@ CORRECTIONS: tuple[Correction, ...] = (
         # with the same sign (second key).
         carriers=(("bl_pbl_physics", (5, 8, 17)),),
     ),
+    Correction(
+        finding="MY2",
+        keys=("mynn_column_mass",),
+        summary=(
+            "MYNN transport that keeps the column's water: GSD MYNN 4.1's "
+            "diffusion and plume fluxes of TKE, heat, water and momentum "
+            "carry the air density, with no exchange into the top layer the "
+            "solve never updates; WRF 4.7.1's and 4.8.0's water returns to "
+            "mixing ratio with the dry-air factor the solve conserves"),
+        # GSD 4.1 and the two generated WRF generations (CARRIER_GENERATIONS).
+        carriers=(("bl_pbl_physics", (5,)),),
+    ),
+    Correction(
+        finding="MY3",
+        keys=("mynn_fill_heat_once",),
+        summary=(
+            "MYNN moisture repair heats its layer once: theta is built from "
+            "the mixed thl and condensate before the repair, which adds the "
+            "latent heat of its own cloud-water, ice or snow fill, as "
+            "NCAR/MYNN-EDMF e4476911 (v6.1.0) does, instead of after it, "
+            "where the heat of a cloud-water or ice fill was in both thl and "
+            "the filled condensate"),
+        # Every MYNN generation (CARRIER_GENERATIONS); the key is compiled
+        # into wrf_461 and gsd_41 (KEY_UNREAD names the other two).
+        carriers=(("bl_pbl_physics", (5,)),),
+    ),
 )
 
 #: Finding -> ``(selector, absent value, values)``: a carrier that is a
@@ -258,6 +330,13 @@ CARRIER_GENERATIONS: Mapping[str, tuple[str, str, tuple[str, ...]]] = {
     # (data/mynn471, data/mynn480 model.cu) all hold the limiter;
     # gsd_41 adds dtz*flqv with its sign (kernels/mynn_pbl.cu MYNN_GSD41).
     "MY1": ("bl_mynn_version", "wrf_461", ("wrf_461", "wrf_471", "wrf_480")),
+    # MY2: gsd_41's transport has no air density; wrf_471's and wrf_480's
+    # wrapper does not close.  wrf_461's does.
+    "MY2": ("bl_mynn_version", "wrf_461", ("gsd_41", "wrf_471", "wrf_480")),
+    # MY3: wrf_461 and gsd_41 (its default cloud-tendency form) and wrf_471
+    # repair into thl and rebuild theta after; wrf_480 rebuilds it from the
+    # pre-mixing cloud.
+    "MY3": ("bl_mynn_version", "wrf_461", ("wrf_461", "gsd_41", "wrf_471", "wrf_480")),
 }
 
 #: Key -> ``(selector, absent value, values)``: a key read only under one
@@ -266,6 +345,7 @@ KEY_GENERATIONS: Mapping[str, tuple[str, str, tuple[str, ...]]] = {
     # The v6.1 fixes are marked edits of the wrf_461 unit; the other
     # generations are other sources and never read the key.
     "mynn_fixes_v61": ("bl_mynn_version", "wrf_461", ("wrf_461",)),
+    "mynn_column_mass": ("bl_mynn_version", "wrf_461", ("gsd_41", "wrf_471", "wrf_480")),
 }
 
 #: Key -> ``(selector, values)``: the scheme selection under which the key is
@@ -284,7 +364,8 @@ KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
     # allocates and restores the carried total before the first step.
     "thompson_cloud_surface_booking": ("mp_physics", (8, 28, 38)),
     # HN1: the schemes whose number moments the handover closure writes.
-    "hydrometeor_handover_numbers": ("mp_physics", (8, 10, 28)),
+    "hydrometeor_handover_numbers": (
+        "mp_physics", (8, 10, 28, 38, 50, 51, 52, 53, 55, 900)),
     # SN1: VEGE_FLUX/BARE_FLUX (and GECROS's VEGE_FLUX) of Noah-MP.
     "noahmp_melt_reset_esat": ("sf_surface_physics", (4,)),
     # MY1: the MYNN PBL, at the wrf_461 generation (KEY_GENERATIONS).  The
@@ -294,6 +375,10 @@ KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
     "mynn_boulac_down_sign": ("bl_pbl_physics", (5,)),
     # ML1's second key: the BouLac (8) and k-epsilon (17) length kernels.
     "pbl_boulac_down_sign": ("bl_pbl_physics", (8, 17)),
+    # MY2: the MYNN PBL, off wrf_461 (KEY_GENERATIONS).
+    "mynn_column_mass": ("bl_pbl_physics", (5,)),
+    # MY3: the tendency kernel of the wrf_461/gsd_41 MYNN unit.
+    "mynn_fill_heat_once": ("bl_pbl_physics", (5,)),
 }
 
 #: Key -> ``(selector, values)``: selections inside :data:`KEY_SCOPE` under
@@ -302,6 +387,7 @@ KEY_SCOPE: Mapping[str, tuple[str, tuple[int, ...]]] = {
 #: uncorrected, never as applied.
 KEY_UNREAD: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "mynn_boulac_down_sign": ("bl_mynn_version", ("wrf_471", "wrf_480")),
+    "mynn_fill_heat_once": ("bl_mynn_version", ("wrf_471", "wrf_480")),
 }
 
 

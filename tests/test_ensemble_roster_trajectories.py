@@ -29,7 +29,7 @@ def test_named_arms_combine_sources_and_cycles_without_a_second_recipe():
 
 @pytest.mark.parametrize("kind", ["member-roster", "control", "time-lagged"])
 def test_a_window_ending_between_source_leads_is_bracketed_not_refused(kind):
-    # U-E2, WOOF run_0cd03a9ca0a8f9fb: a 2 h GFS sensitivity (member-roster)
+    # U-E2, a recorded run: a 2 h GFS sensitivity (member-roster)
     # run was refused with "gfs does not publish the requested f0/f2
     # valid-time knots"; the single-run door brackets it with f0/f3.
     cycle = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)

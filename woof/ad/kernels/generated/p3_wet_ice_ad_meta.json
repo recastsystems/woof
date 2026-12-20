@@ -1,0 +1,28 @@
+{
+  "source": "gpuwm/core/kernels/p3_wet_ice.cu",
+  "source_sha256": "a8f03f98a6bf75b55ae8bd6baf97e26e175305e5ecc06c16ef16e5c7ccf0855c",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "p3_wet_ice_reflectivity",
+      "tl_name": "p3_wet_ice_reflectivity_tl",
+      "ad_name": "p3_wet_ice_reflectivity_ad",
+      "args": [
+        {"name": "th", "type": "real", "role": "in", "array_id": 0},
+        {"name": "p", "type": "real", "role": "in", "array_id": 1},
+        {"name": "qv", "type": "real", "role": "in", "array_id": 2},
+        {"name": "qc", "type": "real", "role": "in", "array_id": 3},
+        {"name": "qr", "type": "real", "role": "in", "array_id": 4},
+        {"name": "nr", "type": "real", "role": "in", "array_id": 5},
+        {"name": "qi", "type": "real", "role": "in", "array_id": 6},
+        {"name": "di", "type": "real", "role": "in", "array_id": 7},
+        {"name": "rhoi", "type": "real", "role": "in", "array_id": 8},
+        {"name": "vi", "type": "real", "role": "in", "array_id": 9},
+        {"name": "zdry", "type": "real", "role": "in", "array_id": 10},
+        {"name": "zwet", "type": "real", "role": "out"},
+        {"name": "fw", "type": "real", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

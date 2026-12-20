@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 PINS = {
     "v4.6.1": "d66e442fccc04111067e29274c9f9eaccc3cef28",
@@ -25,7 +26,6 @@ SUBMODULES = {
     "MYNN-SFC": ("https://github.com/NCAR/MYNN-SFC", "b66187f54a0c169e36592552634867474e603ac0"),
     "TEMPO": ("https://github.com/NCAR/TEMPO", "881614f68aa65de8f383d56139162049baf600fa"),
     "fire_behavior": ("https://github.com/NCAR/fire_behavior", "eb7758055a5d436f022a634cae780f5512c42bb5"),
-    "noahmp": ("https://github.com/NCAR/noahmp", "5da0b241e48ecfd9a2a1bd667ed554765856d589"),
     "physics_mmm": ("https://github.com/NCAR/MMM-physics", "550b5b494758ad2756394e93cb08b5709b8feb83"),
 }
 SOURCE_FILES = (
@@ -38,6 +38,21 @@ FLAGS = ["-O0", "-g", "-fPIC", "-fno-fast-math", "-ffp-contract=off", "-fno-tree
          "-ffree-form", "-ffree-line-length-none", "-fallow-argument-mismatch",
          "-cpp", "-Dwrfmodel", "-DEM_CORE=1", "-DNMM_CORE=0",
          "-DRWORDSIZE=4", "-DIWORDSIZE=4", "-DDWORDSIZE=8", "-DLWORDSIZE=4"]
+# NCAR/noahmp commits this oracle may fetch: the v4.x line WRF v4.6.1 and v4.7.x pin (no licence file).
+ALLOWED_NOAHMP = ("848f54ad3d28c4303151fe5ad83724e232694422", "e5c0859874407859936739e8be8741f9aed369ee")
+NOAHMP_REFUSAL = ("the WRF v4.8.0 phys/noahmp gitlink (NCAR/noahmp 5da0b241) is UCAR-licensed Noah-MP v5 "
+                  "and is not fetched; see licences.md")
+
+
+def noahmp_refusal(tag, pin):
+    """Why a phys/noahmp gitlink is not fetched, or None for an allowed v4.x commit."""
+    if pin in ALLOWED_NOAHMP:
+        return None
+    if pin.startswith("5da0b241"):  # walled: UCAR-licensed Noah-MP v5
+        return NOAHMP_REFUSAL
+    return (f"the WRF {tag} phys/noahmp gitlink (NCAR/noahmp {pin}) is not a vetted v4.x commit "
+            "and is not fetched; see licences.md")
+
 HERE = Path(__file__).resolve().parent
 LEGACY = HERE.parent / "urban_wrf471_oracle"
 
@@ -73,6 +88,11 @@ def fetch(root):
             path.write_bytes(data)
             provenance["files"][f"{tag}/{name}"] = sha(path)
         noah_pin = run(["git", "-C", repo, "ls-tree", tag, "phys/noahmp"]).stdout.split()[2]
+        refusal = noahmp_refusal(tag, noah_pin)
+        if refusal:
+            print(refusal, file=sys.stderr)
+            provenance.setdefault("noahmp_wrappers", {})[tag] = {"commit": noah_pin, "refused": refusal}
+            continue
         noah = root / "submodules" / ("noahmp-" + tag)
         noah.parent.mkdir(parents=True, exist_ok=True)
         if not noah.exists():
@@ -81,8 +101,6 @@ def fetch(root):
              "https://github.com/NCAR/noahmp", noah_pin])
         names = run(["git", "-C", noah, "ls-tree", "-r", "--name-only", "FETCH_HEAD"]).stdout.splitlines()
         wrappers = [n for n in names if n.endswith("module_sf_noahmpdrv.F")]
-        if tag == "v4.8.0":
-            wrappers = [n for n in names if n.endswith("NoahmpUrbanDriverMainMod.F90")]
         if len(wrappers) != 1:
             raise ValueError(f"{tag} Noah-MP wrapper path is ambiguous or absent: {wrappers}")
         path = root / tag / "phys/noahmp" / wrappers[0]

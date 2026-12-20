@@ -292,6 +292,24 @@ def forecast_arg_physics(forecast_args: Sequence[str] | None) -> dict[str, str]:
     return found
 
 
+def producer_init_flags(forecast_args: Sequence[str] | None, geog: Any = None) -> list[str]:
+    """``--physics-suite SUITE`` (and ``--geog``) for the init when the run's suite initializes through its own
+    producer (hrrrv5, rrfs_*: RUC's nine soil levels and the fork's own static), else nothing.
+
+    THE BREAKAGE THIS PREVENTS (60 km hrrrv5 physics multipliers from a global row, 18 Dec 2026): the global door's
+    init-source was given no suite, so it built the row's own start (Noah's four soil levels) whatever suite the
+    forecast ran, and every hrrrv5 forecast stopped at the door after the init ("carries 4 soil levels ... sf_ruc
+    integrates 9").  mesh-plan and the regional door already forward the suite (physics_default.init_flags).  Every
+    other suite's init argv is unchanged.  ``--geog`` is the root the door's static reads; with none, init-source
+    stages its own (init_sources.prepare_producer_geog).
+    """
+    from .physics_default import init_producer
+    suite = forecast_arg_physics(forecast_args).get("suite")
+    if not suite or not init_producer(suite):
+        return []
+    return ["--physics-suite", suite, *(["--geog", str(Path(geog).expanduser().absolute())] if geog else [])]
+
+
 def forecast_physics_arm(table: Mapping[str, Any], named: Mapping[str, str],
                          physics_row: str | None) -> tuple[str, dict[str, Any]] | None:
     """The physics arm a run takes when ``--forecast-arg`` names a suite or a namelist, or None.
@@ -605,7 +623,7 @@ def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[st
     stays at 150 s at 60 km), and the long step by default belongs to gfs_v17.
 
     THE BREAKAGE THIS PREVENTS (hex 0.5.0, after the ArWen-route microphysics picks of WOOF run
-    run_8473f081008d5e1f, 2026-11-09): TEMPO picked over arwen_mpas_column on the 120 km globe ran at the
+    the recorded run, 2026-11-09): TEMPO picked over arwen_mpas_column on the 120 km globe ran at the
     mesh's own 600 s step, held 0.90 kg/kg of rain water and 74 dBZ by +30 min and stopped at 2400 s on a
     non-finite density; at 300 s it still grew (0.16 kg/kg at +1 h); at 150 s it stayed bounded.  A DEFAULT
     step (the mesh's, the row's, or another arm's cap) above the scheme's cap takes the cap; an EXPLICIT step
@@ -1145,8 +1163,23 @@ def _row_vertical_radiation(row: Mapping[str, Any] | None) -> str | None:
     return "/".join(pair) or None
 
 
+#: The doors whose plain global run takes gfs_v17 by this rule (global_default_suite), and how each names a suite.
+#: THE BREAKAGE THIS PREVENTS (woof hex 0.7.11 public-package chain, 18 Dec 2026): `mesh-plan --global-mesh --run
+#: --source gfs` kept convection_permitting where `global` from the same GFS start runs gfs_v17, and its plan line
+#: said neither that gfs_v17 was passed over nor how to ask for it.
+DEFAULT_SUITE_DOORS = {"global": "--forecast-arg=--physics-suite=", "mesh-plan": "--physics-suite "}
+
+
+def generated_source(source: str) -> bool:
+    """Whether ``source`` is a generated (earth2-*) row: its init is a model's forecast (``generation``)."""
+    from .gfs_v17_builder import table_rows
+
+    return bool((table_rows().get(str(source)) or {}).get("generation"))
+
+
 def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], mesh: Mapping[str, Any],
-                         row: Mapping[str, Any] | None = None) -> str | None:
+                         row: Mapping[str, Any] | None = None, *, source: str | None = None,
+                         earlier: Sequence[str] = ()) -> str | None:
     """Pick gfs_v17 for a plain global run from every source whose gfs_v17 start exists; say which suite and why.
 
     A plain run names no physics: no suite, namelist or physics option in --forecast-arg, no --physics-row, and a row
@@ -1154,21 +1187,35 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
     takes exactly the path of a run that names it) when the source has a gfs_v17 start: gfs and gfs-rrfs hand the
     engine the GFS analysis itself, every other source goes through the shared builder from its row
     (woof.hex.gfs_v17_builder.row_for, the ``gfs_v17_start`` column of init-sources.v1.json).  A source with no row
-    (regional sources, the generated earth2-* rows), or a run with local time stepping, keeps the mesh's default
-    suite.  Either way the first line says which suite and why.  Returns the suite added, or None.
+    (regional sources), a generated earth2-* source (its start runs when named: experimental), or a run with local
+    time stepping, keeps the mesh's default suite.  Either way the first line says which suite and why.  Returns the
+    suite added, or None.
+
+    The same rule and words on both doors (DEFAULT_SUITE_DOORS): ``global`` and ``mesh-plan --global-mesh``, which
+    passes the start it will run from as ``source`` (None for the named --source, "" when none is known yet) and the
+    flags of its earlier default (physics_default.ensure: the suite and its profile) as ``earlier``, so the line names
+    exactly what to pass for it.
     """
 
     from .gfs_v17_builder import SourceRowMissing, row_for
     from .physics_default import default_suite, names_physics
 
-    if getattr(args, "command", "global") != "global":
+    door = str(getattr(args, "command", "global") or "global")
+    if door not in DEFAULT_SUITE_DOORS or (door == "mesh-plan" and not getattr(args, "global_mesh", False)):
         # the s2s door plans through this door with its own arguments; its suite is unchanged
         return None
     if (forecast_arg_physics(args.forecast_arg) or names_physics(args.forecast_arg)
             or getattr(args, "physics_row", None) is not None or physics.get("overrides")):
         return None
     mesh_suite = default_suite(float(mesh["nominal_dx_m"])) if physics.get("route") == "mpas" else "arwen_mpas_column"
-    source = str(getattr(args, "source", "gfs") or "gfs")
+    others = [str(flag) for flag in earlier if not str(flag).startswith("--physics-suite")]
+    mesh_suite = next((str(flag).split("=", 1)[1] for flag in earlier if str(flag).startswith("--physics-suite=")),
+                      mesh_suite)
+    profile = next((str(flag).split("=", 1)[1] for flag in others if str(flag).startswith("--physics-profile=")), None)
+    label = mesh_suite + (f" + {profile}" if profile else "")
+    asked = DEFAULT_SUITE_DOORS[door] + mesh_suite + "".join(f" --forecast-arg={flag}" for flag in others
+                                                             if not flag.startswith("--physics-mode="))
+    source = str(getattr(args, "source", "gfs") or "gfs") if source is None else str(source)
     flags = [str(a).split("=", 1)[0] for a in (args.forecast_arg or ())]
     refused = next((f for f in _GFS_V17_REFUSED_FLAGS if f in flags), None)
     bound_radiation = _row_vertical_radiation(row)
@@ -1181,23 +1228,35 @@ def global_default_suite(args: argparse.Namespace, physics: Mapping[str, Any], m
                "take")
     elif refused:
         why = f"gfs_v17 is refused by name with {refused} (local time stepping has no gfs_v17 wiring that has passed a run)"
+    elif not source:
+        why = ("no --source is named; gfs_v17 is the default of a run from a source with a gfs_v17 start "
+               "(--source gfs among them)")
     else:
         try:
             row = row_for(source)
         except SourceRowMissing as missing:
             why = f"gfs_v17 is the default only from a source with a gfs_v17 start, and {missing}"
+        else:
+            if generated_source(source):
+                # Opt-in: the generated rows' gfs_v17 start is new in 0.7.13 (woof.hex.gfs_v17_rows.earth2), so a plain
+                # run from them is unchanged; naming the suite runs it.
+                why = (f"{source} is a generated (earth2) source, whose gfs_v17 start is experimental: it runs when "
+                       "named (--physics-suite gfs_v17)")
     if why is None:
         args.forecast_arg = [*(args.forecast_arg or ()), "--physics-suite=gfs_v17"]
         from .turbo_controls import apply_gfs_v17_fast_default
         apply_gfs_v17_fast_default("gfs_v17")
         start = ("the GFS analysis itself" if row.passthrough else
                  "the source's own surface and soil through the shared gfs_v17 start builder (its first lines name every substitute)")
-        print(f"woof hex global: physics gfs_v17 (GFS v17), the default for a global run from --source {source} "
-              f"({start}). {_gfs_v17_precision_words()} --forecast-arg=--physics-suite={mesh_suite} runs the "
-              f"mesh's earlier default instead.", file=sys.stderr, flush=True)
+        words = (f"woof hex {door}: physics gfs_v17 (GFS v17), the default for a global run from --source {source} "
+                 f"({start}). {_gfs_v17_precision_words()} {asked} runs the mesh's earlier default instead.")
+        args.default_suite_words = {"suite": "gfs_v17", "earlier": label, "earlier_words": asked, "line": words}
+        print(words, file=sys.stderr, flush=True)
         return "gfs_v17"
     kept = "the mesh's default" if physics.get("route") == "mpas" else "the row's suite"
-    print(f"woof hex global: physics {mesh_suite}, {kept}; {why}.", file=sys.stderr, flush=True)
+    words = f"woof hex {door}: physics {label}, {kept}; {why}."
+    args.default_suite_words = {"suite": mesh_suite, "earlier": None, "line": words}
+    print(words, file=sys.stderr, flush=True)
     return None
 
 
@@ -1211,14 +1270,14 @@ def _gfs_v17_precision_words(environ: Mapping[str, str] | None = None) -> str:
     from .turbo_controls import GFS_V17_FAST_DEFAULT_MARK
     env = os.environ if environ is None else environ
     if _switch_on(env.get("GPUWM_FWD_SPEED")) and _switch_on(env.get(GFS_V17_FAST_DEFAULT_MARK)):
-        return ("This run's column physics is binary32, the gfs_v17 default (GPUWM_HEX_GFS_V17_FAST_DEFAULT=0 or "
+        return ("This run's column physics is binary32, the gfs_v17 default (WOOF_HEX_GFS_V17_FAST_DEFAULT=0 or "
                 "--numerics strict runs it in binary64).")
     if _switch_on(env.get("GPUWM_FWD_SPEED")):
         return ("This run's column physics is binary32 (GPUWM_FWD_SPEED=1: faster and with less card memory; values "
                 "differ from binary64).")
     if _switch_on(env.get("WOOF_GFS_V17_FP32_POOL")):
         return "This run's GFS physics state is binary32 (WOOF_GFS_V17_FP32_POOL=1, experimental)."
-    return ("This run's column physics is binary64 (GPUWM_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or strict "
+    return ("This run's column physics is binary64 (WOOF_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED=0 or strict "
             "numerics; the gfs_v17 default is binary32).")
 
 
@@ -1375,8 +1434,9 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     from .init_sources import load_table as load_sources, resolve_source
     accepted = getattr(args, "accept_licence", ())
     source_row = resolve_source(load_sources(), source, accepted)
-    from .init_sources import admit_cycle
+    from .init_sources import admit_cycle, require_engine_for
 
+    require_engine_for(source_row)
     # Refused before the mesh, the static and any download: a cycle the publisher never posted or posted
     # without what the init needs (the row's cycles block).
     admit_cycle(source_row, _cycle(args.cycle))
@@ -1396,6 +1456,10 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     init_dir = work / "init"
     if selected_vertical:
         init_dir /= spec.sha256()[:12]
+    producer = producer_init_flags(args.forecast_arg, getattr(args, "geog", None))
+    if producer:
+        # Its own folder: the row's own start in init/ is another state, and the cached-init check matches by path.
+        init_dir /= producer[1]
     init = init_dir / "init.nc"
     forecast = work / "forecast"
     start = cycle.strftime("%Y-%m-%d_%H:00:00")
@@ -1408,10 +1472,13 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
         init_argv += ["--accept-licence", licence]
     for staged in args.staged or []:
         init_argv += ["--staged", str(staged)]
+    if getattr(args, "earth2_input", None) is not None:
+        init_argv += ["--earth2-input", str(Path(args.earth2_input).expanduser().absolute())]
     if getattr(args, "member", None) is not None:
         if getattr(args, "members", None) or getattr(args, "lagged", None) is not None:
             raise GlobalDoorError("--member runs one member and --members an ensemble; pass one of them")
         init_argv += ["--member", str(args.member)]
+    init_argv += producer
     forecast_argv = ["forecast", "--mesh", mesh_name, *common, "--init", str(init),
                      "--start-time", start,
                      "--init-source", f"{source} {issued_label}"
@@ -1645,39 +1712,68 @@ def stage_mesh(value: Mapping[str, Any], status) -> dict[str, Any]:
             _funlock(stream)
 
 
+def mesh_sources(mesh: Mapping[str, Any]) -> list[str]:
+    """The URLs that serve a mesh row's pinned archive, in the order the mesh stage asks them: the row's ``url``
+    (the MPAS project's download on NCAR's server), then its ``mirror_url`` (the WOOF-ArWen geography mirror, which
+    republishes the same bytes under the same SHA-256).  THE BREAKAGE THIS PREVENTS (2026-12-18): NCAR's server
+    refused connections and a first `woof hex global` run of 0.7.11 could not fetch its pinned mesh, whose only URL
+    was NCAR's."""
+    return [url for url in (mesh.get("url"), mesh.get("mirror_url")) if url]
+
+
 def _fetch_mesh(mesh: Mapping[str, Any], grid: Path, status) -> dict[str, Any]:
     archive = grid.parent / Path(mesh["url"]).name
     size = int(mesh.get("archive_bytes") or 0)
+    served = mesh["url"]
     if not (archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]):
         status.stage("mesh", step_count=100)
-        status.note(f"fetching {mesh['url']}")
-        if size and archive.is_file() and archive.stat().st_size < size:
-            os.replace(archive, archive.with_name(archive.name + ".part"))  # a short archive is resumed, not refused
         # Use the engine's bounded ranged transfer and pin gate. It splits a
         # whole object into 16 MiB requests, with the box-wide socket cap.
         from woof.table_assets import _rw_asset
         from woof.geog_assets import GeogFetchError
-        try:
-            _rw_asset("asset", url=mesh["url"], output=archive,
-                      bytes=size, sha256=mesh["archive_sha256"])
-        except GeogFetchError as error:
-            detail = str(error)
-            if "pin refused" in detail or "pinned object refused" in detail:
-                archive.unlink(missing_ok=True)
-                raise GlobalDoorError(f"{mesh['url']}: not the published mesh; {detail}") from error
-            # Another run on this cache published the same archive while this one was fetching it (the fetcher
-            # never replaces existing bytes).  The pinned bytes are in place, which is all this stage needs.  THE
-            # BREAKAGE THIS PREVENTS (hex 0.5.0 both-routes matrix, 2026-11-09): two `woof hex global` runs
-            # started together on an empty cache; the second to finish stopped in its mesh stage with "could not
-            # publish x1.40962.tar.gz without replacing existing bytes: File exists".
-            if not (archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]):
-                raise GlobalDoorError(detail) from error
-            status.note(f"{archive.name} was fetched by another run on this cache; its bytes are the pinned ones")
+        sources = mesh_sources(mesh)
+        failures: list[str] = []
+        for index, url in enumerate(sources):
+            status.note(f"fetching {url}")
+            if size and archive.is_file() and archive.stat().st_size < size:
+                # A short archive is resumed, not refused; every source serves the same pinned bytes, so a part
+                # one host left is resumed from the next.
+                os.replace(archive, archive.with_name(archive.name + ".part"))
+            try:
+                _rw_asset("asset", url=url, output=archive,
+                          bytes=size, sha256=mesh["archive_sha256"])
+            except GeogFetchError as error:
+                detail = str(error)
+                if "pin refused" in detail or "pinned object refused" in detail:
+                    archive.unlink(missing_ok=True)
+                    failures.append(f"{url}: not the published mesh; {detail}")
+                # Another run on this cache published the same archive while this one was fetching it (the
+                # fetcher never replaces existing bytes).  The pinned bytes are in place, which is all this stage
+                # needs.  THE BREAKAGE THIS PREVENTS (hex 0.5.0 both-routes matrix, 2026-11-09): two `woof hex
+                # global` runs started together on an empty cache; the second to finish stopped in its mesh stage
+                # with "could not publish x1.40962.tar.gz without replacing existing bytes: File exists".
+                elif archive.is_file() and sha256_file(archive) == mesh["archive_sha256"]:
+                    status.note(f"{archive.name} was fetched by another run on this cache; its bytes are the "
+                                "pinned ones")
+                    served = url
+                    break
+                else:
+                    failures.append(f"{url}: {detail}")
+                if index + 1 < len(sources):
+                    status.note(f"{url} did not serve the pinned mesh; asking {sources[index + 1]} for the same "
+                                "bytes")
+                continue
+            served = url
+            break
+        else:
+            raise GlobalDoorError(
+                f"no source served the pinned {archive.name} (sha256 {mesh['archive_sha256']}):\n  "
+                + "\n  ".join(failures))
         got = sha256_file(archive)
         if got != mesh["archive_sha256"]:
             archive.unlink()
             raise GlobalDoorError(
-                f"{mesh['url']} has sha256 {got}, not the pinned {mesh['archive_sha256']}; the archive "
+                f"{served} has sha256 {got}, not the pinned {mesh['archive_sha256']}; the archive "
                 f"is not the published mesh and was removed")
     from woof.table_assets import _rw_asset
     from woof.geog_assets import GeogFetchError
@@ -1709,7 +1805,7 @@ def _fetch_mesh(mesh: Mapping[str, Any], grid: Path, status) -> dict[str, Any]:
         raise GlobalDoorError(
             f"{mesh['grid_member']} inside the pinned archive has sha256 {got}, not the pinned "
             f"{mesh['grid_sha256']}; the grid was removed")
-    receipt = {"schema": FETCH_SCHEMA, "url": mesh["url"], "archive": str(archive),
+    receipt = {"schema": FETCH_SCHEMA, "url": served, "archive": str(archive),
                "archive_sha256": mesh["archive_sha256"], "grid": str(grid), "grid_sha256": got,
                "fetched_utc": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()}
     (grid.parent / "fetch-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -1883,13 +1979,16 @@ def forecast_memory_refusal(value: Mapping[str, Any]) -> str | None:
     suite = _last_flag(argv, "--physics-suite")
     if suite is None:
         return None
-    from .device_admission import admission_suite, arwen_suite_floor_bytes
+    from .device_admission import KNOWN_CARDS, admission_suite, arwen_suite_floor_bytes
     priced = admission_suite(suite)
     cells = int(value["mesh"]["cells"])
     levels = int(value["vertical"]["n_vert_levels"])
     margin = _last_flag(argv, "--memory-margin")
+    # The card is not read here: the strict increment's store is taken at the fewest threads a known card holds, so
+    # this early price stays at or under the door's own ask on the card it then reads.
+    fewest = min(KNOWN_CARDS.values(), key=lambda card: int(card.resident_threads))
     try:
-        floor = arwen_suite_floor_bytes(cells, levels, priced, None if margin is None else float(margin))
+        floor = arwen_suite_floor_bytes(cells, levels, priced, None if margin is None else float(margin), card=fewest)
     except ValueError:
         return None
     if floor is None:
@@ -1937,13 +2036,28 @@ def run_global(args: argparse.Namespace) -> int:
                               "woof hex global --row global-120km --cycle latest --work-dir runs/first); "
                               "--list shows the rows")
     from .global_cycle import resolve_cycle_argument
+    from .global_ensemble import ensemble_words_note, ensemble_words_refusal
 
+    unread = ensemble_words_refusal(args)
+    if unread:
+        raise GlobalDoorError(unread)
+    note = ensemble_words_note(args)
+    if note:
+        print(f"[global] {note}", file=sys.stderr, flush=True)  # --stage plan prints JSON on stdout
+    percentile_maps = bool(getattr(args, "ensemble_percentiles", False))
     # --cycle latest: the newest due cycle of the source, waited for until it posts (a plan never waits).
     resolution = resolve_cycle_argument(args, say=lambda text: print(f"[global] {text}", flush=True),
                                         wait=args.stage != "plan")
     value = plan(args)
+    from .init_sources import require_icon_ruc_engine
+    require_icon_ruc_engine(getattr(args, "source", None),
+                            value["physics"].get("suite") or named_forecast_suite(getattr(args, "forecast_arg", None) or ()))
+    from .convective_ice import require_forecast_args
+    require_forecast_args(getattr(args, "forecast_arg", None) or (), value["physics"].get("overrides"))
     if resolution is not None:
         value["cycle_resolution"] = resolution
+    if percentile_maps:
+        value["stages"] = [*value["stages"], "ensemble-products"]
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0
@@ -1951,7 +2065,8 @@ def run_global(args: argparse.Namespace) -> int:
     work.mkdir(parents=True, exist_ok=True)
     (work / "global-plan.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
     stages = _stage_list(args)
-    status = StatusWriter(work, "global", stages=tuple(stages), row=value["row"]["id"])
+    status = StatusWriter(work, "global", stages=(*stages, "ensemble-products") if percentile_maps else tuple(stages),
+                          row=value["row"]["id"])
     if status.log_path is not None:
         print(f"log: {status.log_path}", flush=True)
     receipt: dict[str, Any] = {"schema": RECEIPT_SCHEMA, "plan": str(work / "global-plan.json"),
@@ -2001,9 +2116,23 @@ def run_global(args: argparse.Namespace) -> int:
             # Read before any stage, so the log, status.json and the receipt carry the words (static_cache
             # .geography_cycle_refusal says what this prevents).
             raise GlobalDoorError(geography_cycle)
+        from .prep_store import ENV_STORE
+        if ("static" in stages and not os.environ.get(ENV_STORE)
+                and not Path(value["paths"]["static"]).is_file()):
+            # A machine with no geography fetches it here, before the mesh and the source's first file.
+            from .door_geography import stage_door_geography
+            stage_door_geography(getattr(args, "geog", None), say=status.note)
         if value.get("members"):
             from .global_ensemble import run_ensemble
 
+            if percentile_maps:
+                from .ensemble_products import percentiles_not_drawn
+                why_not = percentiles_not_drawn(len(value["members"]))
+                if why_not:
+                    # Said before a member runs; the maps step says it again, and its receipt keeps it.
+                    words = f"the ensemble maps will be drawn without percentiles: {why_not}"
+                    status.note(words)
+                    print(f"[global] {words}", flush=True)
             for name in [stage for stage in stages if stage in ("mesh", "static")]:
                 started = time.monotonic()
                 result = stage_mesh(value, status) if name == "mesh" else stage_static(value, status)
@@ -2011,8 +2140,20 @@ def run_global(args: argparse.Namespace) -> int:
             ensemble = run_ensemble(value, args, [s for s in stages if s not in ("mesh", "static")], status, env)
             receipt["stages"].update(ensemble["stages"])
             receipt["ensemble"] = str(work / "ensemble.json")
+            maps = ensemble["stages"].get("ensemble-products") if percentile_maps else None
+            if maps is not None and maps["returncode"]:
+                words = (f"the ensemble maps failed: {maps['reason']} (log {maps['log']}); the members' forecasts and "
+                         f"their own maps are kept in {work}")
+                receipt["failed"] = words
+                status.failed(words)
+                _write_receipt(work, receipt)
+                print(f"[global] {words}", flush=True)
+                return int(maps["returncode"])
             status.done(f"{value['row']['id']} {value['cycle']}: {len(value['members'])} members, {', '.join(stages)}")
             _write_receipt(work, receipt)
+            if maps is not None:
+                print(f"[global] ensemble maps in {work / 'ensemble-products'}; percentiles "
+                      f"{maps.get('percentiles') or 'not recorded'}", flush=True)
             return 0
         live_receipt = None  # the first look's live-frames.json: the products pass skips the hours it rendered
         scoring = None       # door_scorecard's answer: the last line says whether the scorer has finished
@@ -2064,15 +2205,17 @@ def run_global(args: argparse.Namespace) -> int:
                 refusal_file.unlink(missing_ok=True)
                 rc = _run_door(command, {**env, REFUSAL_FILE_ENV: str(refusal_file)})
                 result = {"returncode": rc}
+                if name == "forecast" and rc == 0:
+                    # The forecast is the last GPU stage (the first look's last hours, products, export and score
+                    # are CPU work): a card queue gets its card back now, before the wait for the first look, instead
+                    # of after them (woof.hex.card_lease; mesh_plan_door gives it back at the same point).
+                    from .card_lease import gpu_work_done
+                    result["card_given_back"] = gpu_work_done(env)
                 if look is not None:
                     result["first_look"] = look.finish()
                     live_receipt = look.receipt()
                     status.note(f"first look: {result['first_look'].get('status')}")
                 if name == "forecast" and rc == 0:
-                    # The forecast is the last GPU stage (products, export and score are CPU work): a card queue
-                    # gets its card back now instead of after them (woof.hex.card_lease).
-                    from .card_lease import gpu_work_done
-                    result["card_given_back"] = gpu_work_done(env)
                     if "score" in stages:
                         from .observation_scorecard import door_scorecard
                         result["observation_scoring"] = scoring = door_scorecard(value["paths"]["forecast"], score_config)
@@ -2164,6 +2307,10 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--accept-licence", action="append", default=[], metavar="LICENCE",
                         help="research-only model opt-in naming each exact code/weight licence")
     parser.add_argument("--member", type=int, default=None, help="one member of an ensemble source (e.g. gefs)")
+    parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                        help="for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast folder "
+                             "(`woof fetch --source earth2-<model>`) every start reads in place, with no inference "
+                             "(--members k reads member k)")
     parser.add_argument("--physics-row", default=None,
                         help="override the row's physics arm: mpas (MPAS-A's suite by mesh; the arm under gfs_v17, the "
                              "default of a global run from a gfs_v17 start source), arwen, morrison")

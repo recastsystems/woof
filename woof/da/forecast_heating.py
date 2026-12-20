@@ -692,7 +692,8 @@ class ForecastHeating:
         receipts = []
         with cp.cuda.Device(build_device):
             whole = SimpleNamespace(**{name: gather(name) for name in (
-                "thb", "thp", "p", "phb", "php", "qv")})
+                "thb", "thp", "p", "phb", "php", "qv")},
+                use_theta_m=int(getattr(tiles[0], "use_theta_m", 0)))
             background = radar_tten.background_from_state(whole)
             del whole
             for row in self.windows:

@@ -284,7 +284,7 @@ class SourceRecipe:
         # interpolates the boundary tendency between them. Before, only wofs
         # and recentered donors bracketed, so a 2 h GFS member-roster
         # (sensitivity) run was refused with "gfs does not publish the
-        # requested f0/f2 valid-time knots" (WOOF run_0cd03a9ca0a8f9fb).
+        # requested f0/f2 valid-time knots" (a recorded run).
         return trajectory.window(self.start, self.end, native_bracketing=True)
 
     def fetch_argv(self, trajectory: SourceTrajectory, root: Path, *,

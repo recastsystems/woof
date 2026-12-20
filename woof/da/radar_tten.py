@@ -1426,6 +1426,46 @@ def reflectivity_from_document(document, *, z_source: str = "z_obs"):
     return ref, provenance
 
 
+@lru_cache(maxsize=None)
+def _theta_m_kernel(name: str):
+    """Dry theta of a state that carries moist theta, and the way back."""
+    cp = _require_device()
+    if name == "dry":
+        return cp.ElementwiseKernel(
+            "float32 base, float32 carried, float32 vapour, float32 ratio", "float32 dry",
+            "dry = __fdiv_rn(__fadd_rn(base, carried), __fadd_rn(1.0f, __fmul_rn(ratio, vapour)));",
+            "gpuwm_radar_dry_theta")
+    # A cell whose carried word already reads back as ``dry`` was not touched and keeps its bits.
+    return cp.ElementwiseKernel(
+        "float32 dry, float32 base, float32 vapour, float32 ratio", "float32 carried",
+        """
+        const float factor = __fadd_rn(1.0f, __fmul_rn(ratio, vapour));
+        if (__fdiv_rn(__fadd_rn(base, carried), factor) != dry)
+            carried = __fsub_rn(__fmul_rn(dry, factor), base);
+        """, "gpuwm_radar_moist_theta")
+
+
+def _carries_moist_theta(state) -> bool:
+    return bool(getattr(state, "use_theta_m", 0)) and getattr(state, "qv", None) is not None
+
+
+def _base_theta(state):
+    return state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
+
+
+def _dry_theta(state, out):
+    """Full dry theta into ``out``: what a heating rate in K/s is added to."""
+    from woof.core import constants as c
+    _theta_m_kernel("dry")(_base_theta(state), state.thp, state.qv, np.float32(c.RVOVRD), out)
+    return out
+
+
+def _write_dry_theta(state, dry) -> None:
+    """Put ``dry`` back into the moist prognostic at the state's present vapour."""
+    from woof.core import constants as c
+    _theta_m_kernel("moist")(dry, _base_theta(state), state.qv, np.float32(c.RVOVRD), state.thp)
+
+
 def background_from_state(state) -> dict:
     """The builder's background from a live model state, on the device.
 
@@ -1461,6 +1501,8 @@ def background_from_state(state) -> dict:
              np.float32(c.G), np.int32(1 if thb.ndim == 3 else 0),
              np.int32(1 if phb.ndim == 3 else 0),
              np.int32(nz), np.int32(ny * nx)))
+    if _carries_moist_theta(state):
+        _dry_theta(state, theta)
     return {"theta": theta, "pressure_hpa": p_hpa,
             "qv": cp.ascontiguousarray(state.qv), "height_agl_m": h_agl}
 
@@ -1727,7 +1769,10 @@ class RadarTtenForcing:
         if self._inactive:
             self._pending = -1
             return
-        cp.copyto(self._theta_before, state.thp)
+        if _carries_moist_theta(state):
+            _dry_theta(state, self._theta_before)
+        else:
+            cp.copyto(self._theta_before, state.thp)
         self._pending = self.slot_index()
 
     def after_microphysics(self, state, cfg, dt: float, *,
@@ -1751,12 +1796,18 @@ class RadarTtenForcing:
             nz, ny, nx = self.shape
             j0, i0, gny, gnx = (self.extent if self.extent is not None
                                 else (0, 0, ny, nx))
+            # The rate is a dry theta rate: under moist theta it is added to dry theta, and the
+            # prognostic is formed again with the vapour the scheme left.
+            moist = _carries_moist_theta(state)
+            theta = _dry_theta(state, state.scratch(self.shape, "mp_th")) if moist else state.thp
             _launch("rtt_apply", self._theta_before.size,
-                    (state.thp, self._theta_before, self.slots[index],
+                    (theta, self._theta_before, self.slots[index],
                      np.float32(dt), np.int32(max(int(ring_width), 0)),
                      np.int32(nz), np.int32(ny), np.int32(nx),
                      np.int32(j0), np.int32(i0), np.int32(gny),
                      np.int32(gnx)))
+            if moist:
+                _write_dry_theta(state, theta)
             self.calls_by_slot[index] += 1
         else:
             self.calls_skipped_no_mp_heating += 1
@@ -2112,8 +2163,15 @@ class LatentHeatNudging:
             nz, ny, nx = self.shape
             c = self.config
             thb = state.thb
+            theta = state.thp
+            moist = _carries_moist_theta(state)
+            if moist:
+                # Full dry theta over a zero base: the scheme's own heating and the temperature
+                # are dry, and the prognostic is formed again with the rescaled vapour.
+                theta = _dry_theta(state, state.scratch(self.shape, "mp_th"))
+                thb = _require_device().zeros(nz, dtype=np.float32)
             _launch("lhn_apply", self._theta_before.size,
-                    (state.thp, self._theta_before, state.qv,
+                    (theta, self._theta_before, state.qv,
                      _require_device().ascontiguousarray(thb), state.p,
                      self.rates[index], state.scratch((ny, nx), "mp_rainncv"),
                      np.float32(dt), np.float32(c.alpha_min),
@@ -2122,6 +2180,8 @@ class LatentHeatNudging:
                      np.int32(1 if thb.ndim == 3 else 0),
                      np.int32(max(int(ring_width), 0)), self._counts,
                      np.int32(nz), np.int32(ny), np.int32(nx)))
+            if moist:
+                _write_dry_theta(state, theta)
             self.calls_by_slot[index] += 1
         else:
             self.calls_skipped_no_mp_heating += 1

@@ -53,7 +53,7 @@ def test_watcher_never_sleeps_for_a_future_frame(monkeypatch, tmp_path):
     monkeypatch.setattr(osc, "discover", lambda run, config=None: ({**_config(start), "run": str(run)}, frames))
     scored = []
 
-    def score(run, *, config, budget, leads):
+    def score(run, *, config, budget, leads, **watcher):
         scored.append(set(leads))
         return {"status": "PARTIALLY_MEASURED"}
 

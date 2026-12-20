@@ -208,6 +208,55 @@ def test_pin_table_binds_the_static_builders_dataset_list():
         assert archive.required_by or archive.optional_for, f"{archive.dataset} serves no door"
         unknown = set(archive.required_by + archive.optional_for) - set(geog_assets.GEOG_CONSUMERS)
         assert not unknown, f"{archive.dataset}: unknown consumer {unknown}"
+        assert set(archive.staged_for) <= set(geog_assets.GEOG_CONSUMERS), archive.dataset
+        # Like the default fetch, a door's own selection carries no licence hold.
+        assert not (archive.staged_for and archive.licence_hold), archive.dataset
+
+
+def test_the_wrf_selection_stages_what_an_hrrr_point_domain_reads():
+    """Breakage it prevents: `woof fetch-geog --datasets wrf`, the command
+    the web page and SETUP.md name for regional forecasts, stages a tree
+    `woof go` refuses, or a default fetch stages the BNU soil pair, whose
+    licence no one states (3.0.16 cut, 2026-12-15)."""
+    from woof.geog_assets import geography_for_run
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    wanted = set(geography_for_run(configs / "initdemo_bubble_off.toml")["datasets"])
+    assert "soilgrids" in wanted
+    assert wanted <= set(parse_datasets("wrf")), wanted - set(parse_datasets("wrf"))
+    for selection in (wanted, parse_datasets("wrf"), parse_datasets("default")):
+        assert not {"bnu_soiltype_top", "bnu_soiltype_bot"} & set(selection)
+
+
+def test_every_downloaded_pin_is_on_the_mirror_or_says_why_not():
+    """A pinned archive either lists the mirror or carries the reason it is
+    not republished there.
+
+    The breakage this prevents: on 2026-12-18 NCAR refused connections and
+    every fresh `woof fetch-geog` stopped, because six archives in the
+    default fetch (the mesh door's two land uses, lake depth and the three
+    orographic drag statistics) had been pinned NCAR-only with no reason
+    and the mirror had never carried them.  A new NCAR-only row now has to
+    name its reason (``licence_hold`` or ``mirror_hold``), and the publish
+    preflight refuses a release while a row that lists the mirror is
+    missing from it.
+    """
+    for archive in geog_assets.GEOG_ARCHIVES:
+        if archive.producer or not archive.filename:
+            continue
+        held = archive.licence_hold or archive.mirror_hold
+        if "hf" in archive.available_sources:
+            assert not held, f"{archive.dataset} lists the mirror and a hold"
+            assert archive.download_source in (None, "hf"), archive.dataset
+        else:
+            assert held, (f"{archive.dataset} is NCAR-only with no reason; "
+                          "put it on the mirror (tools/publish_geog_mirror.py) "
+                          "or name its mirror_hold")
+            assert archive.available_sources == ("ncar",), archive.dataset
+    # Every row in the default fetch is mirrored: a fresh install never
+    # depends on NCAR alone.
+    for name in parse_datasets("default"):
+        archive = geog_assets.archive_for(name)
+        assert archive.producer or "hf" in archive.available_sources, name
 
 
 def test_lake_depth_is_explicitly_fetchable_without_changing_mandatory_wrf_data():
@@ -218,7 +267,7 @@ def test_lake_depth_is_explicitly_fetchable_without_changing_mandatory_wrf_data(
     assert archive.extracted_bytes == 1884949370
     assert archive.required_by == ()
     assert archive.optional_for == (geog_assets.GEOG_CONSUMER_WRF,)
-    assert archive.available_sources == ("ncar",)
+    assert archive.available_sources == geog_assets.GEOG_SOURCES
     assert not archive.in_mandatory_bundle
     assert parse_datasets("lake_depth") == ("lake_depth",)
     assert "lake_depth" not in parse_datasets("wrf")
@@ -261,7 +310,9 @@ def test_bnu_soil_pins_are_optional_ncar_data(dataset, size, digest, unpacked):
     assert archive.available_sources == ("ncar",)
     assert not archive.in_mandatory_bundle
     assert parse_datasets(dataset) == (dataset,)
+    assert dataset not in geog_assets.datasets_required_by("wrf")
     assert dataset not in parse_datasets("wrf")
+    assert archive.licence_hold and not archive.fetch_by_default
     assert dataset not in geog_assets.MANDATORY_BUNDLE_DATASETS
     assert archive_url(archive.filename, "ncar") == (
         f"https://www2.mmm.ucar.edu/wrf/src/wps_files/{dataset}.tar.bz2")
@@ -277,7 +328,7 @@ def test_thirty_second_lai_pin_is_optional_ncar_data():
         "b8188f06717767d5ed8898e5afb3a9b8b5ad46b888a530177f161ef3623acf75")
     assert archive.required_by == ()
     assert archive.optional_for == (geog_assets.GEOG_CONSUMER_WRF,)
-    assert archive.available_sources == ("ncar",)
+    assert archive.available_sources == geog_assets.GEOG_SOURCES
     assert parse_datasets("lai_modis_30s") == ("lai_modis_30s",)
     assert "lai_modis_30s" not in parse_datasets("wrf")
     assert "lai_modis_30s" not in geog_assets.MANDATORY_BUNDLE_DATASETS
@@ -459,7 +510,9 @@ def test_a_consumer_name_selects_that_doors_datasets():
     # The subset spelling for an operator who knows they only want WRF:
     # a consumer name off the table's own scoping column, not a per-door
     # flag.  `--datasets wrf` is the WRF-only escape from the 13 GB.
-    assert parse_datasets("wrf") == WRF_PINS
+    wrf = parse_datasets("wrf")
+    assert wrf == WRF_PINS
+    assert wrf == geog_assets.datasets_staged_for(geog_assets.GEOG_CONSUMER_WRF)
     assert "soilgrids" in parse_datasets("wrf")
     assert "soiltype_top_30s" not in parse_datasets("wrf")
     assert parse_datasets("mesh") == geog_assets.datasets_required_by(
@@ -469,10 +522,9 @@ def test_a_consumer_name_selects_that_doors_datasets():
     # WRF builder does not, so wrf plus the soil archive is no longer all)
     assert parse_datasets("wrf,mesh") == tuple(
         archive.dataset for archive in geog_assets.GEOG_ARCHIVES
-        if archive.required_by and archive.fetch_by_default)
-    assert parse_datasets("wrf,soilgrids") == WRF_PINS
-    explicit = ("wrf,mesh,lake_depth,orogwd3_10m,bnu_soiltype_top,"
-                "bnu_soiltype_bot,orogwd_10m,varsso_10m")
+        if (archive.required_by or archive.staged_for) and archive.fetch_by_default)
+    assert parse_datasets("wrf,soilgrids") == wrf
+    explicit = "wrf,mesh,lake_depth,orogwd3_10m,orogwd_10m,varsso_10m"
     assert parse_datasets(explicit) == tuple(
         a.dataset for a in geog_assets.GEOG_ARCHIVES if a.fetch_by_default)
 
@@ -500,7 +552,7 @@ def test_orographic_drag_pins_are_ncar_data_in_the_default_fetch(
     assert len(archive.index_subdirs) == children
     assert archive.required_by == ()
     assert archive.optional_for == (geog_assets.GEOG_CONSUMER_WRF,)
-    assert archive.available_sources == ("ncar",)
+    assert archive.available_sources == geog_assets.GEOG_SOURCES
     assert not archive.in_mandatory_bundle
     assert dataset in parse_datasets("all")
     assert dataset not in parse_datasets("wrf")
@@ -1428,10 +1480,11 @@ def test_explain_prints_the_plan_and_touches_nothing(
         assert "nothing was downloaded or written" in out
     if extra[:2] == ["--datasets", "mesh"]:
         # The two native land-use pins the hex static opens, with the
-        # host the fetch will really use (they are not on the mirror).
+        # host the fetch will really use (NCAR by default in Recast WOOF).
+        host = "wps_files/"
         for name in ("modis_landuse_20class_30s", "landuse_30s"):
             assert f"  needed  {name}: " in out
-            assert f"wps_files/{name}.tar.bz2" in out
+            assert f"{host}{name}.tar.bz2" in out
 
 
 def test_cli_refuses_unknown_dataset_as_a_usage_error(tmp_path, capsys):
@@ -1488,28 +1541,19 @@ def test_live_upstream_archives_match_the_pins():
 @pytest.mark.skipif(os.environ.get("WOOF_NETWORK_TESTS") != "1",
                     reason="live network smoke; set WOOF_NETWORK_TESTS=1")
 def test_live_mirror_serves_the_pinned_bytes_sizes():
-    """HEAD the mirror; skip (not fail) while the repo is unpublished."""
-    from urllib.error import HTTPError
-    from urllib.request import Request, urlopen
+    """Every pin that lists the mirror is on it with its pinned size and
+    SHA-256 (the repository's own file listing).
 
-    for archive in geog_assets.GEOG_ARCHIVES:
-        if "hf" not in archive.available_sources:
-            continue
-        url = archive_url(archive.filename, "hf")
-        request = Request(url, method="HEAD",
-                          headers={"User-Agent": "gpuwm-tests/1"})
-        try:
-            with urlopen(request, timeout=60) as response:
-                assert response.status == 200, url
-                length = int(response.headers["Content-Length"])
-        except HTTPError as error:
-            # HF answers 401 (not 404) for a repo that does not exist
-            # or is private to anonymous callers
-            if error.code in (401, 403, 404):
-                pytest.skip(f"mirror not published yet "
-                            f"(HTTP {error.code}): {url}")
-            raise
-        assert length == archive.archive_bytes, url
+    The breakage this prevents: until 2026-12-18 this check skipped on a
+    404, so six archives of the default fetch were never on the mirror and
+    nothing said so until NCAR refused connections.
+    """
+    from tools.release import publish_preflight
+
+    report = publish_preflight.mirror_gaps(
+        publish_preflight.fetch_mirror_tree(geog_assets.HF_MIRROR_REPO))
+    assert report["gaps"] == [], report["gaps"]
+    assert report["checked"] == len(geog_assets.mirror_pins())
 
 
 def _publish_tool():
@@ -1533,12 +1577,15 @@ def test_the_mirror_publisher_knows_every_pinned_archive():
     snapshot.
     """
     tool = _publish_tool()
-    # The mirror carries downloaded tarballs without a licence hold; a
-    # produced dataset has no tarball, and a held pin (FAO-UNESCO soil,
-    # ISLSCP-I soiltemp_1deg) is never republished.
+    # The mirror carries the downloaded tarballs whose row lists it; a
+    # produced dataset has no tarball, and a held pin (FAO-UNESCO and BNU
+    # soil, ISLSCP-I soiltemp_1deg, the dust archives) is never republished.
     mirrored = [a for a in geog_assets.GEOG_ARCHIVES
-                if a.producer is None and not a.licence_hold]
+                if a.producer is None and "hf" in a.available_sources]
     assert tool.GEOG_ARCHIVES == tuple(mirrored)
+    assert {a.dataset for a in tool.NOT_MIRRORED} == {
+        a.dataset for a in geog_assets.GEOG_ARCHIVES
+        if a.producer is None and (a.licence_hold or a.mirror_hold)}
     missing = [a.dataset for a in mirrored if a.dataset not in tool._PROVENANCE]
     assert missing == [], f"publisher has no provenance row for {missing}"
     stale = sorted(set(tool._PROVENANCE) - {a.dataset for a in geog_assets.GEOG_ARCHIVES})
@@ -1548,8 +1595,76 @@ def test_the_mirror_publisher_knows_every_pinned_archive():
         assert f"`{archive.filename}` | {archive.archive_bytes:,} | `{archive.archive_sha256}`" in readme
         assert f"| `{archive.dataset}` |" in readme
     for name in ("soiltype_top_30s", "soiltype_bot_30s", "soiltemp_1deg",
-                 "soiltemp_era5_1deg"):
+                 "soiltemp_era5_1deg", "bnu_soiltype_top", "erod",
+                 "clayfrac_5m", "sandfrac_5m"):
         assert f"`{name}.tar.bz2`" not in readme
+    for archive in tool.NOT_MIRRORED:
+        assert f"| `{archive.dataset}` | {tool._PROVENANCE[archive.dataset][1]} |" in readme
+    # Every table row that names the mirror is republished with its source and terms.
+    assert {f.path for f in tool.TABLE_FILES} == set(tool._TABLE_PROVENANCE), (
+        "a table row names the mirror without a provenance row in the publisher, or the reverse")
+    for table in tool.TABLE_FILES:
+        assert f"| `{table.path}` | {table.archive_bytes:,} | `{table.archive_sha256}` |" in readme
+    assert "WRF Public Domain Notice" in readme and "zenodo.7670653" in readme
+
+
+def test_prune_hashes_a_pinned_file_the_mirror_keeps_in_git(tmp_path):
+    """A small pinned file the mirror keeps in git (CCN_ACTIVATE.BIN) has no
+    LFS SHA-256 in the listing; prune reads its bytes instead.
+
+    The breakage this prevents: from 2026-12-18 the mirror holds
+    CCN_ACTIVATE.BIN in git, and a prune that took the missing LFS id for
+    wrong bytes would refuse every later removal.
+    """
+    from types import SimpleNamespace
+
+    tool = _publish_tool()
+    payload = b"ccn table bytes"
+    local = tmp_path / "CCN_ACTIVATE.BIN"
+    local.write_bytes(payload)
+    calls = []
+
+    class Api:
+        def hf_hub_download(self, repo, path, repo_type, revision):
+            calls.append((repo, path, repo_type, revision))
+            return str(local)
+
+    in_git = SimpleNamespace(path="CCN_ACTIVATE.BIN", size=len(payload), lfs=None)
+    in_lfs = SimpleNamespace(path="x.tar.bz2", size=3, lfs={"sha256": "a" * 64})
+    assert tool._live_sha256(Api(), "r/m", "h1", in_git) == hashlib.sha256(payload).hexdigest()
+    assert calls == [("r/m", "CCN_ACTIVATE.BIN", "dataset", "h1")]
+    assert tool._live_sha256(Api(), "r/m", "h1", in_lfs) == "a" * 64 and len(calls) == 1
+
+
+def test_the_mirror_publisher_carries_the_hex_mesh_pins(tmp_path):
+    """``--mesh-table`` stages, verifies and documents the MPAS mesh archives
+    woof hex pins, under mpas_meshes/, with the MPAS licence notice.
+
+    The breakage this prevents: on 2026-12-18 NCAR refused connections and
+    a first `woof hex global` run could not fetch its pinned mesh, whose
+    only URL was NCAR's; the mirror is the second URL of each mesh row.
+    """
+    tool = _publish_tool()
+    payload = b"mesh archive bytes"
+    table = tmp_path / "global-runs.v1.json"
+    table.write_text(json.dumps({"meshes": {"x1.42": {
+        "url": "https://example.invalid/meshes/x1.42.tar.gz",
+        "archive_sha256": hashlib.sha256(payload).hexdigest(),
+        "archive_bytes": len(payload), "cells": 42,
+        "nominal_dx_m": 4.0e6}}}), encoding="utf-8")
+    meshes = tool.mesh_pins(table)
+    assert [m.filename for m in meshes] == ["mpas_meshes/x1.42.tar.gz"]
+    stage = tmp_path / "stage"
+    (stage / "mpas_meshes").mkdir(parents=True)
+    (stage / "mpas_meshes" / "x1.42.tar.gz").write_bytes(payload + b"!")
+    failures = []
+    assert tool._verify(stage / meshes[0].filename, meshes[0].filename,
+                        meshes[0].archive_bytes, meshes[0].archive_sha256,
+                        failures) is None and failures
+    readme = tool._readme_text(meshes=meshes)
+    assert "| `mpas_meshes/x1.42.tar.gz` |" in readme
+    assert "Los Alamos National Security" in readme
+    assert "## MPAS-Atmosphere meshes" not in tool._readme_text()
 
 
 def test_every_dataset_the_native_mpas_static_path_reads_is_pinned():
@@ -1584,13 +1699,13 @@ def test_every_dataset_the_native_mpas_static_path_reads_is_pinned():
     for name in ("landuse_30s", "modis_landuse_20class_30s"):
         archive = geog_assets.archive_for(name)
         assert geog_assets.GEOG_CONSUMER_MESH in archive.required_by, name
-        assert archive.available_sources == ("ncar",) and not archive.in_mandatory_bundle
+        assert archive.available_sources == geog_assets.GEOG_SOURCES and not archive.in_mandatory_bundle
     for name in ("topo_30s", "modis_landuse_20class_15s", "greenfrac",
                  "albedo_ncep", "maxsnowalb"):
         archive = geog_assets.archive_for(name)
         assert archive.required_by == () and geog_assets.GEOG_CONSUMER_MESH in archive.optional_for
         assert not archive.fetch_by_default, f"{name} would join the default fetch bill"
-        assert archive.download_source == "ncar" and archive.available_sources == ("ncar",)
+        assert archive.download_source is None and archive.available_sources == geog_assets.GEOG_SOURCES
         assert not archive.in_mandatory_bundle
 
 

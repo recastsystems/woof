@@ -105,7 +105,8 @@ pub fn append_error_key(
             }
         }
         let label = if bin == 0 {
-            format!("< {:+.1}", discrete.levels[1])
+            // A value on an edge is in the bin farther from zero, on both sides.
+            format!("<= {:+.1}", discrete.levels[1])
         } else if bin + 1 == bins {
             format!(">= {:+.1}", discrete.levels[bin as usize])
         } else {

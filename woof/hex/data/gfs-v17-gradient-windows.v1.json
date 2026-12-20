@@ -1,0 +1,15 @@
+{
+ "schema": "gpuwm-hex.gfs-v17-gradient-windows/v1",
+ "about": "The gfs_v17 gradient windows that were run. sensitivity, param-grad and hillclimb investigate offer a window that is inside a row and refuse any other before any card time; their refusals and the table of docs/hillclimb-investigate.md read this file (tools/build_gradient_windows.py writes the table). A row: the command, the mesh, the quantities (null: any of ps, qv, theta, theta_m), the steps and their length, the columns of a physics chunk, the least free card memory, and the run. The first row that covers a window is the one it is run by. Every row ran with host offload on one card.",
+ "runs": [
+  {"door": "sensitivity", "cells": 40962, "dx_km": 120, "metrics": ["ps"], "steps": 15, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "15 steps at 120 km on a 32 GB card, 19 Dec 2026"},
+  {"door": "sensitivity", "cells": 40962, "dx_km": 120, "metrics": ["ps"], "steps": 3, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 24100, "run": "3 steps at 120 km on a 32 GB card held to a 24 GB card's memory, 19 Dec 2026"},
+  {"door": "sensitivity", "cells": 40962, "dx_km": 120, "metrics": ["ps"], "steps": 3, "dt_s": 720, "chunk_cols": 1024, "card_free_mib": 23800, "run": "3 steps at 120 km on a 32 GB card held to a 24 GB card's memory, 19 Dec 2026"},
+  {"door": "sensitivity", "cells": 40962, "dx_km": 120, "metrics": ["theta_m"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "sensitivity", "cells": 40962, "dx_km": 120, "metrics": ["qv"], "steps": 15, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "15 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["ps"], "steps": 5, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "5 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["theta_m"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["theta"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"},
+  {"door": "param-grad", "cells": 40962, "dx_km": 120, "metrics": ["qv"], "steps": 2, "dt_s": 720, "chunk_cols": 2048, "card_free_mib": 30000, "run": "2 steps at 120 km on a 32 GB card, 20 Dec 2026"}
+ ]
+}

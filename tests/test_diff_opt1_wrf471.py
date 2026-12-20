@@ -179,11 +179,13 @@ def test_metric_diffusion_matches_merged_oracle_fix_baseline():
     words in diff2-merged-baseline.npz, every 2.8.7 move attributed by the
     merge receipt.  diff2-288-baseline.npz is the 2.8.8 release line's
     measurement; diff2-288-repin.json records what moved and why
-    (test_288_repin_receipt_seals_its_pins).  No tolerance: every word.
+    (test_288_repin_receipt_seals_its_pins).  diff2-3016-baseline.npz is
+    3.0.16's: its open-edge cases moved, its periodic ones did not
+    (test_3016_repin_receipt_seals_its_pins).  No tolerance: every word.
     """
     from tools.wrf_diffopt1_oracle.model_case import configuration,model_state,word_arrays
     from woof.core.dycore import step
-    with np.load(DATA/"diff2-288-baseline.npz") as expected:
+    with np.load(DATA/"diff2-3016-baseline.npz") as expected:
         for km in (2,4):
             for boundary in (False,True):
                 for moist in (False,True):
@@ -350,6 +352,23 @@ def test_metric_merge_receipt_preserves_original_words_and_seals_attribution():
     with np.load(DATA/"diff2-legacy.npz") as old,np.load(DATA/"diff2-merged-legacy.npz") as current:
         measured.update({"legacy_"+key:stats(current[key],old[key]) for key in old.files})
     assert {row["name"]:row["merged_vs_original"] for row in receipt["fields"]}==measured
+
+
+def test_3016_repin_receipt_seals_its_pins():
+    """Open domains run WRF's positive-definite final stage since 3.0.16: the receipt names every word that moved, and
+    no periodic case is among them."""
+    import hashlib
+    receipt=json.loads((DATA/"diff2-3016-repin.json").read_text())
+    digest=lambda name:hashlib.sha256((DATA/name).read_bytes()).hexdigest()
+    assert receipt["baseline_sha256"]==digest("diff2-3016-baseline.npz")
+    assert receipt["previous_baseline_sha256"]==digest("diff2-288-baseline.npz")
+    with np.load(DATA/"diff2-3016-baseline.npz") as new,np.load(DATA/"diff2-288-baseline.npz") as old:
+        assert set(new.files)==set(old.files)
+        moved={key:int(np.count_nonzero(new[key].view("u4")!=old[key].view("u4"))) for key in new.files}
+    fields=receipt["moved_vs_2_8_8"]["fields"]
+    assert {key:count for key,count in moved.items() if count}=={key:row["moved"] for key,row in fields.items()}
+    assert fields and all("_b1_" in key for key in fields)
+    assert receipt["attribution"]["moved_words_before_the_merge"]==0
 
 
 def test_288_repin_receipt_seals_its_pins():

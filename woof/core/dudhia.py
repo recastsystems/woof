@@ -23,6 +23,7 @@ from woof.core.mynn_radiation import (
     merge_mynn_bl_clouds,
     mynn_bl_cloud_active,
     wrf_itimestep,
+    phase_elapsed,
 )
 
 
@@ -407,24 +408,40 @@ class DudhiaShortwaveRadiation:
         value = getattr(state, name, None)
         return fallback if value is None else value
 
+    def _solar_geometry(self, state, cfg):
+        from woof.core.physics import _physics_period_seconds
+        from woof.core.solar import solar_period_seconds
+        from woof.wrf_exact import ENABLED as strict
+
+        minutes = cfg.radt if cfg.radt > 0.0 else cfg.radt_minutes
+        generation = getattr(cfg, "solar_generation", "wrf_480")
+        elapsed = float(state.elapsed_seconds)
+        if (strict and generation == "wrf_461"
+                and hasattr(self.latitude_deg, "__cuda_array_interface__")):
+            # WRF adds RADT/2 to XTIME in REAL(4). Use the unrounded
+            # namelist interval and the same radconst as the LW driver.
+            from woof.core.solar import solar_geometry_device
+            from woof.core.wrf_radiation_clock import radiation_call_scalars
+            clock = radiation_call_scalars(self.start_time, elapsed, minutes)
+            ds, mu, _ = solar_geometry_device(
+                *clock, self.latitude_deg, self.longitude_deg, generation=generation)
+            return mu, float(ds[1].get())
+
+        interval = solar_period_seconds(cfg, _physics_period_seconds(minutes, cfg))
+        return wrf_solar_geometry(
+            self.start_time + timedelta(seconds=elapsed),
+            self.latitude_deg, self.longitude_deg,
+            hour_offset_seconds=0.5 * interval, generation=generation,
+            start_time=self.start_time, elapsed_seconds=state.elapsed_seconds)
+
     def _shortwave_in_place(self, state, cfg, fields, atmosphere, temperature,
                             qc, qr, qi, qs, qg):
         """The call with no cloud merge: :func:`dudhia_shortwave_levels` on the fields."""
         import cupy as cp
-        from woof.core.physics import RadiationResult, _physics_period_seconds
-        from woof.core.solar import solar_period_seconds
+        from woof.core.physics import RadiationResult
 
         nz, ny, nx = temperature.shape
-        valid_time = (self.start_time
-                      + timedelta(seconds=float(state.elapsed_seconds)))
-        radt_minutes = cfg.radt if cfg.radt > 0.0 else cfg.radt_minutes
-        interval = solar_period_seconds(
-            cfg, _physics_period_seconds(radt_minutes, cfg))
-        mu, solcon = wrf_solar_geometry(
-            valid_time, self.latitude_deg, self.longitude_deg,
-            hour_offset_seconds=0.5 * interval,
-            generation=getattr(cfg, "solar_generation", "wrf_480"),
-            start_time=self.start_time, elapsed_seconds=state.elapsed_seconds)
+        mu, solcon = self._solar_geometry(state, cfg)
         heating, swdown, gsw = dudhia_shortwave_levels(
             temperature, atmosphere["pressure"], atmosphere["qv"], qc, qr, qi, qs, qg,
             atmosphere["dz"], mu, fields["albedo"], solcon=solcon,
@@ -491,7 +508,7 @@ class DudhiaShortwaveRadiation:
             cldfra_bl=cldfra_bl,
             bl_pbl_physics=getattr(cfg, "bl_pbl_physics", 0),
             icloud_bl=(getattr(cfg, "icloud_bl", 0) if self.icloud not in (2, 3) else 0),
-            itimestep=(wrf_itimestep(state.elapsed_seconds, cfg.dt)
+            itimestep=(wrf_itimestep(phase_elapsed(state), cfg.dt)
                        if active_bl else 1),
             bl_mynn_version=getattr(cfg, "bl_mynn_version", "wrf_461"),
             temperature=self._top_down(temperature) if active_bl else None,
@@ -510,18 +527,8 @@ class DudhiaShortwaveRadiation:
             qc_cols,qi_cols,qs_cols,_,_=merge_cumulus_feedback(qc_cols,qi_cols,qs_cols,cp.zeros_like(qc_cols),packed,aerosol=cfg.aercu_opt>0,
                 radii={target:self._top_down(getattr(state,source)) for target,source in (("effc","efcg"),("effi","efig"),("effs","efsg"))} if cfg.aercu_opt>0 else None)
 
-        from woof.core.physics import (
-            RadiationResult, _physics_period_seconds)
-        valid_time = (self.start_time
-                      + timedelta(seconds=float(state.elapsed_seconds)))
-        radt_minutes = cfg.radt if cfg.radt > 0.0 else cfg.radt_minutes
-        interval = _physics_period_seconds(radt_minutes, cfg)
-        from woof.core.solar import solar_period_seconds
-        interval = solar_period_seconds(cfg, interval)
-        mu, solcon = wrf_solar_geometry(
-            valid_time, self.latitude_deg, self.longitude_deg,
-            hour_offset_seconds=0.5 * interval, generation=getattr(cfg, "solar_generation", "wrf_480"),
-            start_time=self.start_time, elapsed_seconds=state.elapsed_seconds)
+        from woof.core.physics import RadiationResult
+        mu, solcon = self._solar_geometry(state, cfg)
         heating_top, swdown, gsw = dudhia_shortwave_columns(
             self._top_down(temperature),
             self._top_down(atmosphere["pressure"]),

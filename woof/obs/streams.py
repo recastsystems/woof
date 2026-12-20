@@ -1,5 +1,5 @@
 """The observation streams of the data assimilation (moved into the engine
-from woof global ``arwen_global.obs_streams`` at b54373992587; the door rows it
+from gpuwm-global ``arwen_global.obs_streams`` at b54373992587; the door rows it
 needs are the engine's, :data:`woof.obs.frontdoor.STREAM_DOORS`): what each is,
 which Rust front door fetches and decodes it, how far behind real time it
 arrives and in which latency class that puts it, how an hour's tables are
@@ -30,7 +30,7 @@ The interface every other lane reads
   ``level_pa`` for the column gates only.  Times are ISO-8601 UTC with a
   ``Z``.  :func:`woof.obs.neutral_table.load_obs` reads v2 and v1
   files (the neutral header is recognised before the declared source
-  tables), so the engine's local data assimilation, woof global's cycle door and the
+  tables), so the engine's local data assimilation, gpuwm-global's cycle door and the
   ensemble filter's ``batches_from_rows`` take these files unchanged.
 * **Observations at their own times.**  Every row keeps the instant it
   was measured (a METAR at 12:08 is a 12:08 row; a radiosonde level is at
@@ -129,7 +129,7 @@ is the sounding stream of record until a TEMP decoder exists.
 
 The door's streams (:func:`fetch_stream`) are what ``woof obs streams
 fetch`` runs and what the DA door's ``--stream NAME`` fetches per window
-(woof global's ``da_streams`` and the engine's local data assimilation): one function, two callers, so the
+(gpuwm-global's ``da_streams`` and the engine's local data assimilation): one function, two callers, so the
 cycle and the command line cannot drift.
 """
 from __future__ import annotations

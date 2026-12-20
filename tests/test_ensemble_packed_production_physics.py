@@ -134,7 +134,8 @@ def test_inactive_unsquared_flag_retains_the_original_default_omitted_arguments(
     assert validate_production_physics_group(drivers, configs)["members"] == 2
     assert _mynn_pbl_selectors(configs[0]) == {"bl_mynn_version": "wrf_461",
         "bl_mynn_gsd41_unsquared_qtke": False, "bl_mynn_cloud_tendency_form": "wrf_461",
-        "mynn_fixes_v61": False, "mynn_boulac_down_sign": False}
+        "mynn_fixes_v61": False, "mynn_boulac_down_sign": False,
+        "mynn_column_mass": False, "mynn_fill_heat_once": False}
 
 
 @pytest.mark.parametrize("version,unsquared,cloud", [("wrf_461", False, "wrf_461"),
@@ -177,7 +178,8 @@ def test_pbl_leaf_forwards_actual_generation_options_without_losing_default_omis
     assert {name: seen[0][name] for name in _mynn_pbl_selectors(configs[0])} == {
         "bl_mynn_version": version, "bl_mynn_gsd41_unsquared_qtke": unsquared,
         "bl_mynn_cloud_tendency_form": cloud, "mynn_fixes_v61": False,
-        "mynn_boulac_down_sign": False}
+        "mynn_boulac_down_sign": False, "mynn_column_mass": False,
+        "mynn_fill_heat_once": False}
     assert len(gathers) == 2
     requests[1][1]["bl_mynn_gsd41_unsquared_qtke"] = not unsquared
     with pytest.raises(ValueError, match="actual member configuration"):
@@ -376,3 +378,26 @@ def test_pbl_leaf_carries_the_default_mynn_v61_fixes(version, on):
         _pbl_options({"mynn_fixes_v61": True, "bl_mynn_version": "gsd_41"})
     with pytest.raises(ValueError, match="must be bool"):
         _pbl_options({"mynn_fixes_v61": 1})
+
+
+@pytest.mark.parametrize("key,versions", [
+    ("mynn_boulac_down_sign", ("wrf_461", "gsd_41")), ("mynn_column_mass", ("gsd_41", "wrf_471", "wrf_480")),
+    ("mynn_fill_heat_once", ("wrf_461", "gsd_41"))])
+@pytest.mark.parametrize("version", ["wrf_461", "gsd_41"])
+def test_pbl_leaf_expects_each_correct_mode_key_the_member_wrapper_passes(key, versions, version):
+    """A correct-mode key on by default reaches the packed MYNN leaf exactly where the member's own call passes it.
+    Breakage prevented: the leaf expected the key off, so every default MYNN ensemble refused its first step."""
+    import inspect
+    from woof.core.physics import PhysicsDriver
+    from woof.ensemble.batch_mynn import _pbl_options
+    _, configs = _group()
+    cfg = configs[0]
+    cfg.bl_mynn_version, cfg.bl_mynn_cloud_tendency_form, cfg.bl_pbl_physics = version, "wrf_461", 5
+    setattr(cfg, key, True)
+    selectors = _mynn_pbl_selectors(cfg)
+    assert selectors[key] is (version in versions)
+    assert _pbl_options(selectors)[key] is (version in versions)
+    # the same versions as the member's call
+    source = inspect.getsource(PhysicsDriver)
+    call = source[source.index(f'"{key}": True'):][:260]
+    assert all((f'"{name}"' in call) == (name in versions) for name in ("wrf_461", "gsd_41"))

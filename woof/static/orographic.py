@@ -254,12 +254,15 @@ def _refuse_missing(names, geog_root, tokens) -> None:
     if missing:
         listing = ", ".join(f"{name} ({path})"
                             for name, path in missing.items())
+        from woof.run_geography import command_for_paths
+        command = command_for_paths(geog_root, missing.values())
         raise FileNotFoundError(
             f"the WPS_GEOG tree at {geog_root} lacks the orographic "
-            f"dataset(s) the terrain-drag options read: {listing}.  They are "
-            "NCAR's WPS_GEOG downloads varsso_10m, orogwd_10m and "
-            "orogwd3_10m (www2.mmm.ucar.edu/wrf/users/download/"
-            "get_sources_wps_geog.html); unpack them under the GEOG root.")
+            f"dataset(s) the terrain-drag options read: {listing}.  "
+            + (f"Run: {command}" if command else
+               "They are NCAR's WPS_GEOG downloads varsso_10m, orogwd_10m and "
+               "orogwd3_10m (www2.mmm.ucar.edu/wrf/users/download/"
+               "get_sources_wps_geog.html); unpack them under the GEOG root."))
 
 
 def build_orographic_fields(grid, geog_root, names, *, landuse_path,

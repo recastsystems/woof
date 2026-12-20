@@ -29,6 +29,7 @@ def test_file_workers_overlap_products_but_preserve_receipt_order(
     lock = threading.Lock()
     active = 0
     maximum_active = 0
+    all_four = threading.Event()
 
     def fake_product(
         request: download.ProductRequest, *, workers: int, retries: int,
@@ -39,7 +40,15 @@ def test_file_workers_overlap_products_but_preserve_receipt_order(
         with lock:
             active += 1
             maximum_active = max(maximum_active, active)
+            if active == 4:
+                all_four.set()
         try:
+            # Each product holds its worker until all four are in flight: with
+            # only the 10-30 ms below, a loaded host started the fourth worker
+            # after the first had finished. A pool narrower than four never
+            # gets there; the first wait to give up lets the rest through.
+            if not all_four.wait(30):
+                all_four.set()
             # Vary completion order; Executor.map must still retain request
             # order in the sealed receipt.
             time.sleep(0.01 if request.kind == "soil" else 0.03)

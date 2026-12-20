@@ -371,7 +371,7 @@ pub(crate) fn compute_qpf_product(
             contributing_forecast_hours: contributing_hours,
             window_hours,
         },
-        scale: ColorScale::Discrete(qpf_scale()),
+        scale: windowed_product_scale(product),
     })
 }
 
@@ -1204,8 +1204,11 @@ fn min_window_fields(grid: rustwx_core::GridShape, fields: &[&[f64]]) -> Result<
 /// `WeatherProduct::Uh` preset the kernel does; the render-request builder
 /// routes them through `for_core_weather_product` either way.
 pub(crate) fn windowed_product_scale(product: HrrrWindowedProduct) -> ColorScale {
-    if product.is_qpf() {
-        ColorScale::Discrete(qpf_scale())
+    if matches!(product, HrrrWindowedProduct::QpfTotal) {
+        ColorScale::Discrete(crate::qpf::qpf_total_inches_scale())
+    } else if let Some(hours) = qpf_window_hours(product) {
+        // The window's one scale, the same as every ensemble map of that window (crate::qpf::qpf_window_inches_scale).
+        ColorScale::Discrete(crate::qpf::qpf_window_inches_scale(hours))
     } else if product.is_wind10m() {
         ColorScale::Discrete(wind10m_scale())
     } else if let Some(spec) = surface_snapshot_window_spec(product) {
@@ -1224,6 +1227,17 @@ pub(crate) fn select_window(records: &[WindowedFieldRecord], hours: u16) -> Opti
 
 pub(crate) fn qpf_scale() -> rustwx_render::DiscreteColorScale {
     crate::qpf::qpf_inches_scale()
+}
+
+/// The hours a fixed precipitation window totals (None for the run total and every other product).
+pub(crate) fn qpf_window_hours(product: HrrrWindowedProduct) -> Option<u32> {
+    match product {
+        HrrrWindowedProduct::Qpf1h => Some(1),
+        HrrrWindowedProduct::Qpf6h => Some(6),
+        HrrrWindowedProduct::Qpf12h => Some(12),
+        HrrrWindowedProduct::Qpf24h => Some(24),
+        _ => None,
+    }
 }
 
 pub(crate) fn wind10m_scale() -> rustwx_render::DiscreteColorScale {

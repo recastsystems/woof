@@ -9,6 +9,30 @@ regular CF sources are table rows. Downloads are cropped and cached; no
 credentials are discovered. GLSEA is free to use and redistribute under its
 NOAA metadata terms.
 
+The analysis decides the lake's ice as well as its temperature:
+
+* **Lake model off (`sf_lake_physics = 0`, the default).** A lake cell whose ice
+  fraction is at or above the sea-ice threshold (0.5; 0.02 with
+  `fractional_seaice = 1`) runs as ice: the ice land use and soil class, `XLAND`
+  and `LANDMASK` 1, and the ice temperature column real.exe gives a sea-ice cell
+  (linear from the skin to 271.4 K over 3 m). Its skin is the analysis's ice
+  temperature where the source has one, otherwise the input's skin, and never
+  above 273.15 K (271.4 K for RUC). Under `fractional_seaice = 1` the skin is
+  the ice's and the water's, weighted by the fraction. A lake cell below the
+  threshold runs as open water at the analysis's water temperature, also where
+  the input had ice. A lake cell the analysis does not cover keeps the input's
+  ice and temperature.
+* **Lake model on (`sf_lake_physics = 1`).** The fraction and the temperature
+  start the lake columns, which hold the ice, and the land model sees water.
+
+`SEAICE` in the history is what the physics ran: 1 on a lake that runs as ice
+and 0 on open water, or the fraction itself under `fractional_seaice = 1`. The
+run's line and its receipt count the lake cells that run as ice
+(`ice_run_cells`), those with some ice below the threshold
+(`ice_below_threshold_cells`) and those the analysis opened
+(`input_ice_opened_cells`). With `sst_update = 1` the input's own dated water
+temperature and ice replace the analysis from the first step, as in WRF.
+
 Use these shared experiment settings for the coupled lake model:
 
 ```toml
@@ -38,7 +62,11 @@ woof run --met-em DIR --lake-state era5-land --lake-state-path /inputs/lake-fiel
 ```
 
 The choices are `auto` (the default when the flag is absent), `forcing` and the
-ids of the table's rows. The door writes the choice into the resolved
+ids of the table's rows. `woof downscale` takes the same two flags: a child
+binds its lakes at its own start, so without the flag it uses the choice its
+configuration holds (a child derived with `--point` inherits its parent's).
+`--restart` continues a child from its checkpoint and fetches nothing. The door
+writes the choice into the resolved
 configuration as `lake_state_source` (and `lake_state_path`), prints it at plan
 review, and the prepared `experiment.toml` records it. A CONFIG run sets the two
 keys in its TOML instead, and refuses the flag.
@@ -71,7 +99,9 @@ writes wrfinput's `LU_INDEX` with the lake category folded into water, so
 with the lake model off such a domain binds no lake analysis although its
 `LAKEMASK` holds lake cells. The plan line, the run's line and the run record
 (`status: retained_forcing`, `input_lake_cells`) say so; they used to say the
-domain had no lake cells. A resume, or a WRF warm
+domain had no lake cells. A wrfinput whose `LU_INDEX` keeps the lake category is
+also run as written, its own lake temperature, ice and land use, while the lake
+model is off. A resume, or a WRF warm
 start from wrfrst files, says that the lakes are restored and nothing is
 fetched. `--lake-state auto` prints the same plan line after the flag's own.
 
@@ -97,7 +127,8 @@ it also binds the sparse CLM columns after lakeini:
 * GLSEA constrains the surface. Deeper temperature and unobserved ice thickness
   retain lakeini priors. Open-water concentration clears column ice. A GLSEA
   ice fraction alone cannot supply an observed thickness; the receipt counts
-  those icy cells explicitly.
+  those icy cells explicitly. lakeini freezes a lake whose fraction is above
+  0.5 and starts the others as open water.
 * ERA5-Land mixed-layer temperature, bottom temperature, depth and integral
   shape factor reconstruct a power profile. Below the mixed layer, normalized
   depth `r` gives `T = Tmixed + (Tbottom - Tmixed) r^(1/shape - 1)`. Its depth

@@ -359,10 +359,14 @@ def shared_device_tables(*, containers=None):
 
 @contextmanager
 def serial_netcdf():
-    """Hold one lock across each Dataset lifetime, including fallback writes."""
+    """Hold one lock across each Dataset lifetime, including fallback writes: the process's own (netcdf_lock.NETCDF).
+
+    THE BREAKAGE THIS PREVENTS: a lock of its own kept the members from each other and not from a thread that holds
+    NETCDF, so a member's open could still run inside HDF5 beside one; and a member holding this lock that then took
+    NETCDF, beside a thread that held NETCDF and opened a file, would have waited for it for ever."""
     import netCDF4
     import cftime
-    lock = threading.RLock()
+    from .netcdf_lock import NETCDF as lock
     changes = []
     replacements = {}
 
@@ -434,29 +438,32 @@ def serial_netcdf():
             setattr(module, name, original)
 
 
-def gfs_v17_member_start(run_id, request):
-    """A gfs_v17 member's start, made the way the one-member forecast door makes it (``prepare_forecast_init``:
-    ``<out>.physics-init.nc`` and its ``.gfs_v17.nc`` companion beside it); the member then runs from it.  Any other
-    suite is returned unchanged.
+def member_start(run_id, request):
+    """A roster member's start, completed by the function the one-member forecast door completes its start with
+    (``prepare_forecast_init``), which alone decides whether anything is missing.  A start that needs nothing is used as
+    it is, and the request is returned unchanged.
 
-    THE BREAKAGE THIS PREVENTS (4 Dec 2026, ``global --source gefs --members 0-1`` with gfs_v17 at 60 km): the
-    resident roster resolved each member straight from its raw init, so no member had a gfs_v17 start and every
-    member stopped at construction ("physics_order 'gfs_v17_group' ... none was given").  The driver registers the
-    companion in the member's own thread, so members sharing a card each read their own start."""
-    from .gfs_v17_start import is_gfs_v17
-    if not is_gfs_v17(getattr(request, "physics_resolution", None)):
-        return request
+    THE BREAKAGE THIS PREVENTS: the roster took each member straight from its raw start and had its own list of suites to
+    prepare, which fell behind the one-member door three times.  4 Dec 2026: no gfs_v17 member had its gfs_v17 start
+    (``global --source gefs --members 0-1`` at 60 km).  12 Dec 2026: rrfs_v2_dev members started from four soil levels
+    under a nine-level land surface.  16 Dec 2026: tempo_edmf members had no aerosols, graupel number and volume or
+    turbulent energy, and every one was refused ("init carries a partial model species row"), while the same member run
+    alone ran.  The driver registers a gfs_v17 companion in the member's own thread, so members sharing a card each read
+    their own start."""
     import subprocess
     from dataclasses import replace
     from .init_physics import prepare_forecast_init
+    physics = getattr(request, "physics_resolution", None)
+    if physics is None or getattr(request, "init", None) is None:
+        return request
     destination = Path(request.out).with_name(Path(request.out).name + ".physics-init.nc")
     try:
-        prepared, receipt = prepare_forecast_init(request.init, destination, request.physics_resolution,
-                                                  request.start_time, request.mesh)
+        prepared, receipt = prepare_forecast_init(request.init, destination, physics, request.start_time, request.mesh)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         raise MultiMemberRefusal(f"member {run_id}: {error}") from None
-    if receipt is not None:
-        print(json.dumps({"member": run_id, "physics_initialization": receipt}, default=str), flush=True)
+    if receipt is None:
+        return request
+    print(json.dumps({"member": run_id, "physics_initialization": receipt}, default=str), flush=True)
     return replace(request, init=prepared)
 
 
@@ -474,7 +481,7 @@ def roster_requests(arguments, door):
                     door.resolve_repo(getattr(member, "repo", None))))
             except AnalysisDoorRefusal as error:
                 raise MultiMemberRefusal(f"member {run_id}: {error}") from None
-        requests.append((run_id, gfs_v17_member_start(run_id, door.resolve_request(member))))
+        requests.append((run_id, member_start(run_id, door.resolve_request(member))))
     first = requests[0][1]
     # Binding and the compiled kernel family are process-wide. Different
     # meshes belong to separate groups rather than rebinding a live driver.
@@ -789,7 +796,9 @@ def admit_suite_group(members, gate) -> dict | None:
     from .device_admission import mpas_member_increment_bytes, route_required_free_bytes
 
     suite = member_suite(first, door)
-    mesh_kind = "point-cull" if getattr(first, "lbc_dir", None) else "global"
+    from .device_admission import roster_mesh_kind
+
+    mesh_kind = roster_mesh_kind(has_boundaries=bool(getattr(first, "lbc_dir", None)))
     solo = route_required_free_bytes(cells, model, margin, route="mpas", suite=suite)
     # Members after the first cost the measured increment, not a whole solo price (both-routes RED 2); a row
     # measured on this suite and kind of mesh is read first (device_admission.MPAS_MEMBER_ROWS).
@@ -804,7 +813,7 @@ def admit_suite_group(members, gate) -> dict | None:
                             cells=cells, levels=levels, members=len(members), card_bytes=total,
                             free_bytes=total if gate is not None else int(card["free"]),
                             solo_required_bytes=solo, member_additional_bytes=additional,
-                            member_increment_bytes=increment)
+                            member_increment_bytes=increment, suite=suite)
 
 
 def _suite_member_main(member, log_path) -> int:
@@ -917,8 +926,14 @@ def _run_members(arguments, door, root, scratch, admit_co_tenancy):
         first = door._with_resolved_model(requests[0][1])
         levels = int(first.model.levels)
         free, total = map(int, cp.cuda.runtime.memGetInfo())
-        mesh_kind = "point-cull" if first.lbc_dir is not None else "global"
-        solo = door.required_free_bytes(first.cells, model=first.model, margin_bytes=first.headroom_bytes)
+        from .device_admission import roster_mesh_kind
+
+        mesh_kind = roster_mesh_kind(has_boundaries=first.lbc_dir is not None)
+        # One member is priced as the forecast door prices it alone: never under its suite's measured one-card runs
+        # (device_admission.ARWEN_ROUTE_RUN_PEAKS; global_ensemble.member_priced_suite has the breakage).
+        from .device_admission import admission_suite, route_required_free_bytes
+        solo = route_required_free_bytes(first.cells, first.model, first.headroom_bytes, route="arwen",
+                                         suite=admission_suite(getattr(first, "physics_suite", None)))
         # Resident members after the first cost the increment measured on this route and kind of mesh, where a row
         # has one (device_admission.MPAS_MEMBER_ROWS, route "arwen"); elsewhere a whole solo floor each, as before.
         from .device_admission import mpas_member_increment_bytes

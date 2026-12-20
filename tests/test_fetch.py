@@ -1201,12 +1201,12 @@ def test_grib2_message_count_walks_envelopes_exactly(tmp_path):
 # ---------------------------------------------------------------------------
 
 def _fake_hrrr_product(request, *, workers, retries,
-                       expected_count=-1):
+                       expected_count=-1, extras=()):
     # The real record cardinalities: an undersized fake would trip the
     # completeness bar fetch_hrrr now applies to fresh downloads too.
     request.destination.write_bytes(_grib2_stream(
         hrrr_transport.SOIL_RECORD_COUNT if request.kind == "soil"
-        else hrrr_transport.ATMOSPHERE_RECORD_COUNT))
+        else hrrr_transport.atmosphere_record_count(extras=extras)))
     request.index_path.write_text("1:0:fixture\n", encoding="ascii")
     return {"kind": request.kind}
 

@@ -10,6 +10,6 @@ guard has stopped working and every pass it reports is worthless.
 |---|---|---|---|
 | d04 | 0.000 K / 1.000 | 0.1 Pa | 1.000 |
 
-ArWen's ingest reproduces the WRF initial surface state at the
+WOOF-ArWen's ingest reproduces the WRF initial surface state at the
 FP32/operator floor on every domain, so everything in the tables below
 is forecast divergence, not initial-condition error.

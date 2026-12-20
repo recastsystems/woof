@@ -300,6 +300,13 @@ class _RankStepTiming:
 class RankedRun(multigpu.MultiGPUDomain):
     """A rank stays resident; host transfers occur only at an exposed seam."""
     ranked = True
+    #: [devices] hosts (EXPERIMENTAL) is off unless the constructor names
+    #: several hosts. A run built without it (every one-machine run, and a run
+    #: assembled field by field) reads these defaults, so the one-machine paths
+    #: never touch host-only state. Without them, reading members on such a run
+    #: raised AttributeError: 'RankedRun' object has no attribute 'hosts'.
+    hosts = None
+    _crosshost = None
 
     def __init__(self, store, cfg, *, options, scalars, geography, template,
                  clock=None, seam="zeros", boundaries=None,
@@ -320,6 +327,48 @@ class RankedRun(multigpu.MultiGPUDomain):
         self.nz, self.ny, self.nx = int(cfg.nz), int(cfg.ny), int(cfg.nx)
         self.devices = list(options.device_ids())
         self.ngpu = self.nbuffers = len(self.devices)
+        # [devices] hosts (EXPERIMENTAL): this process builds and steps only
+        # its own host's ranks.  Everything below runs on LOCAL rank lists
+        # (devices, specs, tiles, streams); ``global_ranks`` maps a local
+        # rank to its domain rank, and the domain's slab plan and seam list
+        # stay whole in ``all_specs`` and ``global_seams``.  Without hosts
+        # the two numberings are the same and nothing below changes.
+        self.hosts = getattr(options, "hosts", None) or None
+        self.global_count = len(self.devices)
+        self.global_ranks = list(range(self.global_count))
+        self._crosshost = None
+        if self.hosts:
+            from woof.core import multihost
+            if multihost.session() is None:
+                raise RankedRunError(
+                    "[devices] hosts names several machines, but this process "
+                    "joined no multi-host session; the run must start from the "
+                    "prepared forecast runner on the first host")
+            self.global_ranks = list(options.local_ranks())
+            every = self.devices
+            self.devices = [every[g] for g in self.global_ranks]
+            self.ngpu = self.nbuffers = len(self.devices)
+            if step_mode != "threads":
+                raise RankedRunError("[devices] hosts needs the threads step mode: the "
+                                     "hosts meet inside each step")
+            if nest_hook is not None or ready_ranks is not None:
+                raise RankedRunError("[devices] hosts runs one domain; a nest on several "
+                                     "hosts is not built")
+            if int(getattr(cfg, "ifire", 0) or 0) or getattr(cfg, "chem_sets", ""):
+                # The fire grid and the smoke ledger are joined through the
+                # host store inside every step (_exchange_fire, the smoke
+                # ledger), which only one host's ranks reach.
+                raise RankedRunError("[devices] hosts: fire and chemistry join their "
+                                     "fields through one host's store each step; not built "
+                                     "across hosts")
+            for name, values in (("snapshot_limits", snapshot_limits),
+                                 ("mynn_column_chunks", mynn_column_chunks)):
+                if values is not None and len(values) == self.global_count:
+                    values = [values[g] for g in self.global_ranks]
+                    if name == "snapshot_limits":
+                        snapshot_limits = values
+                    else:
+                        mynn_column_chunks = values
         from woof.free_threading import host_threads_report
         self.host_threads = host_threads_report()
         _gil_notice(self.ngpu, self.host_threads)
@@ -374,6 +423,17 @@ class RankedRun(multigpu.MultiGPUDomain):
                                       nest_forcing=nest_hook is not None,
                                       stage_exchange=self._stage_exchange_on)
         self.seams = multigpu.seam_plan(self.specs, self.halo)
+        if self.hosts:
+            # The domain's plan stays whole; this host keeps its own slabs and
+            # the seams between them, renumbered to local ranks.
+            local_of = {g: l for l, g in enumerate(self.global_ranks)}
+            self.all_specs = list(self.specs)
+            self.global_seams = list(self.seams)
+            self.phase_ids = sorted({int(s.phase) for s in self.global_seams})
+            self.specs = [self.all_specs[g] for g in self.global_ranks]
+            self.seams = [replace(s, src_gpu=local_of[s.src_gpu], dst_gpu=local_of[s.dst_gpu])
+                          for s in self.global_seams
+                          if s.src_gpu in local_of and s.dst_gpu in local_of]
         self.boundaries = boundaries
         self._boundary_clock = clock
         # The caller owns source waits and clock changes. Resolve the first
@@ -628,12 +688,22 @@ class RankedRun(multigpu.MultiGPUDomain):
                 self.nz, self.specs[src], self.specs[dst], self.exchange_names)
             self.channels.append(multigpu._SeamChannel(seam, self.devices[src],
                 self.devices[dst], bands, size, self._paths[(self.devices[src], self.devices[dst])]))
+        # On several hosts the rounds are the domain's, so a host whose own
+        # slabs share no seam still takes part in every round in order.
+        phases = (self.phase_ids if self.hosts
+                  else sorted({c.seam.phase for c in self.channels}))
         self.channel_phases = [[(k, ch) for k, ch in enumerate(self.channels)
                                 if ch.seam.phase == phase]
-                               for phase in sorted({c.seam.phase for c in self.channels})]
+                               for phase in phases]
         self._events = None
         self._seam_bytes = sum(ch.nbytes for ch in self.channels)
         self._transfers_per_exchange = sum(ch.n_transfers_packed for ch in self.channels)
+        if self.hosts:
+            from tilestream.crosshost import CrossHostSeams
+            self._crosshost = CrossHostSeams(self, "step")
+            self._crosshost.build(self.arrays, self.exchange_names, "ctl")
+            self._seam_bytes += sum(h.nbytes for h in self._crosshost.halves
+                                    if h.role == "send")
 
     def transport_report(self):
         across = self.transport == "auto" and spans_numa_nodes(self._card_nodes)
@@ -668,7 +738,18 @@ class RankedRun(multigpu.MultiGPUDomain):
                     seam_carriers_left_out=self._seam_left_out,
                     stage_seam=(self._stage_report if self._stage is None
                                 else self._stage.report()),
-                    transport=self.transport_report())
+                    transport=self.transport_report(),
+                    **({} if not self.hosts else {"hosts": self._hosts_report()}))
+
+    def _hosts_report(self):
+        """[devices] hosts: where this host's ranks are and what crossed hosts."""
+        from woof.core import multihost
+        session = multihost.session()
+        return dict(experimental=True, global_ranks=list(self.global_ranks),
+                    ranks=self.global_count,
+                    post_step_seams=(None if self._crosshost is None
+                                     else self._crosshost.report()),
+                    session=None if session is None else session.receipt())
 
     def ranked_timing_report(self):
         """Read completed event clocks without draining or synchronizing ranks."""
@@ -814,6 +895,9 @@ class RankedRun(multigpu.MultiGPUDomain):
                 timing["start"] = _RankStepTiming.mark(self.compute_streams[rank])
             tile = self.tiles[rank]
             physics.set_carrier_scalars(tile, self._clock)
+            if getattr(self.cfg, "diag_print", 0):
+                from woof.core.misc_diag_print import begin_rank
+                begin_rank(tile, self.specs[rank])
             if self._nest_hook is not None and not self._nest_attached[rank]:
                 self._nest_hook(tile, self.specs[rank], rank, self.compute_streams[rank])
                 self._nest_attached[rank] = True
@@ -833,7 +917,10 @@ class RankedRun(multigpu.MultiGPUDomain):
                     function(tile, self.sub_cfgs[rank], **kwargs)
             dycore.finish_wrf_cfl_tile(self.cfg.grid_id)
             if self.observer is not None:
-                self.observer(tile, self.specs[rank], rank, self.compute_streams[rank])
+                # The domain rank: a fold's rows are the domain's, one per rank.
+                self.observer(tile, self.specs[rank],
+                              self.global_ranks[rank] if self.hosts else rank,
+                              self.compute_streams[rank])
             self.post_step_hook(tile, self.specs[rank], rank, self.compute_streams[rank])
             if timing is not None:
                 timing["end"] = _RankStepTiming.mark(self.compute_streams[rank])
@@ -873,8 +960,14 @@ class RankedRun(multigpu.MultiGPUDomain):
         key = "radiation/o33d_grid"
         if key in self._home:
             return {}
-        held = [None if getattr(tile, "physics", None) is None
-                else restart.radiation_o33d_carrier(tile.physics) for tile in self.tiles]
+        # Read on the slab's own card and stream: a field just restored waits in
+        # host memory and is uploaded here, and an upload on the default stream
+        # can still be running when the compute stream copies it out.
+        held = []
+        for tile, dev, stream in zip(self.tiles, self.devices, self.compute_streams):
+            with cp.cuda.Device(dev), stream:
+                held.append(None if getattr(tile, "physics", None) is None
+                            else restart.radiation_o33d_carrier(tile.physics))
         if all(field is None for field in held):
             return {}
         if any(field is None for field in held):
@@ -882,14 +975,18 @@ class RankedRun(multigpu.MultiGPUDomain):
                 "only some slabs retain a legacy RRTMG ozone grid; a checkpoint "
                 "would write part of the domain's radiation/o33d_grid from nothing")
         out = gather.pinned_empty((self.nz, self.ny, self.nx), np.float32)
+        plans = []
         for rank, dev in enumerate(self.devices):
             stream = self.compute_streams[rank]
             with cp.cuda.Device(dev), stream:
                 src = {key: cp.asarray(held[rank], dtype=cp.float32)}
                 dst = {key: out}
-                gather.make_plan(src, dst, self.specs[rank], "scatter",
-                                 nz=self.nz).execute(src, dst, stream)
+                plan = gather.make_plan(src, dst, self.specs[rank], "scatter", nz=self.nz)
+                plan.execute(src, dst, stream)
+                plans.append(plan)
         self.sync_compute()
+        if self.hosts:
+            self._share_store(f"restart-only-{self._generation}", plans, [{key: out}])
         return {key: out}
 
     def restart_only_slots(self):
@@ -984,9 +1081,10 @@ class RankedRun(multigpu.MultiGPUDomain):
                 and k not in self._downloaded]
         side = {k: gather.pinned_empty_like(self._home[k]) for k in stale}
         start = perf_counter()
+        plans, store_of = [], []
         for rank, dev in enumerate(self.devices):
             with cp.cuda.Device(dev):
-                for names, dst_store in ((rest, self._home), (stale, side)):
+                for index, (names, dst_store) in enumerate(((rest, self._home), (stale, side))):
                     if not names:
                         continue
                     src = self.inventory_fn(self.tiles[rank], names)
@@ -994,7 +1092,12 @@ class RankedRun(multigpu.MultiGPUDomain):
                     plan = gather.make_plan(src, dst, self.specs[rank],
                                             "scatter", nz=self.nz)
                     plan.execute(src, dst, self.compute_streams[rank])
+                    plans.append(plan)
+                    store_of.append(index)
         self.sync_compute()
+        if self.hosts:
+            self._share_store(f"checkpoint-{self._generation}", plans,
+                              [self._home, side], store_of)
         self._fresh.update(rest)
         if not stale:
             self._ahead = False
@@ -1062,6 +1165,10 @@ class RankedRun(multigpu.MultiGPUDomain):
             for dev, event in download["events"]:
                 with cp.cuda.Device(dev):
                     event.synchronize()
+            shared = download.get("shared")
+            if shared is not None:
+                # [devices] hosts: the other hosts' windows of this frame.
+                shared.wait()
         waited = perf_counter() - start
         self.output_report["frame_wait_seconds"].append(round(waited, 6))
         return waited
@@ -1115,6 +1222,10 @@ class RankedRun(multigpu.MultiGPUDomain):
             # downloads of the same generation write other members only.
             self._guard_store()
             self._guarded_generation = self._generation
+        if self.hosts:
+            # [devices] hosts: a frame share still sending this host's
+            # windows of one of these members would send these bytes.
+            self._await_frame_shares(names)
         # Event queries need the recording card current just like waits.
         # A caller can still be on card 0 while every rank uses other cards.
         pending = []
@@ -1125,6 +1236,9 @@ class RankedRun(multigpu.MultiGPUDomain):
                     if not event.done:
                         complete = False
                         break
+            shared = download.get("shared")
+            if complete and shared is not None and not shared.done:
+                complete = False
             if not complete:
                 pending.append(download)
         self._downloads = pending
@@ -1136,6 +1250,7 @@ class RankedRun(multigpu.MultiGPUDomain):
         events = []
         moved = 0
         captures = []
+        plans = []
         # Queue every slab's capture before any host DMA. On one card,
         # pitched copies share a copy engine; a host transfer issued first
         # can otherwise delay a later slab's device capture and its step.
@@ -1182,6 +1297,7 @@ class RankedRun(multigpu.MultiGPUDomain):
                 dst = {name: self._home[name] for name in names}
                 plan = gather.make_plan(src, dst, self.specs[rank], "scatter", nz=self.nz)
                 plan.execute(src, dst, stream)
+                plans.append(plan)
                 moved += int(plan.nbytes)
                 done = cp.cuda.Event(disable_timing=True)
                 done.record(stream)
@@ -1192,7 +1308,17 @@ class RankedRun(multigpu.MultiGPUDomain):
                     self.output_report["fallback_downloads"] += 1
                 self._snapshot_done[rank] = done
                 events.append((dev, done))
-        self._downloads.append({"events": events, "names": tuple(names)})
+        download = {"events": events, "names": tuple(names)}
+        if self.hosts:
+            # Every host's store takes every rank's windows of this frame
+            # before anything reads it (the writer on each host, through
+            # wait_downloads).  The stepping thread only queues the share:
+            # the session's frame-share thread waits for these copies and
+            # moves the windows while the model steps on
+            # (multihost.FrameShares).
+            download["shared"] = self._queue_frame_share(
+                f"download-{self._generation}", events, plans)
+        self._downloads.append(download)
         self._fresh.update(names)
         self._downloaded.update(names)
         report = self.output_report
@@ -1468,15 +1594,59 @@ class RankedRun(multigpu.MultiGPUDomain):
         import cupy as cp
 
         copied_bytes = 0
+        plans = []
         for rank, dev in enumerate(self.devices):
             with cp.cuda.Device(dev):
                 plan = gather.scatter_tile(self.tiles[rank], self._home, self.specs[rank],
                     self.compute_streams[rank], names=names,
                     inventory_fn=self.inventory_fn, nz=self.nz,
                     domain_shape=(self.ny, self.nx) if names is not None else None)
+                plans.append(plan)
                 copied_bytes += plan.nbytes
         self.sync_compute()
+        if self.hosts:
+            copied_bytes += self._share_store(
+                f"scatter-{self._generation}", plans, [self._home])
         return copied_bytes
+
+    def _queue_frame_share(self, tag, events, plans):
+        """[devices] hosts: queue this frame's windows to cross hosts.
+
+        Returns the :class:`woof.core.multihost.FrameShare` its readers
+        wait for.  The share thread waits for ``events`` (this host's copies
+        of the frame into the store), then moves the windows ``plans`` wrote."""
+        import cupy as cp
+        from woof.core import multihost
+        writes = [(0, multihost.plan_regions(plan, None)) for plan in plans]
+
+        def ready():
+            for dev, event in events:
+                with cp.cuda.Device(dev):
+                    event.synchronize()
+        return multihost.session().frame_shares().submit(tag, ready, writes, [self._home])
+
+    def _await_frame_shares(self, names):
+        """[devices] hosts: wait for the frame shares still crossing that
+        carry any of ``names``."""
+        names = set(names)
+        for download in self._downloads:
+            shared = download.get("shared")
+            if shared is not None and names.intersection(download["names"]):
+                shared.wait()
+
+    def _share_store(self, tag, plans, stores, store_of=None):
+        """[devices] hosts: every host's ``stores`` take every rank's windows.
+
+        ``plans`` are this host's scatter plans (written and synchronized);
+        ``store_of[i]`` names the store plan ``i`` wrote (default the first).
+        The bytes each window holds are the bytes a one-host scatter lands."""
+        from woof.core import multihost
+        writes = [(0 if store_of is None else store_of[i], multihost.plan_regions(plan, None))
+                  for i, plan in enumerate(plans)]
+        received = multihost.share_store(multihost.session(), tag, writes, stores)
+        report = self.output_report
+        report["cross_host_store_bytes"] = report.get("cross_host_store_bytes", 0) + received
+        return received
 
     def sync_compute(self):
         import cupy as cp
@@ -1491,9 +1661,15 @@ class RankedRun(multigpu.MultiGPUDomain):
         self.scalars.clear()
         self.scalars.update(self._clock)
 
-    def impose_domain_clock(self, seconds):
-        """Integer ticks are the domain authority between model operations."""
+    def impose_domain_clock(self, seconds, *, start_offset=None):
+        """Integer ticks are the domain authority between model operations.
+
+        ``start_offset``: the model second the domain started at, which every
+        slab numbers its physics steps from (StreamedDomain.impose_clock).
+        """
         self._clock["elapsed_seconds"] = float(seconds)
+        if start_offset is not None:
+            self._clock["domain_start_offset"] = float(start_offset)
 
     def impose_nwp_itimestep(self, step):
         """The domain's NWP step counter (WRF ITIMESTEP) for the next sweep.
@@ -1568,6 +1744,9 @@ class RankedRun(multigpu.MultiGPUDomain):
         step_seconds = exchange_seconds = 0.0
         steps = []
         stochastic = getattr(self, "_ensemble_stochastic_lease", None)
+        if stochastic is not None and self.hosts:
+            raise RankedRunError("[devices] hosts: stochastic perturbation windows are "
+                                 "drawn over one host's ranks; not built across hosts")
         for index in range(int(nsteps)):
             self._require_boundary_interval(self._clock.get("elapsed_seconds", 0.0))
             # After the interval is sealed: a source failure still reaches
@@ -1651,6 +1830,9 @@ class RankedRun(multigpu.MultiGPUDomain):
                             self._drain_after_error()
                             raise RankedRunError(f"rank {rank} card {self.devices[rank]} failed: {exc}") from exc
                 dycore.finish_wrf_cfl_domain_step(self.cfg.grid_id)
+                if getattr(self.cfg, "diag_print", 0):
+                    from woof.core.misc_diag_print import finish_ranks
+                    finish_ranks(self.tiles, self.cfg, self)
                 if stochastic is not None:
                     self.sync_all()
                     stochastic.finish()
@@ -1676,8 +1858,11 @@ class RankedRun(multigpu.MultiGPUDomain):
                 from tilestream.sfire import GRID_DIAGNOSTICS
                 fire_records = [{key: getattr(tile.physics.fire.grid, key) for key in GRID_DIAGNOSTICS}
                     for tile in self.tiles if getattr(getattr(tile, "physics", None), "fire", None) is not None]
+                before = self._clock
                 self._clock = driver._advance_clock(self._clock, self.tiles, len(self.tiles)-1,
                     physics, fire_records=fire_records)
+                if self.hosts:
+                    self._clock = self._hosts_clock(before, self._clock)
                 self.scalars.clear()
                 self.scalars.update(self._clock)
                 self._ahead = True
@@ -1700,6 +1885,36 @@ class RankedRun(multigpu.MultiGPUDomain):
             if timing:
                 report.update(step_seconds=step_seconds, exchange_seconds=exchange_seconds,
                               wall_seconds=step_seconds + exchange_seconds)
+
+    def _hosts_clock(self, before, after):
+        """[devices] hosts: the domain's clock after a sweep, from every host.
+
+        Every rank starts the sweep from the same clock and takes the same
+        cadence branches (``driver._advance_clock`` checks that on this
+        host's ranks); the hosts check it across hosts.  The YSU guard count
+        is the domain's sum, as one host sums its ranks."""
+        import hashlib
+        import json
+        from woof.core import multihost
+        from tilestream.physics_inventory import SCHEME_STEP_COUNTERS
+        keys = ("elapsed_seconds", "call_counts", "microphysics_updates",
+                "wrf_mass_carriers_cold", "radiation_owned", "lightning_clock",
+                *SCHEME_STEP_COUNTERS)
+        digest = hashlib.sha256(json.dumps({k: after.get(k) for k in keys}, sort_keys=True,
+                                           default=repr).encode()).hexdigest()
+        fires = (int(after.get("ysu_nan_guard_fires", 0)) - int(before.get("ysu_nan_guard_fires", 0))
+                 if "ysu_nan_guard_fires" in after else None)
+        rows = multihost.session().agree("step", "clock", [digest, fires])
+        if any(row[0] != digest for row in rows):
+            raise RankedRunError(
+                "[devices] hosts: the hosts' ranks ended a step on different clocks "
+                f"or cadence counters ({[row[0][:12] for row in rows]}); they integrated "
+                "different physics, so the run stops")
+        if fires is not None:
+            after = dict(after)
+            after["ysu_nan_guard_fires"] = (int(before.get("ysu_nan_guard_fires", 0))
+                                            + sum(int(row[1]) for row in rows))
+        return after
 
     def _release_owners(self):
         if self._stage is not None:

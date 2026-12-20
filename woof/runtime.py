@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Mapping
 
 from woof.core.restart_request import RESTART_REQUEST_ENV, RestartRequest
+from woof.core.streaming import tile_pool_scope
 
 import numpy as np
 
@@ -1104,6 +1105,7 @@ def _initialize_real_case_physics(
         vegfra=vegfra, tmn=soil.deep_soil_temperature,
         xice=soil.xice, snow=soil.snow_water, snow_depth=soil.snow_depth,
         sst=soil_fields.get("SST", soil.tsk),
+        lake_input_skin=soil_fields.get("SKINTEMP"),
         glw=constant_glw_wm2,
         radiation=radiation,
         radiation_start_time=start_time, radiation_latitude=lat,
@@ -1883,6 +1885,7 @@ def prepare_child_case(initialized, child_dc, *, exp: ExperimentConfig,
         ivgtyp=static["LU_INDEX"], isltyp=static["SCT_DOM"],
         vegfra=vegfra, tmn=soil.deep_soil_temperature,
         xice=soil.xice, snow=soil.snow_water, snow_depth=soil.snow_depth,
+        lake_input_skin=initialized.horizontal.fields.get("SKINTEMP"),
         glw=declared_constant_glw(exp),
         radiation=radiation, radiation_start_time=exp.start_time,
         radiation_latitude=lat, radiation_longitude=lon,
@@ -2076,7 +2079,7 @@ def rebuild_child_driver_from_land_state(*, exp: ExperimentConfig,
         vegfra=vegfra, tmn=static["TMN"],
         xice=land.get("xice", 0.0), snow=land.get("snow", 0.0),
         snow_depth=land.get("snowh", 0.0),
-        sst=land.get("tsk"),
+        sst=land.get("tsk"), lake_state_carried=True,
         glw=declared_constant_glw(exp),
         cam_ozone=cam, radiation=radiation, radiation_start_time=exp.start_time,
         radiation_latitude=lat, radiation_longitude=lon,
@@ -2115,6 +2118,31 @@ def rebuild_child_driver_from_land_state(*, exp: ExperimentConfig,
     # first step instead, as a nest born at t = 0 does (itimestep == 1).
     driver.force_radiation_next_step = True
     return _time.perf_counter() - started
+
+
+#: The radiation-carrier block of a move with no overlap.  Nothing is
+#: carried -- a carrier on ground the nest never held has no donor column
+#: -- and none is needed: the rebuilt driver is marked to call radiation
+#: on its first step (``force_radiation_next_step``), so every carrier is
+#: produced before the land surface consumes it, as on a newborn nest.
+NEW_PLACEMENT_CARRIERS_RECEIPT = {
+    "restored": False,
+    "new_placement": True,
+    "reason": ("no overlap: no carrier is carried; the rebuilt driver calls "
+               "radiation on its first step, before the land surface "
+               "consumes any carrier"),
+}
+
+
+def _donor_fill_counts(fill, new_dc) -> dict:
+    """A move's donor-fill counts, or the no-overlap statement."""
+    if fill is not None:
+        return dict(fill.counts)
+    cells = int(new_dc.run.nx) * int(new_dc.run.ny)
+    return {"strip_cells": cells, "overlap_cells": 0,
+            "land_donor_filled": 0, "water_donor_filled": 0,
+            "class_fallback_filled": 0,
+            "parent_interpolated": cells}
 
 
 class RealRelocationChildPreparer:
@@ -2271,9 +2299,18 @@ class RealRelocationChildPreparer:
         plan = self._plan_override
         self._plan_override = None
         static = initialized.static_fields
-        staged = stage_relocation_continuation(captured, new_dc, static, plan=plan, parent_node=parent_node)
+        staged = stage_relocation_continuation(
+            captured, new_dc, static, plan=plan, parent_node=parent_node,
+            parent_land=lambda: self._parent_land(new_dc, parent_node, static))
         plan, statics_verdict, fill, moved = (
             staged.plan, staged.statics_verdict, staged.fill, staged.land)
+        # No overlap: a new placement.  The land state above is the
+        # parent's; no per-column continuation is restored, so the rebuilt
+        # driver keeps its own initialization as a newborn nest's does
+        # (new_placement_continuation), with the domain's clocks carried,
+        # and the accumulators follow the archive's rule for ground the
+        # nest has not held.
+        new_placement = staged.new_placement
 
         driver_seconds = self._rebuild_driver(
             initialized, new_dc, parent_node, moved)
@@ -2296,6 +2333,10 @@ class RealRelocationChildPreparer:
             plan, ring, parent_node, new_dc)
         shifted = shift_continuation(continuation_capture, plan, strip=strip,
                                      ring=ring)
+        if new_placement:
+            from woof.core.physics_continuation import (
+                new_placement_continuation)
+            shifted = new_placement_continuation(shifted)
         new_state = getattr(initialized, "state", None)
         new_driver = getattr(new_state, "physics", None)
         from woof.tc.receipt import restore_cost
@@ -2320,7 +2361,9 @@ class RealRelocationChildPreparer:
         # move.  Without this the first surface call after a move met a
         # ledger with no producer for GLW and refused (2026-08-24).
         carrier_capture = captured.get("carriers") or {}
-        if new_state is not None and new_driver is not None:
+        if new_placement:
+            carriers = NEW_PLACEMENT_CARRIERS_RECEIPT
+        elif new_state is not None and new_driver is not None:
             carriers = restore_carriers(
                 new_driver,
                 shift_carriers(carrier_capture.get("fields") or {}, plan,
@@ -2344,8 +2387,13 @@ class RealRelocationChildPreparer:
                 "within_one_ulp": statics_verdict.get(
                     "within_one_ulp", {}),
                 "pass": statics_verdict["pass"],
+                **({"reason": statics_verdict["reason"]}
+                   if new_placement else {}),
             },
-            "donor_fill": dict(fill.counts),
+            "donor_fill": _donor_fill_counts(fill, new_dc),
+            **({"new_placement": True,
+                "land_from_parent": staged.parent_land_receipt}
+               if new_placement else {}),
             "fields_moved": sorted(moved),
             "fields_absent": sorted(
                 set(surface_continuation_fields(new_dc.run))
@@ -2386,7 +2434,9 @@ class RealRelocationChildPreparer:
             prepare.precipitation_archive = {}
             return prepare
         staged = stage_relocation_continuation(
-            captured, new_dc, footprint.static_fields, plan=override, parent_node=parent_node)
+            captured, new_dc, footprint.static_fields, plan=override, parent_node=parent_node,
+            parent_land=lambda: self._parent_land(
+                new_dc, parent_node, footprint.static_fields))
         scalars = captured.get("scalar_carriers")
         if scalars is None:
             raise RelocationRefusal("window reconstruction requires canonical streamed scalar carriers")
@@ -2398,8 +2448,15 @@ class RealRelocationChildPreparer:
             staged.plan, ring, parent_node, new_dc)
         shifted = shift_continuation(continuation_capture, staged.plan,
                                      strip=strip, ring=ring)
+        if staged.new_placement:
+            from woof.core.physics_continuation import (
+                new_placement_continuation)
+            shifted = new_placement_continuation(shifted)
         radiation = captured.get("carriers") or {}
-        radiative_fields = shift_carriers(radiation.get("fields") or {}, staged.plan, staged.fill)
+        # No overlap: no carrier is carried (there is no donor column); the
+        # rebuilt driver calls radiation on its first step, as a newborn.
+        radiative_fields = ({} if staged.new_placement else shift_carriers(
+            radiation.get("fields") or {}, staged.plan, staged.fill))
         lat, _ = footprint.grid.latlon_mass()
         center_lat = float(getattr(footprint.grid, "cen_lat", np.mean(lat)))
         cfg = new_dc.run
@@ -2408,6 +2465,10 @@ class RealRelocationChildPreparer:
             sy, sx = window
             result = {}
             for name, value in values.items():
+                if value.ndim < 2:
+                    # Every slab restores the same domain clock or calendar.
+                    result[name] = value
+                    continue
                 ny, nx = value.shape[-2:]
                 if ny not in (cfg.ny, cfg.ny+1) or nx not in (cfg.nx, cfg.nx+1):
                     raise RelocationRefusal(f"continuation {name} has unsupported window shape {value.shape}")
@@ -2426,11 +2487,16 @@ class RealRelocationChildPreparer:
             from woof.tc.receipt import restore_cost
             restore_cost(driver, captured.get("tc_cost"))
             continuation = restore_continuation(state, driver, crop(shifted, window))
-            carriers = restore_carriers(driver, crop(radiative_fields, window), radiation.get("contract"))
+            carriers = (NEW_PLACEMENT_CARRIERS_RECEIPT if staged.new_placement
+                        else restore_carriers(driver, crop(radiative_fields, window),
+                                              radiation.get("contract")))
             set_carrier_scalars(state, scalars)
             self.last_receipt = {
                 "overlap_statics": staged.statics_verdict,
-                "donor_fill": dict(staged.fill.counts),
+                "donor_fill": _donor_fill_counts(staged.fill, new_dc),
+                **({"new_placement": True,
+                    "land_from_parent": staged.parent_land_receipt}
+                   if staged.new_placement else {}),
                 "fields_moved": sorted(staged.land),
                 "accumulators_reinitialized": False,
                 "physics_continuation": continuation,
@@ -2451,6 +2517,44 @@ class RealRelocationChildPreparer:
             exp=self.exp, data=self.data, model=self.model,
             initialized=initialized, child_dc=new_dc,
             parent_node=parent_node, land=moved, center_lat=center_lat)
+
+    def _landuse_attrs(self, new_dc, static) -> dict:
+        """The land-use identity the driver rebuild binds (case route)."""
+        del static
+        return GeogSelection.from_case_data(
+            self.data, domain_id=int(new_dc.grid_id)).landuse_global_attrs()
+
+    def _parent_land(self, new_dc, parent_node, static) -> dict:
+        """The child's land state interpolated from its live parent.
+
+        The newborn-nest operator
+        (:func:`woof.ingest.nest_spawn_init.spawn_land_state_from_parent`),
+        used when a move shares no ground with the old footprint, so there
+        is no donor column to fill from.  The parent's land-use categories
+        are those it STANDS ON now: a parent that moved in this same event
+        (the mover, above a re-initialised descendant) carries its rebuilt
+        footprint's statics on the node, because its prepared-case record
+        is refreshed only after the whole subtree is rebuilt.
+        """
+        from woof.core.nest_relocation import RelocationRefusal
+        from woof.ingest.nest_spawn_init import spawn_land_state_from_parent
+
+        parent_static = getattr(parent_node, "_footprint_static_fields", None)
+        if parent_static is None:
+            parent_case = self.model._prepared_by_grid_id.get(
+                int(parent_node.cfg.grid_id))
+            parent_static = getattr(parent_case, "static_fields", None)
+        if parent_static is None:
+            raise RelocationRefusal(
+                f"d{int(new_dc.grid_id):02d} moved to a placement that shares "
+                f"no cell with its old one, and its parent "
+                f"d{int(parent_node.cfg.grid_id):02d} has no statics on "
+                "record; its land-use categories are the source mask of the "
+                "masked surface interpolator that fills a new placement")
+        return spawn_land_state_from_parent(
+            new_dc, parent_node, static_fields=static,
+            parent_static_fields=parent_static,
+            landuse_attrs=self._landuse_attrs(new_dc, static))
 
     @staticmethod
     def _recouple_moved_cumulus(node) -> None:
@@ -2708,6 +2812,13 @@ class PreparedTreeRelocationChildPreparer(RealRelocationChildPreparer):
         from woof.core.radiation_composition import attach_modern_workspace
         attach_modern_workspace(radiation, self._radiation_workspace)
         return seconds
+
+    def _landuse_attrs(self, new_dc, static) -> dict:
+        """The native land-use identity of the footprint's own static."""
+        from woof.native_wrf_contract import native_landuse_identity
+
+        del new_dc
+        return native_landuse_identity(static)
 
     def after_move(self, node) -> None:
         self._recouple_moved_cumulus(node)
@@ -2974,8 +3085,12 @@ def build_prepared_tree_descendant_regrounder(exp, *, model, corridors,
     (:func:`woof.static.corridor.origin_in_frame_cells`).
     """
     from woof.core.nest_relocation import (_DONOR_ALIGNMENT_FIELDS,
+                                            NEW_PLACEMENT_ALIGNMENT,
                                             RelocationRefusal,
                                             donor_alignment_check,
+                                            new_placement_initializer,
+                                            new_placement_receipt,
+                                            new_placement_transplant_receipt,
                                             relocatable_attrs,
                                             release_state_arrays,
                                             snapshot_state_to_host,
@@ -3080,12 +3195,21 @@ def build_prepared_tree_descendant_regrounder(exp, *, model, corridors,
         reconstruction = (factory(node, initializer=initializer, preparer=preparer)
                           if callable(factory) and getattr(node.state, "_streamed_domain", None) is not None
                           else None)
+        # The mover's step carried this descendant entirely off its old
+        # ground: a new placement of it (relocate_child's rule, one level
+        # down).  It is rebuilt from its own parent -- already standing on
+        # its new ground, parent-first -- with nothing of its state carried;
+        # the preparer sees the disjoint plan and fills its land state from
+        # that parent.
+        new_placement = bool(plan.disjoint and not restoring_checkpoint)
         if reconstruction is None:
-            source_state = snapshot_state_to_host(
+            source_state = (None if new_placement else snapshot_state_to_host(
                 node.state,
-                tuple(relocatable_attrs(node.state)) + _DONOR_ALIGNMENT_FIELDS)
+                tuple(relocatable_attrs(node.state)) + _DONOR_ALIGNMENT_FIELDS))
             release_state_arrays(node.state)
-            initialized = initializer(
+            build = (new_placement_initializer(initializer) if new_placement
+                     else initializer)
+            initialized = build(
                 node.cfg, node.parent,
                 scratch_arena=getattr(model, "_scratch_arena", None),
                 dycore_state_workspace=getattr(
@@ -3094,38 +3218,52 @@ def build_prepared_tree_descendant_regrounder(exp, *, model, corridors,
         else:
             source_state = reconstruction.capture_source(node)
             reconstruction.release_outgoing(node)
-            initialized = reconstruction.initialize(node.cfg, node.parent)
+            initialized = (reconstruction.initialize(node.cfg, node.parent,
+                                                     new_placement=True)
+                           if new_placement
+                           else reconstruction.initialize(node.cfg, node.parent))
 
         frame_width = int(
             getattr(initializer, "donor_alignment_frame_width", 0) or 0)
-        alignment = ({"pass": None, "reason": "checkpoint reconstruction; no state carried"}
-                     if restoring_checkpoint else donor_alignment_check(
-                         source_state=source_state, target_state=initialized.state,
-                         plan=plan, frame_width=frame_width))
-        if not restoring_checkpoint and not alignment["pass"]:
-            raise RelocationRefusal(
-                f"descendant d{grid_id:02d}'s re-grounded base state does "
-                f"not match its outgoing one on the overlap, so the two "
-                f"footprints do not share donor cells: {alignment}. The "
-                "ground displacement carried down from the mover is wrong, "
-                "or its corridor is anchored to a frame that moved.")
-        transplant = ({"checkpoint_reconstruction": True, "fields": {}}
-                      if restoring_checkpoint else transplant_overlap(
-                          source_state=source_state, target_state=initialized.state,
-                          plan=plan))
+        if restoring_checkpoint:
+            alignment = {"pass": None,
+                         "reason": "checkpoint reconstruction; no state carried"}
+        elif new_placement:
+            alignment = dict(NEW_PLACEMENT_ALIGNMENT)
+        else:
+            alignment = donor_alignment_check(
+                source_state=source_state, target_state=initialized.state,
+                plan=plan, frame_width=frame_width)
+            if not alignment["pass"]:
+                raise RelocationRefusal(
+                    f"descendant d{grid_id:02d}'s re-grounded base state does "
+                    f"not match its outgoing one on the overlap, so the two "
+                    f"footprints do not share donor cells: {alignment}. The "
+                    "ground displacement carried down from the mover is wrong, "
+                    "or its corridor is anchored to a frame that moved.")
+        if restoring_checkpoint:
+            transplant = {"checkpoint_reconstruction": True, "fields": {}}
+        elif new_placement:
+            transplant = new_placement_transplant_receipt()
+        else:
+            transplant = transplant_overlap(
+                source_state=source_state, target_state=initialized.state,
+                plan=plan)
         # The same two-point probe the mover gets; a descendant is the
         # control that made the mover's deficit legible in the first
         # place, so it has to be measurable the same way.
         from woof.core.nest_relocation import (
             overlap_prognostic_mismatches, relocation_probe_enabled)
         probe = None
-        if not restoring_checkpoint and relocation_probe_enabled():
+        if (not restoring_checkpoint and not new_placement
+                and relocation_probe_enabled()):
             probe = {"after_transplant": overlap_prognostic_mismatches(
                 source_state, initialized.state, plan)}
         post_transplant = getattr(reconstruction if reconstruction is not None else initializer,
                                   "post_transplant", None)
         post_receipt = (
-            None if post_transplant is None or (restoring_checkpoint and reconstruction is None)
+            None if post_transplant is None
+            or ((restoring_checkpoint or new_placement) and reconstruction is None)
             else post_transplant(
                 source_state=source_state, target_state=initialized.state,
                 plan=plan))
@@ -3155,6 +3293,8 @@ def build_prepared_tree_descendant_regrounder(exp, *, model, corridors,
 
         node.grid = getattr(initialized, "grid", node.grid)
         node.state = initialized.state
+        node._footprint_static_fields = getattr(initialized, "static_fields",
+                                                None)
         if reconstruction is not None:
             reconstruction.commit(node)
         # THE POST-MOVE SEAM, which a descendant needs exactly as much as
@@ -3181,6 +3321,11 @@ def build_prepared_tree_descendant_regrounder(exp, *, model, corridors,
             "static_fields": CORRIDOR_REBUILT_STATICS,
             "donor_alignment": alignment,
             "transplant": transplant,
+            **({"new_placement": True,
+                "reinitialization": new_placement_receipt(
+                    plan, static_provenance=CORRIDOR_REBUILT_STATICS,
+                    delta_parent_cells=delta_parent_cells)}
+               if new_placement else {}),
             "prognostic_overlap_probe": probe,
             "rk_seeds_refreshed": len(rk_seeds),
             "post_transplant": post_receipt,
@@ -3546,6 +3691,9 @@ def _spawn_leg_seconds(exp: ExperimentConfig) -> float:
     instant the tracker is already consulted, and already validated as a
     whole number of root steps), else the root's history interval, which
     is also where the reflectivity signal is stashed.
+
+    This is the lattice FIELD signals are read on.  A ``time`` trigger is
+    not read off it: :func:`spawn_leg_boundary` ends a leg on its instant.
     """
     cadence = getattr(getattr(exp, "relocation", None),
                       "cadence_seconds", None)
@@ -3588,12 +3736,12 @@ def _retarget_tree_schedule(model, active_exp: ExperimentConfig,
                             end_seconds: float, lbc_interval_s) -> None:
     """Re-aim the live tree at ``end_seconds`` over ``active_exp``.
 
-    The leg-boundary schedule surgery.  Clocks are minted fresh from the
-    new domain set and then carried to the tick the tree is actually at,
-    exactly as ``restore_tree_restart`` does across a checkpoint -- the
-    executor derives its resume period from the root clock, so a tree
-    whose clocks read the boundary resumes there rather than replaying.
-    A node with no clock is a newborn: it joins at the boundary.
+    The leg-boundary schedule surgery.  Each domain's calendar is resolved
+    over the new domain set and put into the clock the domain has, which
+    stays at the tick it is at -- the executor derives its resume period
+    from the root clock, so a tree whose clocks read the boundary resumes
+    there rather than replaying.  A node with no clock is a newborn: it
+    joins at the boundary.
     """
     from dataclasses import replace as _replace
 
@@ -3627,13 +3775,32 @@ def _retarget_tree_schedule(model, active_exp: ExperimentConfig,
         gid = int(node.cfg.grid_id)
         old = node.clock
         new = fresh[gid]
-        ticks = boundary_ticks if old is None else int(old.ticks)  # noqa: E501
-        new.ticks = ticks
-        new.step_count = max(
-            0, (ticks - new.spec.start_ticks) // new.spec.step_ticks)
-        if old is not None and getattr(old, "dtbc_fp32", None) is not None:
-            new.dtbc_fp32 = old.dtbc_fp32
-        node.clock = new
+        if old is None:
+            new.ticks = boundary_ticks
+            new.step_count = max(
+                0, (boundary_ticks - new.spec.start_ticks) // new.spec.step_ticks)
+            node.clock = new
+        else:
+            # THE DOMAIN KEEPS ITS CLOCK OBJECT.  Others hold it and read the
+            # model time off it: the root's lateral boundary
+            # (lateral_bc.bind_lateral_boundary_clock) and the tile and slab
+            # hooks of a tiled or split domain.  THE BREAKAGE THIS PREVENTS:
+            # the walk gave the node a new clock and left them the old one,
+            # which nothing advanced, so a run with a dormant nest kept the
+            # outermost domain's boundary at its first value for the whole
+            # forecast (3 km HRRR case: dry mass off by 71 Pa after 465 s and
+            # 213 Pa after 1395 s, 2 m temperature by 1.5 K), and one resumed
+            # from a checkpoint held the boundary of that instant instead.
+            if getattr(old, "adaptive_state", None) is None:
+                old.step_count = max(
+                    0, (int(old.ticks) - new.spec.start_ticks) // new.spec.step_ticks)
+                old.step_ticks, old.dt_fp32 = new.step_ticks, new.dt_fp32
+            # An adaptive clock's step and count and its controller's memory
+            # stay as they are, as restore_tree_restart carries them through
+            # a checkpoint.  Without them every leg took its first step at
+            # the configured time_step and climbed back at 5 % a step: on a
+            # 3 km HRRR parent a 24 s step fell to 15 s at each one.
+            old.spec, old.tick_den, old.run_ticks = new.spec, new.tick_den, new.run_ticks
         if old is None:
             refresh_model_time(node.state, new)
         from woof.ensemble.runtime_context import bind_reconstructed_member_node
@@ -4158,14 +4325,20 @@ def _leg_boundary_pass(model, spawn_runner, *, elapsed, writers,
     # its state stopped changing at attach.  Publishing here -- once per
     # leg boundary, only the planes a consumer reads -- is what makes the
     # watch see the running domain instead of the attach-time zeros.
-    planes = _spawn_consumer_planes()
-    _publish_consumer_planes(model, execute_kwargs.get("steppers"), planes)
-    record = spawn_runner.on_leg_boundary(model, t=elapsed)
+    # A boundary between two lattice ticks exists for a ``time`` trigger and
+    # reads no plane, so none is published and none is zeroed.
+    timed_only = not _on_leg_lattice(elapsed, leg)
+    planes = () if timed_only else _spawn_consumer_planes()
+    if planes:
+        _publish_consumer_planes(model, execute_kwargs.get("steppers"), planes)
+    record = spawn_runner.on_leg_boundary(
+        model, t=elapsed, **({"timed_only": True} if timed_only else {}))
     # The runner zeroed each parent's window on the STATE (its
     # "max since I last looked" reset).  The domain is the store, so the
     # zeroing has to reach it or the next fold accumulates on top of a
     # window the consumer already believes it spent.
-    _adopt_consumer_planes(model, execute_kwargs.get("steppers"), planes)
+    if planes:
+        _adopt_consumer_planes(model, execute_kwargs.get("steppers"), planes)
     if record is not None:
         retired_ids = record.get("retired_grid_ids", ())
         if retired_ids:
@@ -4221,12 +4394,21 @@ def _leg_boundary_pass(model, spawn_runner, *, elapsed, writers,
     return relocation_runner
 
 
+def _on_leg_lattice(elapsed: float, leg: float, *, tol: float = 1.0e-9) -> bool:
+    """Is ``elapsed`` a whole number of legs?"""
+    elapsed, leg = float(elapsed), float(leg)
+    if not math.isfinite(leg) or leg <= 0.0:
+        return False
+    return abs(elapsed - round(elapsed / leg) * leg) <= tol * max(1.0, abs(elapsed))
+
+
 def resume_boundary_due(model, spawn_runner, *, leg: float, total: float,
                         tol: float = 1.0e-9) -> bool:
     """Does this resume land ON a leg boundary the run has yet to evaluate?
 
     Checkpoints are written at PERIOD_BEGIN, always BEFORE the boundary
-    evaluation.  A checkpoint taken exactly on the leg lattice therefore
+    evaluation.  A checkpoint taken exactly on the leg lattice, or on the
+    instant of a ``time`` trigger that has not acted yet, therefore
     captures the state the straight run held when it reached
     :func:`_leg_boundary_pass` -- and a resume that skips straight into
     the next leg skips that evaluation FOREVER: the nest that would have
@@ -4235,10 +4417,10 @@ def resume_boundary_due(model, spawn_runner, *, leg: float, total: float,
 
     Four conditions, each of which makes the replay wrong if dropped:
     this must be a resume (a fresh run at t = 0 sits on the lattice too,
-    and the straight run does not evaluate there); the lattice must
-    actually be hit; there must be run left, because the last boundary of
-    a completed run was already taken; and the runner must still have
-    boundaries that can change the tree.
+    and the straight run does not evaluate there); the lattice or an
+    owed ``time`` trigger must actually be hit; there must be run left,
+    because the last boundary of a completed run was already taken; and the
+    runner must still have boundaries that can change the tree.
     """
     if not bool(getattr(model, "_resumed", False)):
         return False
@@ -4247,11 +4429,8 @@ def resume_boundary_due(model, spawn_runner, *, leg: float, total: float,
     elapsed = float(model.root.clock.elapsed_seconds)
     if elapsed <= tol or elapsed + tol >= float(total):
         return False
-    leg = float(leg)
-    if not math.isfinite(leg) or leg <= 0.0:
-        return False
-    offset = elapsed - round(elapsed / leg) * leg
-    return abs(offset) <= tol * max(1.0, abs(elapsed))
+    return (_on_leg_lattice(elapsed, leg, tol=tol)
+            or spawn_runner.timed_action_owed(elapsed, tol=tol))
 
 
 def spawn_leg_boundary(spawn_runner, elapsed, *, leg, total,
@@ -4277,9 +4456,13 @@ def spawn_leg_boundary(spawn_runner, elapsed, *, leg, total,
       .next_decision_time`) -- take the next tick of the leg lattice,
       unchanged.
 
-    The returned boundary always lands ON the leg lattice: a leg length
-    is validated as a whole number of root steps and the schedule builder
-    needs one, so a horizon between two ticks rounds UP to the next.
+    A boundary a FIELD is read at always lands on the leg lattice: a leg
+    length is validated as a whole number of root steps and the schedule
+    builder needs one, so a horizon between two ticks rounds UP to the next.
+    A ``time`` trigger reads no field, so its instant is taken where it was
+    declared, on its own root step (:meth:`~woof.core.spawn_runner
+    .SpawnRunner.next_timed_instant`), and the walk then returns to the
+    lattice.
 
     ``relocation_cadence_s`` pins the boundary to a live follower's own
     cadence.  The leg length already IS that cadence when the config sets
@@ -4292,8 +4475,11 @@ def spawn_leg_boundary(spawn_runner, elapsed, *, leg, total,
         return total
     if not spawn_runner.needs_boundaries:
         return total
+    timed = spawn_runner.next_timed_instant(elapsed)
+    if timed is None or timed + tol >= total:
+        timed = total
     if not math.isfinite(leg) or leg <= 0.0:
-        return total
+        return timed
     lattice = min(total, (math.floor(elapsed / leg) + 1) * leg)
     horizon = spawn_runner.next_decision_time(elapsed)
     if horizon is None:
@@ -4308,7 +4494,7 @@ def spawn_leg_boundary(spawn_runner, elapsed, *, leg, total,
             boundary = min(
                 boundary,
                 min(total, (math.floor(elapsed / cadence) + 1) * cadence))
-    return boundary
+    return min(boundary, timed)
 
 
 def _accumulate_leg_report(total, leg):
@@ -4337,7 +4523,8 @@ def walk_spawn_legs(model, exp: ExperimentConfig, data: CaseDataConfig, *,
     The production consumer of
     :meth:`woof.core.spawn_runner.SpawnRunner.on_leg_boundary`.  While
     a watch is still pending the walk stops every
-    :func:`_spawn_leg_seconds`, asks, and either continues or activates;
+    :func:`_spawn_leg_seconds`, and on every ``time`` trigger's own
+    instant, asks, and either continues or activates;
     once nothing is pending it runs straight to the end in one leg, so
     the common shape is "a few cheap root-only legs, then the whole rest
     of the forecast".
@@ -5163,7 +5350,7 @@ def integrate_prepared_case(
         history_selection=None, history_begin_s: float = 0.0,
         history_end_s: float | None = None,
         restart_interval_s: float | None = None, progress_callback=None,
-        auto_epssm=None,
+        auto_epssm=None, exact_step=None,
         write_final_output: bool = False,
         preserved_forcing_prefix: bool = False,
         health_debug: bool = False,
@@ -5491,6 +5678,14 @@ def integrate_prepared_case(
         cadence_change = dict(
             history_interval2_steps=whole_step_count(cfg.history_interval2_s, cfg.dt, "history_interval2_s"),
             history_interval_change_step=round(cfg.history_interval_change_s / cfg.dt))
+    from woof.parent_strip import strip_output
+    strip_cfg = dataclass_replace(cfg, dt=cfg.dt if exact_step is None else exact_step,
+                                  run_seconds=run_seconds)
+    strips = strip_output(output_dir, strip_cfg, start_time, lambda: prepared.grid.latlon_mass(),
+                          resume_step=start_outer_step if restart_path is not None else None,
+                          restart_path=restart_path)
+    if strips is not None:
+        strips.capture(start_outer_step, state, stepper)
     hydro_forecast_started = time.perf_counter()
     for outer_step in range(start_outer_step, outer_steps):
         outer_started = time.perf_counter()
@@ -5588,10 +5783,12 @@ def integrate_prepared_case(
             interior_w_max = max(
                 interior_w_max, report["interior_w_max"])
             if not nan_free:
+                from woof.vertical_step import stop_advice
                 raise RuntimeError(
                     "real-case integration produced a non-finite state at "
                     f"dynamics substep "
-                    f"{dynamics_substeps * outer_step + substep + 1}")
+                    f"{dynamics_substeps * outer_step + substep + 1}"
+                    + stop_advice(integration_cfg, state))
             # ``report["nan"]`` is decided by u_max/w_max/th_max alone, so
             # it cannot see a collapsed or folded model layer: geopotential
             # is not one of those three fields, and a mass cell whose live
@@ -5606,13 +5803,15 @@ def integrate_prepared_case(
             # the GEOMETRY is not, and the two want different sentences.
             step_cfl = report["cfl"]
             if step_cfl is not None and not math.isfinite(float(step_cfl)):
+                from woof.vertical_step import stop_advice
                 raise RuntimeError(
                     "real-case integration produced a non-finite vertical "
                     "Courant number at dynamics substep "
                     f"{dynamics_substeps * outer_step + substep + 1}: a "
                     "model layer's live thickness is non-positive or "
                     "non-finite (a collapsed or folded geopotential "
-                    "column), which no field maximum can report")
+                    "column), which no field maximum can report"
+                    + stop_advice(integration_cfg, state))
         # Both of these are the DOMAIN's, and under a host store the domain
         # is not on ``state``: its call counts live on the sweep's carried
         # clock and its swdown maximum is in the store.
@@ -5628,6 +5827,8 @@ def integrate_prepared_case(
         if step_swdown_peak > swdown_peak:
             swdown_peak = step_swdown_peak
             swdown_peak_time = forcing_time
+        if strips is not None:
+            strips.capture(outer_step + 1, state, stepper)
         if history_output_due(outer_step, output_outer_steps,
                               final_outer_step=final_output_step,
                               history_begin_outer_step=history_begin_step,
@@ -5656,6 +5857,11 @@ def integrate_prepared_case(
             valid = start_time + timedelta(seconds=(outer_step + 1) * cfg.dt)
             checkpoint_path = (
                 output_dir / restart_filename(valid, f"d{domain_id:02d}"))
+            checkpoint_header = auto_epssm_header(domain_id, auto_epssm)
+            if exact_step is not None and (strips is not None or exact_step.denominator != 1):
+                checkpoint_header.update(step_num=exact_step.numerator, step_den=exact_step.denominator)
+            if strips is not None:
+                checkpoint_header["parent_strips"] = strips.checkpoint()
             checkpoint_started = time.perf_counter()
             trackers = {
                 "nan_free": nan_free,
@@ -5674,11 +5880,11 @@ def integrate_prepared_case(
                 # forgery that passes every check in the reader.
                 last_checkpoint = stepper.write_restart(
                     checkpoint_path, cfg, run_trackers=trackers,
-                    tree_header=auto_epssm_header(domain_id, auto_epssm) or None).path
+                    tree_header=checkpoint_header or None).path
             else:
                 last_checkpoint = write_restart(
                     checkpoint_path, state, cfg, run_trackers=trackers,
-                    tree_header=auto_epssm_header(domain_id, auto_epssm) or None,
+                    tree_header=checkpoint_header or None,
                     **({'preserved_forcing_prefix': True} if preserved_forcing_prefix else {}))
             _restart_written(
                 step_log, domain_id=domain_id, valid_time=valid,
@@ -5712,6 +5918,8 @@ def integrate_prepared_case(
                     dt=float(cfg.dt))
             except Exception:  # noqa: BLE001 - telemetry never fails a run
                 pass
+    if strips is not None:
+        strips.close()
     _finalizing_progress(progress_callback, "synchronize-device")
     cp.cuda.runtime.deviceSynchronize()
     from woof.hydro.forecast_products import finalize_forecast as finalize_hydro
@@ -6161,6 +6369,7 @@ def _publish_receipt(outdir, name: str, document) -> Path:
     return path
 
 
+@tile_pool_scope()
 def run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
                    restart=None, progress_callback=None,
                    health_debug: bool = False
@@ -6184,7 +6393,7 @@ def run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
         return _run_experiment(exp, data, outdir, restart=restart,
                                progress_callback=progress_callback,
                                health_debug=health_debug)
-    from woof.progress_log import ProgressOptions
+    from woof.progress_log import ProgressOptions, StepLogResume
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     # A member run under an ensemble capture writes transient histories that
@@ -6199,7 +6408,8 @@ def run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
         run_seconds=float(exp.run_seconds),
         # One scalar for the whole run (Registry scope 1), read off the
         # root exactly as the tree runner reads it.
-        adaptive_dt=bool(exp.root.run.use_adaptive_time_step))
+        adaptive_dt=bool(exp.root.run.use_adaptive_time_step),
+        resume=StepLogResume.from_checkpoint(restart))
     started = time.perf_counter()
     try:
         from contextlib import ExitStack
@@ -6238,6 +6448,9 @@ def _run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
     """
     from woof.core.storm_scale_fast import validate_experiment_door
     validate_experiment_door(exp)
+    from woof.core import arwen_plus
+    arwen_plus.activate()
+    arwen_plus.validate_experiment(exp)
     from woof.experiment import _bind_physics_params
     exp = _bind_physics_params(exp, "woof.runtime.run_experiment")
     if restart is not None:
@@ -6412,6 +6625,7 @@ def _run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
                 estimate=resident_estimate)
             _streaming.admit_pinned_road(dc.run, single_tiles, single_decision,
                                          machine=admission_machine)
+            _streaming.limit_tile_pool(single_tiles, single_decision)
             if not (single_decision.stream and single_decision.store == "host"):
                 _streaming.admit_resident_road(
                     exp, single_decision, machine=admission_machine,
@@ -6533,7 +6747,7 @@ def _run_experiment(exp: ExperimentConfig, data: CaseDataConfig, outdir, *,
             history_selection=resolve(exp.output, dc.output),
             history_begin_s=dc.history_begin_s, history_end_s=dc.history_end_s,
             restart_interval_s=exp.restart_interval_s,
-            auto_epssm=exp.auto_epssm,
+            auto_epssm=exp.auto_epssm, exact_step=exp.dt_exact(dc.grid_id),
             restart_path=restart, progress_callback=progress_callback,
             health_debug=health_debug, feedback=experimental_feedback,
             stepper=single_stepper, step_observer=step_observer,

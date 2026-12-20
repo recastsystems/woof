@@ -587,15 +587,18 @@ def test_the_fit_is_the_wizards_answer_in_plain_words(gui):
 def test_the_start_up_warm_call_answers_the_first_page_without_a_second_engine_start(gui):
     server, runner = gui
     gate = threading.Event()
+    asked = threading.Event()
     plain = runner.query
 
     def slow(argv, **kwargs):
+        if "--sources" in argv:
+            asked.set()
         gate.wait(5)
         return plain(argv, **kwargs)
 
     runner.query = slow
     warm = server.api.warm()
-    time.sleep(0.2)
+    assert asked.wait(60)       # the warm call's source list is out to the engine
     answers = []
     asker = threading.Thread(target=lambda: answers.append(request(server, "GET", "/api/sources")))
     asker.start()

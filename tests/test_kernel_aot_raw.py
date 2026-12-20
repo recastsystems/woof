@@ -251,8 +251,8 @@ def test_plan_aot_hint_uses_real_pack_validation_and_single_flight(
         selections.append(result[1])
         return result
 
-    def image_bytes(row):
-        result = real_image(row)
+    def image_bytes(self, row):
+        result = real_image(self, row)
         images.append(result)
         return result
 
@@ -267,7 +267,7 @@ def test_plan_aot_hint_uses_real_pack_validation_and_single_flight(
 
     monkeypatch.setattr(kernel_pack, "read", read)
     monkeypatch.setattr(aot.Pack, "select", select)
-    monkeypatch.setattr(aot.Pack, "image", staticmethod(image_bytes))
+    monkeypatch.setattr(aot.Pack, "image", image_bytes)
     monkeypatch.setattr(aot, "mark", lambda *args, **kwargs: marks.append((args, kwargs)))
     monkeypatch.setattr(kernel_plan, "_compiler", lambda: compiler)
     monkeypatch.setattr(kernel_plan, "compiler_identity", lambda: identity)

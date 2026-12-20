@@ -21,9 +21,9 @@ def test_coverage_and_native_clock_refuse_before_download(cycle,hours):
 def test_annual_files_switch_distribution_and_keep_year_boundary():
     times = cf.validate_window("20crv3-cf",datetime(1980,12,31,21),3,3)
     rows = cf.plans("20crv3-cf",times,fetch.parse_area("25,-110,50,-75"))
-    assert len(rows) == 28
+    assert len(rows) == 32
     assert "/prsSI/air.1980.nc?" in rows[0]["url"]
-    assert "/prsMO/air.1981.nc?" in rows[13]["url"]
+    assert "/prsMO/air.1981.nc?" in rows[15]["url"]
     assert rows[-2]["url"].endswith("timeInvariantSI/hgt.sfc.nc")
     assert rows[-1]["url"].endswith("timeInvariantSI/land.nc")
     query = parse_qs(urlsplit(rows[0]["url"]).query)
@@ -95,7 +95,7 @@ def test_managed_cache_recovers_changed_requests_and_damaged_receipts(tmp_path, 
     kwargs = dict(source="20crv3-cf",cycle=datetime(1925,3,18,12),hours=3,cadence=3,
                   area=fetch.parse_area("25,-110,50,-75"),out=tmp_path / "inputs",workers=1)
     first = cf.acquire(**kwargs)
-    assert len(downloads) == 15 and len(bindings) == 1
+    assert len(downloads) == 17 and len(bindings) == 1
     from woof.go_cli import managed_download_dir
     request = {"source":"20crv3-cf","cycle":"1925-03-18T12","hours":3,"cadence":3,"area":"25,-110,50,-75"}
     managed = managed_download_dir(tmp_path / "case",request)
@@ -112,7 +112,7 @@ def test_managed_cache_recovers_changed_requests_and_damaged_receipts(tmp_path, 
     original = (kwargs["out"] / "hgt.1925.nc").read_bytes()
     kwargs["area"] = fetch.parse_area("20,-110,50,-75")
     last = cf.acquire(**kwargs)
-    assert len(downloads) == 16 and len(bindings) == 4
+    assert len(downloads) == 18 and len(bindings) == 4
     assert last["request"] != first["request"]
     assert any(path.read_bytes() == original for path in kwargs["out"].glob("hgt.1925.nc.previous-request*"))
     handoff = json.loads((kwargs["out"] / "prep-arguments.json").read_text())
@@ -130,7 +130,7 @@ def _subset_edges(area):
     rows = [item for item in cf.plans("20crv3-cf", times, fetch.parse_area(area)) if item["primary"]]
     edges = {(parse_qs(urlsplit(item["url"]).query)["west"][0],
               parse_qs(urlsplit(item["url"]).query)["east"][0]) for item in rows}
-    assert len(rows) == 13 and len(edges) == 1
+    assert len(rows) == 15 and len(edges) == 1
     return edges.pop()
 
 

@@ -603,16 +603,41 @@ class ConfirmRow:
         )
 
 
+#: How long a feature may go unseen and its track still be followed, for a
+#: row that does not say (track.track_lost): one missed frame, and no more
+#: than two hours past the next frame.  These are the convective rows' own
+#: values, so a document written before these keys existed gets the
+#: stricter rule and never the open-ended track they replaced.
+DEFAULT_MAXIMUM_MISSED_FRAMES = 1
+DEFAULT_MAXIMUM_GAP_HOURS = 2.0
+
+
 @dataclass(frozen=True)
 class TrackRow:
+    """How one row's features are joined into tracks.
+
+    ``maximum_missed_frames`` and ``maximum_gap_hours`` end a track whose
+    feature is lost (track.track_lost gives the rule and the breakage it
+    prevents): a track that no feature has joined for more frames of the
+    history than the first, or, past the next frame, for longer than the
+    second, takes no later feature.
+    """
+
     maximum_speed_km_per_hour: float
     minimum_frames: int
+    maximum_missed_frames: int = DEFAULT_MAXIMUM_MISSED_FRAMES
+    maximum_gap_hours: float = DEFAULT_MAXIMUM_GAP_HOURS
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], metric_id: str) -> "TrackRow":
         _refuse_unknown(
             raw,
-            ("maximum_speed_km_per_hour", "minimum_frames"),
+            (
+                "maximum_speed_km_per_hour",
+                "minimum_frames",
+                "maximum_missed_frames",
+                "maximum_gap_hours",
+            ),
             f"metric {metric_id!r} track row",
         )
         frames = int(raw.get("minimum_frames", 1))
@@ -621,12 +646,24 @@ class TrackRow:
                 f"metric {metric_id!r}: minimum_frames={frames}; a track needs at "
                 "least one frame to exist at all"
             )
+        missed = raw.get("maximum_missed_frames", DEFAULT_MAXIMUM_MISSED_FRAMES)
+        if isinstance(missed, bool) or not isinstance(missed, int) or missed < 0:
+            raise SwathDocumentError(
+                f"metric {metric_id!r}: maximum_missed_frames={missed!r}; it counts "
+                "the history frames a track may go with no feature joined and still "
+                "be followed, so it is a whole number, zero or more"
+            )
         return cls(
             maximum_speed_km_per_hour=_positive(
                 raw.get("maximum_speed_km_per_hour"),
                 f"metric {metric_id!r} maximum_speed_km_per_hour",
             ),
             minimum_frames=frames,
+            maximum_missed_frames=missed,
+            maximum_gap_hours=_positive(
+                raw.get("maximum_gap_hours", DEFAULT_MAXIMUM_GAP_HOURS),
+                f"metric {metric_id!r} maximum_gap_hours",
+            ),
         )
 
 

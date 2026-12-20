@@ -1471,7 +1471,7 @@ fn compute_prepared_windowed_products(
 
         for (index, &product) in planned_products.iter().enumerate() {
             pending.push_back(
-                scope.spawn(move || -> Result<WindowedComputeOutcome, io::Error> {
+                rustwx_render::threads::spawn_scoped(scope, move || -> Result<WindowedComputeOutcome, io::Error> {
                     let computed = if product.is_qpf() {
                         compute_qpf_product(product, forecast_hour, grid, apcp_by_hour)
                     } else if product.is_wind10m() {
@@ -1728,7 +1728,7 @@ fn run_hrrr_windowed_batch_from_prepared_with_total_start(
 
         for (index, prepared_product) in prepared_products.iter().enumerate() {
             pending.push_back(
-                scope.spawn(move || -> Result<WindowedProductOutcome, io::Error> {
+                rustwx_render::threads::spawn_scoped(scope, move || -> Result<WindowedProductOutcome, io::Error> {
                     let product = prepared_product.product;
                     let computed = cropped_windowed_field_for_domain(
                         &prepared_product.computed,

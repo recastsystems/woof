@@ -1365,7 +1365,8 @@
         "radiation: TEMPO's clouds reach RRTMGP through the Thompson branch of GFS_rrtmgp_cloud_mp with TEMPO's effective radii (ccpp-physics 8b1a0085 has no TEMPO branch there); SAMF's sub-grid convective cloud is smeared into the grid-mean cloud (doGP_smearclds) and not handed to RRTMGP as its own optics (doGP_sgs_cnv off)",
         "stochastics: GFS_stochastics and GFS_physics_post are called and leave the state as it is (no stochastic scheme is on in this configuration)",
         "levels: 55 by default; the 127-level grid to 79.3 km (--vertical-spec gfs-v17-l127) is offered: gfs_v17 ran 24 h on it at 120 km on a 32 GB card and at 60 km on a 96 GB card (84,199 MiB at its peak)",
-        "start: Noah-MP and NSST start cold from the GFS analysis (noahmp_init of GFS_phys_time_vary), not from a GFS restart",
+        "start: Noah-MP and NSST start cold from the GFS analysis (noahmp_init of GFS_phys_time_vary), not from a GFS restart; its water table is 2.5 m (aquifer 4900 mm) on every land cell, and GPUWM_HEX_GFS_V17_WATER_TABLE_BALANCE=1 (experimental) puts it where the 1-2 m soil layer is in balance with it",
+        "land: with gpuwm 3.0.16 Noah-MP's Jarvis canopy resistance takes the air temperature (as Noah's sflx.f does), in fast numerics; its thermal roughness stays as NOAA wrote it; NOAA's code as written ran short vegetation on dry afternoon land to 60 to 85 C skin (GPUWM_GFS_V17_LAND_HEAT=0 or strict numerics runs it as written)",
         "restart: a resumed run continues bit for bit: its history and GFS-format files equal a straight run's (one card, GFS 2024-05-21 00Z: 60 km with the opt-in binary32 pool, 3 h against 1.5 h + 1.5 h; 120 km, 3 h against 1.8 h + 1.2 h, strict, fast and binary32 pool); the GFS-format stream's running averages and extremes continue across the resume",
         "settings: where the CCPP SCM namelist of the same suite file is not GFS v17's configuration (dt_inner, lradar, progsigma, min_seaice, cdmbgwd, do_rrtmgp, ldiag3d, fhswr, fhlwr) the value is UFS's own, from NOAA-EMC/global-workflow be3c205 or ufs-weather-model f268a330, named in its source; two are our settings: fhzero 1 (hourly buckets for the hourly history; GFS v17 runs 6) and the 55-level grid at 60 km"
       ],
@@ -1999,6 +2000,10 @@
           "mp_thompson_aerosols": {
             "module": "thompson_aero_v842",
             "call": "run_slot",
+            "corrections": [
+              "WB1",
+              "WB3"
+            ],
             "bind": "bind_native_pools",
             "constant_aliases": {
               "R_d": "r_d",
@@ -2015,6 +2020,7 @@
             "module": "thompson_v842",
             "call": "run_slot",
             "corrections": [
+              "WB1",
               "WB3"
             ],
             "bind": "bind_native_pools",
@@ -2820,7 +2826,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",
@@ -6427,7 +6433,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",

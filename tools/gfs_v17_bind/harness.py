@@ -104,6 +104,8 @@ def main():
     ap.add_argument("--save", action="store_true", help="write our fields of each compared slot as .npz")
     ap.add_argument("--drag-overrides", default='{"knob_ugwp_tauamp": 7.75e-3}')
     a = ap.parse_args()
+    # the Fortran ran Noah-MP as written; a forecast takes the land heat correction (woof.core.noahmp_gfs)
+    os.environ.setdefault("WOOF_GFS_V17_LAND_HEAT", "0")
     import cupy as cp
     from woof.core import gfs_group as G
     from woof.core import gfs_v17_bind as B

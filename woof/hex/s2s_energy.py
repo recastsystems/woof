@@ -8,6 +8,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -112,9 +113,10 @@ def forcing_objects(surface):
 
 
 def probe_object(obj):
+    from .net_retry import retrying
     attempts = []
     for url in obj["urls"]:
-        try:
+        def probe(url=url):
             request = urllib.request.Request(url, headers={"Range": "bytes=0-15"})
             with urllib.request.urlopen(request, timeout=30) as response:
                 prefix = response.read(16)
@@ -123,7 +125,10 @@ def probe_object(obj):
                     raise ValueError("expected a 206 GRIB prefix and exact object Content-Range")
                 return {**obj, "status": "available", "url": url, "bytes": int(match[1]),
                         "prefix_sha256": hashlib.sha256(prefix).hexdigest(), "attempts": attempts}
-        except (OSError, ValueError) as error:
+        try:
+            # A reset or a 5xx is asked again before the address counts as missing (woof.hex.net_retry).
+            return retrying(probe)
+        except (OSError, ValueError, http.client.HTTPException) as error:
             attempts.append({"url": url, "error": str(error)})
     return {**obj, "status": "missing", "attempts": attempts}
 

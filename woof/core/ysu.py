@@ -115,10 +115,13 @@ def _borrow_ysu_workspace(ws_floats: int) -> cp.ndarray:
     stream = cp.cuda.get_current_stream()
     if stream.ptr and stream.is_capturing():
         # A captured launch keeps this address: the array lives as long as
-        # the process (device_cache.retain_if_capturing), never handed to an
-        # eager call.
-        from woof.core.device_cache import retain_if_capturing
-        return retain_if_capturing(cp.empty(ws_floats, dtype=DTYPE))
+        # the process, one per capturing stream and size, never handed to an
+        # eager call (device_cache.capture_scratch).
+        from woof.core.device_cache import capture_scratch, keep_capture_scratch
+        key, kept = capture_scratch("ysu_workspace", ws_floats, DTYPE)
+        if kept is not None:
+            return kept
+        return keep_capture_scratch(key, cp.empty(ws_floats, dtype=DTYPE))
     key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
     buf = _YSU_WORKSPACE_CACHE.get(key)
     if buf is None or buf.size < ws_floats:
@@ -378,9 +381,10 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
     reuse_ws = (regional_speed.ysu_reuse_enabled()
                 and not ENABLED
                 and launch_observer.OBSERVER is None)
-    from woof.core.device_cache import retain_if_capturing
-    ws = (_borrow_ysu_workspace(ws_floats) if reuse_ws
-          else retain_if_capturing(cp.empty(ws_floats, dtype=DTYPE)))
+    from woof.core.device_cache import stream_capturing
+    # Inside a graph capture the work space is the capture's retained one.
+    ws = (_borrow_ysu_workspace(ws_floats) if (reuse_ws or stream_capturing())
+          else cp.empty(ws_floats, dtype=DTYPE))
     try:
         for lo in range(0, ncol, tile):
             count = min(tile, ncol - lo)

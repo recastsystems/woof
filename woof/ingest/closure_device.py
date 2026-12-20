@@ -304,13 +304,13 @@ def thompson_cold_start_moment_closure(state, state_xp, cfg, inverse_density,
     """Close bounded chunks and publish only after the same global validations."""
     import cupy as cp
     from types import SimpleNamespace
-    from woof.boundary_fields import COLD_START_SEEDED_NUMBERS
+    from woof.boundary_fields import cold_start_number_pairs
 
     if isinstance(chunk_cells, bool) or not isinstance(chunk_cells, (int, np.integer)) or chunk_cells < 1:
         raise ValueError("cold-start chunk_cells must be a positive integer")
     chunk_cells = min(int(chunk_cells), COLD_START_CHUNK_CELLS)
 
-    pairs = COLD_START_SEEDED_NUMBERS[int(cfg.mp_physics)]
+    pairs = cold_start_number_pairs(cfg)
     size = inverse_density.size
     alt_flat = inverse_density.ravel()
     # Count inverse-density refusals over the whole domain before changing it.
@@ -339,7 +339,7 @@ def thompson_cold_start_moment_closure(state, state_xp, cfg, inverse_density,
         if aerosol is None:
             return None
         return cp.asarray(aerosol.flat[start:stop]) if host_state else aerosol[start:stop]
-    if int(cfg.mp_physics) == 28:
+    if ("qc", "nc") in pairs:
         surface_count = nan_count = 0
         for start in range(0, size, chunk_cells):
             stop = min(size, start + chunk_cells)
@@ -357,7 +357,7 @@ def thompson_cold_start_moment_closure(state, state_xp, cfg, inverse_density,
             nan_count += int(cp.count_nonzero(surface == 2))
         if land is None and surface_count:
             raise ValueError(
-                "mp_physics=28 cold start: "
+                f"mp_physics={int(cfg.mp_physics)} cold start: "
                 f"{surface_count} cloudy cell(s) carry no aerosol, and real.exe's make_DropletNumber then "
                 "sizes the droplets by land or water (XLAND), but this "
                 "initialization was given no target LANDMASK; pass "

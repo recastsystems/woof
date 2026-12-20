@@ -478,6 +478,15 @@ pub fn compute_mean_wind(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult
                 h_prof.push(h_agl[idx]);
             }
 
+            // gpuwm local correction (tools/rustwx/VENDOR.md, 2026-12-17): a
+            // column with a missing height has no layer to average, and its
+            // mean wind is missing.  `mean_wind` interpolates to the layer's
+            // edges and unwraps the result, which a NaN height leaves `None`,
+            // so every column outside a hex region's circle panicked and the
+            // whole plane was dropped from every hex regional frame.
+            if h_prof.len() < 2 || h_prof.iter().any(|h| !h.is_finite()) {
+                return (ij, f64::NAN, f64::NAN);
+            }
             let (mu, mv) = crate::met::wind::mean_wind(&u_prof, &v_prof, &h_prof, bottom, top);
             (ij, mu, mv)
         })

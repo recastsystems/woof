@@ -48,7 +48,7 @@ fn admissible(value: f64, minimum: f64, maximum: f64) -> bool {
 
 /// `f(0..count)` on `workers` threads pulling one index at a time; the
 /// results come back in index order.
-fn parallel_map<R: Send, F>(count: usize, workers: usize, f: F) -> Vec<R>
+pub(crate) fn parallel_map<R: Send, F>(count: usize, workers: usize, f: F) -> Vec<R>
 where
     F: Fn(usize) -> R + Sync,
 {
@@ -59,16 +59,19 @@ where
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<R>>> = (0..count).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= count {
-                    break;
-                }
-                let value = f(index);
-                *slots[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(value);
-            });
-        }
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        break;
+                    }
+                    let value = f(index);
+                    *slots[index].lock().unwrap_or_else(|p| p.into_inner()) = Some(value);
+                })
+            })
+            .collect();
+        crate::parallel::join_all(handles);
     });
     slots
         .into_iter()

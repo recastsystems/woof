@@ -166,9 +166,13 @@ def _borrow_mynn_scalar_work(size: int) -> cp.ndarray:
     """Per-(device, thread, stream) reusable scalar-diffusion scratch (PTDS-safe)."""
     stream = cp.cuda.get_current_stream()
     if stream.ptr and stream.is_capturing():
-        # Kept alive for the captured graph's replays (device_cache.retain_if_capturing).
-        from woof.core.device_cache import retain_if_capturing
-        return retain_if_capturing(cp.empty(size, dtype=DTYPE))
+        # Kept alive for the captured graph's replays, one per capturing stream
+        # and size (device_cache.capture_scratch).
+        from woof.core.device_cache import capture_scratch, keep_capture_scratch
+        key, kept = capture_scratch("mynn_scalar_work", size, DTYPE)
+        if kept is not None:
+            return kept
+        return keep_capture_scratch(key, cp.empty(size, dtype=DTYPE))
     key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
     buf = _MYNN_SCALAR_WORK.get(key)
     if buf is None or buf.size < size:
@@ -339,18 +343,36 @@ def mynn_pbl_step(
         # takes the same branch (one WRF tile spanning the domain).
         options = dict(options, initialize_qke=bool(
             float(cp.max(source["qke"][0])) < float(DTYPE(0.0002))))
+    from woof.core import mynn_w30
+    w30 = mynn_w30.enabled()
+    if w30:
+        mynn_w30.check_version(options.get("bl_mynn_version", "wrf_461"))
     piece = mynn_column_pieces(ncol, chunk)
     if scalar_diffusion_on:
         from woof.core.mynn_scalar_mix_gpu import scalar_pblmix_columns_cuda
         from woof.core import regional_speed as _rs
         need = piece * (5 * nz + 1)
-        from woof.core.device_cache import retain_if_capturing
+        from woof.core.device_cache import stream_capturing
+        # Inside a graph capture the work is the capture's retained one.
         scalar_work = (_borrow_mynn_scalar_work(need)
-                       if _rs.mynn_scratch_enabled()
-                       else retain_if_capturing(cp.empty(need, dtype=DTYPE)))
+                       if (_rs.mynn_scratch_enabled() or stream_capturing())
+                       else cp.empty(need, dtype=DTYPE))
+    # ARWEN_PLUS (experimental, opt-in): the warm gsd_41 step in eleven launches, read and written in place.
+    from woof.core import arwen_plus
+    fused = None
+    if arwen_plus.on("ARWEN_PLUS_MYNN"):
+        from woof.core import arwen_plus_mynn
+        if arwen_plus_mynn.applies(options, source, initflag=initflag, stochastic=bool(stochastic)):
+            fused = arwen_plus_mynn.columns
     for lo in range(0, ncol, piece):
         hi = min(lo + piece, ncol)
         n = hi - lo
+        if fused is not None:
+            fused(lo, hi, work=work, source=source, flat_columns=flat_columns, out_state=out_state,
+                  flat_tendencies=flat_tendencies, fields=fields, dx=dx, delt=delt, options=options,
+                  scalars=((qn_source, qn_out, MYNN_MIXSCALARS_QN, scalar_work)
+                           if scalar_diffusion_on else None))
+            continue
         stage = work.group(SLOT_STAGE_LAYER, MYNN_PBL_STAGE_LAYERS, (n, nz))
         # The generated routes' pack reads any strided input, so only the
         # mixing ratios the specific-content conversion and post_run use are
@@ -385,6 +407,11 @@ def mynn_pbl_step(
                        ("dz", "u", "v", "w", "th", "p", "exner", "rho", "tk")})
         if options.get("bl_mynn_version", "wrf_461") == "gsd_41":
             values.update({name: stage[name] for name in ("qv", "qc", "qi")})
+        if w30:
+            # WOOF_MYNN_W30=1: the columns are dry mixing ratios over dry-air
+            # density, in and out; no conversion either way.
+            values.update({"s" + name: stage[name] for name in ("qv", "qc", "qi", "qs")})
+            stage["rho"][...] = stage["rho"] / (DTYPE(1.0) + stage["qv"])
         for solver_name in _STATE_FIELD:
             values[solver_name] = staged(solver_name)
         if options.get("bl_mynn_tkeadvect", False):
@@ -422,11 +449,12 @@ def mynn_pbl_step(
         # vapour and keeps its in-cloud QC_BL as written.
         if wrf480:
             from woof.core.mynn480_gpu import post_run
-            post_run(stage, out, delt)
+            post_run(stage, out, delt, column_mass=options.get("mynn_column_mass", False))
         elif wrf471:
             from woof.core.mynn471_gpu import post_run
-            post_run(stage, out, delt, icloud=options.get("icloud_bl",1))
-        else:
+            post_run(stage, out, delt, icloud=options.get("icloud_bl",1),
+                     column_mass=options.get("mynn_column_mass", False))
+        elif not w30:
             mynn_pbl_kernel("mynn_wrapper_from_specific",
                         options.get("bl_mynn_version", "wrf_461"))(
             (blocks,), (_TPB,),
@@ -495,6 +523,8 @@ def mynn_pbl_step(
     # copied each output into its state field or tendency slot.
     work.close()
     result = dict(tendencies)
+    if w30:
+        mynn_w30.check_step(result, fields, options.get("bl_mynn_version", "wrf_461"))
     result.update(qn_out)
     return result
 

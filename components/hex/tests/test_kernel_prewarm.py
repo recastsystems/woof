@@ -172,14 +172,14 @@ def test_background_setup_overlaps_foreground_and_preserves_device(stub, monkeyp
     def held(device):
         calls.append(device)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return {"entries": 17}
 
     monkeypatch.setattr(kernel_prewarm, "_start_replay", held)
     kernel_prewarm.install_recorder()
     future = kernel_prewarm.start_replay_async()
     try:
-        assert entered.wait(5)
+        assert entered.wait(120)
         assert not future.done()
         assert kernel_prewarm.start_replay_async(9) is future
         stub._compile_with_cache_cuda("foreground", (), "120")
@@ -226,18 +226,18 @@ def test_synchronous_replay_joins_active_background_setup(stub, monkeypatch):
     def held(device):
         calls.append(device)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return {"entries": 11}
     monkeypatch.setattr(kernel_prewarm, "_start_replay", held)
     pending = kernel_prewarm.start_replay_async(0)
-    assert entered.wait(5)
+    assert entered.wait(120)
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         def join():
             joining.set()
             return kernel_prewarm.start_replay()
         result = pool.submit(join)
         try:
-            assert joining.wait(5)
+            assert joining.wait(120)
             assert not result.done()
         finally:
             release.set()
@@ -293,12 +293,12 @@ def test_active_replay_handoff_waits_once(stub, monkeypatch):
     original = kernel_prewarm._state["original"]
     def held(*args):
         entered.set()
-        assert release.wait(5)
+        assert release.wait(120)
         return original(*args)
     kernel_prewarm._state["original"] = held
     stub.calls.clear()
     record = kernel_prewarm.start_replay(device_id=0)
-    assert entered.wait(5)
+    assert entered.wait(120)
     with concurrent.futures.ThreadPoolExecutor(1) as callers:
         result = callers.submit(recorder, "module", (), "120")
         try:

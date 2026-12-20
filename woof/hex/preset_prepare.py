@@ -49,17 +49,29 @@ def acquire(url, row, path):
     partial = path.with_name(path.name + ".partial")
     if partial.exists():
         raise ValueError(f"{partial} is an incomplete transfer; move it aside before retrying")
-    digest = hashlib.sha256()
-    count = 0
-    with urlopen(url, timeout=120) as response:
-        etag = response.headers.get("ETag", "").strip('"')
-        if row.get("s3_etag") and etag != row["s3_etag"]:
-            raise ValueError(f"public asset {url} ETag changed: {etag}")
-        with partial.open("xb") as stream:
-            for block in iter(lambda: response.read(8 << 20), b""):
-                count += len(block)
-                digest.update(block)
-                stream.write(block)
+    from .net_retry import check_length, retrying
+    claimed = []
+
+    def attempt():
+        digest = hashlib.sha256()
+        count = 0
+        with urlopen(url, timeout=120) as response:
+            etag = response.headers.get("ETag", "").strip('"')
+            if row.get("s3_etag") and etag != row["s3_etag"]:
+                raise ValueError(f"public asset {url} ETag changed: {etag}")
+            # The partial is claimed once ("xb": never another transfer's); a new try writes over its own.
+            with partial.open("wb" if claimed else "xb") as stream:
+                claimed.append(True)
+                for block in iter(lambda: response.read(8 << 20), b""):
+                    count += len(block)
+                    digest.update(block)
+                    stream.write(block)
+            check_length(response, count)
+        return digest, count, etag
+
+    # A transient failure or a body cut short is fetched again (woof.hex.net_retry). THE BREAKAGE THIS PREVENTS: one
+    # reset left the partial behind, and every later run refused it as "an incomplete transfer".
+    digest, count, etag = retrying(attempt)
     if row.get("bytes") and count != row["bytes"]:
         raise ValueError(f"public asset {url} is truncated: {count} bytes")
     partial.rename(path)

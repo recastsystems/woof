@@ -66,6 +66,11 @@ def load_case(path: str | Path) -> dict[str, Any]:
             raise MovingCaseError(f"case file {path}: mesh.{key} is required")
     if not isinstance(case.get("preserve_lake_mask", False), bool):
         raise MovingCaseError("preserve_lake_mask must be a boolean")
+    if case["mesh"].get("static_zones") is not None:
+        try:
+            static_regions(case)
+        except MovingCaseError as error:
+            raise MovingCaseError(f"case file {path}: {error}") from None
     # The hex default physics (2026-10-25): a case whose physics_args name no physics runs MPAS-A's
     # own suite for its fine spacing (woof.hex.physics_default).  Written here, the one reader of case files, so the
     # roster, the move hooks and every segment's forecast door decide the same route.
@@ -201,8 +206,86 @@ def frame_spec(case: dict[str, Any], name: str = "frame") -> dict[str, Any]:
     return {"name": name, "background_km": float(mesh["background_km"]), "regions": regions}
 
 
+def static_zones(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The case's static zones as asked (``mesh.static_zones``: mesh-ask zones), or an empty list."""
+
+    zones = (case.get("mesh") or {}).get("static_zones")
+    return list(zones) if zones else []
+
+
+def static_regions(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The generator regions of the case's static zones: the same list, byte for byte, in every member's spec.
+
+    Experimental (ask E4, 10 Dec 2026).  ``mesh.static_zones`` is a list of mesh-ask zones
+    (:mod:`woof.hex.mesh_ask`: a shape and ``fine_dx_m``), the areas a user draws that stay put while the fine
+    region follows its target.  They are expanded once by :func:`woof.hex.mesh_ask.expand` against the case's own
+    background under geometry 2, the generator geometry the case's members are built with, so each is a region
+    at the spacing asked with the generator's ramp from its line.
+
+    Refused under geometry 1, naming what breaks: there a zone row's spacings and its background are moved onto a
+    halving ladder standing on the zones' own finest spacing, so a static zone could be expanded against another
+    background than the moving family's and one member spec would ask for two.
+    """
+
+    zones = static_zones(case)
+    if not zones:
+        return []
+    mesh = case["mesh"]
+    generator = mesh.get("generator") or {}
+    from . import mesh_ask
+
+    try:
+        asked = mesh_ask.generator_request({"generator": dict(generator)} if generator else {"generator": {"geometry": 1}})
+    except mesh_ask.MeshAskRefusal as error:
+        raise MovingCaseError(str(error)) from None
+    if asked["geometry"] != 2:
+        raise MovingCaseError(
+            "mesh.static_zones needs the geometry 2 mesh block (moving case --geometry 2, the default): under geometry "
+            "1 a zone row's spacings and background are moved onto a halving ladder of the zones' own finest spacing, "
+            "so the static zones could stand on another background than the moving region's")
+    if mesh.get("corridor"):
+        raise MovingCaseError(
+            "mesh.static_zones is for a whole-globe moving case: a corridor's members are stitched from a frame and "
+            "a template that carry no static zones")
+    return _expanded_static_regions(json.dumps(zones, sort_keys=True), float(mesh["background_km"]),
+                                    json.dumps(generator, sort_keys=True))
+
+
+_EXPANDED: dict[tuple[str, float, str], list[dict[str, Any]]] = {}
+
+
+def _expanded_static_regions(zones_text: str, background_km: float, generator_text: str) -> list[dict[str, Any]]:
+    key = (zones_text, background_km, generator_text)
+    if key not in _EXPANDED:
+        from . import mesh_ask
+
+        row = {"kind": mesh_ask.ROW_KIND, "background_km": background_km, "zones": json.loads(zones_text),
+               "generator": json.loads(generator_text)}
+        try:
+            asked = mesh_ask.expand(row)
+        except mesh_ask.MeshAskRefusal as error:
+            raise MovingCaseError(f"mesh.static_zones: {error}") from None
+        regions = asked["spec"]["regions"]
+        # Each static region carries its zone's name (the products door names a view's soundings by it). Under
+        # geometry 2 a globe row lays one region a zone, ordered coarsest first and then as listed (mesh_ask).
+        zones = asked["zones"]
+        order = sorted(range(len(zones)), key=lambda i: (-float(zones[i]["fine_m"]), i))
+        if len(order) == len(regions):
+            regions = [dict(region, name=str(zones[i]["name"])) for i, region in zip(order, regions)]
+        _EXPANDED[key] = regions
+    return json.loads(json.dumps(_EXPANDED[key]))
+
+
 def spec(case: dict[str, Any], name: str, lat: float, lon: float) -> dict[str, Any]:
-    """The generator spec of one member centred at (lat, lon)."""
+    """The generator spec of one member centred at (lat, lon).
+
+    With ``mesh.static_zones`` (experimental) the static zones' regions follow the regions about the centre,
+    unchanged in every member, and every region about the centre is marked ``"moving": true`` (:func:`woof.hex.moving_zone.spec_anchor` takes the
+    move's rotation from the marked region, so a static zone as fine as the moving core is never taken for it).
+    The moving regions come first because the products door frames its views in the spec's order: its first view is
+    the moving core, its later views the static zones (E4 proof, queue box, 10 Dec 2026: with the static zone first,
+    the Nova Scotia zone was drawn and titled "Moving core").
+    Without static zones the spec is the one it always was, byte for byte."""
 
     mesh = case["mesh"]
     fine = float(mesh["fine_radius_km"])
@@ -221,6 +304,9 @@ def spec(case: dict[str, Any], name: str, lat: float, lon: float) -> dict[str, A
     regions.append({"shape": {"kind": "cap", "center_deg": [lat, lon], "radius_km": fine},
                     "spacing_km": float(mesh["fine_km"]),
                     "transition_km": float(mesh["fine_transition_km"])})
+    statics = static_regions(case)
+    if statics:
+        regions = [dict(region, moving=True) for region in regions] + statics
     return {"name": name, "background_km": float(mesh["background_km"]), "regions": regions}
 
 

@@ -182,7 +182,8 @@ def frame_field(path: str, config: dict) -> dict:
     from woof.netcdf_bridge import Dataset
 
     target = config["target"]
-    with Dataset(path) as dataset:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), Dataset(path) as dataset:
         dataset.set_auto_mask(False)
         d = dataset.variables
         wanted = {"cape-shear": ("P", "PB", "T", "QVAPOR", "U", "V", "PSFC",

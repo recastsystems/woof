@@ -516,8 +516,8 @@
           "sha256": "080484aa78b9422347e28877fadd182dd26e8c61a8bfe77cda7f95f5c07476ef"
         },
         "woof/ingest/cold_start_cpu.py": {
-          "bytes": 12536,
-          "sha256": "779c6575616d4dd851069b628f674039c96068e23bc2594d8f1f067e18f45aeb"
+          "bytes": 12543,
+          "sha256": "8f4e671731e08d9d4faef026fa37a1c9dd254e3b37793fef6c87b4a3f73f2cff"
         },
         "woof/ingest/cpu_backend.py": {
           "bytes": 84535,
@@ -610,7 +610,7 @@
     ],
     "workers": 8
   },
-  "proof_content_sha256": "6fe80e322924e46c603b02f0c2cc5900e74ecacc79ea0f71bb1ed6a2f841ae99",
+  "proof_content_sha256": "92f80af29f5755f1b4a9c404e83771f361be8ae8ceec0a5d95426b19ef93cd80",
   "schema": "gpuwm-mapped-direct-wrf-proof-v1",
   "soil_texture_downscale": {
     "advisory": false,

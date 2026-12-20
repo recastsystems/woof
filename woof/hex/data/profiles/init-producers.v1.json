@@ -68,6 +68,8 @@
         "land_surface": "ruc",
         "node_depths_m": [0.0, 0.01, 0.04, 0.10, 0.30, 0.60, 1.0, 1.60, 3.0],
         "first_guess_soil": "source-nodes",
+        "four_layer_step": "corrected",
+        "four_layer_step_source": "hexcore/ruc_soil.py: init_soil_properties_ruc with its column water summed over the levels and its 3 m point after the fourth layer (ufs-community/MPAS-Model pull request 332). 1d6e370e names the start program's own step",
         "first_guess_soil_source": "mpas_atmphys_initialize_real.F init_soil_properties_ruc: with nine first-guess levels (RUC's own nodes, as NCEP's RAP/HRRR carry them under SOILT000..SOILT300) the fork copies them level for level; with Noah's four it interpolates. An HRRR start hands it HRRR's nodes (woof hex intermediate --physics-suite)",
         "source": "mpas_atmphys_initialize_real.F init_soil_layers_depth (case 9) and init_soil_properties_ruc: nodes 0, .01, .04, .10, .30, .60, 1.0, 1.6, 3.0 m; zhave(nFGSoilLevels)=3.0; Noah-bucket rescale floored at 0.02; daytime factorsm"
       },
@@ -221,6 +223,8 @@
         "land_surface": "ruc",
         "node_depths_m": [0.0, 0.01, 0.04, 0.10, 0.30, 0.60, 1.0, 1.60, 3.0],
         "first_guess_soil": "source-nodes",
+        "four_layer_step": "corrected",
+        "four_layer_step_source": "hexcore/ruc_soil.py: init_soil_properties_ruc with its column water summed over the levels and its 3 m point after the fourth layer (ufs-community/MPAS-Model pull request 332). 1d6e370e names the start program's own step",
         "first_guess_soil_source": "mpas_atmphys_initialize_real.F init_soil_properties_ruc: with nine first-guess levels (RUC's own nodes, as NCEP's RAP/HRRR carry them under SOILT000..SOILT300) the fork copies them level for level; with Noah's four it interpolates. An HRRR start hands it HRRR's nodes (woof hex intermediate --physics-suite)",
         "source": "mpas_atmphys_initialize_real.F init_soil_layers_depth (case 9) and init_soil_properties_ruc: nodes 0, .01, .04, .10, .30, .60, 1.0, 1.6, 3.0 m; zhave(nFGSoilLevels)=3.0; Noah-bucket rescale floored at 0.02; daytime factorsm"
       },

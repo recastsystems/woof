@@ -4233,13 +4233,24 @@ def _column_source(numerics: str | None = None, corrections=()) -> str:
     return fast_col
 
 
-def _mpas_source(numerics: str | None = None) -> str:
-    """The MPAS slice kernels: strict is ``_MPAS`` byte for byte; fast swaps their glibc replicas for CUDA
-    binary32 functions (tempo_allfloat_v303.all_float_mpas)."""
+def _mpas_source(numerics: str | None = None, corrections=()) -> str:
+    """Build the shared TEMPO driver slice, retaining native arithmetic in exact mode."""
+    source = _MPAS
+    if "TP8" in (corrections or ()):
+        # tempo_from stores zz*rho_zz in f[18]. This is already dry density.
+        # The vapour mixing ratio is per unit dry mass, including after fallout.
+        source = _once(source, "f[18][x]/(1.0f+f[4][x])", "f[18][x]", "TP8 dry mass")
+    if "TP9" in (corrections or ()):
+        # MPAS volg is m^3/kg. TEMPO carries qb in L/kg across all internal
+        # substeps. Scale only at the two model boundaries, when hail is on.
+        load = "f[maps[j]][x]=m[j][x];"
+        store = "for(int j=3;j<13;++j)if(j<8 || (j<11?aero:hail))m[j][x]=f[maps[j]][x];"
+        source = _once(source, load, load + "\n if(hail)f[16][x]*=1000.0f;", "TP9 load")
+        source = _once(source, store, store + "\n if(hail)m[12][x]*=0.001f;", "TP9 store")
     if not _fast(numerics):
-        return _MPAS
+        return source
     from woof.hex.mpasphys.rrfs.tempo_allfloat_v303 import all_float_mpas
-    return all_float_mpas(_MPAS)
+    return all_float_mpas(source)
 
 
 @lru_cache(maxsize=None)
@@ -4323,7 +4334,7 @@ def cuda_source(device_math_source: str, *, max_levels: int = 100, numerics: str
         raise ValueError("TEMPO column capacity must be a positive integer")
     driver = corrected_sources(corrections)[1]
     return (f"#define TEMPO_NZ_MAX {max_levels}\n" + _shared_pow_define(device_math_source) + device_math_source
-            + _column_source(numerics, corrections) + driver + _mpas_source(numerics))
+            + _column_source(numerics, corrections) + driver + _mpas_source(numerics, corrections))
 
 
 # Unbounded on purpose (one entry per card and variant): a bounded per-card cache thrashes once ranks x
@@ -4369,7 +4380,7 @@ def warp_source(device_math_source: str, *, max_levels: int = 100, numerics: str
         raise ValueError("TEMPO column capacity must be a positive integer")
     warp = corrected_sources(corrections)[2]
     return (f"#define TEMPO_NZ_MAX {max_levels}\n#define TEMPO_WARP 1\n" + _shared_pow_define(device_math_source)
-            + device_math_source + _column_source(numerics, corrections) + warp + _mpas_source(numerics))
+            + device_math_source + _column_source(numerics, corrections) + warp + _mpas_source(numerics, corrections))
 
 
 # Per-card module cache, unbounded on purpose: entries are cards x variants. A bounded LRU thrashes once
@@ -5370,7 +5381,7 @@ def reset_output_diagnostics(diagnostics):
 # Exact mode never calls corrected_sources: the exact module sources stay _COLUMN, _DRIVER and _WARP byte for byte.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this implementation applies (declared in the suite table's cuda_entries row).
-CORRECTIONS = ("TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7")
+CORRECTIONS = ("TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9")
 
 _TP1_OLD = """#if TEMPO_WARP
   // warp: the serial RETURN at the first level with |ssatw| < eps leaves every

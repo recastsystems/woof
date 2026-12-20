@@ -13,6 +13,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _CUDA_SRC = r"""
 #define I3(k, j, i, ny, nx) ((size_t)(k) * (ny) * (nx) + (size_t)(j) * (nx) + (i))
 
@@ -135,6 +137,19 @@ void flux_upwind_val_deriv(double qm1, double q0v, double cr,
     double dm_dcr = (cr < 0.0 && b > -1.0) ? 2.0 : 0.0;
     d_cr = 0.5 * dp_dcr * qm1 + 0.5 * dm_dcr * q0v;
 }
+
+#ifdef AD_SINGLE
+// fu - cr * d_cr: where the upwind flux is linear in the Courant number (both limits open) it is exactly zero, so
+// the flux does not depend on the mass or the map factor.  Subtracted in single precision it left rounding there.
+static __device__ __forceinline__
+double flux_upwind_limited_part(double qm1, double q0v, double cr)
+{
+    double a = cr + fabs(cr), b = cr - fabs(cr);
+    double p = (cr > 0.0 && a < 1.0) ? 0.0 : fmin(1.0, a);
+    double m = (cr < 0.0 && b > -1.0) ? 0.0 : fmax(-1.0, b);
+    return 0.5 * p * qm1 + 0.5 * m * q0v;
+}
+#endif
 
 // High-order 1D face dF/dvel and dF/dq
 static __device__ __forceinline__
@@ -318,9 +333,18 @@ void pd_fluxes_bwd_p1(
 
             bx_q0m1[uix] = b_fu * d_qm1;
             bx_q00[uix]  = b_fu * d_q0v;
+#ifdef AD_SINGLE
+            double lim = flux_upwind_limited_part(q0m1, q00, cr);
+            bx_muf[uix] = b_fl * (dxp * inv_dt) * lim;
+#else
             bx_muf[uix] = b_fl * (dxp * inv_dt) * fu - b_cr * cr * inv_muf;
+#endif
             if (bx_msf) {
+#ifdef AD_SINGLE
+                double b_dxp_tot = b_fl * (muf * inv_dt) * lim;
+#else
                 double b_dxp_tot = b_fl * (muf * inv_dt) * fu - b_cr * cr * inv_dxp;
+#endif
                 bx_msf[uix] = has_msf ? (b_dxp_tot * (-dxp * inv_ms)) : 0.0;
             }
             if (g_ru) {
@@ -366,9 +390,18 @@ void pd_fluxes_bwd_p1(
 
             by_q0m1[vix] = b_fu * d_qm1;
             by_q00[vix]  = b_fu * d_q0v;
+#ifdef AD_SINGLE
+            double lim = flux_upwind_limited_part(q0m1, q00, cr);
+            by_muf[vix] = b_fl * (dyp * inv_dt) * lim;
+#else
             by_muf[vix] = b_fl * (dyp * inv_dt) * fu - b_cr * cr * inv_muf;
+#endif
             if (by_msf) {
+#ifdef AD_SINGLE
+                double b_dyp_tot = b_fl * (muf * inv_dt) * lim;
+#else
                 double b_dyp_tot = b_fl * (muf * inv_dt) * fu - b_cr * cr * inv_dyp;
+#endif
                 by_msf[vix] = has_msf ? (b_dyp_tot * (-dyp * inv_ms)) : 0.0;
             }
             if (g_rv) {
@@ -409,7 +442,11 @@ void pd_fluxes_bwd_p1(
 
             bz_q0m1[wix] = b_fu * d_qm1;
             bz_q00[wix]  = b_fu * d_q0v;
+#ifdef AD_SINGLE
+            bz_muf[wix]  = b_fl * (dz * inv_dt) * flux_upwind_limited_part(q0m1, q00, cr);
+#else
             bz_muf[wix]  = b_fl * (dz * inv_dt) * fu - b_cr * cr * inv_muf;
+#endif
             if (g_rw) {
                 double grw = b_cr * (dt * inv_dz_muf);
                 if (b_fh != 0.0) {
@@ -730,6 +767,35 @@ void pd_fluxes_jvp(
 // ============================================================================
 // 15. pd_renorm_apply: 3-pass exact gather-transpose BWD + FP64 JVP (0 atomicAdd!)
 // ============================================================================
+#ifdef AD_SINGLE
+// The single build takes the limiter's two masses in units of 2**-50: a cell at the end of single precision's range
+// (a mixing ratio of 1e-37) has a flux there too, and in plain units both came out zero, so the cell was read as
+// unlimited where the double form, and the same cell a little fuller, is limited to nothing.
+#define PD_UNIT 1125899906842624.0
+// Two-word arithmetic (a value and what its rounding lost), for the one sum below that cancels.
+struct TwoWord { double hi, lo; };
+static __device__ __forceinline__ TwoWord tw_sum(double a, double b)
+{
+    double s = a + b, t = s - a;
+    return {s, (a - (s - t)) + (b - t)};
+}
+static __device__ __forceinline__ TwoWord tw_prod(double a, double b)
+{
+    double p = a * b;
+    return {p, fma(a, b, -p)};
+}
+static __device__ __forceinline__ TwoWord tw_add(TwoWord a, TwoWord b)
+{
+    TwoWord s = tw_sum(a.hi, b.hi);
+    return tw_sum(s.hi, s.lo + (a.lo + b.lo));
+}
+static __device__ __forceinline__ TwoWord tw_scale(TwoWord a, double b)
+{
+    TwoWord p = tw_prod(a.hi, b);
+    return tw_sum(p.hi, p.lo + a.lo * b);
+}
+#endif
+
 static __device__ __forceinline__
 void pd_scale_eval(
     int k, int j, int i,
@@ -760,16 +826,37 @@ void pd_scale_eval(
     double fyc_r = (double)fyc[I3(k, j + 1, i, ny + 1, nx)], fyc_l = (double)fyc[I3(k, j, i, ny + 1, nx)];
     double fzc_t = (double)fzc[I3(k + 1, j, i, ny, nx)],     fzc_b = (double)fzc[I3(k, j, i, ny, nx)];
 
+#ifndef AD_SINGLE
     double ph_low = chm0 * (double)q0[I3(k, j, i, ny, nx)]
                   - dt * (m2 * (dx_inv * (fxl_r - fxl_l) + dy_inv * (fyl_r - fyl_l))
                           + m * (double)rdnw[k] * (fzl_t - fzl_b));
+#else
+    // What the low-order flux leaves of a cell is the cell less nearly all of it: in single precision the plain
+    // difference above keeps few digits there, and the limiter's ratio and its derivative are that difference's.
+    fxl_r *= PD_UNIT; fxl_l *= PD_UNIT; fyl_r *= PD_UNIT; fyl_l *= PD_UNIT; fzl_t *= PD_UNIT; fzl_b *= PD_UNIT;
+    fxc_r *= PD_UNIT; fxc_l *= PD_UNIT; fyc_r *= PD_UNIT; fyc_l *= PD_UNIT; fzc_t *= PD_UNIT; fzc_b *= PD_UNIT;
+    double ph_low;
+    {
+        TwoWord mass = tw_add(tw_prod((double)c1h[k], (double)mu_old[col]), {(double)c2h[k], 0.0});
+        TwoWord have = tw_scale(mass, (double)q0[I3(k, j, i, ny, nx)] * PD_UNIT);
+        TwoWord horizontal = tw_add(tw_scale(tw_sum(fxl_r, -fxl_l), dx_inv), tw_scale(tw_sum(fyl_r, -fyl_l), dy_inv));
+        TwoWord vertical = tw_scale(tw_sum(fzl_t, -fzl_b), (double)rdnw[k]);
+        TwoWord out = tw_add(tw_scale(tw_scale(horizontal, m), m), tw_scale(vertical, m));
+        TwoWord left = tw_add(have, tw_scale(out, -dt));
+        ph_low = left.hi;
+    }
+#endif
     double fo = dt * (m2 * (dx_inv * (fmax(0.0, fxc_r) - fmin(0.0, fxc_l))
                             + dy_inv * (fmax(0.0, fyc_r) - fmin(0.0, fyc_l)))
                       + m * (double)rdnw[k] * (fmin(0.0, fzc_t) - fmax(0.0, fzc_b)));
     ph_low_out = ph_low;
     fo_out = fo;
     if (fo > ph_low) {
+#ifdef AD_SINGLE
+        double r = ph_low / (fo + 1e-20 * PD_UNIT);
+#else
         double r = ph_low / (fo + 1e-20);
+#endif
         if (r <= 0.0) { S_out = 0.0; active_ratio = false; }
         else if (r >= 1.0) { S_out = 1.0; active_ratio = false; }
         else { S_out = r; active_ratio = true; }
@@ -925,9 +1012,15 @@ void pd_renorm_bwd_p2_cell(
                   dx_inv, dy_inv, dt, ny, nx, has_msf, open_x, open_y, S, ph_low, fo, act);
     double b_ph = 0.0, b_fo = 0.0;
     if (act && bS != 0.0) {
+#ifdef AD_SINGLE
+        double den = fo + 1e-20 * PD_UNIT;
+        b_ph = (bS / den) * PD_UNIT;
+        b_fo = -b_ph * (ph_low / den);
+#else
         double den = fo + 1e-20;
         b_ph = bS / den;
         b_fo = -bS * ph_low / (den * den);
+#endif
     }
     size_t tid = I3(k, j, i, ny, nx);
     b_ph_low_buf[tid] = b_ph;
@@ -1199,8 +1292,13 @@ void pd_scale_jvp_eval(
     double dvfo = (double)rdnw[k] * ((fzct < 0.0 ? D(d_fzc, zt) : 0.0) - (fzcb > 0.0 ? D(d_fzc, zb) : 0.0));
     double dfo = dt * (dm2 * hfo + m2 * dhfo + dm * vfo + m * dvfo);
 
+#ifdef AD_SINGLE
+    double den = fo + 1e-20 * PD_UNIT;
+    dS_out = ((dph_low - (ph_low / den) * dfo) / den) * PD_UNIT;
+#else
     double den = fo + 1e-20;
     dS_out = (dph_low * den - ph_low * dfo) / (den * den);
+#endif
 }
 
 extern "C" __global__
@@ -1284,16 +1382,11 @@ void pd_renorm_jvp(
 }
 """
 
-_MOD = None
+_MOD: dict = {}
 
 def _get_mod():
-    global _MOD
-    if _MOD is None:
-        from woof.certify.kernel_manifest import record_module
-        _MOD = cp.RawModule(code=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _MOD.compile()
-        record_module("woof.ad.regional:pd_advection_ad", source=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_MOD)
-    return _MOD
+    return load_unit(_MOD, "pd_advection_ad", _CUDA_SRC, ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:pd_advection_ad")
 
 def _ptr(arr):
     return arr.data.ptr if arr is not None else 0
@@ -1302,7 +1395,7 @@ def _cot(cotangents_out, idx):
     v = cotangents_out.get(idx)
     if v is None:
         return None
-    return cp.ascontiguousarray(v, dtype=cp.float64)
+    return cp.ascontiguousarray(v, dtype=W.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -1324,17 +1417,17 @@ def bwd_pd_fluxes(meta_launch, pre_args, cotangents_out, grads_in):
         return
 
     need_msf_g = bool(has_msf and 11 in grads_in)
-    bx_q0m1 = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
-    bx_q00  = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
-    bx_muf  = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
-    bx_msf  = cp.empty((nz, ny, nx + 1), dtype=cp.float64) if need_msf_g else None
-    by_q0m1 = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
-    by_q00  = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
-    by_muf  = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
-    by_msf  = cp.empty((nz, ny + 1, nx), dtype=cp.float64) if need_msf_g else None
-    bz_q0m1 = cp.empty((nz + 1, ny, nx), dtype=cp.float64)
-    bz_q00  = cp.empty((nz + 1, ny, nx), dtype=cp.float64)
-    bz_muf  = cp.empty((nz + 1, ny, nx), dtype=cp.float64)
+    bx_q0m1 = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
+    bx_q00  = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
+    bx_muf  = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
+    bx_msf  = cp.empty((nz, ny, nx + 1), dtype=W.dtype) if need_msf_g else None
+    by_q0m1 = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
+    by_q00  = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
+    by_muf  = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
+    by_msf  = cp.empty((nz, ny + 1, nx), dtype=W.dtype) if need_msf_g else None
+    bz_q0m1 = cp.empty((nz + 1, ny, nx), dtype=W.dtype)
+    bz_q00  = cp.empty((nz + 1, ny, nx), dtype=W.dtype)
+    bz_muf  = cp.empty((nz + 1, ny, nx), dtype=W.dtype)
 
     mod = _get_mod()
     bx = 128
@@ -1343,7 +1436,7 @@ def bwd_pd_fluxes(meta_launch, pre_args, cotangents_out, grads_in):
         (
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4],
             pre_args[5], pre_args[6], pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
-            np.float64(dx), np.float64(dy), np.float64(dt),
+            W.scalar(dx), W.scalar(dy), W.scalar(dt),
             np.uint64(_ptr(cot_fxl)), np.uint64(_ptr(cot_fxc)),
             np.uint64(_ptr(cot_fyl)), np.uint64(_ptr(cot_fyc)),
             np.uint64(_ptr(cot_fzl)), np.uint64(_ptr(cot_fzc)),
@@ -1388,22 +1481,22 @@ def jvp_pd_fluxes(pre_args, tangents_in):
     has_msf, open_x, open_y, vorder = (
         int(pre_args[24]), int(pre_args[25]), int(pre_args[26]), int(pre_args[27])
     )
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_fxl = cp.zeros(pre_args[15].shape, dtype=cp.float64)
-    j_fxc = cp.zeros(pre_args[16].shape, dtype=cp.float64)
-    j_fyl = cp.zeros(pre_args[17].shape, dtype=cp.float64)
-    j_fyc = cp.zeros(pre_args[18].shape, dtype=cp.float64)
-    j_fzl = cp.zeros(pre_args[19].shape, dtype=cp.float64)
-    j_fzc = cp.zeros(pre_args[20].shape, dtype=cp.float64)
+    j_fxl = cp.zeros(pre_args[15].shape, dtype=W.dtype)
+    j_fxc = cp.zeros(pre_args[16].shape, dtype=W.dtype)
+    j_fyl = cp.zeros(pre_args[17].shape, dtype=W.dtype)
+    j_fyc = cp.zeros(pre_args[18].shape, dtype=W.dtype)
+    j_fzl = cp.zeros(pre_args[19].shape, dtype=W.dtype)
+    j_fzc = cp.zeros(pre_args[20].shape, dtype=W.dtype)
     bx = 128
     _get_mod().get_function("pd_fluxes_jvp")(
         ((nx + 1 + bx - 1) // bx, ny + 1, nz + 1), (bx, 1, 1),
         (
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4],
             pre_args[5], pre_args[6], pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
-            np.float64(dx), np.float64(dy), np.float64(dt),
+            W.scalar(dx), W.scalar(dy), W.scalar(dt),
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))), np.uint64(_ptr(_t(4))),
             np.uint64(_ptr(_t(5))), np.uint64(_ptr(_t(11))),
@@ -1428,12 +1521,12 @@ def bwd_pd_renorm_apply(meta_launch, pre_args, cotangents_out, grads_in, *, hold
     nz, ny, nx = int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     has_msf, open_x, open_y = int(pre_args[19]), int(pre_args[20]), int(pre_args[21])
 
-    S_buf = cp.empty((nz, ny, nx), dtype=cp.float64)
+    S_buf = cp.empty((nz, ny, nx), dtype=W.dtype)
     # held scale (Adjoint(limiters="held")): pass 2, the scale factor's own derivative, is not run and
     # pass 3 reads zero for its two products
     alloc = cp.zeros if hold_scale else cp.empty
-    b_ph_low = alloc((nz, ny, nx), dtype=cp.float64)
-    b_fo = alloc((nz, ny, nx), dtype=cp.float64)
+    b_ph_low = alloc((nz, ny, nx), dtype=W.dtype)
+    b_fo = alloc((nz, ny, nx), dtype=W.dtype)
 
     mod = _get_mod()
     bx = 128
@@ -1443,7 +1536,7 @@ def bwd_pd_renorm_apply(meta_launch, pre_args, cotangents_out, grads_in, *, hold
         (
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4], pre_args[5],
             pre_args[6], pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
-            np.float64(dx_inv), np.float64(dy_inv), np.float64(dt),
+            W.scalar(dx_inv), W.scalar(dy_inv), W.scalar(dt),
             S_buf,
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(has_msf), np.int32(open_x), np.int32(open_y),
@@ -1455,7 +1548,7 @@ def bwd_pd_renorm_apply(meta_launch, pre_args, cotangents_out, grads_in, *, hold
             (
                 pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4], pre_args[5],
                 pre_args[6], pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
-                np.float64(dx_inv), np.float64(dy_inv), np.float64(dt),
+                W.scalar(dx_inv), W.scalar(dy_inv), W.scalar(dt),
                 cot_t, b_ph_low, b_fo, np.uint64(_ptr(grads_in.get(0))),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(has_msf), np.int32(open_x), np.int32(open_y),
@@ -1466,7 +1559,7 @@ def bwd_pd_renorm_apply(meta_launch, pre_args, cotangents_out, grads_in, *, hold
             ((nx + 1 + bx - 1) // bx, ny + 1, nz + 1), (bx, 1, 1),
             (
                 pre_args[3], pre_args[5], pre_args[7], pre_args[10], pre_args[11],
-                np.float64(dx_inv), np.float64(dy_inv), np.float64(dt),
+                W.scalar(dx_inv), W.scalar(dy_inv), W.scalar(dt),
                 cot_t, S_buf, b_ph_low, b_fo,
                 np.uint64(_ptr(grads_in.get(2))), np.uint64(_ptr(grads_in.get(3))),
                 np.uint64(_ptr(grads_in.get(4))), np.uint64(_ptr(grads_in.get(5))),
@@ -1482,7 +1575,7 @@ def bwd_pd_renorm_apply(meta_launch, pre_args, cotangents_out, grads_in, *, hold
             (
                 pre_args[0], pre_args[2], pre_args[3], pre_args[4], pre_args[5],
                 pre_args[6], pre_args[7], pre_args[8], pre_args[10], pre_args[11],
-                np.float64(dx_inv), np.float64(dy_inv), np.float64(dt),
+                W.scalar(dx_inv), W.scalar(dy_inv), W.scalar(dt),
                 cot_t, S_buf, b_ph_low, b_fo,
                 np.uint64(_ptr(grads_in.get(1))), np.uint64(_ptr(grads_in.get(11))),
                 np.int32(nz), np.int32(ny), np.int32(nx),
@@ -1495,17 +1588,17 @@ def jvp_pd_renorm_apply(pre_args, tangents_in, *, hold_scale: bool = False):
     dx_inv, dy_inv, dt = float(pre_args[12]), float(pre_args[13]), float(pre_args[14])
     nz, ny, nx = int(pre_args[16]), int(pre_args[17]), int(pre_args[18])
     has_msf, open_x, open_y = int(pre_args[19]), int(pre_args[20]), int(pre_args[21])
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
-    j_t = cp.zeros(pre_args[15].shape, dtype=cp.float64)
+    j_t = cp.zeros(pre_args[15].shape, dtype=W.dtype)
     bx = 128
     (_get_held_mod() if hold_scale else _get_mod()).get_function("pd_renorm_jvp")(
         ((nx + bx - 1) // bx, ny, nz), (bx, 1, 1),
         (
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4], pre_args[5],
             pre_args[6], pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
-            np.float64(dx_inv), np.float64(dy_inv), np.float64(dt),
+            W.scalar(dx_inv), W.scalar(dy_inv), W.scalar(dt),
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))),
             np.uint64(_ptr(_t(4))), np.uint64(_ptr(_t(5))),
@@ -1525,25 +1618,20 @@ def jvp_pd_renorm_apply(pre_args, tangents_in, *, hold_scale: bool = False):
 _HELD_ANCHOR_LINES = ["                          dx_inv, dy_inv, dt, ny, nx, has_msf, open_x, open_y, sv, dsv);",
                       "    };",
                       "    auto D = [](const double* p, size_t idx) { return p ? p[idx] : 0.0; };"]
-_HELD_MOD = None
+_HELD_MOD: dict = {}
 
 
 def _get_held_mod():
     """The module with pd_renorm_jvp's scale-factor tangent set to zero (edited at load time)."""
-    global _HELD_MOD
-    if _HELD_MOD is None:
-        nl = chr(10)
-        anchor = nl.join(_HELD_ANCHOR_LINES) + nl
-        n = _CUDA_SRC.count(anchor)
-        if n != 1:
-            raise RuntimeError(f"limiters='held': the pd_renorm_jvp anchor is found {n} times (expected once)")
-        held = nl.join(_HELD_ANCHOR_LINES[:1] + ["        dsv = 0.0;"] + _HELD_ANCHOR_LINES[1:]) + nl
-        src = _CUDA_SRC.replace(anchor, held, 1)
-        _HELD_MOD = cp.RawModule(code=src, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:pd_advection_ad+held:limiters", source=src, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
-                      module=_HELD_MOD)
-    return _HELD_MOD
+    nl = chr(10)
+    anchor = nl.join(_HELD_ANCHOR_LINES) + nl
+    n = _CUDA_SRC.count(anchor)
+    if n != 1:
+        raise RuntimeError(f"limiters='held': the pd_renorm_jvp anchor is found {n} times (expected once)")
+    held = nl.join(_HELD_ANCHOR_LINES[:1] + ["        dsv = 0.0;"] + _HELD_ANCHOR_LINES[1:]) + nl
+    return load_unit(_HELD_MOD, "held", _CUDA_SRC.replace(anchor, held, 1),
+                     ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:pd_advection_ad+held:limiters")
 
 
 def held_handlers() -> tuple[dict, dict]:

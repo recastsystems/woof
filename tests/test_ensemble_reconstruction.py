@@ -56,7 +56,7 @@ def test_reconstruction_rejects_wrong_member_and_inflight_spectra():
             current_member_reconstruction_owner(state)
 
 
-def test_actual_schedule_retarget_rebinds_clock_and_keeps_absolute_spectral_update_index():
+def test_actual_schedule_retarget_keeps_the_clock_and_the_absolute_spectral_update_index():
     from datetime import datetime
     from woof.config import RunConfig
     from woof.experiment import experiment_from_run_config
@@ -82,7 +82,8 @@ def test_actual_schedule_retarget_rebinds_clock_and_keeps_absolute_spectral_upda
         binding.clock = event["clock"]
     with member_output_scope(MemberOutputCapture(None, 7, initialize_callback=rebind)):
         _retarget_tree_schedule(model, exp, 120., lbc_interval_s=60.)
-        assert binding.clock is domain.clock and domain.clock is not clock
+        # The boundary and the tile hooks hold this object too (runtime._retarget_tree_schedule).
+        assert binding.clock is domain.clock is clock
         assert domain.clock.step_count == 5 and domain.clock.ticks == boundary_ticks
         binding.before_physics(domain.state, cfg)
         assert calls == [("dt", 12.), ("update", 7)]
@@ -90,4 +91,4 @@ def test_actual_schedule_retarget_rebinds_clock_and_keeps_absolute_spectral_upda
         _retarget_tree_schedule(model, exp, 120., lbc_interval_s=60.)
         binding.before_physics(domain.state, cfg)
         assert calls[-2:] == [("dt", 12.), ("update", 8)]
-    assert clock.step_count == 7 and clock.ticks == boundary_ticks
+    assert clock.step_count == 5 and clock.ticks == boundary_ticks

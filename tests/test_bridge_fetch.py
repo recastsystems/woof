@@ -15,6 +15,7 @@ test but one runs entirely offline, and that one is gated twice.
 
 from __future__ import annotations
 
+import importlib.util
 import argparse
 import hashlib
 import io
@@ -28,6 +29,11 @@ import zipfile
 import pytest
 
 from woof import bridge_assets, bridges
+
+# CuPy's library loader chooses its platform when it is first imported. The tests below change sys.platform, so it is
+# imported here, before them; otherwise every later test of the same process gets the loader of the changed platform.
+if importlib.util.find_spec("cuda") and importlib.util.find_spec("cuda.pathfinder"):
+    importlib.import_module("cuda.pathfinder")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_TOOL = REPO_ROOT / "tools" / "build_bridge_bundle.py"

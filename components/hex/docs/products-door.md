@@ -190,6 +190,22 @@ a 6.5 K/km column from the 2 m virtual temperature, and is labelled so.
 SBCAPE/CIN on a sounding are wx-math's `cape_cin_core` for the surface
 parcel from the 2 m state.
 
+## A step that makes no progress
+
+Progress is what the system counts for a process and everything under it: processor time used, and bytes read or
+written. A converter, import or render that does nothing at all for 600 seconds is stopped, its view fails by name
+(`view europe: CONVERT made no progress for 600 s`), and the other views go on. A slow step is not a stopped one: a
+few seconds of processor time, or a few megabytes to or from a disk, in those 600 seconds are progress. Waiting for
+another process (the host-memory budget, another draw's import) is not counted.
+
+When the pass's own threads are held inside a library, nothing can interrupt them. The pass then finishes the views
+that still move, names each view left open with the line it stands at, writes every thread's stack to its error
+output and ends with exit 6. The forecast's files are whole, and the same command draws what is missing.
+
+`WOOF_HEX_STEP_STALL_S=600` is the limit in seconds and its default; `0` turns the watch off. It also covers `woof hex render`, the
+maps drawn while a forecast runs, the point pictures and the kept store. The watch reads `/proc`, so it works on Linux
+only.
+
 ## Refusals
 
 * No history frame in `--forecast`: named, with what to pass instead.

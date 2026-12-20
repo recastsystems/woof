@@ -51,7 +51,7 @@ def main(argv=None) -> int:
     from woof.ad.gfs_v17 import hp_judge as J
     from woof.ad.gfs_v17 import step as S
     from woof.ad.gfs_v17.check import _dir, _scale, _ties, deep_copy
-    from woof.ad.gfs_v17.pool import DerivPool, forward_record, pool_shapes, snapshot
+    from woof.ad.gfs_v17.pool import DerivPool, pool_shapes, record_slot
     from woof.core import gfs_group as G
     from woof.core import gfs_v17_bind as B
     from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
@@ -89,15 +89,13 @@ def main(argv=None) -> int:
     pre = deep_copy(pool)
     post = deep_copy(pool)
     ctx.iteration = it
-    bind[a.slot](GfsState(fields=post), ctx)
+    snap = record_slot(bind[a.slot], twin, GfsState(fields=post), ctx)
     cp.cuda.Device().synchronize()
     shapes = pool_shapes(pre)
     lay = pool_shapes(post)
     own = shapes.pop("__own__") | lay.pop("__own__")
     shapes.update(lay)
     shapes["__own__"] = own
-    snap = snapshot(pre, twin.reads)
-    snap.update(forward_record(twin, bind[a.slot]))
     inputs = [n for n in twin.inputs_for(snap) if B.get(pre, n) is not None]
     outputs = [n for n in twin.outputs_for(snap) if B.get(post, n) is not None]
     rng = cp.random.default_rng(seed)

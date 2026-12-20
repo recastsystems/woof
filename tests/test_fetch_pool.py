@@ -254,10 +254,29 @@ def test_a_stop_ends_files_still_waiting_for_their_turn():
 def test_other_hosts_keep_the_requested_worker_count():
     gauge = _Gauge()
     url = "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.t00z.f000"
-    jobs = [_job(f"s{i}", gauge.action(f"s{i}"), url=url) for i in range(6)]
-    barrier_gauge = gauge  # same gauge; peak proves >2 ran together
+    # Each file holds its worker until three are in flight at once: with 50 ms
+    # holds a loaded host started the workers too far apart to overlap. A pool
+    # held to the NOMADS cap of two never gets there; the first wait to give
+    # up lets the rest through.
+    three = threading.Event()
+
+    def held(name):
+        def run():
+            with gauge.lock:
+                gauge.current += 1
+                gauge.peak = max(gauge.peak, gauge.current)
+                if gauge.current >= 3:
+                    three.set()
+            if not three.wait(30):
+                three.set()
+            with gauge.lock:
+                gauge.current -= 1
+            return _entry(name)
+        return run
+
+    jobs = [_job(f"s{i}", held(f"s{i}"), url=url) for i in range(6)]
     _entries, receipt = fetch_pool.run_transfers(jobs, workers=4)
-    assert barrier_gauge.peak >= 3   # genuinely parallel beyond the NOMADS cap
+    assert gauge.peak >= 3   # genuinely parallel beyond the NOMADS cap
     assert receipt["host_caps"] == {}
 
 
@@ -356,7 +375,9 @@ def test_receipt_records_files_bytes_workers_wall_and_speedup():
 
 
 def test_receipt_speedup_is_accurate_about_serial_runs():
-    jobs = [_job(f"j{i}", (lambda i=i: (time.sleep(0.02),
+    # 0.2 s jobs: the wall clock also holds the loop between jobs, and with
+    # 20 ms jobs a few tens of ms of a loaded host there read as a slowdown.
+    jobs = [_job(f"j{i}", (lambda i=i: (time.sleep(0.2),
                                         _entry(f"j{i}"))[1]))
             for i in range(3)]
     _entries, receipt = fetch_pool.run_transfers(jobs, workers=1)

@@ -132,6 +132,24 @@
       "source_axes": ["y", "x"], "target_axes": ["y", "x"],
       "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
     },
+    "sea_ice_fraction": {
+      "selectors": [{"format": "grib2", "discipline": 10, "category": 2, "parameter": 0, "level_type": 1, "level_value": 0}],
+      "units": {"source": "1", "target": "1"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "reject"}
+    },
+    "snow_water_equivalent": {
+      "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 13, "level_type": 1, "level_value": 0}],
+      "units": {"source": "kg m-2", "target": "kg m-2"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}
+    },
+    "snow_depth": {
+      "selectors": [{"format": "grib2", "discipline": 0, "category": 1, "parameter": 11, "level_type": 1, "level_value": 0}],
+      "units": {"source": "m", "target": "m"},
+      "source_axes": ["y", "x"], "target_axes": ["y", "x"],
+      "location": "surface", "staggering": "none", "missing": {"kind": "landmask_zero_water"}
+    },
     "soil_temperature": {
       "selectors": [
         {"format": "grib2", "discipline": 2, "category": 0, "parameter": 2, "level_type": 106, "level_value": 0.0, "second_level_type": 106, "second_level_value": 0.1},
@@ -194,9 +212,7 @@
     "policy_controlled_fields": ["cloud_water_mixing_ratio", "rain_water_mixing_ratio", "cloud_ice_mixing_ratio", "snow_mixing_ratio", "graupel_or_hail_mixing_ratio", "vertical_velocity", "snow_water_equivalent", "snow_depth", "sea_ice_fraction"],
     "initialization_policies": {
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "source_available_but_not_yet_semantically_bound",
-      "snow_depth": "source_available_but_not_yet_semantically_bound",
-      "sea_ice_fraction": "source_available_but_not_yet_semantically_bound"
+      "snow_depth": "published_depth_placed_by_height"
     }
   }
 }

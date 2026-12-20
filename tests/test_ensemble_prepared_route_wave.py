@@ -157,7 +157,9 @@ def test_original_route_failure_wakes_and_joins_every_worker_without_retry(failu
     assert outcome.value is error
     assert len([row for row in trace if row[0] == "scope-enter"]) == 2
     assert len([row for row in trace if row[0] == "scope-close"]) == 2
-    assert len([row for row in trace if row[0] == "writers-ready"]) == (1 if failure == "initialization" else 2)
+    ready = len([row for row in trace if row[0] == "writers-ready"])
+    # The member that does not fail may be stopped before its writers are ready (seen on a loaded host).
+    assert ready <= 1 if failure == "initialization" else ready == 2
     if failure == "callback":
         assert len([row for row in trace if row[0] == "step" and row[1] == 0]) == 1
 

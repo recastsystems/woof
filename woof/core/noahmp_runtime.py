@@ -975,6 +975,13 @@ class NoahmpRuntimeParameters:
     returns as strict JSON.
     """
 
+    #: Caches derived from carrier fields and compared with them on every
+    #: read (a change refuses): the compacted land list of
+    #: ``noahmp_surface_device._compact_layout``, keyed there as
+    #: ``_COMPACT_CACHE``.  tilestream's geography walk passes them by,
+    #: because the per-tile gather reaches their inputs as carriers.
+    carrier_checked_caches = ("_compact_surface_layout",)
+
     def __init__(self, bundle=None, *,
                  dataset_identifier: str = DEFAULT_VEGETATION_DATASET,
                  xice_threshold: float = XICE_THRESHOLD,

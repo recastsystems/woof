@@ -135,3 +135,55 @@ fn winter_planes_and_real_renderer_binaries_produce_output() {
     println!("WINTER_FIXTURE={}",root.display());
     // The lane removes this manifest-listed fixture after copying small receipts.
 }
+
+/// The renderer's own command line on a multi-panel product and a named canvas (`woof render --size WxH` passes it
+/// through): the picture is the canvas named, or the product is one SKIPPED line that names the smallest size that
+/// holds it while the command's other maps are drawn. Through 3.0.15 precipitation type came out 480 x 479 for
+/// 640x480, and at 320x240 a picture with no map in it was reported drawn.
+#[test]
+fn a_named_canvas_is_the_size_of_a_multi_panel_product_or_it_is_skipped_by_name() {
+    let root = std::env::temp_dir().join(format!("named-canvas-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let wrfout = fixture(&root, 0);
+    // The run is imported once and every size is drawn from that import.
+    let imported = root.join("import.json");
+    let draw = |products: &str, size: &str, bounds: Option<&str>| {
+        let (width, height) = size.split_once('x').unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"));
+        command.arg("--store-root").arg(root.join("store")).arg("--out-dir").arg(root.join("pictures"));
+        command.args(["--products", products, "--width", width, "--height", height]);
+        if let Some(bounds) = bounds {
+            command.args(["--bounds", bounds]);
+        }
+        if imported.is_file() {
+            command.arg("--from-import").arg(&imported);
+        } else {
+            command.arg("--save-import").arg(&imported).arg(&wrfout);
+        }
+        let out = command.env("GPUWM_NO_LOCAL_GPU", "1").env("CUDA_VISIBLE_DEVICES", "-1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let pictures: Vec<(String, (u32, u32))> = said
+            .lines()
+            .filter_map(|line| line.strip_prefix("RENDERED ")?.split_once(' '))
+            .map(|(slug, path)| (slug.to_string(), image::image_dimensions(path).unwrap()))
+            .collect();
+        (out.status.success(), pictures, said)
+    };
+    let sheet = |size: (u32, u32)| vec![("precipitation_type".to_string(), size)];
+    let (finished, pictures, said) = draw("precipitation_type,10m_wind_gusts", "640x480", None);
+    assert!(finished && pictures.contains(&sheet((640, 480))[0]), "{said}");
+    assert_eq!(draw("precipitation_type", "1600x900", None).1, sheet((1600, 900)));
+
+    // A band three times as wide as it is tall leaves no room for four maps at the smallest size.
+    let band = Some("-115.8,-109.2,44.0,45.6");
+    let (finished, pictures, said) = draw("precipitation_type,10m_wind_gusts", "320x240", band);
+    assert!(finished && pictures.len() == 1 && pictures[0].0 == "10m_wind_gusts", "{said}");
+    let skipped = said.lines().find(|line| line.starts_with("SKIPPED precipitation_type ")).expect(&said);
+    assert!(skipped.contains("not drawn at this size") && skipped.contains("320x240"), "{skipped}");
+    let smallest = skipped.split("holds it on this domain is ").nth(1).expect(skipped).split(',').next().unwrap();
+    let (width, height) = smallest.split_once('x').expect(skipped);
+    let named = (width.parse().unwrap(), height.parse().unwrap());
+    assert_eq!(draw("precipitation_type", smallest, band).1, sheet(named), "{skipped}");
+    assert!(!draw("precipitation_type", "320x240", band).0, "a command that drew nothing finished as if it had");
+    std::fs::remove_dir_all(&root).unwrap();
+}

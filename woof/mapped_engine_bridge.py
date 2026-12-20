@@ -302,12 +302,8 @@ def engine_record_inventory(
     if completed.returncode != 0:
         refusal = parse_refusal(completed.stderr or "")
         if refusal is None:
-            tail = (completed.stderr or "").strip().splitlines()
-            raise RuntimeError(
-                f"{ENGINE_NAME} inventory exited {completed.returncode} "
-                f"without a {REFUSAL_SCHEMA} object on its last stderr "
-                "line, so there is no class to map and no remedy to "
-                "relay: " + (tail[-1] if tail else "it printed nothing"))
+            raise _engine_death("inventory", completed.returncode,
+                                completed.stderr or "", paths)
         raise refusal_error(refusal, command)
     document = None
     for line in reversed((completed.stdout or "").splitlines()):
@@ -1669,6 +1665,45 @@ def engine_command(
     return command
 
 
+#: How many input paths an engine-death message spells out before it
+#: counts the rest: a window decode reads two files per valid time, and
+#: the sentence must still name the files, not bury them.
+_DEATH_NAMED_INPUTS = 8
+
+
+def _engine_death(subcommand: str, returncode: int, stderr: str,
+                  files: Sequence[str | Path]) -> RuntimeError:
+    """The engine died without a refusal: say how, and on which inputs.
+
+    A refusal names the file it could not read; a death cannot, so this
+    sentence names the signal (a negative return code is the signal
+    number) and the input files of the call, which is where the reader
+    starts.  Named breakage: an engine that died on a damaged input (a
+    signal or a panic) left a sentence with its exit code and no file.
+    """
+
+    import signal as _signal
+
+    how = f"exited {returncode}"
+    if returncode < 0:
+        try:
+            how += f" (killed by {_signal.Signals(-returncode).name})"
+        except ValueError:
+            how += f" (killed by signal {-returncode})"
+    paths = [str(path) for path in files]
+    named = ", ".join(paths[:_DEATH_NAMED_INPUTS])
+    if len(paths) > _DEATH_NAMED_INPUTS:
+        named += f" and {len(paths) - _DEATH_NAMED_INPUTS} more"
+    reading = (f" while reading {len(paths)} input file(s): {named}"
+               if paths else " with no input files")
+    tail = (stderr or "").strip().splitlines()
+    return RuntimeError(
+        f"{ENGINE_NAME} {subcommand} {how}{reading}, without a "
+        f"{REFUSAL_SCHEMA} object on its last stderr line, so "
+        "there is no class to map and no remedy to relay: "
+        + (tail[-1] if tail else "it printed nothing"))
+
+
 def parse_refusal(stderr: str) -> dict[str, str] | None:
     """The refusal object, or ``None`` when the last line is not one.
 
@@ -1925,13 +1960,8 @@ def run_engine(
     if completed.returncode != 0:
         refusal = parse_refusal(completed.stderr or "")
         if refusal is None:
-            tail = (completed.stderr or "").strip().splitlines()
-            raise RuntimeError(
-                f"{ENGINE_NAME} {subcommand} exited "
-                f"{completed.returncode} without a "
-                f"{REFUSAL_SCHEMA} object on its last stderr line, so "
-                "there is no class to map and no remedy to relay: "
-                + (tail[-1] if tail else "it printed nothing"))
+            raise _engine_death(subcommand, completed.returncode,
+                                completed.stderr or "", files)
         raise refusal_error(refusal, command)
     receipt = _drain_progress(completed.stdout or "", on_progress)
     return {

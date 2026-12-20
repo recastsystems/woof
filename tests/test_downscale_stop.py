@@ -299,8 +299,12 @@ def test_a_stop_while_a_later_frame_is_drawn_keeps_the_filed_pictures(
     assert f"{len(pictures)} pictures are in this folder" in child.banner()
 
 
-def _exited(pid: int, timeout: float = 5.0) -> bool:
-    """Whether process ``pid`` is gone within ``timeout`` seconds."""
+def _exited(pid: int, timeout: float = 30.0) -> bool:
+    """Whether process ``pid`` is gone within ``timeout`` seconds.
+
+    The held render draws on for a minute: half of that tells an ended
+    render from one still drawing, with room for a loaded host.
+    """
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

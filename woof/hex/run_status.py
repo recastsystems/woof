@@ -18,7 +18,7 @@ Three files under the command's run directory:
     the same events as human text, one line each.  Its path is printed first
     so a reader not driving a workspace can still find it.
 
-This is the hex counterpart of woof global's ``status.py`` (schema
+This is the hex counterpart of gpuwm-global's ``status.py`` (schema
 ``gpuwm-global-status-v1``).  The document shape is the same -- command,
 stage, stage_index, stage_count, step, step_count, started_utc,
 updated_utc, eta_s, state, reason, log -- so the WOOF-ArWen Desktop global tab

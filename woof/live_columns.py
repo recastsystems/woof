@@ -37,6 +37,9 @@ from __future__ import annotations
 
 import os
 import queue
+import shutil
+import tempfile
+from contextlib import contextmanager
 import re
 import threading
 import time
@@ -171,6 +174,53 @@ def on_cadence(path: Path, minutes: int) -> bool:
     return (int(m[2]) * 60 + int(m[3])) % minutes == 0 and int(m[4]) == 0
 
 
+@contextmanager
+def _column_history(frame: Path, restart):
+    """Give the diagnostic reader a chronological view across a checkpoint.
+
+    Precipitation by type uses earlier history beside the file being read.
+    The new forecast publishes only the suffix. Never let an old frame
+    after the seal enter the calculation, even when a later run completed
+    in the original folder.
+    """
+    grid = _DOMAIN.match(frame.name)
+    seal = _STAMP.search(Path(restart).name) if restart else None
+    current = _STAMP.search(frame.name)
+    if not (grid and seal and current):
+        yield frame
+        return
+    previous = Path(restart).resolve().parent / "wrfout"
+    if not previous.is_dir() or previous.samefile(frame.parent):
+        yield frame
+        return
+
+    prefix = grid[0] + "_"
+
+    def histories(folder):
+        for path in folder.glob(prefix + "*"):
+            when = _STAMP.fullmatch(path.name[len(prefix):])
+            if when and path.is_file():
+                yield when.groups(), path
+
+    before = [p for when, p in histories(previous) if when <= seal.groups()]
+    if not before:
+        yield frame
+        return
+    # write_columns resolves its input, so a symlink here would lose the
+    # private parent. Adding or removing a hard link changes the published
+    # ctime of the frame while the receipt worker may be hashing it. Keep only
+    # the current frame private. Earlier files may be on other disks.
+    with tempfile.TemporaryDirectory(dir=frame.parent, prefix=".columns-") as folder:
+        target = Path(folder) / frame.name
+        shutil.copyfile(frame, target)
+        for path in before:
+            (target.parent / path.name).symlink_to(path.resolve())
+        for when, path in histories(frame.parent):
+            if seal.groups() < when < current.groups():
+                (target.parent / path.name).symlink_to(path.resolve())
+        yield target
+
+
 class LiveColumns:
     """One serial column-store writer for a run's committed frames."""
 
@@ -182,6 +232,7 @@ class LiveColumns:
         #: Which committed frames carry the 3-D state ``rw_soundings --columns`` reads (:class:`StateFrames`), or
         #: ``None`` to take every frame on the cadence. A frame that does not is never attempted.
         self.frames = frames
+        self.restart: Path | None = None
         self._skipped = 0
         self._noted: set[str] = set()      # grids whose state-less frames were said
         self._report = report or (lambda event: None)
@@ -246,6 +297,10 @@ class LiveColumns:
         except Exception:  # noqa: BLE001 - an undecidable frame is attempted, as every frame was before
             return True
 
+    def _render(self, frame):
+        with _column_history(frame, self.restart) as source:
+            return self._writer(source, self.out, threads=self._threads)
+
     def _write(self, frame: Path) -> None:
         key = str(frame)
         with self._lock:
@@ -254,7 +309,7 @@ class LiveColumns:
             self._done.add(key)
         started = time.perf_counter()
         try:
-            rows = self._writer(frame, self.out, threads=self._threads)
+            rows = self._render(frame)
         except Exception as first:  # written once more: a store hour is not given up on one failure
             if renderer_unavailable(first):
                 self._no_renderer(first)
@@ -263,7 +318,7 @@ class LiveColumns:
             self._warn("columns_retry", f"column store for {frame.name} failed, writing it again: {first_error}",
                        frame=key)
             try:
-                rows = self._writer(frame, self.out, threads=self._threads)
+                rows = self._render(frame)
             except Exception as error:  # the model loop goes on; the summary names the hour (require_complete)
                 row = {"frame": key, "hour": frame_hour(frame), "error": f"{type(error).__name__}: {error}"[:400],
                        "first_error": first_error}
@@ -375,6 +430,15 @@ SURFACE_FIELDS = ("RAINC", "RAINNC", "RAINSH", "SNOWNC", "GRAUPELNC", "HAILNC", 
                   "WSPD10MAX", "GUST_EST_MAX", "REFL_10CM", "QCLOUD", "QICE", "QRAIN", "QSNOW", "QGRAUP",
                   "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03")
 _SURFACE_GRID = ("XLAT", "XLONG", "COSALPHA", "SINALPHA", "HGT")
+#: The ensemble's winter totals since the start at a member frame (woof.ensemble precip_type and ice_accretion), by
+#: the 2-D field name the member's column frame carries them under; rw_soundings stores each as it is, as the planes
+#: snow_liquid_total_mm, ice_pellets_total_mm, freezing_rain_total_mm, rain_liquid_total_mm and snow_kuchera_total_mm.
+#: THE BREAKAGE: an ensemble keeps no member history, so the column writer saw only whole hours and the point text split
+#: each hour's water by its own rule; at a mix point it gave 0.126 in of freezing rain where the member's map gave 0.056 in
+#: (ens-ptype check r2, defect 1). These are the maps' own numbers, frame by frame.
+WINTER_TOTALS = {"snow_liquid_total": "TYPED_SNOW_LIQUID_TOTAL", "ice_pellets_total": "TYPED_ICE_PELLETS_TOTAL",
+                 "freezing_rain_total": "TYPED_FREEZING_RAIN_TOTAL", "rain_liquid_total": "TYPED_RAIN_LIQUID_TOTAL",
+                 "snow_kuchera_total": "TYPED_SNOW_KUCHERA_TOTAL"}
 #: The 2-D ones among them (squeezed to [ny, nx] when handed over with a length-1 leading axis).
 _SURFACE_2D = ("RAINC", "RAINNC", "RAINSH", "SNOWNC", "GRAUPELNC", "HAILNC", "SNOWH", "SWDOWN", "PBLH", "REFC",
                "WSPD10MAX", "GUST_EST_MAX", "UP_HELI_MAX", "UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03")
@@ -473,10 +537,11 @@ def _host(array):
     return np.array(array, dtype=np.float32, copy=True, order="C")
 
 
-def sounding_frame(*, state=None, streamed_fields=None, metadata=None) -> dict:
+def sounding_frame(*, state=None, streamed_fields=None, metadata=None, extra=None) -> dict:
     """One member frame cut to :data:`SOUNDING_FIELDS`, host float32, from what the ordinary history writer would
     have written: a streamed domain's history fields, else the resident state's own frame
-    (:func:`woof.io.wrfout.state_frame` with the diagnostic pressure, the writer's call), plus the grid metadata."""
+    (:func:`woof.io.wrfout.state_frame` with the diagnostic pressure, the writer's call), plus the grid metadata.
+    ``extra``: 2-D planes the frame carries as they are (the ensemble's winter totals, :data:`WINTER_TOTALS`)."""
     if streamed_fields is not None:
         source = {str(k).upper(): v for k, v in dict(streamed_fields).items()}
     else:
@@ -494,6 +559,15 @@ def sounding_frame(*, state=None, streamed_fields=None, metadata=None) -> dict:
     missing = [n for n in SOUNDING_FIELDS if n not in frame and n not in ("COSALPHA", "SINALPHA")]
     if missing:
         raise ValueError(f"member frame has no {', '.join(missing)} for a column store")
+    shape = tuple(frame["T"].shape[-2:])     # the grid's [ny, nx]
+    for name, value in (extra or {}).items():
+        if value is None or str(name).upper() not in WINTER_TOTALS.values():
+            continue
+        array = _host(value)
+        if array.ndim == 3 and array.shape[0] == 1:
+            array = array[0]
+        if tuple(array.shape) == shape:
+            frame[str(name).upper()] = array
     return frame
 
 
@@ -545,8 +619,8 @@ class MemberColumns:
         return on or (self._end is not None and valid_time >= self._end)
 
     def submit(self, *, member: str, domain: str, valid_time, state=None, streamed_fields=None,
-               metadata=None) -> bool:
-        """Cut and queue one member frame when it is due; False when it is not."""
+               metadata=None, extra=None) -> bool:
+        """Cut and queue one member frame when it is due; False when it is not. ``extra``: :func:`sounding_frame`'s."""
         if not hasattr(valid_time, "hour"):
             from datetime import datetime
             valid_time = datetime.strptime(str(valid_time).replace("T", "_").rstrip("Z")[:19], "%Y-%m-%d_%H:%M:%S")
@@ -554,7 +628,7 @@ class MemberColumns:
             return False
         started = time.perf_counter()
         try:
-            frame = sounding_frame(state=state, streamed_fields=streamed_fields, metadata=metadata)
+            frame = sounding_frame(state=state, streamed_fields=streamed_fields, metadata=metadata, extra=extra)
         except Exception as error:  # a store never stops a member
             self._fail(member, domain, valid_time, error)
             return False

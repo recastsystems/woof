@@ -23,7 +23,10 @@ What it checks, and why each one exists:
   ``state_carried_bitwise``.  This is the ledger half of the claim
   ``woof.core.nest_relocation`` makes in code.
 * **Donor alignment and parent invariance passed on every row**, and
-  every mid-tree move re-grounded every descendant.
+  every mid-tree move re-grounded every descendant.  A move that shares
+  no cell is a new placement (the nest re-initialised from its parent):
+  its row says ``new_placement``, kept nothing, and carries no alignment
+  verdict, and the count of such rows is reported.
 * **The tracker's decisions are the configured ones.**  Only decisions
   in the expected set appear, and the two suppressions that mean
   something went wrong (``no-signal``, ``suppressed:at-parent-edge``)
@@ -257,21 +260,50 @@ def audit_ledger(payload: dict, audit: Audit) -> dict:
                 "slid without state_carried_bitwise")
 
     # -- the per-move verdicts every row carries ---------------------------
+    # A move with NO OVERLAP is a new placement: the nest is re-initialised
+    # from its parent and donor alignment, defined only on shared cells,
+    # does not run.  Such a row must say so (new_placement) and must
+    # really share nothing (overlap 0); then a null verdict is the right
+    # one, and is counted rather than passed silently.
+    reinitialized = 0
     for row in moves + slides:
-        audit.require(bool(row.get("donor_alignment_pass")),
-                      f"donor_alignment_pass false at "
-                      f"t={row.get('elapsed_seconds')} "
-                      f"(d{row.get('grid_id')})")
+        when = row.get("elapsed_seconds")
+        if row.get("new_placement"):
+            reinitialized += 1
+            kept = row.get("overlap_fraction")
+            audit.require(
+                kept is not None and float(kept) == 0.0,
+                f"d{row.get('grid_id')} at t={when} is marked new_placement "
+                f"but kept {kept} of the child")
+            audit.require(
+                row.get("donor_alignment_pass") is None,
+                f"d{row.get('grid_id')} at t={when} is a new placement and "
+                "still reports a donor-alignment verdict")
+        else:
+            audit.require(bool(row.get("donor_alignment_pass")),
+                          f"donor_alignment_pass false at t={when} "
+                          f"(d{row.get('grid_id')})")
         audit.require(bool(row.get("parent_bitwise_unchanged")),
                       f"parent_bitwise_unchanged false at "
-                      f"t={row.get('elapsed_seconds')} "
+                      f"t={when} "
                       f"(d{row.get('grid_id')})")
         for desc in row.get("descendants", []):
-            if "donor_alignment_pass" in desc:
+            if desc.get("new_placement"):
+                reinitialized += 1
+                audit.require(
+                    int(desc.get("overlap_cells", -1)) == 0
+                    and desc.get("donor_alignment_pass") is None,
+                    f"descendant d{desc.get('grid_id')} at t={when} is "
+                    "marked new_placement but kept ground or reports an "
+                    "alignment verdict")
+            elif "donor_alignment_pass" in desc:
                 audit.require(
                     bool(desc["donor_alignment_pass"]),
                     f"descendant d{desc.get('grid_id')} donor alignment "
-                    f"failed at t={row.get('elapsed_seconds')}")
+                    f"failed at t={when}")
+    if reinitialized:
+        audit.note(f"{reinitialized} re-initialisation(s) with no overlap "
+                   "(new placement from the parent)")
 
     # -- tracker decisions -------------------------------------------------
     tracker = [t for row in rows for t in row.get("tracker_receipts", [])]

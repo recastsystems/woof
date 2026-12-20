@@ -1,7 +1,7 @@
 """A mirror that ignores Range, or an index out of step, never fails a start.
 
 The defect (WOOF incident 2026-11-04, fix/ecmwf-open-data-range): a
-customer start from the 2026-10-21 06Z IFS 0.1-degree cycle failed after
+regional start from the 2026-10-21 06Z IFS 0.1-degree cycle failed after
 41 s with "fetch ecmwf-open-data-0p1: 20261021060000-12h-oper-fc-pl.grib2:
 every endpoint refused in 5 rounds ... aws: the object did not verify --
 the host ignored or changed the requested byte range 62979143-69846560
@@ -137,7 +137,7 @@ def _ifs_pl_object():
 @pytest.mark.parametrize("shift,whole_moves", [(0, 0), (3, 1)])
 def test_the_incident_object_lands_from_a_mirror_that_ignores_range(tmp_path, shift,
                                                                     whole_moves):
-    """The exact customer start: the 0.1-degree pl object of 2026-10-21 06Z +12 h on AWS."""
+    """The exact regional start: the 0.1-degree pl object of 2026-10-21 06Z +12 h on AWS."""
     from woof.fetch_endpoints import Endpoint
 
     plan, obj = _ifs_pl_object()

@@ -47,7 +47,7 @@
 #   which is why the list is explicit rather than a directory glob.
 
 # THE CONSOLIDATED GATE.  Six sections -- dry tiling, the full physics
-# matrix over fourteen rungs, geography, restart round trip, domain
+# matrix over sixteen rungs, geography, restart round trip, domain
 # receipts, CUDA graph replay -- each comparing a tiled run against a
 # monolithic one on the SHA-256 of the whole persisted inventory, and each
 # carrying negative controls that must FAIL: a short halo, an in-place
@@ -182,6 +182,19 @@ cpu  tilestream.test_overlap
 # forcing arithmetic; the transport degenerates to same-device copies.
 gpu  tilestream.test_forced_gate
 
+# THE HISTORY FRAMES (3.0.16).  Every gate above compares carriers in the
+# store; this one compares what a user opens: the wrfout frames of a
+# streamed domain against the resident ones, whole file and variable by
+# variable, at two rungs (mp10, and 'full fast cadence' with Noah-MP,
+# radiation and cumulus firing inside the window), through ArWen's own async
+# writer and through PerDomainWrfoutWriters.submit, the call woof go makes.
+# Its controls must fire: a frame written from the stale state, a sweep that
+# drops step_kwargs, REFL_10CM from the last tile, a frame held across a
+# sweep, and a history-interval reset that misses the store.  It ran on no
+# list, and from 3.0.12 to 3.0.15 it stopped at its Noah-MP rung unseen.
+# About 75 s on a 16 GB card.
+gpu  tilestream.test_history
+
 # THE TWO FRONT-DOOR NESTING LEGS (2.3.0 round 2, task #223).  Every gate
 # above reaches the transport through `woof.core.streaming` or
 # `tilestream`, and so cannot see the defect class that made 2.3.0 a re-cut:
@@ -208,6 +221,14 @@ gpu  tilestream.test_forced_gate
 # GPUWM_CASE_DATA_ROOT must point at the directory holding WPS_GEOG.
 gpu  tools.tiles_door_legs  LEG=A
 gpu  tools.tiles_door_legs  LEG=B
+# LEG C (1.2.10) is one domain from a REAL START with RUC and MYNN: the same
+# met_em directory through `woof run`, whole and with --tiles on, once per
+# radiation variant, every history variable byte for byte.  The engine gates
+# start from a sounding and had no RUC row, and their whole-domain leg lacked
+# the RTE-RRTMGP workspace `woof run` attaches, so the longwave difference
+# between the two roads passed every one of them.  WOOF_TILES_METEM_DIR names
+# the met_em directory (with its namelist.input).
+gpu  tools.tiles_door_legs  LEG=C
 # Same-domain step concurrency and planted shared-word witness.
 gpu  tests.test_multislab_hazards_gpu
 # Resident ranks through the streamed domain contract.

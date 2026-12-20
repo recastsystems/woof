@@ -17,7 +17,7 @@ mod grid;
 use std::path::PathBuf;
 
 use rustwx_render::{LegendControls, LegendMode, LevelDensity, RenderDensity};
-use rw_wrfbatch::panel::{PanelRequest, layout_path, render_panel};
+use rw_wrfbatch::panel::{PanelRequest, canvas_size, layout_path, render_panel};
 use rw_wrfbatch::scales;
 
 fn main() {
@@ -35,7 +35,7 @@ fn run() -> Result<(), String> {
     let mut recs: Vec<String> = Vec::new();
     let mut domain = "conus".to_string();
     let mut source = "WOOF".to_string();
-    let (mut width, mut height) = (1400u32, 1000u32);
+    let (mut width, mut height) = (None, None);
     let mut grid_name = "227".to_string();
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -48,12 +48,20 @@ fn run() -> Result<(), String> {
             "--rec" => recs.push(v()?),
             "--domain" => domain = v()?,
             "--source-label" => source = v()?,
-            "--width" => width = v()?.parse().map_err(|e| format!("--width: {e}"))?,
-            "--height" => height = v()?.parse().map_err(|e| format!("--height: {e}"))?,
+            "--width" => width = Some(v()?.parse().map_err(|e| format!("--width: {e}"))?),
+            "--height" => height = Some(v()?.parse().map_err(|e| format!("--height: {e}"))?),
             "--grid" => grid_name = v()?,
             other => return Err(format!("unknown option {other}")),
         }
     }
+    if width.is_none() && height.is_none() {
+        // The canvas is planned from the product grid, at the pixel budget of the 1400 x 1000 it had.
+        rustwx_render::set_layout_mode(rustwx_render::LayoutMode::Auto {
+            class: rustwx_render::SizeClass::Standard,
+            scale: 1.3,
+        });
+    }
+    let (width, height) = canvas_size(width, height, (1400, 1000));
     let file = file.ok_or("--file is required")?;
     let out = out.ok_or("--out is required")?;
     let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;

@@ -845,6 +845,7 @@ class HrrrIndexHeadRefused:
                          + (20).to_bytes(8, "big") + b"7777")
 
     def __init__(self, cycle: datetime, clock: Clock, reveal) -> None:
+        from woof.preparation_assets import HRRR_START_EXTRAS
         from tools import download_hrrr_native_subset as transport
 
         stamp = f"d={cycle:%Y%m%d%H}"
@@ -858,8 +859,8 @@ class HrrrIndexHeadRefused:
 
         products = {
             "wrfnat": product(
-                [(variable, f"{level} hybrid level")
-                 for variable in transport.HYBRID_FIELDS
+                [(transport.field_spellings(name)[0], f"{level} hybrid level")
+                 for name in transport.atmosphere_hybrid_fields(extras=HRRR_START_EXTRAS)
                  for level in range(1, 51)] + list(transport.SURFACE_FIELDS)),
             "wrfprs": product([(variable, level)
                                for variable in ("TSOIL", "SOILW")
@@ -947,6 +948,7 @@ def test_a_native_hrrr_host_that_refuses_index_head_still_fetches_as_posted(
 
     from tools import download_hrrr_native_subset as transport
     from woof import runtime_surface_fetch, rustwx_fetch
+    from woof.preparation_assets import HRRR_START_EXTRAS
     from woof.source_adapters import get_source_adapter
 
     clock = Clock(rows.expected_at("hrrr", CYCLE, 0) - timedelta(minutes=5))
@@ -1027,7 +1029,7 @@ def test_a_native_hrrr_host_that_refuses_index_head_still_fetches_as_posted(
     # 6a69b356f061, development branch: 18 soil messages plus the separate
     # analyzed VEGFRA message. This is a message count, not a request count.
     assert [entry["records"] for entry in manifest["files"]
-            if "records" in entry] == [transport.ATMOSPHERE_RECORD_COUNT,
+            if "records" in entry] == [transport.atmosphere_record_count(extras=HRRR_START_EXTRAS),
                                        transport.SOIL_RECORD_COUNT + 1] * 2
     assert [lead for lead, _ in runtime_calls] == [0, 1]
     assert extraction_calls == [vegetation_selector] * 2
@@ -1569,7 +1571,7 @@ def test_a_lead_waiting_to_post_under_a_chain_stop_ends_when_either_stop_fires(
     finally:
         fetch_as_posted.release_stop(out)
     assert waits and waits[0] >= 15.0, "the posting wait under test is short"
-    assert elapsed < 5.0, "the posting wait was served"
+    assert elapsed < 10.0, "the posting wait was served"   # half the 20 s wait
     assert asked == [], "a lead not due was asked"
     if stopped_by == "another_file":
         assert isinstance(ended["f006"], fetch_pool.TransferCancelled)

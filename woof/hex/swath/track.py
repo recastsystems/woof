@@ -14,6 +14,10 @@ would be needed to arbitrate, and because a deterministic, explainable
 join is worth more here than an optimal one -- every drop and every join
 appears in the decision receipt, and "the assignment solver preferred it"
 is not an explanation an operator can act on.
+
+A track ends where its feature is lost (:func:`track_lost`): the row's
+``track.maximum_missed_frames`` and ``track.maximum_gap_hours`` say how
+long a feature may go unseen and still be the same storm.
 """
 
 from __future__ import annotations
@@ -129,7 +133,36 @@ class ProjectedPath:
 
 
 def associate(features: Sequence[Feature], metrics: Mapping[str, MetricRow]) -> list[Track]:
-    """Features to tracks, one metric at a time."""
+    """Features to tracks, one metric at a time.
+
+    Each frame, every track still followed is offered the frame's features
+    within its reach, ``maximum_speed_km_per_hour`` times the hours since
+    its last feature, and the greedy join above takes them nearest first.
+    A feature nobody takes starts a track of its own.
+
+    A TRACK ENDS WHERE ITS FEATURE IS LOST (track_lost).  Once no feature
+    has joined it for more than the row's ``maximum_missed_frames`` frames
+    of the history, or, past the next frame, for longer than the row's
+    ``maximum_gap_hours``, it is no longer offered any feature: a feature
+    found later starts a new track.  The next frame of the history is
+    always offered, so a track with no missed frame is followed exactly as
+    before, with the same reach.  Track numbers count every track the
+    metric formed, ended or not, so an ended track keeps its number and
+    a new one never takes it.
+
+    THE BREAKAGE THIS PREVENTS: a track was never closed and its reach grew
+    with the gap.  A convective area lost at one frame stayed open for the
+    rest of the forecast, its reach growing by the row's speed (90 km for
+    the convective rows) for every hour without a feature, so an area that
+    formed later anywhere within that reach joined it.  The track then held
+    two different storms joined by a straight line across the gap with
+    nothing between, its velocity (the last two points) was the jump
+    between them, and the plan built its projected path, ring and ignition
+    hour on that line.
+    The same open-ended track in ``tc_products.link_tracks`` joined a
+    tropical cyclone to a different low 2,234 km away 42 h after the
+    storm was lost (woof hex 0.7.12 release check, 18 Dec 2026).
+    """
 
     by_metric: dict[str, list[Feature]] = {}
     for feature in features:
@@ -140,17 +173,25 @@ def associate(features: Sequence[Feature], metrics: Mapping[str, MetricRow]) -> 
         metric = metrics.get(metric_id)
         if metric is None:  # pragma: no cover - detect only emits armed rows
             continue
-        open_tracks: list[Track] = []
+        # Every track this metric formed, in the order it began (its number
+        # is its place here), and the ordinals of the ones still followed.
+        formed: list[Track] = []
+        followed: list[int] = []
         frames = sorted({feature.frame_index for feature in group})
         for frame_index in frames:
             in_frame = sorted(
                 (item for item in group if item.frame_index == frame_index),
                 key=lambda item: item.feature_id,
             )
+            now_seconds = in_frame[0].time_seconds
+            followed = [
+                ordinal for ordinal in followed
+                if not track_lost(formed[ordinal], frame_index, now_seconds, metric)
+            ]
             pairs: list[tuple[float, int, int]] = []
-            for track_ordinal, track in enumerate(open_tracks):
-                last = track.last
-                dt_hours = (in_frame[0].time_seconds - last.time_seconds) / 3600.0
+            for track_ordinal in followed:
+                last = formed[track_ordinal].last
+                dt_hours = (now_seconds - last.time_seconds) / 3600.0
                 if dt_hours <= 0.0:
                     continue
                 reach = metric.track.maximum_speed_km_per_hour * dt_hours
@@ -169,22 +210,49 @@ def associate(features: Sequence[Feature], metrics: Mapping[str, MetricRow]) -> 
                     continue
                 taken_tracks.add(track_ordinal)
                 taken_features.add(feature_ordinal)
-                open_tracks[track_ordinal].points.append(_point(in_frame[feature_ordinal]))
+                formed[track_ordinal].points.append(_point(in_frame[feature_ordinal]))
             for feature_ordinal, feature in enumerate(in_frame):
                 if feature_ordinal in taken_features:
                     continue
                 track = Track(
-                    track_id=f"{metric_id}:t{len(open_tracks):03d}",
+                    track_id=f"{metric_id}:t{len(formed):03d}",
                     metric_id=metric_id,
                     threat_class=feature.threat_class,
                     points=[_point(feature)],
                 )
-                open_tracks.append(track)
+                followed.append(len(formed))
+                formed.append(track)
         tracks.extend(
-            track for track in open_tracks if track.frames >= metric.track.minimum_frames
+            track for track in formed if track.frames >= metric.track.minimum_frames
         )
     tracks.sort(key=lambda track: track.track_id)
     return tracks
+
+
+def track_lost(track: Track, frame_index: int, time_seconds: float, metric: MetricRow) -> bool:
+    """True when ``track`` has ENDED by the frame at ``frame_index`` (its time
+    ``time_seconds``): no feature has joined it for more than the row's
+    ``maximum_missed_frames`` frames of the history, or, past the next
+    frame, for longer than its ``maximum_gap_hours``.
+
+    Missed frames are counted on the history's own frame numbers, so a
+    frame where this row found nothing anywhere still counts as a frame the
+    track missed.  Both limits are the threat's: a convective area lost for
+    more than a frame, or for more than about two hours, is a new storm
+    when it reappears; a cyclone centre may sink under its row's threshold
+    for two frames, up to one best-track fix interval (6 h), and still be
+    the same low.  The next frame never ends a track (``missed == 0``):
+    however far apart the history's frames are, consecutive frames join as
+    they always did, within one frame interval's reach.
+    """
+
+    missed = frame_index - track.last.frame_index - 1
+    if missed <= 0:
+        return False
+    if missed > metric.track.maximum_missed_frames:
+        return True
+    gap_hours = (time_seconds - track.last.time_seconds) / 3600.0
+    return gap_hours > metric.track.maximum_gap_hours + 1e-9
 
 
 def _point(feature: Feature) -> TrackPoint:
@@ -276,4 +344,5 @@ __all__ = [
     "associate",
     "half_width_profile",
     "project",
+    "track_lost",
 ]

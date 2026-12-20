@@ -16,6 +16,11 @@ Each `SOURCE.json` records every retained file except itself by byte count and
 SHA-256, distinguishes upstream bytes from packaging additions, and names the
 retained notice files. `NOTICE` in each subtree scopes the upstream notices.
 
+`crates/rw-awips` (the gridded radar-display export, `rw_simradar
+--awips-request`) reads the same scattering operator and adds one table,
+`scattering-S0.bin`: S band (111 mm) at horizontal incidence, built by
+`tools/build_radar_scattering_tables.py --band S --horizon-only`.
+
 `crates/rw-simradar/Cargo.toml` resolves BowEcho and the writer crates through
 relative `path` dependencies. The writer workspace resolves its own six
 crates the same way, and the Rust lockfile records them as local packages

@@ -37,9 +37,9 @@ def invoke(tree, work):
 
 @pytest.mark.skipif(os.name != "posix", reason="Linux job driver")
 def test_actual_steps_export_env_build_outside_tree_and_do_not_inherit_host(tree, tmp_path, monkeypatch):
-    monkeypatch.setenv("WOOF_RW_FETCH", "/host/binary")
+    monkeypatch.setenv("GPUWM_RW_FETCH", "/host/binary")
     monkeypatch.setenv("HOST_SENTINEL", "must not leak")
-    save(tree, [{"run": 'test -z "${HOST_SENTINEL:-}"; test -z "${WOOF_RW_FETCH:-}"; test "$DECLARED" = yes; echo NEXT=ok >> "$GITHUB_ENV"; mkdir -p "$RUNNER_TEMP/build"; echo built > "$RUNNER_TEMP/build/native"'},
+    save(tree, [{"run": 'test -z "${HOST_SENTINEL:-}"; test -z "${GPUWM_RW_FETCH:-}"; test "$DECLARED" = yes; echo NEXT=ok >> "$GITHUB_ENV"; mkdir -p "$RUNNER_TEMP/build"; echo built > "$RUNNER_TEMP/build/native"'},
         {"run": 'test "$NEXT" = ok; test -f "$NATIVE"', "env": {"NATIVE": "${{ runner.temp }}/build/native"}},
         {"uses": "actions/upload-artifact@fixture", "with": {"path": "${{ runner.temp }}/build/native"}}])
     assert invoke(tree, tmp_path / "work") == 0

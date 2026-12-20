@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from woof.backend import compilation_target as _compilation_target
 
-import base64
 from contextlib import contextmanager
 import hashlib
+import inspect
 import json
 import lzma
 import os
@@ -83,11 +83,14 @@ UNIT_PACK_FAMILIES = ("gfdleta", "mskf", "firstrun")
 
 
 def unit_pack_path(family, identity):
-    """A build-specific extension; never substitute a different compiler's image."""
+    """A build-specific extension; never substitute a different compiler's image.
+
+    Named by the compiler binding (woof.kernel_pack.binding: the NVRTC build, not the CuPy release), so CuPy
+    14.2 and 14.3 installs of one NVRTC read the same file; its rows say which release's requests they serve."""
     if family not in UNIT_PACK_FAMILIES:
         raise ValueError(f"unknown kernel unit pack family {family!r}")
-    from woof.kernel_pack import digest
-    return _companion_pack(family + "-" + digest(identity) + ".json.xz")
+    from woof.kernel_pack import binding_digest
+    return _companion_pack(family + "-" + binding_digest(identity) + ".json.xz")
 
 
 def _companion_pack(filename):
@@ -118,8 +121,8 @@ def gfdleta_pack_path(identity):
 
 def compiler_pack_path(identity):
     """Exact compiler patch images alongside the existing family baseline."""
-    from woof.kernel_pack import digest
-    filename = "compiler-" + digest(identity) + ".json.xz"
+    from woof.kernel_pack import binding_digest
+    filename = "compiler-" + binding_digest(identity) + ".json.xz"
     local = DEFAULT_PACK.parent / "kernel-packs" / filename
     # Explicit/custom packs retain their own extensions. The release split
     # moves bytes only; compiler and source identities are unchanged.
@@ -137,8 +140,8 @@ def compiler_pack_path(identity):
 
 def mskf_pack_path(identity):
     """Source-bound MSKF images for this exact compiler build."""
-    from woof.kernel_pack import digest
-    return DEFAULT_PACK.parent / "kernel-packs" / ("mskf-" + digest(identity) + ".json.xz")
+    from woof.kernel_pack import binding_digest
+    return DEFAULT_PACK.parent / "kernel-packs" / ("mskf-" + binding_digest(identity) + ".json.xz")
 
 
 def effective_options(options):
@@ -213,6 +216,98 @@ DIRECT_ROUTE = "direct-nvrtc"
 RAW_ROUTE = "raw-nvrtc"
 
 
+class CompilerIdentityError(RuntimeError):
+    """The loaded CuPy offers no key for the headers it compiles with: the prebuilt kernel images cannot be matched."""
+
+
+def cupy_cache_key() -> str:
+    """CuPy's own key over the headers it bundles, read where the loaded CuPy keeps it.
+
+    CuPy up to 14.2 keeps one checksum of every bundled header, ``cupy._core.core.CUPY_CACHE_KEY`` (what the private
+    ``cupy.cuda.compiler._get_cupy_cache_key`` returned).  14.3.0 (PyPI, 17 Dec 2026) removed that function and keys
+    each kernel by the header groups its source includes (``cupy._core._header_cache_keys``); its ``full`` key is the
+    checksum of every group, the same role.  THE BREAKAGE THIS PREVENTS: woof called the removed function, so a fresh
+    install that took 14.3.0 could not name its compiler, skipped every prebuilt kernel image and compiled them all
+    (start state 153 s on an RTX 5090, 3.0.16 and 3.0.17 before the cap).  Neither found: CompilerIdentityError, named
+    by ``woof doctor``."""
+    try:
+        from cupy._core import _header_cache_keys
+    except ImportError:
+        _header_cache_keys = None
+    keys = getattr(_header_cache_keys, "HEADER_CACHE_KEYS", None)
+    if isinstance(keys, dict) and isinstance(keys.get("keys"), dict) and keys["keys"].get("full"):
+        return str(keys["keys"]["full"])
+    try:
+        from cupy._core import core
+    except ImportError as error:
+        raise CompilerIdentityError(f"cupy._core is not importable: {error}") from error
+    key = getattr(core, "CUPY_CACHE_KEY", None)
+    if key:
+        return str(key)
+    import cupy
+    raise CompilerIdentityError(
+        f"CuPy {getattr(cupy, '__version__', '?')} has neither cupy._core.core.CUPY_CACHE_KEY (CuPy up to 14.2) nor "
+        "cupy._core._header_cache_keys (14.3): woof cannot name its kernel compiler, so no prebuilt kernel image "
+        "is used and every kernel compiles at first use")
+
+
+_SIGNATURES: dict = {}
+
+
+def _signature(function):
+    """``inspect.signature`` of a cached-route function (through woof's own wrappers), memoized; None when unreadable."""
+    try:
+        known = _SIGNATURES.get(function)
+    except TypeError:
+        known = None
+    if known is not None:
+        return known
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return None
+    try:
+        _SIGNATURES[function] = signature
+    except TypeError:
+        pass
+    return signature
+
+
+def cached_route_arguments(function, args, kwargs) -> dict:
+    """The arguments of one call of CuPy's ``_compile_with_cache_cuda``, by name, as the loaded CuPy declares them.
+
+    CuPy 14.3 dropped ``extra_source`` from the fourth place (its headers are keyed and added inside the function:
+    ``use_bundled_headers`` and ``use_toolkit_headers``), so the names woof zipped onto positional arguments
+    (:data:`_FIELDS`, CuPy 14.2's order) read its backend as ``extra_source`` and its cooperative-groups flag as the
+    backend.  Bound by the live signature instead; CuPy 14.2's order only when the function hides it."""
+    signature = _signature(function)
+    if signature is not None:
+        try:
+            return dict(signature.bind_partial(*args, **kwargs).arguments)
+        except TypeError:
+            pass
+    bound = dict(zip(_FIELDS, args))
+    bound.update(kwargs)
+    return bound
+
+
+def cupy_header_route(function=None) -> bool:
+    """Whether the loaded CuPy adds its header folders inside ``_compile_with_cache_cuda`` (14.3 and later).
+
+    There the request that function receives is not what NVRTC compiles (the bundled and toolkit ``-I`` folders,
+    and their order, are added after it), so woof serves and records those requests at the final NVRTC request
+    (``raw-nvrtc``), which carries the folders and the program name NVRTC is given."""
+    if function is None:
+        from cupy.cuda import compiler
+        function = compiler._compile_with_cache_cuda
+    signature = _signature(function)
+    if signature is None:
+        return False
+    parameters = signature.parameters
+    return "extra_source" not in parameters and ("use_bundled_headers" in parameters
+                                                 or "use_toolkit_headers" in parameters)
+
+
 def _distribution(names):
     """``name==version`` of the first installed distribution in ``names``, else None."""
     from importlib import metadata
@@ -245,7 +340,7 @@ def compiler_identity():
             "nvrtc_package": _distribution(("nvidia-cuda-nvrtc", "nvidia-cuda-nvrtc-cu13",
                                             "nvidia-cuda-nvrtc-cu12")),
             "nvrtc_library_sha256": library["sha256"],
-            "cache_key": str(compiler._get_cupy_cache_key()),
+            "cache_key": cupy_cache_key(),
             "use_ptx": bool(compiler._use_ptx), "use_pch": bool(compiler._use_pch),
             "debug": os.environ.get("CUPY_CUDA_COMPILE_WITH_DEBUG", "0")}
 
@@ -313,24 +408,42 @@ def recipe(entry):
 
 @contextmanager
 def capture_requests():
-    """Record the complete real CuPy requests for a build catalog or a test."""
+    """Record the complete real CuPy requests for a build catalog or a test.
+
+    Up to CuPy 14.2 at ``_compile_with_cache_cuda``; on 14.3 (``cupy_header_route``) at the final NVRTC request, as
+    the ``WOOF_AOT_RECORD`` recorder does, because the request the outer function receives there lacks the header
+    folders CuPy adds after it.  THE BREAKAGE THIS PREVENTS (3.0.18 CuPy 14.3 card leg): with the outer hook alone,
+    CuPy 14.3 skipped every request and this recorded nothing.
+    """
     from cupy.cuda import compiler
     original = compiler._compile_with_cache_cuda
+    raw = compiler._compile_using_nvrtc_no_warning
     rows = {}
+    header_route = cupy_header_route(original)
+    def keep(entry):
+        rows[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
     def recording(*args, **kwargs):
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
-        if isinstance(bound.get("source"), str):
-            entry = {"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
-                     "arch": bound.get("arch"), **request_metadata(bound)}
-            key = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
-            rows[key] = entry
+        bound = cached_route_arguments(original, args, kwargs)
+        if isinstance(bound.get("source"), str) and not header_route:
+            keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
+                  "arch": bound.get("arch"), **request_metadata(bound)})
         return original(*args, **kwargs)
+    def recording_raw(*args, **kwargs):
+        bound = dict(zip(_DIRECT_FIELDS, args))
+        bound.update(kwargs)
+        entry = raw_entry(bound)
+        if entry is not None:
+            keep(entry)
+        return raw(*args, **kwargs)
     compiler._compile_with_cache_cuda = recording
+    if header_route:
+        compiler._compile_using_nvrtc_no_warning = recording_raw
     try:
         yield rows
     finally:
         compiler._compile_with_cache_cuda = original
+        if header_route:
+            compiler._compile_using_nvrtc_no_warning = raw
 
 
 class Pack:
@@ -441,24 +554,22 @@ class Pack:
                 text = (f"the prebuilt kernel pack is unreadable ({self.detail}); retained images and "
                         "CuPy's disk cache remain available; missing requests compile through NVRTC")
             else:
-                wanted = " ".join(str(built[key]) for key in ("cupy_package", "nvrtc_package")
-                                  if built.get(key))
-                text = ("the prebuilt kernel pack was built with "
-                        f"{built.get('cupy_package') or 'CuPy ' + str(built.get('cupy'))} and "
-                        f"{built.get('nvrtc_package') or 'NVRTC ' + str(built.get('nvrtc'))}; this install has "
-                        f"{measured.get('cupy_package') or 'CuPy ' + str(measured.get('cupy'))} and "
-                        f"{measured.get('nvrtc_package') or 'NVRTC ' + str(measured.get('nvrtc'))}; retained images and "
+                text = ("the prebuilt kernel pack was built with " + _compiler_words(built)
+                        + "; this install has " + _compiler_words(measured) + "; retained images and "
                         "CuPy's disk cache remain available; missing requests compile through NVRTC"
-                        + (f". To start from the pack: pip install {wanted}" if wanted else ""))
+                        + (f". To start from the pack: pip install {_wanted(built)}" if _wanted(built) else ""))
             _warn_once(("mismatch", str(path)), text)
             return
         self._index()
 
     def _index(self):
-        self._by_key, self._architectures = {}, set()
+        from woof.kernel_pack import holds_image
+        self._by_key, self._architectures, self._by_image = {}, set(), {}
         for row in self.rows:
             self._by_key.setdefault(row.get("module_key"), []).append(row)
             self._architectures.add(row.get("arch"))
+            if holds_image(row):
+                self._by_image.setdefault(row.get("cubin_sha256"), row)
 
     def select(self, module_key, source, options, sm, *, metadata=None):
         if self.reason:
@@ -518,15 +629,23 @@ class Pack:
                 return row, None
         return None, "compile_request_mismatch"
 
-    @staticmethod
-    def image(row):
-        """The row's verified cubin bytes, or None when they fail their digest."""
+    def image(self, row):
+        """The row's verified cubin bytes, or None when they fail their digest or do not unpack.
+
+        A row that names its image by digest alone (woof.kernel_pack.SHARED_IMAGE: a CuPy 14.3 request whose image
+        is byte for byte one a CuPy 14.2 row of another file holds) reads the bytes of the row of this pack set that
+        holds them; they are checked against its own digest all the same."""
+        from woof.kernel_pack import holds_image, image
+        holder = row
+        if not holds_image(row):
+            holder = getattr(self, "_by_image", {}).get(row.get("cubin_sha256"))
+            if holder is None:
+                return None
         try:
-            if "cubin_xz_base64" in row:
-                blob = lzma.decompress(base64.b64decode(row["cubin_xz_base64"], validate=True))
-            else:
-                blob = base64.b64decode(row["cubin_base64"], validate=True)
-        except (KeyError, ValueError, lzma.LZMAError):
+            blob = image(holder)
+        except ValueError as error:
+            # Named once: a damaged group takes every image in it, and the run compiles those instead.
+            _warn_once(("image", str(error)), f"{error}; the kernels it held compile through NVRTC")
             return None
         if blob[:4] != b"\x7fELF" or hashlib.sha256(blob).hexdigest() != row.get("cubin_sha256"):
             return None
@@ -537,13 +656,10 @@ class Pack:
         if row is None:
             return None, reason, None
         try:
-            if "cubin_xz_base64" in row:
-                blob = lzma.decompress(base64.b64decode(row["cubin_xz_base64"], validate=True))
-            else:
-                blob = base64.b64decode(row["cubin_base64"], validate=True)
-            digest = hashlib.sha256(blob).hexdigest()
-            if blob[:4] != b"\x7fELF" or digest != row["cubin_sha256"]:
+            blob = self.image(row)
+            if blob is None:
                 return None, "cubin_digest_mismatch", None
+            digest = row["cubin_sha256"]
             root = Path(cache_directory) / "gpuwm-aot"
             root.mkdir(parents=True, exist_ok=True)
             path = root / (digest + ".cubin")
@@ -610,6 +726,21 @@ def cache_compiler_banner(pack):
         cached[pack.compiler["nvrtc_library_sha256"]] = banner
 
 
+def _compiler_words(identity) -> str:
+    """'cupy-cuda13x==14.2.0 and nvidia-cuda-nvrtc==13.4.92', or the NVRTC alone for a pack bound to it alone."""
+    nvrtc = identity.get("nvrtc_package") or "NVRTC " + str(identity.get("nvrtc"))
+    cupy = identity.get("cupy_package") or identity.get("cupy_wheel") or (
+        "CuPy " + str(identity["cupy"]) if identity.get("cupy") else None)
+    return f"{cupy} and {nvrtc}" if cupy else nvrtc
+
+
+def _wanted(identity) -> str:
+    """What to install for a pack built with ``identity`` (its CuPy wheel at any release, when bound by binding)."""
+    return " ".join(str(identity.get(key) or identity.get(alias)) for key, alias in
+                    (("cupy_package", "cupy_wheel"), ("nvrtc_package", "nvrtc_package"))
+                    if identity.get(key) or identity.get(alias))
+
+
 def install(cp, pack=None):
     """Use shipped entries for CuPy-generated and engine RawModule requests.
 
@@ -650,11 +781,14 @@ def _bridge(cp, pack):
     # Below the raw bridge (installed next) and the kernel plan's funnel.
     _install_compile_counter(compiler)
     original = compiler._compile_with_cache_cuda
+    header_route = cupy_header_route(original)
     def loading(*args, **kwargs):
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
+        bound = cached_route_arguments(original, args, kwargs)
         source = bound.get("source")
         if not isinstance(source, str):
+            return original(*args, **kwargs)
+        if header_route:
+            # CuPy 14.3 adds its header folders after this point; its final request (raw-nvrtc, below) is served.
             return original(*args, **kwargs)
         # This bridge sits outside woof's cached-compiler wrapper. Apply
         # the same numerical boundary before selecting a prebuilt image;
@@ -739,6 +873,14 @@ def _raw_bridge(cp, pack):
     def raw(source, options=(), arch=None, filename="kern.cu", name_expressions=None,
             log_stream=None, cache_in_memory=False, jitify=None, method=None):
         options = effective_options(options)
+        if isinstance(source, str) and not cache_in_memory:
+            # As the kernel plan's funnel does (woof.kernel_warm_pack.program_name): CuPy names the program after its
+            # cache entry, whose hash holds this install's folders, and NVRTC gets a name from the source instead.
+            # THE BREAKAGE THIS PREVENTS (3.0.18 first-run check, CuPy 14.3): a process without the funnel (the
+            # preparation's) asked for CUB's any and count_nonzero under the install's own name; no shipped row could
+            # hold that name, and each fresh install compiled the four reductions.
+            from woof.kernel_warm_pack import program_name
+            filename = program_name(source, filename)
         def call():
             return original(source, options, arch, filename, name_expressions,
                             log_stream, cache_in_memory, jitify, method)
@@ -772,16 +914,26 @@ def _raw_bridge(cp, pack):
 _RECORDED: dict = {}
 
 
+def raw_entry(bound):
+    """The recorded entry of a final NVRTC request, or None for one no pack row can serve."""
+    if (not isinstance(bound.get("source"), str) or bound.get("jitify") or bound.get("log_stream") is not None
+            or bound.get("cache_in_memory") or bound.get("method") is not None):
+        return None
+    from woof.kernel_warm_pack import program_name
+    # the name NVRTC is given (the raw bridge and the plan's funnel both name the program from its source)
+    bound = dict(bound, filename=program_name(bound["source"], bound.get("filename", "kern.cu")))
+    return {"source": bound["source"],
+            "options": list(effective_options(bound.get("options") or ())),
+            **raw_metadata(bound)}
+
+
 def record_raw(bound):
     """Record a final parent request even when its process future serves it."""
-    if (not os.environ.get("WOOF_AOT_RECORD") or not isinstance(bound.get("source"), str)
-            or bound.get("jitify") or bound.get("log_stream") is not None
-            or bound.get("cache_in_memory") or bound.get("method") is not None):
+    if not os.environ.get("WOOF_AOT_RECORD"):
         return
-    entry = {"source": bound["source"],
-             "options": list(effective_options(bound.get("options") or ())),
-             **raw_metadata(bound)}
-    _RECORDED[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
+    entry = raw_entry(bound)
+    if entry is not None:
+        _RECORDED[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
 
 
 def _install_recorder():
@@ -806,10 +958,12 @@ def _install_recorder():
     def keep(entry):
         _RECORDED[hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()] = entry
 
+    header_route = cupy_header_route(cached)
+
     def recording_cached(*args, **kwargs):
-        bound = dict(zip(_FIELDS, args))
-        bound.update(kwargs)
-        if isinstance(bound.get("source"), str):
+        bound = cached_route_arguments(cached, args, kwargs)
+        # CuPy 14.3: recorded at the final NVRTC request (recording_raw, the plan's funnel), where it is complete.
+        if isinstance(bound.get("source"), str) and not header_route:
             keep({"source": bound["source"], "options": list(effective_options(bound.get("options") or ())),
                   **request_metadata(bound)})
         return cached(*args, **kwargs)
@@ -915,3 +1069,126 @@ def bridge_counts():
 def receipt():
     with _BRIDGE_LOCK:
         return [dict(row) for row in _EVENTS]
+
+
+#: Set (1/on/true) on a box whose image promises a matching kernel pack: ``woof go`` then refuses at its door,
+#: before any fetch or preparation, when no prebuilt pack serves this install's compiler.
+REQUIRED_ENV = "WOOF_KERNEL_PACK_REQUIRED"
+
+
+def pack_status(identity=None) -> dict:
+    """Which prebuilt kernel packs serve THIS install's compiler, read before any kernel loads.
+
+    THE BREAKAGE (a storm-scale ensemble box, 10 Dec 2026): the engine venv held cupy-cuda12x 14.2.0 beside NVRTC
+    13.2, the general pack for NVRTC 13 was built with cupy-cuda13x, and no first-run pack is pinned for that
+    pair.  The run said so in one warning at its first kernel load and then compiled: 90-190 s of background
+    pre-warm and 13.7-56.0 s inside step 1 on five members.  This answers the same question up front, so a
+    box or a door can say it (or refuse) before the preparation, not after it.
+
+    ``status``: ``matched`` (a pack for this exact compiler is on this machine: the compiler-patch pack, the
+    family pack built for this identity, or the whole first-run pack), ``mismatched`` (none is; ``remedy`` names
+    the install the family pack was built with), ``disabled`` (``WOOF_AOT=off``), ``hip`` (the ROCm backend
+    binds its images otherwise) or ``unknown`` (the compiler identity cannot be measured).  Reads files only:
+    no CUDA context, no compile.
+    """
+    from woof.kernel_pack import binding, binding_digest, compiler_of
+
+    if os.environ.get("WOOF_AOT", "").lower() in ("off", "0", "false", "no"):
+        return {"status": "disabled", "reason": "WOOF_AOT is off"}
+    try:
+        from woof.hip_backend import active
+        if active():
+            return {"status": "hip", "reason": "the ROCm backend binds its own images"}
+        measured = compiler_identity() if identity is None else identity
+    except Exception as error:  # noqa: BLE001 - a status, never a failure
+        return {"status": "unknown", "reason": f"compiler identity unavailable ({type(error).__name__}: {error})"}
+    # Packs are bound to the NVRTC build (woof.kernel_pack.binding), not the CuPy release; identity_sha256 names
+    # that binding, as the pack files and the release assets are named.
+    out = {"compiler": {key: measured.get(key) for key in ("cupy_package", "nvrtc_package", "nvrtc", "cupy")},
+           "identity_sha256": binding_digest(measured), "served_by": []}
+    profile = compiler_pack_path(measured)
+    if profile.is_file():
+        out["served_by"].append({"pack": "compiler", "path": str(profile)})
+    version = measured.get("nvrtc")
+    family = None
+    if isinstance(version, (list, tuple)) and version:
+        family = DEFAULT_PACK.with_name(f"kernel-pack-cuda{int(version[0])}.json")
+    if family is None or not family.is_file():
+        family = DEFAULT_PACK
+    built = compiler_of(family) if family.is_file() else None
+    out["family_pack"] = {"path": str(family), "present": family.is_file(),
+                          "built_with": None if not built else {key: built.get(key) for key in (
+                              "cupy_package", "nvrtc_package", "nvrtc", "cupy")}}
+    if built and binding(built) == binding(measured):
+        out["served_by"].append({"pack": "family", "path": str(family)})
+    try:
+        from woof.kernel_images import bundle_pin, on_this_machine
+        pin = bundle_pin(measured)
+        here = on_this_machine(measured)
+    except Exception:  # noqa: BLE001
+        pin = here = None
+    out["firstrun"] = {"pinned": None if pin is None else pin.get("filename"),
+                       "on_this_machine": None if here is None else str(here)}
+    if here is not None:
+        out["served_by"].append({"pack": "firstrun", "path": str(here)})
+    for name in UNIT_PACK_FAMILIES:
+        unit = unit_pack_path(name, measured)
+        if unit.is_file() and not (name == "firstrun" and here is not None):
+            out["served_by"].append({"pack": name, "path": str(unit)})
+    if out["served_by"]:
+        out["status"] = "matched"
+        return out
+    out["status"] = "mismatched"
+    wanted = _wanted(built) if built else ""
+    have = _compiler_words(measured)
+    out["reason"] = (f"no prebuilt kernel pack serves {have}"
+                     + (f"; the family pack was built with {wanted}" if wanted else "")
+                     + (f"; the whole first-run pack {pin['filename']} is pinned but not on this machine"
+                        if pin is not None else "; no whole first-run pack is pinned for it")
+                     + ": every kernel the shipped images do not hold compiles at first use")
+    major = int(version[0]) if isinstance(version, (list, tuple)) and version else None
+    have_wheel = str(measured.get("cupy_package") or "").partition("==")[0]
+    if wanted:
+        out["remedy"] = f"pip install {wanted}"
+    elif major in (12, 13):
+        # The extra of this NVRTC's CUDA major resolves the pair the first-run images are built for; a CuPy wheel of
+        # the other major (the storm-scale box: cupy-cuda12x beside NVRTC 13.2) leaves first.
+        out["remedy"] = ((f"pip uninstall {have_wheel} && " if have_wheel and have_wheel != f"cupy-cuda{major}x" else "")
+                         + f"pip install 'recast-woof[gpu-cu{major}]'")
+    else:
+        out["remedy"] = "install recast-woof[gpu-cu13] (or recast-woof[gpu-cu12]) so CuPy and NVRTC are a pair a pack is built for"
+    if pin is not None and here is None:
+        out["remedy"] += f"; or stage {pin['filename']} (woof.kernel_images)"
+    return out
+
+
+def pack_required() -> bool:
+    return os.environ.get(REQUIRED_ENV, "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def main(argv=None) -> int:
+    """``python -m woof.kernel_aot check [--require]``: which prebuilt pack serves this install, as JSON.
+
+    Exit 0 when a pack matches (or the question does not apply); with ``--require`` (or
+    ``WOOF_KERNEL_PACK_REQUIRED=1``) exit 3 when none does, so a box's boot can refuse an engine install
+    that would compile its kernels inside the first forecast step.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m woof.kernel_aot",
+                                     description="Report which prebuilt kernel pack serves this install.")
+    parser.add_argument("action", choices=("check",))
+    parser.add_argument("--require", action="store_true",
+                        help=f"exit 3 when no pack matches (also {REQUIRED_ENV}=1)")
+    args = parser.parse_args(argv)
+    status = pack_status()
+    print(json.dumps(status, sort_keys=True))
+    if status.get("status") == "mismatched":
+        print(f"woof: {status['reason']}. Next: {status['remedy']}", file=sys.stderr, flush=True)
+        if args.require or pack_required():
+            return 3
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

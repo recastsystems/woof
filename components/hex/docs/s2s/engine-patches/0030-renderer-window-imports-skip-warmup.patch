@@ -1,0 +1,43 @@
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index f974e970c7524e7d9ad14a6493c5b1ff022e82d4..f6da9460380a91e28a6488c30dc15e82412e55c5 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -795,6 +795,16 @@ fn surface_only_store_name(store_name: &str) -> bool {
+             | "wetbulb_2m"
+             | "fire_weather_composite"
+             | "vpd_2m"
++            // The 2-D planes a QPF or 10 m wind window reads (rusty_weather windowed_store::window_store_reads):
++            // the end-of-run series import of a window plan reads them alone. THE COST THIS REMOVES (gpuwm-hex 0.7.6
++            // a 3 km zoom globe, 9 Dec 2026): a series import scoped to qpf_1h, qpf_6h and 10m_wind_run_max still ran the
++            // whole 3-D warm-up (pressure, theta, geopotential, height, QVAPOR) on every frame, 20 CPU s and 8 GB a
++            // 2.4 GB globe frame, 126 CPU s and 57 s at the run's end on the globe. The warm-up only fills wrf-core's
++            // per-time cache, so the planes are the same without it.
++            | "apcp_1h"
++            | "apcp_run_total"
++            | "wind_speed_10m_max_1h"
++            | "uh_2to5km_max_1h"
+     ) || RAW_EXTRA_CATALOG
+         .iter()
+         .any(|raw| derived_name(raw, None) == store_name)
+@@ -6880,6 +6890,21 @@ mod tests {
+         assert!(whole.keeps_sounding_volumes());
+     }
+ 
++    /// A series import scoped to QPF and 10 m wind windows reads 2-D planes alone: no 3-D warm-up. One that asks
++    /// for the computed 2-5 km helicity keeps it.
++    #[test]
++    fn a_qpf_and_wind_window_import_skips_the_three_dimensional_warm_up() {
++        let scoped = |products: &str| WrfProcessOptions {
++            required_fields: required_fields_for_products(products),
++            ..WrfProcessOptions::default()
++        }
++        .normalized();
++        assert!(!scoped("qpf_1h,qpf_6h,10m_wind_run_max").wants_three_dimensional_prefetch());
++        assert!(!scoped("qpf_1h").wants_three_dimensional_prefetch());
++        assert!(scoped("uh_2to5km_1h_max").wants_three_dimensional_prefetch()
++            || required_fields_for_products("uh_2to5km_1h_max").is_none());
++    }
++
+     /// Every direct and derived product the whole import can draw is still
+     /// planned by the scoped import of that product alone, in the recipe's
+     /// own selector vocabulary -- so scoping drops nothing a picture reads.

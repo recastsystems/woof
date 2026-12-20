@@ -689,6 +689,8 @@ impl PanelAnnotations {
     pub fn apply(&self, request: &mut MapRenderRequest) {
         if let Some(title) = &self.title {
             request.title = Some(title.clone());
+            // The caller's own name for the map also names its difference.
+            request.fill_title = None;
         }
         if let Some(suffix) = &self.title_suffix {
             request.title = Some(match request.title.take() {

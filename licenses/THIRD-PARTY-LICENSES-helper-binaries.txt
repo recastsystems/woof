@@ -34,9 +34,9 @@ WHAT IT COVERS
 --------------
   gpuwm commit             5bf7ed8ca24e0b759c43f987c77fb70496405cf9
   tools/rustwx/Cargo.lock  sha256 85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae
-  engine-bridges.json      sha256 a08b284e15cd04ba3196cbd555f8f36640c642b34f31d08035cd4e020344bf94
+  engine-bridges.json      sha256 e64145d7e9f66192f367df496528dc611535d517b0fee7f28a154639cd633dfe
   source notice            licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt at that commit,
-                           sha256 f09714c44a5cbcd249cf9deb6b58cbef090d38798aafe41d507c384543f8cd5a
+                           sha256 3d0481923cc8f01eefd20f7688b56881033c4584137d2238933bac1b681f4bd7
 
 The source identity above is the resolved build workspace. The hashed bridge
 manifest retains each binary's own source identity and lock override;

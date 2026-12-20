@@ -13,8 +13,9 @@ def load_pool(path: str) -> dict:
     import cupy as cp
     import netCDF4
     import numpy as np
+    from woof.io.netcdf_serialization import netcdf4_session
     out = {}
-    with netCDF4.Dataset(path) as d:
+    with netcdf4_session(), netCDF4.Dataset(path) as d:
         d.set_auto_mask(False)
         for k, v in d.variables.items():
             a = v[...]

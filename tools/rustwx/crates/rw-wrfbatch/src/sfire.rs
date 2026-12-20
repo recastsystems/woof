@@ -281,14 +281,14 @@ pub fn render(products:&[String],config:&RenderConfig<'_>) -> Result<(usize,usiz
                 overlays.labels.extend(graticule_labels(&lat,&lon,shape));
                 let mut contours=Vec::new();
                 for coordinates in [&lat,&lon] {contours.push(ContourLayer {data:coordinates.clone(),levels:graticule(coordinates),
-                    color:Color::rgba(90,98,106,155),width:1,labels:true,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None});}
+                    color:Color::rgba(90,98,106,155),width:1,labels:true,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None, rules: None});}
                 let output_path=map_path(config.out_dir,&folder,slug,&time);
                 let observed_overlay=crate::fire_observations::overlay(&file,record,&time,&lat,&lon,&lfn,
                     shape,fdx,fdy,&output_path)?;
                 let overlay_label=if observed_overlay.is_some() {" | model red, observed cyan"} else {""};
                 if let Some(observed)=observed_overlay {contours.push(observed);}
                 contours.push(ContourLayer {data:lfn,levels:vec![0.0],color:Color::rgba(88,12,25,255),
-                    width:3,labels:false,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None});
+                    width:3,labels:false,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None, rules: None});
                 let grid_label=match (attr("DX"),attr("SR_X")) { (Some(dx),Some(sr)) if sr>0.=>format!("{} m fire grid",(dx as f32)/(sr as f32)),_=>format!("{} x {} fire grid",shape[1],shape[0])};
                 render_panel_with_rgba(PanelRequest {lat_deg:&lat,lon_deg:&lon,projection:projection.as_ref(),ny:shape[0],nx:shape[1],values,
                     product_slug:slug.clone(),title:if *units=="1" {(*title).into()} else {format!("{title} ({units})")},

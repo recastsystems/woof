@@ -105,8 +105,11 @@ class ResidentOutputDiagnostics:
 
     def accumulator_state(self):
         """The convective running accumulators' words, for a checkpoint that a continuation resumes."""
-        return {name: self.cp.asnumpy(self.buffers['diag', name])
-                for name in self.convective_maxima if ('diag', name) in self.buffers}
+        from ..uh_layers import checkpoint_words
+        state = {name: self.cp.asnumpy(self.buffers['diag', name])
+                 for name in self.convective_maxima if ('diag', name) in self.buffers}
+        state.update(checkpoint_words(getattr(self, 'uh_layers', None)))
+        return state
 
     def resume_accumulators(self, state):
         """Continue a checkpoint's running accumulators instead of native's start-of-run update.
@@ -118,6 +121,8 @@ class ResidentOutputDiagnostics:
         run summed five (hrrrv5 x1.2562, 14Z diag: u10m_mean, prec_acc_nc and every updraft-helicity maximum,
         28,342 words).  The straight run already folded the checkpoint instant before it sealed.
         """
+        from ..uh_layers import restore_words
+        restore_words(getattr(self, 'uh_layers', None), state)
         self._resume = {name: value for name, value in state.items()
                         if name in self.convective_maxima and ('diag', name) in self.buffers}
 
@@ -183,10 +188,36 @@ class ResidentOutputDiagnostics:
         self.isobaric.setup(self.pools, getattr(self.session.native, 'clock_state', None), self.utils)
         self.convective = self._new_convective()
         self.convective.setup(self._convective_pools(), getattr(self.session.native, 'clock_state', None), self.utils)
-        if self.halo is not None:
-            self.convective.driver.vertex_order = self.halo.vertex_order()
+        self._bind_vertex_order()
         self.accumulates = any(self.utils.stream_inclusion_count(name, Direction.OUTPUT)
                                for name in self.convective_maxima)
+
+    def _bind_vertex_order(self):
+        """Match one card by default or the native partition for a rank comparison."""
+        limited = self.session.layout.configs.get('config_apply_lbcs', False)
+        if self.halo is None and not limited:
+            return
+        from .rrfs.output_diagnostics_rrfs import (
+            native_rank_vertex_order, one_card_rank_vertex_order, one_card_vertex_order, uh_rank_order)
+        if self.halo is not None and uh_rank_order() == 'native':
+            self.convective.driver.vertex_order = native_rank_vertex_order(self.session)
+            return
+        if not limited:
+            self.convective.driver.vertex_order = self.halo.vertex_order()
+            return
+
+        # mpas_convective_diagnostics.F:169-172 adds by local vertex id.
+        # A cut retains the parent file order. The native block creator
+        # instead numbers vertices as the cell walk first encounters them.
+        if self.halo is None:
+            order = native_rank_vertex_order(self.session)
+        else:
+            execution = self.halo.execution
+            mesh = execution.inputs[0].partition_source_mesh
+            local = one_card_rank_vertex_order(
+                execution.partition.vertex_l2g, one_card_vertex_order(mesh, limited_area=True))
+            order = self.session.device_pools.cp.asarray(local)
+        self.convective.driver.vertex_order = order
 
     def _new_convective(self):
         """The route's convective diagnostics module (MPAS v8.4.2's here)."""

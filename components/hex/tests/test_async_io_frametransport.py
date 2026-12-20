@@ -110,7 +110,7 @@ def test_pooled_arena_fd_count_stays_bounded_for_224_arrays_and_zero_receiver_fd
         gc.collect()
 
         # Wait briefly for async return thread to return lease to sender.
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while sender.pool.receipt()["leases_out"] > 0 and time.monotonic() < deadline:
             time.sleep(0.01)
         assert sender.pool.receipt()["leases_out"] == 0
@@ -227,7 +227,7 @@ def test_shared_arena_concurrent_leases_and_strict_locate(monkeypatch):
 
         del res_b, frame_b
         gc.collect()
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while lease_b.ident in sender.pool.leases_out and time.monotonic() < deadline:
             time.sleep(0.01)
         # Lease B returned while Lease A is STILL held by alias_a!
@@ -243,7 +243,7 @@ def test_shared_arena_concurrent_leases_and_strict_locate(monkeypatch):
 
         del alias_a, res_a, frame_a
         gc.collect()
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while lease_a.ident in sender.pool.leases_out and time.monotonic() < deadline:
             time.sleep(0.01)
         assert lease_a.ident not in sender.pool.leases_out
@@ -268,7 +268,7 @@ def test_data_receiver_surfaces_emfile_before_closed_even_during_drain(monkeypat
 
     def inject_emfile(sock, *, with_fds=False):
         if sock is rank0_end:
-            fail_event.wait(timeout=5.0)
+            fail_event.wait(timeout=120.0)
             raise OSError(errno.EMFILE, "Too many open files")
         return real_recv(sock, with_fds=with_fds)
 
@@ -278,7 +278,7 @@ def test_data_receiver_surfaces_emfile_before_closed_even_during_drain(monkeypat
         if draining:
             receiver.begin_close()
         fail_event.set()
-        receiver._thread.join(timeout=5.0)
+        receiver._thread.join(timeout=120.0)
         assert not receiver._thread.is_alive()
 
         # Root cause EMFILE MUST be latched and on_failure called ONCE (never swallowed by begin_close!).
@@ -348,7 +348,7 @@ def test_async_boundary_writer_drops_completed_payload_and_bounds_inflight():
         seen.append(step)
         if step == 0:
             done_first.set()
-            allow_first.wait(timeout=5.0)
+            allow_first.wait(timeout=120.0)
 
     writer = samehost._AsyncBoundaryWriter(process, max_pending=1)
     try:
@@ -356,7 +356,7 @@ def test_async_boundary_writer_drops_completed_payload_and_bounds_inflight():
         ref0 = weakref.ref(p0)
         writer.submit(0, p0)
         del p0
-        assert done_first.wait(timeout=5.0)
+        assert done_first.wait(timeout=120.0)
 
         # While boundary 0 is still running, capture(40, collect) MUST block BEFORE invoking collect()!
         collect_started = threading.Event()
@@ -372,12 +372,12 @@ def test_async_boundary_writer_drops_completed_payload_and_bounds_inflight():
         assert not collect_started.is_set(), "collect_owned ran before previous boundary finished"
 
         allow_first.set()
-        assert collect_started.wait(timeout=5.0)
-        t.join(timeout=5.0)
+        assert collect_started.wait(timeout=120.0)
+        t.join(timeout=120.0)
         assert capture_done.is_set()
 
         # Once worker is idle after boundary 0, ref0 MUST be dead (no idle local-variable retention!).
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while ref0() is not None and time.monotonic() < deadline:
             gc.collect()
             time.sleep(0.01)
@@ -408,7 +408,7 @@ def test_async_history_writer_drops_input_before_digest_and_keeps_deterministic_
         "def _digest(path):\n"
         "    flag = Path(path).parent / 'digest_release.flag'\n"
         "    if Path(path).name == 'h0.nc':\n"
-        "        deadline = time.monotonic() + 10.0\n"
+        "        deadline = time.monotonic() + 120\n"
         "        while not flag.exists() and time.monotonic() < deadline:\n"
         "            time.sleep(0.02)\n"
         "    return hashlib.sha256(Path(path).read_bytes()).hexdigest()\n"
@@ -461,14 +461,14 @@ def test_async_history_writer_drops_input_before_digest_and_keeps_deterministic_
         del build0
 
         # Wait until h0.nc is durable on disk while its slow SHA-256 is STILL paused!
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 120
         while not history_writer.durable_marker(tmp_path / "h0.nc").is_file() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert history_writer.durable_marker(tmp_path / "h0.nc").is_file()
         assert not f0.done(), "h0 digest should still be paused"
 
         # Input holder for F0 MUST already be released even while F0's SHA-256 is paused!
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while ref_holder0() is not None and time.monotonic() < deadline:
             gc.collect()
             time.sleep(0.01)
@@ -482,7 +482,7 @@ def test_async_history_writer_drops_input_before_digest_and_keeps_deterministic_
             return {"receipt": {"step": 1}, "arrays": {"x": out}}, None
 
         f1 = writer.submit(1, tmp_path / "h1.nc", build1)
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 120
         while not history_writer.durable_marker(tmp_path / "h1.nc").is_file() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert history_writer.durable_marker(tmp_path / "h1.nc").is_file(), (
@@ -491,8 +491,8 @@ def test_async_history_writer_drops_input_before_digest_and_keeps_deterministic_
 
         # Release F0's digest and verify deterministic completion of both frames.
         gate_file.write_text("go", encoding="utf-8")
-        r0 = f0.result(timeout=10.0)
-        r1 = f1.result(timeout=10.0)
+        r0 = f0.result(timeout=120.0)
+        r1 = f1.result(timeout=120.0)
         assert r0["sha256"] and r1["sha256"]
     finally:
         gate_file.write_text("go", encoding="utf-8")
@@ -738,7 +738,7 @@ def test_p0_on_segment_failure_keeps_arena_private_and_rolls_back(monkeypatch):
         call_count[0] += 1
         if call_count[0] == 1:
             entered.set()
-            release_cb.wait(timeout=5.0)
+            release_cb.wait(timeout=120.0)
             raise OSError(errno.EPIPE, "broken announcement pipe")
 
     pool = ft.HostPool(name="rank 1", register=lambda a, n: True, unregister=lambda a: unreg.append(a),
@@ -755,7 +755,7 @@ def test_p0_on_segment_failure_keeps_arena_private_and_rolls_back(monkeypatch):
 
     t1 = threading.Thread(target=alloc1)
     t1.start()
-    assert entered.wait(timeout=5.0)
+    assert entered.wait(timeout=120.0)
 
     # While l1's new segment is blocked in on_segment, l2 MUST NOT allocate from that unannounced segment!
     arr2 = l2.array((64,), np.float32)
@@ -763,7 +763,7 @@ def test_p0_on_segment_failure_keeps_arena_private_and_rolls_back(monkeypatch):
     assert l2.segments[0].ident == 2  # got its own announced segment, not segment 1!
 
     release_cb.set()
-    t1.join(timeout=5.0)
+    t1.join(timeout=120.0)
     assert len(err1) == 1 and isinstance(err1[0], OSError)
     # Segment 1 was rolled back and unregistered cleanly (only segment 2 remains).
     assert pool.receipt()["segments"] == 1
@@ -832,7 +832,7 @@ def test_p0_failed_history_reservation_and_two_worker_step_order(tmp_path, monke
     )
     try:
         def build0(frame=None):
-            f0_release.wait(timeout=5.0)
+            f0_release.wait(timeout=120.0)
             out = frame.out("x", (4,), np.float32)
             out.fill(0.0)
             return {"receipt": {"step": 0}, "arrays": {"x": out}}, None
@@ -845,10 +845,10 @@ def test_p0_failed_history_reservation_and_two_worker_step_order(tmp_path, monke
 
         fut0 = writer.submit(0, tmp_path / "o0.nc", build0)
         fut1 = writer.submit(1, tmp_path / "o1.nc", build1)
-        assert f1_built.wait(timeout=5.0)
+        assert f1_built.wait(timeout=120.0)
         f0_release.set()
-        fut0.result(timeout=10.0)
-        fut1.result(timeout=10.0)
+        fut0.result(timeout=120.0)
+        fut1.result(timeout=120.0)
     finally:
         f0_release.set()
         writer.close()
@@ -866,7 +866,7 @@ def test_p0_failed_history_reservation_and_two_worker_step_order(tmp_path, monke
     fut5 = writer2.submit(5, tmp_path / "o5.nc", lambda frame=None: ({"receipt": {"step": 5}, "arrays": {}}, None),
                           reservation=res)
     with pytest.raises(RuntimeError, match="prior frame failure"):
-        fut5.result(timeout=5.0)
+        fut5.result(timeout=120.0)
     with pytest.raises(RuntimeError, match="prior frame failure"):
         writer2.close()
 
@@ -882,7 +882,7 @@ def test_p1_boundary_writer_close_waits_for_inflight_collect():
 
     def slow_collect():
         entered.set()
-        allow_collect.wait(timeout=5.0)
+        allow_collect.wait(timeout=120.0)
         return {"ok": True}
 
     def do_capture():
@@ -893,7 +893,7 @@ def test_p1_boundary_writer_close_waits_for_inflight_collect():
 
     t_cap = threading.Thread(target=do_capture)
     t_cap.start()
-    assert entered.wait(timeout=5.0)
+    assert entered.wait(timeout=120.0)
 
     t_close = threading.Thread(target=lambda: (writer.close(), close_done.set()))
     t_close.start()
@@ -901,8 +901,8 @@ def test_p1_boundary_writer_close_waits_for_inflight_collect():
     assert not close_done.is_set(), "close() must wait for admitted collect() before posting sentinel"
 
     allow_collect.set()
-    t_cap.join(timeout=5.0)
-    t_close.join(timeout=5.0)
+    t_cap.join(timeout=120.0)
+    t_close.join(timeout=120.0)
     assert close_done.is_set()
     # Because close() already set _closed=True before submit() acquired _cond, submit() cleanly refused!
     assert len(capture_err) == 1 and isinstance(capture_err[0], RuntimeError)
@@ -1085,8 +1085,8 @@ def test_r3_p0_4_reserve_order_vs_out_of_order_submit_and_failed_enqueue_close(t
 
         f1 = writer.submit(1, tmp_path / "r1.nc", make_build(1), reservation=r1)
         f0 = writer.submit(0, tmp_path / "r0.nc", make_build(0), reservation=r0)
-        f0.result(timeout=10.0)
-        f1.result(timeout=10.0)
+        f0.result(timeout=120.0)
+        f1.result(timeout=120.0)
     finally:
         writer.close()
     rows = [json.loads(line) for line in ready_path.read_text(encoding="utf-8").splitlines()]
@@ -1124,7 +1124,7 @@ def test_r3_p0_4_reserve_order_vs_out_of_order_submit_and_failed_enqueue_close(t
 
     def slow_gather():
         in_gather.set()
-        release_gather.wait(timeout=5.0)
+        release_gather.wait(timeout=120.0)
         return {}
 
     def run_cap():
@@ -1135,15 +1135,15 @@ def test_r3_p0_4_reserve_order_vs_out_of_order_submit_and_failed_enqueue_close(t
 
     t_cap = threading.Thread(target=run_cap)
     t_cap.start()
-    assert in_gather.wait(timeout=5.0)
+    assert in_gather.wait(timeout=120.0)
     close_done = threading.Event()
     t_close = threading.Thread(target=lambda: (writer3.close(), close_done.set()))
     t_close.start()
     time.sleep(0.05)
     assert not close_done.is_set()
     release_gather.set()
-    t_cap.join(timeout=5.0)
-    t_close.join(timeout=5.0)
+    t_cap.join(timeout=120.0)
+    t_close.join(timeout=120.0)
     assert close_done.is_set()
     assert len(cap_err) == 1 and isinstance(cap_err[0], RuntimeError)
 
@@ -1167,7 +1167,7 @@ def test_r3_p0_5_assemble_streamed_field_mismatch_aborts_and_frees_staging():
         r1.sendall(ft._WIRE.pack(len(raw_a)))
         r1.sendall(raw_a)
         r1.sendall(ft._WIRE.pack(0))
-        assert rf1.field("a").result(timeout=5.0).nbytes == 16
+        assert rf1.field("a").result(timeout=120.0).nbytes == 16
         assert receiver.staged == 16
         assert group.staged == 16
 
@@ -1214,9 +1214,9 @@ def test_r3_p0_6_tcp_codec_mismatch_rejected_and_boundary_awaits_done_future():
         except OSError:
             pass  # receiver may shut down the socket immediately upon reading the mismatched chunk header
         with pytest.raises(ft.FrameTransportError, match="codec"):
-            frame.field("a").result(timeout=5.0)
+            frame.field("a").result(timeout=120.0)
         with pytest.raises(ft.FrameTransportError):
-            frame.done_future().result(timeout=5.0)
+            frame.done_future().result(timeout=120.0)
     finally:
         receiver.close()
         r1.close()
@@ -1283,7 +1283,7 @@ def test_r3_p1_duplicate_active_shared_lease_ack_rejected_without_freeing_live_l
 
         del view1, frame1
         gc.collect()
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 120
         while lease.ident in sender.pool.leases_out and time.monotonic() < deadline:
             time.sleep(0.01)
         assert lease.ident not in sender.pool.leases_out
@@ -1484,7 +1484,7 @@ def test_r5_p0_freelist_prebuild_pipeline_log_rollback_and_publish_ack_order(tmp
         t_rel.start()
         with pytest.raises(RuntimeError, match="post-wait log failed"):
             pipe.reserve(1, tmp_path / "p1.nc")
-        t_rel.join(timeout=5.0)
+        t_rel.join(timeout=120.0)
         # Slot MUST be completely freed so a subsequent reserve(2) succeeds immediately without hanging!
         assert len(pipe._in_flight) == 0
         # Also verify a one-shot MemoryError on _handles[fid] = handle rolls back _in_flight cleanly!

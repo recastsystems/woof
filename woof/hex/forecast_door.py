@@ -77,7 +77,9 @@ from . import engine_pin
 from . import forecast_preset
 from . import mpas_defaults
 from .host_identity import host_record
+from .netcdf_lock import NETCDF
 from .errors import ConfigurationRefusal, MpasPortError
+from .start_credit import RECORD_KEY, asks, init_record
 from . import time_ledger
 
 __all__ = [
@@ -409,7 +411,7 @@ def admission_verdict(
     # (device_admission.SUITE_STATE_SWITCHES: gfs_v17 with WOOF_GFS_V17_FP32_POOL=1).
     priced = admission_suite(suite)
     floor = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, run_margin,
-                                    ngw_store_bytes=int(ngw_bytes))
+                                    ngw_store_bytes=int(ngw_bytes), card=getattr(model, "card", None))
     if floor is not None:
         # The curve is whole-card peaks of complete runs: it carries its run margin only (an explicit --headroom-mib
         # still adds), as route_required_free_bytes charges the MPAS route's measured curve.
@@ -420,9 +422,21 @@ def admission_verdict(
                                + ("the --memory-margin share" if run_margin is not None else "ROUTE_RUN_MARGIN"),
                       "runs": arwen_suite_runs_words(int(cells), int(getattr(model, "levels", 55)), priced, run_margin),
                       "footprint_required_bytes": int(required)}
+        # gfs_v17 on woof before 3.0.18: the floor carries the drag coordinate's step-1 copy, named here so the
+        # ADMISSION lines and a refusal say what it is (device_admission.gfs_v17_step_one_copy_bytes).
+        from .device_admission import gfs_v17_step_one_copy_bytes, gfs_v17_step_one_copy_price_words
+        copy = gfs_v17_step_one_copy_bytes(int(cells), int(getattr(model, "levels", 55)), priced)
+        if copy:
+            added, words = gfs_v17_step_one_copy_price_words(int(cells), int(getattr(model, "levels", 55)), priced,
+                                                             run_margin)
+            suite_runs["basis"] += (f", plus {added / MIB:,.1f} MiB for the drag coordinate's step-1 copy" if added
+                                    else ", the drag coordinate's step-1 copy held in a completed run's room")
+            suite_runs["step_one_copy_bytes"] = int(copy)
+            suite_runs["step_one_copy_added_bytes"] = int(added)
+            suite_runs["step_one_copy"] = words
         # What the run asks at --memory-margin 0: a refusal offers a smaller margin only where that would fit.
         at_zero = arwen_suite_floor_bytes(int(cells), int(getattr(model, "levels", 55)), priced, 0.0,
-                                          ngw_store_bytes=int(ngw_bytes))
+                                          ngw_store_bytes=int(ngw_bytes), card=getattr(model, "card", None))
         suite_runs["margin_zero_bytes"] = int(max(at_zero, 0) + (0 if headroom_bytes is None else int(headroom_bytes))
                                               + array_bytes + diagnostic_bytes)
         if priced == suite:
@@ -815,6 +829,8 @@ def admit_timestep(
     pbl_cadence: str = "auto",
     radiation_seconds: float = 1800.0,
     coarsest_dx_m: float | None = None,
+    microphysics: Any = None,
+    limited_area: bool = False,
 ) -> dict[str, Any]:
     """Answer the timestep half of "will this run?" from the row alone.
 
@@ -840,7 +856,8 @@ def admit_timestep(
     else:
         decision = convection_admission.convection_decision(
             nominal_dx_m=nominal_dx_m, requested=convection,
-            coarsest_dx_m=coarsest_dx_m,
+            coarsest_dx_m=coarsest_dx_m, microphysics=microphysics,
+            limited_area=limited_area,
         )
     cumulus_scheme = decision["constructor_scheme"]
     try:
@@ -1139,7 +1156,7 @@ def _vertical_interfaces(path: Path) -> int | None:
 
     from netCDF4 import Dataset
 
-    with Dataset(path, mode="r") as dataset:
+    with NETCDF, Dataset(path, mode="r") as dataset:
         dimensions = dataset.dimensions
         if "nVertLevelsP1" in dimensions:
             return len(dimensions["nVertLevelsP1"])
@@ -1678,8 +1695,27 @@ def _command_line_overrides(arguments: argparse.Namespace) -> dict[str, Any]:
     return merged
 
 
+def _limited_area(arguments: Any) -> bool:
+    """Whether the run is a limited-area one: it is handed a boundary series.  The convection decision reads this
+    (P3 and ISHMAEL on a limited-area mesh under 4 km, woof.hex.convection_admission), and every place that decides it
+    reads it the same way: the door from ``--lbc-dir``, the bind from the request's, the driver from its own."""
+
+    return getattr(arguments, "lbc_dir", None) is not None
+
+
+def _physics_microphysics(physics: Any) -> Any:
+    """The microphysics selector of a resolved physics (``ResolvedPhysics`` or its receipt), or None (the legacy road,
+    whose backend row decides; the convection decision reads it, woof.hex.convection_admission)."""
+
+    if physics is None:
+        return None
+    selectors = physics.get("selectors") if isinstance(physics, Mapping) else getattr(physics, "selectors", None)
+    return (selectors or {}).get("config_microp_scheme")
+
+
 def resolve_door_physics(
     arguments: argparse.Namespace, mesh: str, nominal_dx_m: float | None = None,
+    coarsest_dx_m: float | None = None,
 ):
     """The named physics this request selects: ``(physics, namelist import,
     resolver overrides)``, or ``(None, None, {})`` for the legacy road.
@@ -1743,6 +1779,7 @@ def resolve_door_physics(
     try:
         physics = resolve_physics(
             suite, overrides, mesh=mesh, nominal_dx_m=nominal_dx_m,
+            coarsest_dx_m=coarsest_dx_m, limited_area=_limited_area(arguments),
             engine_checkout=engine_checkout)
     except PhysicsSelectionRefusal as error:
         raise _refuse(f"physics suite: {error}") from error
@@ -1897,6 +1934,21 @@ def default_radiation_seconds(physics: Any) -> float:
     return float(seconds) if seconds is not None else float(mpas_defaults.DEFAULT_RADIATION_SECONDS)
 
 
+def fixed_radiation_notice(physics: Any, radiation_seconds: float) -> str | None:
+    """One line when a gfs_v17 run names a radiation interval its physics group does not take; None otherwise.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 to 0.7.7): woof's GFS v17 group calls its radiation on its own table's
+    period, 3600 s (fhswr = fhlwr), whatever interval the door hands it, so ``--radiation-seconds 1800`` ran the same
+    hourly radiation while the docs said the option overrode it. The named interval still bounds the time step."""
+    if getattr(physics, "suite", None) != "gfs_v17":
+        return None
+    own = default_radiation_seconds(physics)
+    if float(radiation_seconds) == own:
+        return None
+    return (f"woof hex: gfs_v17 calls its radiation every {own:g} s, the period of GFS v17's own table; the named "
+            f"interval of {float(radiation_seconds):g} s does not change that and only bounds the time step")
+
+
 def default_step_selectors(physics: Any, arguments: argparse.Namespace) -> dict[str, str]:
     """The boundary-layer and cumulus selection a run's default-step cap reads.
 
@@ -2000,8 +2052,19 @@ def resolve_request(
         raise _refuse("--no-card reads a start on a host without a card; it runs only with --preflight "
                       "(a forecast needs its card)")
     collected: list[str] | None = [] if preflight else None
+    # P3 or ISHMAEL with convection on a woof that cannot number convective ice: refused before any file is read
+    # (woof.hex.convective_ice).
+    from . import convective_ice
+    try:
+        convective_ice.require(*convective_ice.selection(
+            physics=getattr(arguments, "physics", None) or (), convection=getattr(arguments, "convection", None),
+            suite=getattr(arguments, "physics_suite", None), namelist=getattr(arguments, "physics_namelist", None)),
+            nominal_dx_m=getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+            limited_area=_limited_area(arguments))
+    except convective_ice.ConvectiveIceRefusal as error:
+        raise _refuse(str(error)) from error
     physics, imported_namelist, physics_overrides = resolve_door_physics(
-        arguments, mesh, getattr(row, "nominal_dx_m", None))
+        arguments, mesh, getattr(row, "nominal_dx_m", None), coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
     if physics is not None:
         backend_row = resolve_backend(physics.backend_row)
     if (getattr(arguments, "lbc_dir", None) is not None
@@ -2071,6 +2134,9 @@ def resolve_request(
         radiation_seconds = namelist_seconds
     if radiation_seconds is None:
         radiation_seconds = default_radiation_seconds(physics)
+    notice = fixed_radiation_notice(physics, radiation_seconds)
+    if notice:
+        print(notice, flush=True)
     schedule = resolve_schedule(arguments, imported_namelist)
     dynamics_overrides, dynamics_override_sources = resolve_dynamics_overrides(
         arguments, imported_namelist)
@@ -2160,7 +2226,8 @@ def resolve_request(
                         "physics": [*(getattr(arguments, "physics", None) or ()),
                                     *(f"{word}={value!r}" for word, value in inner["pass_words"].items())]})
                     physics, imported_namelist, physics_overrides = resolve_door_physics(
-                        arguments, mesh, getattr(row, "nominal_dx_m", None))
+                        arguments, mesh, getattr(row, "nominal_dx_m", None),
+                        coarsest_dx_m=getattr(row, "coarsest_dx_m", None))
                     backend_row = resolve_backend(physics.backend_row)
                 micro_selection = dict(micro_selection, microphysics_inner_step=inner)
                 calls = inner["calls_per_step"]
@@ -2240,6 +2307,7 @@ def resolve_request(
             nominal_dx_m=row.nominal_dx_m, convection=convection,
             pbl_cadence=pbl_cadence, radiation_seconds=float(radiation_seconds),
             coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+            microphysics=_physics_microphysics(physics), limited_area=_limited_area(arguments),
         )
     else:
         try:
@@ -2247,6 +2315,8 @@ def resolve_request(
                 mesh, dt_seconds,
                 nominal_dx_m=row.nominal_dx_m, convection=convection,
                 pbl_cadence=pbl_cadence, radiation_seconds=float(radiation_seconds),
+                coarsest_dx_m=getattr(row, "coarsest_dx_m", None),
+                microphysics=_physics_microphysics(physics), limited_area=_limited_area(arguments),
             )
         except ForecastDoorRefusal as error:
             collected.append(str(error))
@@ -2844,14 +2914,15 @@ def microphysics_init_problem(backend_row, init) -> str | None:
     from netCDF4 import Dataset
     import numpy as np
 
-    try:
-        dataset = Dataset(str(init))
-    except OSError:
-        return None  # not readable here; the init reader refuses it by name later
-    with dataset:
-        missing = [name for name in ("nwfa", "nifa")
-                   if name not in dataset.variables
-                   or not np.any(np.asarray(dataset.variables[name][:]))]
+    with NETCDF:
+        try:
+            dataset = Dataset(str(init))
+        except OSError:
+            return None  # not readable here; the init reader refuses it by name later
+        with dataset:
+            missing = [name for name in ("nwfa", "nifa")
+                       if name not in dataset.variables
+                       or not np.any(np.asarray(dataset.variables[name][:]))]
     if not missing:
         return None
     return (f"--physics-backend {backend_row.name} runs TEMPO, which needs water-friendly and "
@@ -3070,6 +3141,8 @@ def _cycling_argv(arguments: Any) -> tuple[str, ...]:
             argv += [flag, str(Path(value).expanduser().absolute())]
     if getattr(arguments, "jedi_background", False):
         argv.append("--jedi-background")
+    if getattr(arguments, "background_hours", None):
+        argv += ["--background-hours", str(arguments.background_hours)]
     soil_levels = getattr(arguments, "jedi_soil_levels", None)
     if soil_levels is not None:
         argv += ["--jedi-soil-levels", str(soil_levels)]
@@ -3438,7 +3511,8 @@ def start_detached_products(request: ForecastRequest,
 
     command = command or products_command(request, history)
     log_path = request.out / "products.log"
-    environment = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1")
+    from .card_lease import CPU_ONLY  # no card: CUDA hidden and the soundings on the CPU rasteriser
+    environment = dict(os.environ, **CPU_ONLY)
     with log_path.open("ab") as log:
         child = subprocess.Popen(
             [sys.executable, "-m", "woof.hex.cli", *command[1:]],
@@ -3466,6 +3540,11 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
     import subprocess
 
     if getattr(arguments, "preflight", False) or not getattr(arguments, "store", True) or mesh is None:
+        return None
+    # WOOF_HEX_STORE=off: a host that never keeps a store (the WOOF worker) starts no follower either (products_door
+    # store_switched_off has the cost it removes).
+    from .products_door import store_switched_off
+    if store_switched_off():
         return None
     from .store_record import FORECAST_ENDED
 
@@ -3509,31 +3588,19 @@ def start_store_follower(arguments: argparse.Namespace, *, out: Path, mesh: Path
 
 # The store followers this process started, with the forecast folder each follows (finish_store_followers).
 _STORE_FOLLOWERS: list = []
-# The signal that stopped this door, when one did (_stop_on_sigterm): the forecast's end mark names it.
-_STOPPED_BY: list = []
+# The signal that stopped this door, when one did (woof.hex.stop_signal): the forecast's end mark names it.
+from .stop_signal import STOPPED_BY as _STOPPED_BY  # noqa: E402
 
 
 def _stop_on_sigterm() -> None:
-    """A SIGTERM to this door (a runner ending the lease, a person stopping the run) ends the forecast as an error
-    instead of killing the process outright, so finish_store_followers still runs; a second SIGTERM kills at once."""
+    """A SIGTERM to this door (a moving controller's start over, a runner ending the lease, a person stopping the
+    run) stops the forecast at its next safe point instead of killing the process outright: at once before the first
+    step, at the next step boundary while it steps (woof.hex.stop_signal); a second SIGTERM kills at once. Taken by
+    run_forecast for every forecast, store follower or not."""
 
-    import signal
-    import threading
+    from .stop_signal import install
 
-    if threading.current_thread() is not threading.main_thread():
-        return
-    if signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL:
-        return
-    door = os.getpid()
-
-    def stop(signum, _frame):
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if os.getpid() == door:
-            _STOPPED_BY.append(signum)
-            raise SystemExit(128 + signum)
-        os.kill(os.getpid(), signum)
-
-    signal.signal(signal.SIGTERM, stop)
+    install()
 
 
 def finish_store_followers(rc: Any, why: str) -> None:
@@ -3551,6 +3618,12 @@ def finish_store_followers(rc: Any, why: str) -> None:
     from .store_record import FORECAST_ENDED
 
     completed = rc == 0
+    # A forecast stopped by a signal gives the card back now: whoever sent it wants the card (a moving controller
+    # starting its next segment, a runner ending the lease). The follower is a CPU-only process of its own session
+    # and keeps the hours on disk by itself. THE BREAKAGE THIS PREVENTS (E4 moving case, 17 Dec 2026): the
+    # first forecast of a start over waited here for its follower to keep F000 (154.7 s on that segment in 0.7.10)
+    # and was killed at the end of the controller's 60 s grace.
+    stopped = bool(_STOPPED_BY)
     while _STORE_FOLLOWERS:
         child, out = _STORE_FOLLOWERS.pop(0)
         if child.poll() is not None:
@@ -3571,6 +3644,11 @@ def finish_store_followers(rc: Any, why: str) -> None:
             print(f"STORE could not write {out / FORECAST_ENDED}: {error}; the follower sees this process end instead",
                   flush=True)
         if completed:
+            continue
+        if stopped:
+            print(f"FORECAST {why}: the store follower pid={child.pid} keeps the whole hours on disk by itself "
+                  f"(log {out / 'store.log'}); this door does not wait for it. If it is stopped too, "
+                  f"`woof hex store {out} --after-forecast` keeps them", flush=True)
             continue
         print(f"FORECAST did not complete ({why}): the store follower pid={child.pid} keeps every whole hour on disk "
               f"before this door exits (log {out / 'store.log'})", flush=True)
@@ -3773,6 +3851,8 @@ def build_receipt(
             "static": str(request.static),
         },
         "init": {"path": str(request.init), "source": request.init_source},
+        # What the start's licence asks for, so a run drawn after its init is gone still says it.
+        **({RECORD_KEY: credit} if (credit := asks(init_record(request.init))) else {}),
         "vertical_grid": {
             "invariant": None if request.invariant is None else str(request.invariant),
             "selection": request.invariant_selection,
@@ -3872,6 +3952,8 @@ def build_receipt(
         "admission": admission.as_dict() if admission is not None else None,
         # kernel numerics this run compiled with: fast (the default) or strict (bitwise to native MPAS)
         "numerics": _hex_numerics_receipt(),
+        # every speed switch in force, only when the user set one (a plain run's receipt has no such key)
+        **speed_switches_receipt(),
         "architecture": None if architecture is None else dict(architecture),
         # ``None`` when the card could not be read at all, which is the one
         # case where the door has no row to report rather than the wrong one.
@@ -3935,6 +4017,77 @@ _BIND_REMEDY = (
 )
 
 
+def _rows_follow_init(binding, request: ForecastRequest, soil_levels: int | None) -> dict[str, Any] | None:
+    """A door's own mesh row (one named in $WOOF_HEX_MESH_ROWS) bound by this run takes the soil width the forecast
+    runs (``soil_levels``: the suite's land surface, RUC's nine), in this process's loaded binding tables only.  No row
+    file is written.  The row's level count is the run's vertical grid: a start with another level count is refused
+    by name.  Shipped rows are never changed.  The change, or None when the row already agrees, goes in the bind
+    receipt.
+
+    THE BREAKAGE THIS PREVENTS (a live run, 12 Dec 2026, a 3 km zoom globe from GFS on
+    rrfs_v2_dev): the zoom globe's row is written from the plain init (Noah's four soil levels); the forecast replays
+    the soil for RUC (nine) from the source analysis (prepare_forecast_init); and the bind, which since 0.7.1 widens
+    the driver to the suite's nine first, compared nine with the row's four and refused ("n_soil_levels=4, column
+    physics requires 9") after the whole globe was prepared.  The width is the suite's, not the init file's, so a
+    preflight (which binds with the plain init), a rank replay and a member roster bind as the run does; and the
+    loaded table is judged and patched in memory, because the rows files can be shared (a box's global mesh cache,
+    an ensemble's members): a rewrite there could be read torn by another run, or set back by one.  An init whose
+    soil is not the suite's is still refused, at host preparation, by name."""
+    from dataclasses import replace
+
+    from . import mesh_rows
+
+    # A rank replay or a bind probe may carry a request without a mesh: nothing to follow then.
+    mesh = getattr(request, "mesh", None)
+    if not mesh or not soil_levels:
+        return None
+    modules = [module for module in (binding, sys.modules.get("woof.hex.drivers.mpas_mesh_binding"))
+               if module is not None and mesh in (getattr(module, "MESH_BINDINGS", None) or {})]
+    if not modules:
+        return None
+    entry = modules[0].MESH_BINDINGS[mesh]
+    init = getattr(request, "init", None)
+    dims: dict[str, int] = {}
+    if init and Path(init).is_file():
+        try:
+            from netCDF4 import Dataset
+            with NETCDF, Dataset(str(init)) as data:
+                dims = {name: len(data.dimensions[name]) for name in ("nVertLevels", "nSoilLevels")
+                        if name in data.dimensions}
+        except (OSError, RuntimeError, ValueError) as error:
+            raise _refuse(f"the mesh bind could not read the levels of the start {init}: {error}") from None
+    soil_differs = int(entry.n_soil_levels) != int(soil_levels)
+    levels = dims.get("nVertLevels")
+    if not soil_differs and (levels is None or int(levels) == int(entry.n_levels)):
+        return None      # the loaded table agrees: nothing is read and nothing changes
+    # Only a door's own row (named in $WOOF_HEX_MESH_ROWS) is judged here; a shipped row binds as it always has.
+    try:
+        own = {row.name for row in mesh_rows.load_rows()}
+    except (OSError, ValueError, mesh_rows.MeshRowRefusal) as error:
+        raise _refuse(f"the mesh bind could not read the run's mesh rows: {error}") from None
+    if mesh not in own:
+        return None
+    if levels is not None and int(levels) != int(entry.n_levels):
+        raise _refuse(f"the start {init} has {levels} levels and mesh {mesh!r} was built for {entry.n_levels}: "
+                      "the start was not made on this run's vertical grid; make it again with the run's "
+                      "--vertical-spec")
+    if not soil_differs:
+        return None
+    soil = dims.get("nSoilLevels")
+    if soil is not None and int(soil) != int(soil_levels) \
+            and not Path(str(init) + ".provenance.json").is_file():
+        # The run converts a start's soil only from its recorded source analysis (init_physics
+        # _prepare_ordinary_init): a preflight on a start that cannot be converted refuses here as the run would.
+        raise _refuse(f"the start {init} has {soil} soil levels and no source-analysis provenance, so it cannot be "
+                      f"converted to the suite's {soil_levels}. Reinitialize from MET with the forecast suite")
+    for module in modules:
+        module.MESH_BINDINGS = {**module.MESH_BINDINGS,
+                                mesh: replace(module.MESH_BINDINGS[mesh], n_soil_levels=int(soil_levels))}
+    print(f"woof hex: mesh {mesh!r} binds with the suite's {soil_levels} soil levels (its row says "
+          f"{entry.n_soil_levels}: the start is converted for the suite's land surface)", file=sys.stderr, flush=True)
+    return {"mesh": mesh, "row_soil_levels": int(entry.n_soil_levels), "soil_levels": int(soil_levels)}
+
+
 def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
     # The whole schedule and the run's timestep, always: the bind measures
     # stability and cadence integrality against what the run executes.
@@ -3956,16 +4109,21 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
         adapter = driver._suite_adapter(resolve_backend(request.physics_backend))
     except ImportError:
         adapter = None   # the driver loads the row itself later and refuses there by name
+    width = None
     if adapter is not None:
-        driver._rebind_soil_levels(adapter.soil_levels_for(request.physics_backend))
+        width = adapter.soil_levels_for(request.physics_backend)
+        driver._rebind_soil_levels(width)
+    followed = _rows_follow_init(binding, request, width)
     try:
-        return binding.bind_mesh(
+        bound = binding.bind_mesh(
             driver.proof,
             request.mesh,
             grid=request.grid,
             static=request.static,
             forecast=driver,
             convection=request.convection,
+            microphysics=_physics_microphysics(getattr(request, "physics_resolution", None)),
+            limited_area=_limited_area(request),
             pbl_cadence=request.pbl_cadence,
             **options,
         )
@@ -3979,6 +4137,9 @@ def _bind(binding, driver, request: ForecastRequest) -> dict[str, Any]:
                     or "clock closure" in text)
         raise _refuse(f"the mesh bind refused: {text}"
                       f"{'' if physical else _BIND_REMEDY}") from None
+    if followed is not None and isinstance(bound, dict):
+        bound = {**bound, "mesh_row_soil_levels": followed}
+    return bound
 
 
 def _print_admission(request: ForecastRequest, admission: AdmissionVerdict) -> None:
@@ -4010,6 +4171,10 @@ def _print_admission(request: ForecastRequest, admission: AdmissionVerdict) -> N
         ),
         flush=True,
     )
+    copy = (admission.suite_runs or {}).get("step_one_copy")
+    if copy:
+        # gfs_v17 on woof before 3.0.18 (device_admission.gfs_v17_step_one_copy_bytes): what the price adds, by name.
+        print(f"ADMISSION {admission.suite_runs['suite']} step-1 copy: {copy}", flush=True)
     print(f"VERTICAL GRID {request.invariant_selection}"
           + ("" if request.invariant is None else f": {request.invariant}"),
           flush=True)
@@ -4181,6 +4346,38 @@ def announce_physics_mode(config: Any, arguments: argparse.Namespace) -> None:
         print(warning, file=sys.stderr, flush=True)
 
 
+def speed_switches_receipt(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """``{"speed_switches": {...}}`` when the user set a ``WOOF_HEX_*`` speed switch for this run, else ``{}``.
+
+    The record is :func:`woof.hex.turbo_controls.speed_switches_in_force`: every speed or numerics switch in force,
+    by name.  A speed switch is one of the front door's members, the switches outside it (``OUTSIDE_FRONT_DOOR``),
+    the fast parts, the fast-path size knobs or a ``GPUWM_HEX_FAST_*`` name.  The words the door sets itself as the
+    ``gfs_v17`` binary32 default (``GFS_V17_FAST_DEFAULT``, under ``WOOF_HEX_GFS_V17_FAST_DEFAULT=1``) are not a
+    user's, so a plain run's receipt is the one it wrote before the key existed.
+
+    THE GAP THIS CLOSES (0.7.10 card proof, 120 km gfs_v17): a run with ``WOOF_HEX_FAST_WAVE5=1`` named the switch in
+    no receipt and no log line, so a run of record could not show it ran the Wave-5 kernels.  turbo_controls says
+    the switches outside the front door are recorded in a run's receipt when set; nothing called
+    ``speed_switches_in_force``.
+    """
+
+    from .turbo_controls import (
+        FAST_FRONT_DOOR_MEMBERS, FAST_PART_SWITCHES, FAST_PATH_KNOBS, FORWARD_SPEED_PREFIXES, GFS_V17_FAST_DEFAULT,
+        GFS_V17_FAST_DEFAULT_MARK, OUTSIDE_FRONT_DOOR, speed_switches_in_force,
+    )
+
+    env = os.environ if environ is None else environ
+    in_force = speed_switches_in_force(env)
+    speed = ({row[0] for row in FAST_FRONT_DOOR_MEMBERS} | {row[0] for row in OUTSIDE_FRONT_DOOR}
+             | set(FAST_PART_SWITCHES) | set(FAST_PATH_KNOBS))
+    door_default = (dict(GFS_V17_FAST_DEFAULT)
+                    if str(env.get(GFS_V17_FAST_DEFAULT_MARK, "") or "").strip() == "1" else {})
+    named = [name for name, value in in_force.items()
+             if name.startswith("WOOF_HEX_") and (name in speed or name.startswith(FORWARD_SPEED_PREFIXES))
+             and door_default.get(name) != value]
+    return {"speed_switches": in_force} if named else {}
+
+
 def _hex_numerics_receipt() -> dict[str, Any]:
     from . import numerics
     return numerics.receipt_block()
@@ -4261,10 +4458,12 @@ def run_forecast(arguments: argparse.Namespace) -> int:
     from woof.output_formats import command_scope
     from .turbo_controls import apply_gfs_v17_fast_default
     from .wave_options import environment as wave_environment
-    # gfs_v17 runs the binary32 fast path by default (0.7.6) unless GPUWM_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED
+    # gfs_v17 runs the binary32 fast path by default (0.7.6) unless WOOF_HEX_GFS_V17_FAST_DEFAULT=0, GPUWM_FWD_SPEED
     # is set or numerics are strict; set before anything reads the switches (the history codec, admission, the
     # engine), so the run is the one GPUWM_FWD_SPEED=1 with the three binary32 GFS columns gives.
     apply_gfs_v17_fast_default(getattr(arguments, "physics_suite", None))
+    # SIGTERM stops this forecast at its next safe point, store follower or not (woof.hex.stop_signal).
+    _stop_on_sigterm()
     rc: Any = None
     why = "the forecast completed"
     try:
@@ -4286,6 +4485,14 @@ def run_forecast(arguments: argparse.Namespace) -> int:
         if _STOPPED_BY:
             # A SIGTERM ended the forecast, whatever the driver made of the exit it raised.
             rc, why = 128 + _STOPPED_BY[0], "stopped by SIGTERM"
+            # Where it stopped and how long it took, beside the history it closed (woof.hex.stop_signal).
+            try:
+                from .stop_signal import write_receipt
+                stopped_receipt = write_receipt(getattr(arguments, "out", None))
+                if stopped_receipt:
+                    print(f"FORECAST stopped by SIGTERM: {stopped_receipt}", flush=True)
+            except OSError as error:
+                print(f"FORECAST stopped by SIGTERM; its receipt was not written: {error}", flush=True)
         # The run's vertical grid beside its history, once (woof.hex.run_vertical), however the forecast ended; its
         # own failure is one line and never replaces the forecast's outcome.
         try:
@@ -4421,6 +4628,27 @@ def _run_forecast_with_codec(arguments: argparse.Namespace) -> int:
         return _run_forecast_with_ocean(arguments)
 
 
+def uh_layers_choice(arguments: Any) -> str | None:
+    """``--uh-layers`` as given; else "on" for a limited-area run (a boundary series, :func:`_limited_area`) when
+    ``WOOF_HEX_UH_LAYERS`` is unset; else None (the environment, or the route's own 2-5 km maximum).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.8 HX7 rrfs door, 16 Dec 2026, and every regional run since 0.4.14): a
+    region lists the 0-1, 0-2 and 0-3 km updraft helicity maps and their two reflectivity overlays (nine maps,
+    products_door.REGIONAL_EXTRA_PRODUCTS), but its forecast wrote only the 2-5 km maximum, so every one of them was
+    "not stored: updraft_helicity_0m_to_1000m_agl" (and 2000 m, 3000 m): `woof hex regional --source rrfs` over Mille
+    Lacs had 181 maps and named those nine unavailable. A limited-area run now writes the layers it lists maps for.
+    A global run is unchanged (it lists none of them), and ``--uh-layers off`` or ``WOOF_HEX_UH_LAYERS=0`` keeps a
+    region's old history. The layers are diagnostics: no prognostic word changes."""
+
+    given = getattr(arguments, "uh_layers", None)
+    if given is not None:
+        return given
+    from .uh_layers import ENV as _UH_ENV
+    if _limited_area(arguments) and not os.environ.get(_UH_ENV, "").strip():
+        return "on"
+    return None
+
+
 def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
     if getattr(arguments, "members", None) is not None:
         from .multi_member import run_members
@@ -4432,7 +4660,7 @@ def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
         if not Path(triggers).is_file():
             raise ForecastDoorRefusal(f"--nest-triggers {triggers} is not a file")
         os.environ["WOOF_HEX_NEST_TRIGGERS"] = str(Path(triggers).resolve())
-    uh_layers = getattr(arguments, "uh_layers", None)
+    uh_layers = uh_layers_choice(arguments)
     if uh_layers is not None:
         # Running-max 0-1/0-2/0-3/2-5 km updraft helicity in history (woof.hex.uh_layers), both routes.
         from .uh_layers import ENV as _UH_ENV
@@ -4457,10 +4685,19 @@ def _run_forecast_with_ocean(arguments: argparse.Namespace) -> int:
                 time_ledger.end_if_open(name)
         time_ledger.end_if_open("post.forecast")
         time_ledger.emit("finish", attrs={"scope": "forecast_door", "returncode": rc})
+        # The door's timeline is whole when it returns: a caller in this process (a member of a batch, a test) may
+        # read it next, before the exit handlers drain the background writer (time_ledger, WOOF_HEX_LEDGER_BACKGROUND).
+        time_ledger.flush()
 
 
 def _mesh_file_spacing_m(arguments: argparse.Namespace) -> float | None:
-    """The mesh spacing an MPAS grid or init file records: nominalMinDc, else min(dcEdge); None when neither."""
+    """The mesh spacing an MPAS grid or init file records, in metres: nominalMinDc, else min(dcEdge); None when neither.
+
+    A file on the unit sphere (``sphere_radius`` under 10, as the hex generator and MPAS's x1 grids write them)
+    records its spacings in radians of arc; they are scaled to the Earth's radius (6,371,229 m, MPAS's), as
+    ``ugwp_oro.cell_boxes`` scales them.  THE BREAKAGE THIS PREVENTS (zoom-ensemble proof, queue box, 10 Dec 2026):
+    a 96 -> 3 km zoom grid read as 0.000470867 m "nominal spacing", so the hrrrv5 deck lookup found no NOAA row
+    for it, and an unregistered run of it would take its step from a spacing of half a millimetre."""
     import numpy as np
     from woof.netcdf_bridge import open_dataset
 
@@ -4469,9 +4706,17 @@ def _mesh_file_spacing_m(arguments: argparse.Namespace) -> float | None:
         if value is None or not Path(value).is_file():
             continue
         dataset = open_dataset(Path(value))
+        radius = None
+        for read in (lambda: dataset.getncattr("sphere_radius"), lambda: getattr(dataset, "sphere_radius")):
+            try:
+                radius = float(np.asarray(read()).ravel()[0])
+                break
+            except Exception:  # noqa: BLE001 - a file without the attribute keeps its spacings as written
+                continue
+        scale = 6371229.0 if radius is not None and 0.0 < radius < 10.0 else 1.0
         for name in ("nominalMinDc", "dcEdge"):
             if name in dataset.variables:
-                spacing = float(np.min(np.asarray(dataset.variables[name][:], dtype=np.float64)))
+                spacing = float(np.min(np.asarray(dataset.variables[name][:], dtype=np.float64))) * scale
                 if spacing > 0.0:
                     return spacing
     return None
@@ -4489,9 +4734,22 @@ def driver_floor_refusal(error: BaseException, admission: Any, driver_argv: Sequ
     driver then saw 12,048.4 MiB free and refused on 14,539,480,038 B, which is 13,865.9 MiB, the same sum
     printed in bytes.  The sentence now prints both in MiB, says whether they are equal, and names the
     real cause when they are.
+
+    The floor compared is the one the driver applied, read from its own error ("requires at least N free
+    device bytes"); ``--required-free-bytes`` is read only when the error does not carry it.  THE BREAKAGE
+    THIS PREVENTS: a run over several cards applies the door's per-card floor (``memory_floor_by_device``),
+    while ``--required-free-bytes`` holds the whole-run single-card price.  On 17 Dec 2026 a 610,089-cell
+    mesh on two 32 GB cards was refused on 32,832,115,635 B (31,311.1 MiB, the door's own per-card sum)
+    after another process took about 360 MiB of card 0, and this sentence said the driver "asked 36,749.5
+    MiB" and that the two gates disagree.
     """
+    import re
+
     floor = None
-    if "--required-free-bytes" in driver_argv:
+    applied = re.search(r"requires at least (\d+) free device bytes", str(error))
+    if applied is not None:
+        floor = int(applied.group(1))
+    elif "--required-free-bytes" in driver_argv:
         try:
             floor = int(driver_argv[list(driver_argv).index("--required-free-bytes") + 1])
         except (IndexError, ValueError):
@@ -5067,7 +5325,7 @@ def admit_native_device(arguments, config) -> AdmissionVerdict:
     from .compact_memory import CompactFootprintModel, SuppliedRunFootprintModel
     from .device_admission import (ROUTE_RUN_MARGIN, max_fitting_cells, model_for_card,
                                    pool_pressure_budget, pool_pressure_verdict, route_required_free_bytes)
-    with Dataset(arguments.init) as dataset:
+    with NETCDF, Dataset(arguments.init) as dataset:
         cells = len(dataset.dimensions['nCells'])
         levels = len(dataset.dimensions['nVertLevels'])
     card = read_card_profile()
@@ -5347,6 +5605,9 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
         # An MPAS suite route that names no mode runs correct (correct mode is the
         # standard; the default is correct, gaps listed loudly, never refused).
         # --physics-mode exact runs native MPAS v8.4.2 bit for bit; every proof names it.
+        # A scheme the named suite cannot run, with the suite that runs it (the outer doors say the same sentence).
+        from .scheme_routes import door_flags, require as require_scheme_route
+        require_scheme_route(door_flags(arguments))
         native_config, native_text = native_route(arguments, default_mode=PHYSICS_MODE_DEFAULT)
         require_forecast_inputs(arguments, native=native_config is not None)
         if native_config is not None:
@@ -5405,7 +5666,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     try:
                         import netCDF4 as _nc4
                         import numpy as _np
-                        with _nc4.Dataset(str(_nat_init), "r") as _ds:
+                        with NETCDF, _nc4.Dataset(str(_nat_init), "r") as _ds:
                             if "nCells" in _ds.dimensions:
                                 _nat_cells = int(len(_ds.dimensions["nCells"]))
                             if "nVertLevels" in _ds.dimensions:
@@ -5459,6 +5720,15 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
                     "does), without --physics-suite")
             if getattr(arguments, "tc_climate", None) is not None:
                 raise ValueError("--tc-climate currently requires the WOOF-ArWen forecast executor")
+            _pbl_cadence = getattr(arguments, "pbl_cadence", None)
+            if _pbl_cadence is not None and str(_pbl_cadence).strip().lower() != "auto":
+                # THE BREAKAGE THIS PREVENTS (16 Dec 2026): resolve_request, the only reader of --pbl-cadence, runs
+                # after this route returns, so `--pbl-cadence 40` ran MYNN, the surface layer and the land surface
+                # every step (in the default's time, 3 h hrrrv5 on a 129,042-cell 3 km case) and no receipt named
+                # the flag.  'auto' is this route's behaviour and stays accepted.
+                raise ValueError(
+                    f"--pbl-cadence {_pbl_cadence} was given, but the MPAS suite route takes its PBL interval from "
+                    "the physics namelist (config_pbl_interval) and never reads this flag")
             # Retired (named gap W1-G2): the suite route applies IAU now (mpasphys.runtime_v842.SuiteIau, MPAS's
             # atm_add_tend_anal_incr once per step).  The door's IAU flags become MPAS's own &iau group and iau
             # stream input, so a flag run and a namelist run execute the same code.
@@ -5480,6 +5750,11 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             if _no_card and not _preflight:
                 raise ValueError("--no-card reads a start on a host without a card; it runs only with --preflight "
                                  "(a forecast needs its card)")
+            if not _preflight and getattr(arguments, "lbc_dir", None) is not None:
+                # The boundary receipts are checked on background threads while the start is read and the dycore
+                # is built (woof.hex.lbc_stream.verify_ahead; WOOF_HEX_LBC_VERIFY_AHEAD=0 turns it off).
+                from .lbc_stream import verify_ahead
+                verify_ahead(arguments.lbc_dir)
             _card_problems: list[str] = []
             admission = None
             if _no_card:
@@ -5579,12 +5854,16 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             raise _refuse(str(error)) from error
     if samehost_options is not None:
         try:
-            samehost.refuse_rank_da_cycling(jedi_background=bool(getattr(arguments, "jedi_background", False)))
+            samehost.refuse_rank_da_cycling(jedi_background=bool(getattr(arguments, "jedi_background", False)
+                                                                 or getattr(arguments, "background_hours", None)))
         except ValueError as error:
             raise _refuse(str(error)) from error
     if samehost_options is not None and request.tc_climate is not None:
         raise _refuse("--tc-climate is not wired to the partitioned same-host executor")
-    if samehost_options is not None and len(set(samehost_options["devices"])) > 1:
+    # Even a no-card preflight must validate the requested layouts above.
+    # It reads the start without binding CUDA modules or pricing live cards.
+    host_only = request.preflight and request.no_card
+    if samehost_options is not None and not host_only and len(set(samehost_options["devices"])) > 1:
         # Ranks on distinct cards share this process: the engine's land kernels are held per card before
         # any is compiled (woof.hex.engine_per_card names the breakage).
         from .engine_per_card import bind_engine_modules_per_card
@@ -5607,7 +5886,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             if request.init is not None and Path(request.init).exists():
                 try:
                     import netCDF4 as _nc4
-                    with _nc4.Dataset(str(request.init), "r") as _ds:
+                    with NETCDF, _nc4.Dataset(str(request.init), "r") as _ds:
                         if "nVertLevels" in _ds.dimensions:
                             _n_levels = int(len(_ds.dimensions["nVertLevels"]))
                         if "bdyMaskCell" in _ds.variables:
@@ -5638,7 +5917,7 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             and request.fullstep_lts_mode != "active"):
         raise _refuse("the full-step shadow runs on one device: the partitioned shadow has no owner-only donor reduction (halo duplicates would corrupt the rate census)")
     if request.preflight:
-        if samehost_options is not None:
+        if samehost_options is not None and not host_only:
             admission = samehost.admit_request(request, registry, samehost_options, sys.modules[__name__])
             require_admitted(admission)
             binding, driver = _load_drivers(request.repo)
@@ -6047,7 +6326,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "backend row) this door takes MPAS-A's own physics on "
              "the MPAS route, the suite picked for the mesh (convection_permitting; "
              "data/profiles/physics-default.v1.json); `woof hex global` runs gfs_v17 "
-             "by default from a source with a gfs_v17 start. arwen_mpas_column runs WOOF-ArWen "
+             "by default from a source with a gfs_v17 start. arwen_mpas_column runs ArWen "
              "physics exactly as a bare run did before 0.4.6; arwen_thompson_column "
              "and rrfs_v2_dev are the other WOOF-ArWen-route suites. MPAS's own suite names "
              "(mesoscale_reference, convection_permitting, hrrrv5) run the MPAS route, "
@@ -6235,13 +6514,13 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="JSON wave coupling knobs and source package")
     parser.add_argument("--ocean-mode", choices=("prescribed", "prognostic", "pwp", "coupled"), default=None,
                         help="surface ocean: unchanged default, bulk prognostic, vertically resolved PWP, or "
-                             "coupled (experimental: woof global's dynamic ocean on its own grid, every "
+                             "coupled (experimental: gpuwm-global's dynamic ocean on its own grid, every "
                              "--coupled-ocean-seconds; gfs_v17, WOOF-ArWen-physics and MPAS-physics routes; "
                              "pip install 'gpuwm-hex[ocean]' in an environment of its own (ArWen Global's ocean cannot share an environment with recast-woof)")
     parser.add_argument("--coupled-ocean-grid", type=Path, default=None, metavar="GRID.npz",
-                        help="--ocean-mode coupled: the ocean grid (woof global ocean build-grid --kind tripolar_025)")
+                        help="--ocean-mode coupled: the ocean grid (gpuwm-global ocean build-grid --kind tripolar_025)")
     parser.add_argument("--coupled-ocean-init", type=Path, default=None, metavar="INIT.npz",
-                        help="--ocean-mode coupled: the ocean's start on that grid (woof global ocean build-init)")
+                        help="--ocean-mode coupled: the ocean's start on that grid (gpuwm-global ocean build-init)")
     parser.add_argument("--coupled-ocean-seconds", type=float, default=None, metavar="S",
                         help="--ocean-mode coupled: the coupling window and ocean step (default 900; the tripolar "
                              "ocean steps at 900 s only; the physics step must divide it)")
@@ -6261,7 +6540,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="--ocean-mode coupled: sea-ice treatment (held: atmosphere ice; mevp: 5-category mEVP)")
     parser.add_argument("--coupled-ocean-start-currents", choices=("none", "geostrophic"), default=None,
                         help="--ocean-mode coupled (experimental): the ocean's start currents when its start file carries "
-                             "none (woof global 0.5.2's build-init writes u = v = 0). none (default): from rest; "
+                             "none (gpuwm-global 0.5.2's build-init writes u = v = 0). none (default): from rest; "
                              "geostrophic: the surface geostrophic current of the start's sea level, decaying with depth "
                              "(500 m e-folding), zero within 5 degrees of the equator, capped at 2.5 m/s")
     parser.add_argument("--pwp-options", default=None, metavar="JSON", help="PWP column parameters")
@@ -6276,10 +6555,11 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
                         help="arm a [hex_nests] table: the loop looks on the card every cadence_s and "
                              "writes each firing to <out>/nest-triggers.jsonl for `add-nest --watch`")
     parser.add_argument("--uh-layers", choices=("on", "off"), default=None,
-                        help="running-max updraft helicity (m2 s-2, reset each history frame). Default: the "
-                             "2-5 km maximum (updraft_helicity_max) on both physics routes (MPAS's own on the MPAS "
-                             "route). on: also 0-1, 0-2 and 0-3 km AGL (updraft_helicity_max_01/_02/_03; or "
-                             "WOOF_HEX_UH_LAYERS=1). off: none of these on the WOOF-ArWen route")
+                        help="running-max updraft helicity (m2 s-2, reset each history frame). Default: on for a "
+                             "limited-area run (--lbc-dir), else the 2-5 km maximum (updraft_helicity_max) on both "
+                             "physics routes (MPAS's own on the MPAS route). on: also 0-1, 0-2 and 0-3 km AGL "
+                             "(updraft_helicity_max_01/_02/_03; or WOOF_HEX_UH_LAYERS=1). off: none of these on the "
+                             "WOOF-ArWen route (or WOOF_HEX_UH_LAYERS=0)")
     parser.add_argument("--stochastic", default=None, metavar="JSON",
                         help="per-member SPPT/SKEB configuration, default off; see stochastic.py")
     parser.add_argument("--sppt", action=argparse.BooleanOptionalAction, default=None,
@@ -6412,7 +6692,7 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
              "--device-fixed-mib")
     parser.add_argument(
         "--checkpoint-hours", default=None, metavar="H[,H...]",
-        help="forecast hours (each a history frame) at which to write a restart "
+        help="forecast hours (between frames is experimental) at which to write a restart "
              "checkpoint; the driver resolves them")
     parser.add_argument(
         "--restart-from", type=Path, default=None, metavar="PKL",
@@ -6425,6 +6705,10 @@ def add_forecast_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--jedi-background", action="store_true",
         help="at every history frame also write the JEDI background file")
+    parser.add_argument(
+        "--background-hours", default=None, metavar="H[,H...]",
+        help="write the background state file only at these forecast hours (history frames), not at every frame. "
+             "The ArWen physics route on one card; the MPAS suite route refuses it by name")
     parser.add_argument(
         "--jedi-soil-levels", type=int, choices=(4, 9), default=None,
         help="soil layers in the JEDI background; 4 preserves native Noah/Noah-MP, "

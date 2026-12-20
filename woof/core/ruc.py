@@ -8330,8 +8330,11 @@ def ruc_surface_temperature_step(
             np.float32
         )
         spp_arguments = _spp_arguments(mask)
+        work = values["_swe"][mask] if "_swe" in values else None
         packed = leaf["snow_soil"](
             {
+                **({} if work is None else {
+                    "_swe": work, "tsnav": state["tsnav"][mask]}),
                 "soilmois": state["soilm1d"][:, mask],
                 "tso": state["ts1d"][:, mask],
                 "smfrkeep": state["smfrkeep"][:, mask],
@@ -8391,6 +8394,8 @@ def ruc_surface_temperature_step(
             snow=snow_form,
             **spp_arguments,
         )
+        if work is not None:
+            values["_swe"][mask] = work
         _spp_scatter(mask, spp_arguments)
         for name, source in (
             ("soilm1d", "soilmois"), ("ts1d", "tso"),
@@ -8639,6 +8644,9 @@ def ruc_surface_temperature_step(
     mask = _selected(snow_column, np, runs_snow_column)
     if mask.size:
         melted_here = snow_column & (state["snhei"] == zero)
+        if "_swe" in values:
+            # Snow energy closure (experimental): no pack, no cover.
+            state["snowfrac"][melted_here & snow_land] = zero
         melted = _selected(melted_here & snow_v461, np)
         state["alb"][melted] = flat["alb_snow_free"][melted]
         land_category[melted] = vegetation_category[melted]
@@ -9950,8 +9958,13 @@ def ruc_land_surface_step(
         spp_arguments = {} if spp_pattern is None else {
             "spp_lsm": 1, "pattern_spp_lsm": spp_pattern[:, take],
             "field_sf": None if spp_diagnostic is None else spp_diagnostic[:, take].copy()}
+        arg = _sfctmp_values(take)
+        if "_swe" in values:
+            arg["_swe"] = (values["_swe"][take]
+                           + newsnms[take].astype("float64")
+                           * (1000. * float(timestep)))
         step_result = ruc_surface_temperature_step(
-            _sfctmp_values(take), delt=float(timestep), conflx=conflx[take],
+            arg, delt=float(timestep), conflx=conflx[take],
             ivgtyp=vegetation_category[take], iland=iland[take],
             nroot=nroot[take], ilnb=seeds, isice=ice_category,
             c1sn=c1sn, c2sn=c2sn, myj=myj, isncovr_opt=isncovr_opt,
@@ -9959,6 +9972,8 @@ def ruc_land_surface_step(
             soilprop=soilprop, snow=snow,
             arrays=arrays, **spp_arguments,
         )
+        if "_swe" in arg:
+            values["_swe"][take] = arg["_swe"]
         if spp_diagnostic is not None:
             spp_diagnostic[:, take] = spp_arguments["field_sf"]
         return step_result

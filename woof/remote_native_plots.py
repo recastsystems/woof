@@ -116,8 +116,14 @@ def render_selection(record, request=None):
     layout = request.get("layout")
     if layout not in (None, "auto", "fixed"):
         raise ValueError("Native plot layout must be auto or fixed")
+    unsized = request.get("width") is None and request.get("height") is None
+    if layout is None and unsized:
+        # A gallery nobody sized is drawn on the domain's own canvas, as the
+        # run's other maps are: at 1200 x 900 a wide or tall domain sat as a
+        # box in the middle of its panel.
+        layout = "auto"
     if layout == "auto":
-        if request.get("width") is not None or request.get("height") is not None:
+        if not unsized:
             raise ValueError("Native plot auto layout sizes the domain canvas; omit width and height, or use fixed layout")
         presentation["layout"] = "auto"
     theme = request.get("theme")

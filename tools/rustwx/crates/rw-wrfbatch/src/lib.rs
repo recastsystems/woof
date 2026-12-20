@@ -25,6 +25,8 @@ pub mod coverage;
 pub mod nowcast_frames;
 pub mod da_sheet;
 pub mod verification;
+/// The numbers behind `gpuwm verify-ensemble` (experimental): `rw_verify --ensemble-score COMMAND ...`.
+pub mod ens_score;
 pub mod scorecard;
 pub mod verification_io;
 pub mod verification_render;
@@ -34,9 +36,14 @@ pub mod nextgen_products;
 pub mod ocean_products;
 pub mod ensemble_products;
 pub mod ensemble_reduce;
+/// The projection a WRF-shaped grid is laid out on, recovered from its XLAT/XLONG (ensemble aggregates carry no
+/// MAP_PROJ).
+pub mod mesh_projection;
 pub mod sfire;
 pub mod fire_observations;
 pub mod snowfall;
+pub mod nbm_slr;
+pub mod ptype_series;
 mod visibility;
 mod source_memo;
 pub mod domain_naming;

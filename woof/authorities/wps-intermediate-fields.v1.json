@@ -153,6 +153,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-deterministic-companion-condensate"
       ]
     },
@@ -164,6 +165,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-deterministic-companion-condensate"
       ]
     },
@@ -175,6 +177,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-deterministic-companion-condensate"
       ]
     },
@@ -186,6 +189,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-deterministic-companion-condensate"
       ]
     },
@@ -197,6 +201,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-deterministic-companion-condensate"
       ]
     },
@@ -208,6 +213,7 @@
       "absent": "skip",
       "compositions": [
         "rrfs-conus-prslev-2dfld-with-in-band-terrain-and-ruc9-node-soil-hex-state",
+        "rap-wrfprs-primary-with-in-band-terrain-and-ruc9-node-soil-hex-state",
         "rrfs-ensemble-member-with-declared-deterministic-companion-ak",
         "rrfs-ensemble-member-with-declared-deterministic-companion-hi",
         "rrfs-ensemble-member-with-declared-deterministic-companion-pr",

@@ -12,6 +12,7 @@ from woof.experiment import load_experiment
 from woof.smoke_execution import (
     HRRR_SMOKE_SETTINGS, apply_smoke_settings, at_launch, capacity_reason, receipt)
 from woof.toml_document import emit_experiment_toml
+from conftest import requires_cupy
 
 RECIPE = Path(__file__).resolve().parents[1] / 'woof/data/recipes/hrrr_v4_gsd41.toml'
 
@@ -101,6 +102,10 @@ def test_ranked_or_unknown_card_never_disables_smoke():
     assert capacity_reason(exp, probe={'free_bytes':1}) is None
 
 
+# `woof go` refuses an install without cupy before it plans ("this command needs cupy"),
+# so this door case needs cupy importable; it opens no card. Red in the emulated Windows CPU
+# job, which installs no cupy (15 Dec 2026).
+@requires_cupy
 def test_go_tiles_reaches_launch_with_chemistry_off(tmp_path, monkeypatch, capsys):
     from woof import go_cli
     from woof.cli import main

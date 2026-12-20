@@ -11,14 +11,40 @@ class RelocationContinuation:
     statics_verdict: dict
     fill: object
     land: dict
+    #: The parent land interpolator's receipt on a move with no overlap
+    #: (``fill`` is then ``None``: there are no donor columns).
+    parent_land_receipt: dict | None = None
+
+    @property
+    def new_placement(self) -> bool:
+        return bool(getattr(self.plan, "disjoint", False))
 
 
-def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent_node=None):
+#: The overlap-statics verdict of a move that shares no ground.  ``pass``
+#: is ``None``: the equality is defined only on shared cells, so it was
+#: not evaluated, and it must not read as a pass.
+NEW_PLACEMENT_STATICS_VERDICT = {
+    "fields": {}, "compared_cells": 0, "mismatched_fields": {},
+    "within_one_ulp": {}, "pass": None,
+    "reason": "no overlap: no shared ground to compare statics on",
+}
+
+
+def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent_node=None,
+                                  parent_land=None):
     """Shift on the full domain and choose global same-class donor columns.
 
     The result may be sliced for bounded device construction afterwards.
     Choosing donors separately within slabs would change scientific fill at
     slab boundaries, so no window enters this operation.
+
+    A plan with NO OVERLAP is a new placement of the nest: there is no
+    shared ground to assert statics on and no donor column to fill from, so
+    the land state comes from the live parent as it does for a newborn nest
+    -- ``parent_land()``, the route's masked surface interpolator
+    (:func:`woof.ingest.nest_spawn_init.spawn_land_state_from_parent`),
+    which is also what WRF runs on every moving nest's leading edge -- and
+    the ocean columns from the parent as on an overlap move's fresh strip.
     """
     from woof.core.nest_relocation import Placement, RelocationRefusal, plan_relocation
     from woof.ingest.relocation_init import (
@@ -49,6 +75,9 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
                 j_parent_start=int(new_dc.j_parent_start), generation=1),
             parent_grid_ratio=int(new_dc.parent_grid_ratio),
             child_nx=int(cfg.nx), child_ny=int(cfg.ny))
+    if plan.disjoint:
+        return _stage_new_placement(captured, new_dc, static, plan,
+                                    parent_node, parent_land)
     if captured["static_fields"] is None:
         raise RelocationRefusal(
             "the outgoing child's statics are not on record, so the "
@@ -72,17 +101,7 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
                            landmask=np.asarray(static["LANDMASK"]), device=device)
     # Ocean profiles on newly exposed water come from the live parent.
     # The overlap retains the outgoing child bit for bit, including its wake.
-    from woof.ingest.relocation_init import PWP_CONTINUATION_FIELDS
-    ocean = set(captured["fields"]) & set(PWP_CONTINUATION_FIELDS)
-    parent_ocean = {}
-    if ocean:
-        if ocean != set(PWP_CONTINUATION_FIELDS):
-            raise RelocationRefusal("moving PWP requires the outgoing child's complete ocean state")
-        from woof.ocean.mixed_layer.nest import parent_columns
-        driver = getattr(getattr(parent_node, "state", None), "physics", None)
-        if driver is None or not ocean <= set(driver.fields):
-            raise RelocationRefusal("moving PWP needs the live parent's complete ocean state")
-        parent_ocean = parent_columns(driver.fields, new_dc, np.asarray(static["LANDMASK"]))
+    parent_ocean = _parent_ocean(captured, new_dc, static, parent_node)
     moved = {}
     for name, old in captured["fields"].items():
         window = plan.window(old.shape)
@@ -101,3 +120,53 @@ def stage_relocation_continuation(captured, new_dc, static, *, plan=None, parent
             staged[..., dst_j, dst_i] = old[..., src_j, src_i]
             moved[name] = fill.apply(staged)
     return RelocationContinuation(captured, plan, verdict, fill, moved)
+
+
+def _parent_ocean(captured, new_dc, static, parent_node):
+    """The live parent's ocean columns at the new footprint, or ``{}``."""
+    from woof.core.nest_relocation import RelocationRefusal
+    from woof.ingest.relocation_init import PWP_CONTINUATION_FIELDS
+
+    ocean = set(captured["fields"]) & set(PWP_CONTINUATION_FIELDS)
+    if not ocean:
+        return {}
+    if ocean != set(PWP_CONTINUATION_FIELDS):
+        raise RelocationRefusal("moving PWP requires the outgoing child's complete ocean state")
+    from woof.ocean.mixed_layer.nest import parent_columns
+    driver = getattr(getattr(parent_node, "state", None), "physics", None)
+    if driver is None or not ocean <= set(driver.fields):
+        raise RelocationRefusal("moving PWP needs the live parent's complete ocean state")
+    return parent_columns(driver.fields, new_dc, np.asarray(static["LANDMASK"]))
+
+
+def _stage_new_placement(captured, new_dc, static, plan, parent_node,
+                         parent_land):
+    """The land state of a move with no overlap: all of it from the parent.
+
+    Nothing of the outgoing child's land state is on the new ground, so
+    nothing of it is used: the masked parent interpolation fills every
+    column (the newborn-nest rule), the ocean columns come from the parent
+    (the overlap move's fresh-strip rule, on the whole footprint), and a
+    field the interpolator does not produce takes the rebuilt driver's
+    cold-start value, as it does on a newborn.
+    """
+    from woof.core.nest_relocation import RelocationRefusal
+
+    if parent_land is None:
+        raise RelocationRefusal(
+            "a move with no overlap fills the child's land state from its "
+            "parent, and this route supplied no parent land interpolator "
+            "(parent_land); a rebuild with neither the outgoing child's "
+            "ground nor the parent's has no soil, snow or skin state")
+    interpolated = parent_land()
+    land = dict(interpolated["fields"])
+    from woof.core.physics_continuation import _array_module
+    for name, value in _parent_ocean(captured, new_dc, static, parent_node).items():
+        old = captured["fields"][name]
+        staged = _array_module(old).asarray(value, dtype=old.dtype).copy()
+        if staged.shape != old.shape:
+            raise RelocationRefusal("parent and child PWP must use the same ocean layers")
+        land[name] = staged
+    return RelocationContinuation(
+        captured, plan, dict(NEW_PLACEMENT_STATICS_VERDICT), None, land,
+        parent_land_receipt=interpolated.get("receipt"))

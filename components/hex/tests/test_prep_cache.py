@@ -471,6 +471,56 @@ def test_default_prep_cache_skips_when_disk_has_only_its_reserve(cache_root, mon
     assert len(list(cache_root.rglob('manifest.json'))) == 1
 
 
+# A 7.3 TB data disk in the public-package chain run of 18 Dec 2026: every hex stage logged "prep cache
+# skipped ...: 759603286016 bytes free, 793730249933 needed to keep the filesystem reserve", because 10 % of the
+# filesystem was more than the disk had free, so no entry was ever stored there and every run recomputed them.
+CHAIN_DISK_TOTAL = 7_937_302_499_328
+CHAIN_DISK_FREE = 759_603_286_016
+
+
+def test_default_prep_cache_stores_on_a_large_disk_with_room(cache_root, monkeypatch, capsys):
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+    monkeypatch.setattr(shutil, 'disk_usage',
+                        lambda path: SimpleNamespace(total=CHAIN_DISK_TOTAL, free=CHAIN_DISK_FREE))
+
+    @prep_cache.cached('large-disk-probe')
+    def probe():
+        return np.arange(5)
+
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert 'prep cache skipped' not in capsys.readouterr().err
+    assert len(list(cache_root.rglob('manifest.json'))) == 1
+    prep_cache._memory.clear()
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert _events('large-disk-probe')[-1] == 'hit-disk'
+
+
+@pytest.mark.parametrize('total, reserve', [
+    (64 << 30, 10 << 30),                 # a small disk keeps the 10 GiB floor
+    (160 << 30, 16 << 30),                # 10 % of the filesystem
+    (900 << 30, 90 << 30),                # 10 % of a 900 GiB disk
+    (CHAIN_DISK_TOTAL, 100 << 30),        # a large disk keeps 100 GiB, not 794 GB
+    (100 << 40, 100 << 30),
+])
+def test_filesystem_reserve_is_ten_percent_between_its_floor_and_ceiling(total, reserve):
+    assert prep_cache.filesystem_reserve(total) == reserve
+
+
+def test_default_prep_cache_still_refuses_to_fill_a_large_disk(cache_root, monkeypatch, capsys):
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+    # A store that would take the large disk below its 100 GiB reserve is refused, as on a small disk.
+    monkeypatch.setattr(shutil, 'disk_usage',
+                        lambda path: SimpleNamespace(total=CHAIN_DISK_TOTAL, free=(100 << 30) + 4096))
+
+    @prep_cache.cached('large-disk-full-probe')
+    def probe():
+        return np.arange(1 << 16)
+
+    np.testing.assert_array_equal(probe(), np.arange(1 << 16))
+    assert not list(cache_root.rglob('*.npy'))
+    assert capsys.readouterr().err.count('prep cache skipped large-disk-full-probe') == 1
+
+
 def test_default_prep_cache_evicts_only_the_needed_old_entry(cache_root, monkeypatch):
     gib = 1 << 30
 

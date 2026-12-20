@@ -298,8 +298,7 @@ fn fetch_execution_plan_into(
                         let use_cache = use_cache;
                         let key_for_worker = key.clone();
                         let plan = &loaded.plan;
-                        let handle = scope
-                            .spawn(move || fetch_one(plan, key_for_worker, &cache_root, use_cache));
+                        let handle = rustwx_render::threads::spawn_scoped(scope, move || fetch_one(plan, key_for_worker, &cache_root, use_cache));
                         (key, handle)
                     })
                     .collect();

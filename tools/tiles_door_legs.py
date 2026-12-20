@@ -1,4 +1,4 @@
-"""The two [tiles] nesting shapes, driven through the PRODUCT FRONT DOOR.
+"""The [tiles] shapes driven through the PRODUCT FRONT DOOR: two nests and a real start.
 
 WHAT THIS GATES, AND WHY IT IS NOT A PYTEST
 -------------------------------------------
@@ -39,6 +39,13 @@ Leg B is the shape the round-2 receipt rider was written for.  Before it,
 that leg streamed a grid and ``streaming_receipt`` returned ``{}``, so the
 run tiled a domain and printed no line naming it.
 
+  LEG C   one domain from a real start, with RUC and MYNN (1.2.10).
+          ``woof run --met-em DIR``, whole and with ``--tiles on``, once
+          under each radiation ``--rrtmg-variant`` offers.  Through 1.2.9
+          the RTE-RRTMGP pair differed in 87 of 191 variables one minute
+          in, and no row saw it: the engine gates start from a sounding,
+          and none of them had RUC.
+
 WHY A CONTROL AND A DUAL RUN, BOTH
 ----------------------------------
 The DUAL RUN (each leg twice) catches nondeterminism and, on a card with no
@@ -66,6 +73,12 @@ From the repository root, as ``tools/battery/tiles_gates.txt`` says::
 
     LEG=A python -m tools.tiles_door_legs
     LEG=B python -m tools.tiles_door_legs
+    LEG=C WOOF_TILES_METEM_DIR=DIR python -m tools.tiles_door_legs
+
+Leg C needs a directory of ``met_em`` files beside their ``namelist.input``,
+whose suite must be RUC with MYNN (``sf_surface_physics = 3``,
+``bl_pbl_physics = 5``) and whose forecast must write more than its first
+frame.  Four minutes of a 3 km domain with a frame each minute is enough.
 
 ``GPUWM_CASE_DATA_ROOT`` must point at the directory holding ``WPS_GEOG``,
 and the ERA5 forcing named by ``[case_data]`` must be staged under the case
@@ -90,6 +103,11 @@ LEGS = {
     "B": ("shape_tiles_resident_parent_streamed_child.toml.tmpl",
           "resident parent + streamed child"),
 }
+
+#: Leg C's own suite, read off the case's ``namelist.input``.
+REAL_START = "real RUC + MYNN start"
+REAL_START_SUITE = {"sf_surface_physics": 3, "bl_pbl_physics": 5}
+RADIATION_VARIANTS = ("rte-rrtmgp", "rrtmg_legacy")
 
 CONTROL = "shape_tiles_control_resident_tree.toml"
 
@@ -143,6 +161,61 @@ def _stage_case(work: pathlib.Path) -> None:
             shutil.copytree(source, work / extra)
 
 
+def _real_start_case() -> pathlib.Path:
+    """Leg C's ``met_em`` directory, refused unless it is the suite the leg names."""
+    import re
+
+    named = os.environ.get("WOOF_TILES_METEM_DIR", "").strip()
+    if not named:
+        raise SystemExit(
+            "FAILED  leg C needs WOOF_TILES_METEM_DIR, a directory of met_em "
+            "files beside their namelist.input")
+    case = pathlib.Path(named)
+    text = (case / "namelist.input").read_text(encoding="utf-8")
+    for key, want in REAL_START_SUITE.items():
+        found = re.search(rf"^\s*{key}\s*=\s*(-?\d+)", text, re.MULTILINE)
+        if found is None or int(found.group(1)) != want:
+            raise SystemExit(
+                f"FAILED  {case / 'namelist.input'} does not set {key} = {want}; "
+                "leg C compares RUC with MYNN and would prove another suite")
+    return case
+
+
+def _real_start_leg(work: pathlib.Path) -> int:
+    """Whole against tiled from one ``met_em`` start, once per radiation."""
+    case, failures = _real_start_case(), []
+    for variant in RADIATION_VARIANTS:
+        digests = {}
+        for arm, extra in (("whole", ()), ("tiled", ("--tiles", "on"))):
+            outdir = work / f"c-{variant}-{arm}"
+            shutil.rmtree(outdir, ignore_errors=True)
+            _door("--met-em", str(case), "--rrtmg-variant", variant,
+                  "--products", "none", *extra, outdir=outdir, cwd=work)
+            digests[arm] = _wrfout_digests(outdir)
+            if _streamed_any(outdir)[0] is not bool(extra):
+                failures.append(f"{variant}: the {arm} run's receipt says it was not {arm}")
+        if min(map(len, digests.values())) < 2:
+            failures.append(f"{variant}: only the first frame was written, and no step shows in it")
+        differing = _compare(f"{variant} (must MATCH)", digests["whole"], digests["tiled"])
+        if differing:
+            failures.append(f"{variant}: {differing} variable(s) differ from the whole-domain run")
+    for line in failures:
+        print(f"  ! {line}")
+    print(f"GATE {'FAILED' if failures else 'PASSED'}  door-leg C ({REAL_START})")
+    return 1 if failures else 0
+
+
+def _door(*arguments: str, outdir: pathlib.Path, cwd: pathlib.Path) -> None:
+    """``woof run <arguments> --outdir <dir>``, refused loudly."""
+    completed = subprocess.run(
+        [sys.executable, "-m", "woof.cli", "run", *arguments,
+         "--outdir", str(outdir)], cwd=cwd, text=True)
+    if completed.returncode != 0:
+        raise SystemExit(
+            f"FAILED  the front door refused: woof run {' '.join(arguments)} "
+            f"exited {completed.returncode}")
+
+
 def _run_front_door(config: pathlib.Path, outdir: pathlib.Path) -> None:
     """``woof run <config> --outdir <dir>`` and nothing else.
 
@@ -169,7 +242,8 @@ def _wrfout_digests(outdir: pathlib.Path) -> dict[str, dict[str, str]]:
     """``{wrfout name: {variable: sha256}}`` for every history file written."""
     from tilestream.output import file_var_digests
 
-    files = sorted(p for p in outdir.rglob("wrfout*") if p.is_file())
+    # A run marks each finished frame with ready/<frame>.json, which is no history file.
+    files = sorted(p for p in outdir.rglob("wrfout*") if p.is_file() and p.suffix != ".json")
     if not files:
         raise SystemExit(
             f"FAILED  {outdir} holds no wrfout; the run reported success "
@@ -220,8 +294,13 @@ def _compare(label: str, left: dict, right: dict) -> int:
 
 def main() -> int:
     leg = os.environ.get("LEG", "").strip().upper()
+    if leg == "C":
+        work = REPOSITORY_ROOT / "runs" / "tiles-door-leg-c"
+        work.mkdir(parents=True, exist_ok=True)
+        print(f"[tiles] DOOR-LEG C: {REAL_START}")
+        return _real_start_leg(work)
     if leg not in LEGS:
-        print(f"LEG must be one of {sorted(LEGS)}; got {leg!r}",
+        print(f"LEG must be one of {sorted([*LEGS, 'C'])}; got {leg!r}",
               file=sys.stderr)
         return 2
     template_name, human = LEGS[leg]

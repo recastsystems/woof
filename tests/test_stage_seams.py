@@ -674,6 +674,7 @@ def test_gos_forecast_stage_is_exactly_gpuwm_sim_tree(tmp_path):
         "other than --progress-format")
 
 
+@pytest.mark.usefixtures("_posted_gfs_cycle")
 def test_go_still_prints_its_whole_chain_and_runs_nothing(tmp_path, capsys, monkeypatch):
     """``go`` is the average user's front door and must not regress."""
     monkeypatch.setattr(go_cli, "resolve_bridge", lambda: tmp_path / "bridge")

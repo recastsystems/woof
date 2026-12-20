@@ -45,10 +45,11 @@ def test_parallel_fallout_keeps_every_serial_word(monkeypatch, nz, kind, accumul
         return [cp.asnumpy(x).view(np.uint32) for x in (q, n, qt, nt, ppt)]
     got = run()
     kernel = sed.aerosol_kernel
-    def serial(module, name):
+    def serial(module, name, deep=()):
+        # aerosol_kernel's signature: deep is thompson_deep.capacity_defines (empty at these depths)
         if "_levels_" not in name:
-            return kernel(module, name)
-        func = kernel(module, name.replace("_levels", ""))
+            return kernel(module, name, deep)
+        func = kernel(module, name.replace("_levels", ""), deep)
         def launch(grid, block, args):
             columns = int(args[-2]) * int(args[-1])
             func(((columns + 31)//32,), (32,), args)

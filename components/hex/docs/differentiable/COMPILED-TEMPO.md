@@ -39,7 +39,16 @@ These words change how that TEMPO is differentiated:
 
 - Before TEMPO, each of qc, qr, qi, qs, qg is split into the part TEMPO sees, `q_eff = q r^3 / (1 + r^3)` with
   `r = q / Q`, and the rest, `q - q_eff`, which passes TEMPO untouched and is added back after it (mass is kept).
-  `Q` defaults to 5e-6 kg/kg; qi uses `max(Q, 1e-5)`. qv, ni and nr are not split.
+  `Q` defaults to 5e-6 kg/kg; qi uses `max(Q, 1e-5)`. qv is not split.
+- The ice number ni is split in qi's shares (`ni r^3 / (1 + r^3)` with qi's `r` enters TEMPO, the rest is added
+  back after it), so the crystals TEMPO sees keep their mean mass. Without it, 2 % of trace ice entered with all of
+  its crystals, crystals 50 times too light, and TEMPO's smallest-crystal limit gave ni a step-to-step slope of -4
+  to -5.
+- The rain number TEMPO sees is at least `qr / m` drops per kg: `sqrt(nr^2 + (qr / m)^2)`, `m` ten times the mean
+  drop mass of the largest rain spectrum TEMPO keeps (2.5 mm median volume diameter), below every number TEMPO
+  itself leaves. Fall speed depends on rain per drop, so without it the reverse grows as `1 / nr`: in WOOF-RDA,
+  at trace rain with 2.3e-6 drops per kg (a real analysis) one reverse step grew by 1.4e9, and by 970 with the
+  floor. Both are WOOF-RDA 1.2.5's (tests/test_ad_compiled_tempo_fast.py, without a card).
 - After TEMPO, the hard clamp of the theta change at `+/- mp_tend_lim * dt` becomes `lim * tanh(d / lim)`.
 - This removes TEMPO's derivative cliffs at trace amounts and the clamp's kink. **It changes the inner model's
   forward**: the gradient is the gradient of this smoothed model. It is for an inner loop that wants a smooth model;
@@ -148,7 +157,11 @@ are project code.
 
 - `tests/test_ad_compiled_tempo_fast.py` (no card): the words, off by default, labelled experimental; each refused
   by name off the regional moist model; the pinned splice and its refusal on any other text; the pins against the
-  installed engine's generated text; the gate's closed-form derivative; the default leaves the model untouched.
+  installed engine's generated text; the gate's closed-form derivative; the default leaves the model untouched;
+  the rain number floor and the ice number share on the smoothed phase two (its kernels built by the host compiler,
+  NumPy for CuPy, around a stand-in scheme whose rain fall goes as one over the rain number): a bounded rain-number
+  reverse at near-dropless trace rain, real rain keeps its number, the crystals TEMPO sees keep their mass, and
+  the reverse against centred differences.
 - `tests/test_ad_compiled_tempo_fast_gpu.py` (a card): the zero-tape forward bit for bit the generated one; its
   reverse within 1e-4 of the generated reverse, field by field; the smoothed reverse against centred differences.
   Every column of a real start with `WOOF_HEX_COMPILED_INIT` set, else 2,048 built columns. On a card of compute

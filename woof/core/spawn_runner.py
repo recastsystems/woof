@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+from fractions import Fraction
 import math
 from pathlib import Path
 
@@ -343,6 +344,110 @@ class SpawnRunner:
             return None
         return min(horizons)
 
+    def _root_step(self) -> Fraction:
+        """The root's declared step, exactly."""
+        root = self.experiment.root
+        return (Fraction(int(root.time_step))
+                + Fraction(int(root.time_step_fract_num),
+                           int(root.time_step_fract_den)))
+
+    def _root_step_at_or_after(self, seconds: float) -> float:
+        """The first whole root step at or after ``seconds``.
+
+        A leg ends on a whole root step (the schedule builder refuses any
+        other end), and ``at_s`` is validated on the PARENT's step, which is
+        finer than the root's below d01.
+        """
+        step = self._root_step()
+        count = Fraction(str(float(seconds))) / step
+        # A re-arm or retirement instant is a sum of floats, so the last
+        # digit of one must not push it a whole step later.
+        nearest = round(count)
+        if abs(count - nearest) > Fraction(1, 10 ** 6):
+            nearest = math.ceil(count)
+        return float(nearest * step)
+
+    def _timed_instants(self) -> dict[int, float]:
+        """grid_id -> the instant its own ``time`` trigger acts next.
+
+        Only what the configuration alone decides: the birth of a slot that
+        has not fired (``at_s``), the retirement of a live episode
+        (``retire.at_s`` after its birth, once ``min_lifetime_s`` is over)
+        and the next episode of a retired slot (its cooldown).  A slot whose
+        parent is a retired or unfired slot has none, and no nest is born
+        before its parent has integrated a step.
+        """
+        watches = self.controller.watches
+        instants: dict[int, float] = {}
+        for gid in sorted(watches):
+            watch = watches[gid]
+            if gid in self.spawned:
+                retire = self._retirement.get(gid)
+                if retire is None or retire.config.trigger != "time":
+                    continue
+                born = self.birth_times.get(gid)
+                if born is None:
+                    continue
+                at = float(born) + max(float(retire.config.min_lifetime_s),
+                                       float(retire.config.at_s))
+            elif watch.config.trigger != "time":
+                continue
+            else:
+                parent = int(self.controller.parent_of[gid])
+                if parent in watches:
+                    if parent not in self.spawned:
+                        continue
+                    parent_start = float(self.birth_times.get(parent, 0.0))
+                else:
+                    parent_start = float(
+                        self.experiment.domain_start_offset_exact(parent))
+                if gid in self.retired:
+                    rearm = getattr(self.experiment.domain(gid), "rearm", None)
+                    retired_t = self.retired_times.get(gid)
+                    if (rearm is None or retired_t is None
+                            or self.episodes.get(gid, 0) >= int(rearm.max_firings)):
+                        continue
+                    at = float(retired_t) + float(rearm.cooldown_s)
+                elif watch.fired or watch.closed:
+                    continue
+                else:
+                    at = float(watch.config.at_s)
+                if at <= parent_start:
+                    at = parent_start + float(self._root_step())
+            instants[gid] = self._root_step_at_or_after(at)
+        return instants
+
+    def next_timed_instant(self, t: float, *, tol: float = 1.0e-9) -> float | None:
+        """The next model time after ``t`` at which a ``time`` trigger acts.
+
+        THE DEFECT THIS CLOSES.  The walk asked only on its leg lattice, the
+        root's history interval by default, so a nest declared with
+        ``at_s = 300`` under hourly history was born at 3600 s, and in a run
+        shorter than an hour never.  A field trigger has to be asked at some
+        interval; a declared time does not, so the walk ends a leg on it.
+
+        ``None`` when no ``time`` trigger is left to act.  A re-arm with no
+        cooldown is due at the retirement itself, where a slot never opens
+        again, so it acts on the next root step.  Anything else already due
+        was asked when its time came, and waits for the next leg boundary.
+        """
+        t = float(t)
+        slack = tol * max(1.0, abs(t))
+        step = float(self._root_step())
+        upcoming = []
+        for gid, at in self._timed_instants().items():
+            if at > t + slack:
+                upcoming.append(at)
+            elif gid in self.retired and t - float(self.retired_times[gid]) <= slack:
+                upcoming.append(self._root_step_at_or_after(t + step))
+        return min(upcoming, default=None)
+
+    def timed_action_owed(self, t: float, *, tol: float = 1.0e-9) -> bool:
+        """Is a ``time`` trigger due at or before ``t`` and not yet taken?"""
+        t = float(t)
+        return any(at <= t + tol * max(1.0, abs(t))
+                   for at in self._timed_instants().values())
+
     def _descendants(self, grid_id: int) -> set[int]:
         out = {int(grid_id)}
         changed = True
@@ -353,8 +458,12 @@ class SpawnRunner:
                     out.add(int(dc.grid_id)); changed = True
         return out
 
-    def _rearm_ready(self, t: float, live_grid_ids) -> list[int]:
+    def _rearm_ready(self, t: float, live_grid_ids, *,
+                     timed_only: bool = False) -> list[int]:
         """Retired slots whose cooldown is over and whose parent is live.
+
+        ``timed_only`` keeps the slots a ``time`` trigger opens: a field
+        slot re-arms on the leg lattice, where its watch looks.
 
         ``live_grid_ids`` are the domains the model is integrating right
         now.  A slot re-arms only while its parent is one of them: a
@@ -369,6 +478,8 @@ class SpawnRunner:
             dc = self.experiment.domain(gid)
             cfg = getattr(dc, "rearm", None)
             if cfg is None or self.episodes.get(gid, 0) >= int(cfg.max_firings):
+                continue
+            if timed_only and self.controller.watches[gid].config.trigger != "time":
                 continue
             retired_t = self.retired_times.get(gid)
             if retired_t is None or float(t) - retired_t < float(cfg.cooldown_s):
@@ -697,8 +808,15 @@ class SpawnRunner:
                 static_fields=None, horizontal=None, soil=None,
                 domain=node.cfg)
 
-    def on_leg_boundary(self, model, *, t=None) -> dict | None:
+    def on_leg_boundary(self, model, *, t=None,
+                        timed_only: bool = False) -> dict | None:
         """One spawn opportunity; the activation record, or ``None``.
+
+        ``timed_only`` is a boundary the walk took between two ticks of its
+        leg lattice because a ``time`` trigger is due there.  Only the
+        ``time`` triggers are asked: a field watch, a field retirement and
+        the merge rule keep the lattice they are read on, and no watch's
+        "strongest since I last looked" window is spent early.
 
         Returns ``None`` when nothing fired (the tree for the next leg is
         unchanged); otherwise a record whose ``"experiment"`` is the view
@@ -728,7 +846,8 @@ class SpawnRunner:
                    if bool(getattr(node, "_started", True))]
         rearmed = []
         for gid in self._rearm_ready(
-                t, (int(node.cfg.grid_id) for node in started)):
+                t, (int(node.cfg.grid_id) for node in started),
+                timed_only=timed_only):
             self.retired.remove(gid)
             self.controller.watches[gid].rearm(
                 t=t, episode=self.episodes.get(gid, 0) + 1)
@@ -753,6 +872,8 @@ class SpawnRunner:
         for gid in sorted(self._retirement):
             if gid not in self.spawned or gid not in model.nodes_by_grid_id:
                 continue
+            if timed_only and self._retirement[gid].config.trigger != "time":
+                continue
             node = model.node(gid)
             if node.parent is None:
                 continue
@@ -776,7 +897,7 @@ class SpawnRunner:
                    and gid not in retired_roots
                    and model.node(gid).parent is not None}
         for row in (merged_retirements(merging, birth_times=self.birth_times, t=t)
-                    if len(merging) > 1 else ()):
+                    if len(merging) > 1 and not timed_only else ()):
             lifecycle_rows.append(row)
             retired_roots.append(int(row["grid_id"]))
 
@@ -828,14 +949,16 @@ class SpawnRunner:
             and int(node.cfg.grid_id) not in retired_grid_ids)
 
         events = self.controller.evaluate_all(
-            parent_states, t, active_footprints=active_footprints)
+            parent_states, t, active_footprints=active_footprints,
+            **({"timed_only": True} if timed_only else {}))
         # Every watch has now looked at every parent it watches, so every
         # spawn window is zeroed -- fired, held or excluded alike (ArWen's
         # ruling, 2026-08-07: the window is "max since I last looked").
         # This is the spawn consumer's OWN slot; the relocation runner
         # resets a different one on its own cadence, so neither can blind
         # the other at a boundary they happen to share.
-        for parent_state in parent_states.values():
+        # A timed-only boundary asked no field watch, so it spends none.
+        for parent_state in (() if timed_only else parent_states.values()):
             reset_tracker_window(parent_state, UH_SPAWN_WINDOW_SLOT)
         if not events:
             recorded = self._record({

@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from .start_credit import on_source
 from .waves import PRODUCTS
 
 
@@ -236,7 +237,7 @@ def render(forecast_dir, mesh_path, out_case, *, domain="global", bounds=(-180,1
         schema=ClassicSchema()
         t=schema.def_dim("time",1);y=schema.def_dim("lat",ny);x=schema.def_dim("lon",nx)
         schema.put_global_attr("Conventions","CF-1.10")
-        schema.put_global_attr("source","Native-cell spectral waves")
+        schema.put_global_attr("source",on_source("Native-cell spectral waves"))
         values=[]
         for name,unit,dims,data,dtype in (
             ("time","seconds since 1970-01-01 00:00:00",(t,),np.asarray([epoch],np.float64),"f8"),

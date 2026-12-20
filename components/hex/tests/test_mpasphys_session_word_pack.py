@@ -42,7 +42,9 @@ def test_session_device_transfer_preserves_words_and_halos(dtype, layout, padded
     with NativePhysics(library, test_only=True) as native:
         session = NativePhysicsSession.__new__(NativePhysicsSession)
         session.native = native
-        session.device_pools = SimpleNamespace(cp=cp)
+        # resident=False: this replay is the host-transfer path (pack on the card, then the synchronous copy);
+        # session_v842.put reads .resident first since 0.4.15.
+        session.device_pools = SimpleNamespace(cp=cp, resident=False)
         native.put_field('state', 'word_pack_probe', initial, nlevels=2)
         native.put_field('state', 'word_pack_probe', initial, level=2, nlevels=2)
         # Update twice to exercise both first transfer and reused native storage.

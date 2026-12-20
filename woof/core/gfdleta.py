@@ -118,7 +118,7 @@ class GFDLEtaRadiation:
         import cupy as cp
         from datetime import timedelta
         from woof.core.physics import RadiationResult,_physics_interval_steps
-        from woof.core.mynn_radiation import wrf_itimestep
+        from woof.core.mynn_radiation import wrf_itimestep, phase_elapsed
         from woof.core.swint import calendar_scalars
         nz,ny,nx=atmosphere['temperature'].shape
         if self.latitude_deg.shape!=(ny,nx):raise ValueError('GFDL latitude/longitude must match the model grid')
@@ -148,7 +148,7 @@ class GFDLEtaRadiation:
         nphs=_physics_interval_steps(cfg.bldt,cfg.dt)
         julian,xtime,gmt=calendar_scalars(self.start_time,state.elapsed_seconds,generation=getattr(cfg,'solar_generation','wrf_480'))
         valid=self.start_time+timedelta(seconds=float(state.elapsed_seconds))
-        scalar={'dt':float(cfg.dt),'g':np.float32(9.8100004196166992),'gmt':gmt,'xtime':xtime,'julian':julian,'nstepra':stepra,'nphs':nphs,'itimestep':wrf_itimestep(state.elapsed_seconds,cfg.dt),'julyr':valid.year,'julday':valid.timetuple().tm_yday}
+        scalar={'dt':float(cfg.dt),'g':np.float32(9.8100004196166992),'gmt':gmt,'xtime':xtime,'julian':julian,'nstepra':stepra,'nphs':nphs,'itimestep':wrf_itimestep(phase_elapsed(state),cfg.dt),'julyr':valid.year,'julday':valid.timetuple().tm_yday}
         scalar.update({k:1 for k in 'ids jds kds ims jms kms its jts kts ime jme ite jte'.split()})
         scalar.update({'ide':2,'jde':2,'kde':nz+1,'kme':nz+1,'kte':nz})
         for name,value in scalar.items():put(name,value)

@@ -233,6 +233,37 @@ __device__ __noinline__ real mynn_zolri2(
 // result variable is unset when the loop body never runs; with a finite
 // first guess the bracket starts at least 0.02 wide, so the body always
 // runs, and the give-up value is the defined initial value regardless.
+#ifdef MYNN_ZOLRI_SOLVE
+// Fast numerics (gpuwm.core.mynn_surface.zolri_solve_enabled): a search that
+// gives up is solved instead.  Near the wind and roughness where the secant
+// needs a sixth pass, 8*Ri is a z/L several times too large, so a 0.005 K
+// change of skin temperature moved the heat flux by 81 W/m2 (4 m/s, z0 0.5 m,
+// 6.3 K of inversion).  The residual changes sign once between 0 and the cap
+// the caller applies to z/L; where it does not, the answer is the cap itself.
+// A search that converges returns the fork's own word, 0.01 tolerance included.
+__device__ __noinline__ real mynn_zolri_root(
+    real ri, real za, real z0, real zt, real giveup)
+{
+    const real cap = 50.0f;
+    real low = 0.0f, high = ri < 0.0f ? -cap : cap;   // |z/L| grows to high
+    real probe = high;
+    real f = mynn_zolri2(probe, ri, za, z0, zt);
+    if (!isfinite(f)) return giveup;
+    if (f * ri <= 0.0f) return high;
+    for (int n = 0; n < 40 && fabsf(high - low) > 1.0e-5f * fabsf(high); ++n) {
+        real middle = 0.5f * (low + high);
+        probe = middle;
+        f = mynn_zolri2(probe, ri, za, z0, zt);
+        if (!isfinite(f)) return giveup;
+        if (f * ri > 0.0f) high = middle; else low = middle;
+    }
+    return 0.5f * (low + high);
+}
+#define MYNN_ZOLRI_GIVEUP mynn_zolri_root(ri, za, z0, zt, giveup)
+#else
+#define MYNN_ZOLRI_GIVEUP giveup
+#endif
+
 __device__ __noinline__ real mynn_zolri(
     real ri, real za, real z0, real zt, real zol1)
 {
@@ -243,25 +274,25 @@ __device__ __noinline__ real mynn_zolri(
     real result = giveup;
     real fx1 = mynn_zolri2(x1, ri, za, z0, zt);
     real fx2 = mynn_zolri2(x2, ri, za, z0, zt);
-    if (!isfinite(fx1) || !isfinite(fx2)) return giveup;
+    if (!isfinite(fx1) || !isfinite(fx2)) return MYNN_ZOLRI_GIVEUP;
     int n = 0;
     while (fabsf(__fsub_rn(x1, x2)) > 0.01f && n < 5) {
         real denom = __fsub_rn(fx2, fx1);
-        if (denom == 0.0f) return giveup;
+        if (denom == 0.0f) return MYNN_ZOLRI_GIVEUP;
         if (fabsf(fx2) < fabsf(fx1)) {
             x1 = __fsub_rn(x1, __fmul_rn(fx1 / denom, __fsub_rn(x2, x1)));
             fx1 = mynn_zolri2(x1, ri, za, z0, zt);
             result = x1;
-            if (!isfinite(fx1)) return giveup;
+            if (!isfinite(fx1)) return MYNN_ZOLRI_GIVEUP;
         } else {
             x2 = __fsub_rn(x2, __fmul_rn(fx2 / denom, __fsub_rn(x2, x1)));
             fx2 = mynn_zolri2(x2, ri, za, z0, zt);
             result = x2;
-            if (!isfinite(fx2)) return giveup;
+            if (!isfinite(fx2)) return MYNN_ZOLRI_GIVEUP;
         }
         ++n;
     }
-    if (n == 5 && fabsf(__fsub_rn(x1, x2)) >= 0.01f) result = giveup;
+    if (n == 5 && fabsf(__fsub_rn(x1, x2)) >= 0.01f) result = MYNN_ZOLRI_GIVEUP;
     return result;
 }
 #endif
@@ -388,6 +419,79 @@ __device__ __forceinline__ void mynn_andreas_snow(
     zt = zntsno * SL_EXP(bt0 + bt1 * log_ren + bt2 * (log_ren * log_ren));
     zq = zntsno * SL_EXP(bq0 + bq1 * log_ren + bq2 * (log_ren * log_ren));
 }
+
+#ifdef MYNN_SFCLAY_ANISO
+// Anisotropic surface similarity (pbl3d_opt = 1, gpuwm.core.pbl3d).  Stable
+// gradients in the surface layer collapse onto one line only when its slope
+// follows the turbulence's anisotropy y (Mosso, Calaf and Stiperski 2024,
+// Q. J. R. Meteorol. Soc., eqs. 11-12): 6.3 - 4.3 y for momentum, 6.7 - 10 y
+// for heat, fitted below y = 0.6.  MYNN's own functions start at slopes 6.1
+// and 5.3 and level off at large z/L; they are kept and scaled, so the
+// neutral limit and the very stable shape stay MYNN's.  y falls from 0.43
+// near neutral to 0.18 in very stable air, with the bulk Richardson number.
+__device__ __forceinline__ void mynn_aniso_slopes(real br, real& sm, real& sh)
+{
+    const real y = fminf(0.18f + 0.25f / (1.0f + 4.0f * fmaxf(br, 0.0f)), 0.6f);
+    sm = (6.3f - 4.3f * y) * 1.6393442e-1f;   // 1 / 6.1
+    sh = (6.7f - 10.0f * y) * 1.8867923e-1f;  // 1 / 5.3
+}
+
+// Residual of Ri = z/L (ln h - sh psi_h) / (ln m - sm psi_m)^2 at one z/L:
+// below zero under the root, above zero over it.
+__device__ __noinline__ real mynn_aniso_residual(
+    real zol, real br, real za, real z0, real zt, real gz1oz0, real gz1ozt,
+    real sm, real sh)
+{
+    const real top = zol * (za + z0) / za, foot = zol * z0 / za;
+#ifdef MYNN_SFCLAY_GSL_WRF39
+    const real heat = foot;
+#else
+    const real heat = zol * zt / za;
+#endif
+    const real am = gz1oz0 - sm * (mynn_psim_stable(top) - mynn_psim_stable(foot));
+    const real ah = fmaxf(gz1ozt - sh * (mynn_psih_stable(top) - mynn_psih_stable(heat)), 1.0f);
+    return zol * ah - br * am * am;
+}
+
+// z/L from the bulk Richardson number with the scaled functions, between 0
+// and the cap the caller applies to z/L.  False position with the Illinois
+// step from MYNN's own z/L: the residual is smooth and changes sign once.
+__device__ __noinline__ real mynn_aniso_zol(
+    real br, real za, real z0, real zt, real gz1oz0, real gz1ozt,
+    real sm, real sh, real cap, real guess)
+{
+    real low = 0.0f, flow = -br * gz1oz0 * gz1oz0;
+    real high = fminf(fmaxf(1.2f * guess, 1.0e-4f), cap);
+    real fhigh = mynn_aniso_residual(high, br, za, z0, zt, gz1oz0, gz1ozt, sm, sh);
+    for (int grow = 0; grow < 8 && fhigh <= 0.0f; ++grow) {
+        if (high >= cap) return cap;
+        low = high; flow = fhigh;
+        high = fminf(2.0f * high, cap);
+        fhigh = mynn_aniso_residual(high, br, za, z0, zt, gz1oz0, gz1ozt, sm, sh);
+    }
+    if (fhigh <= 0.0f) return cap;
+    real zol = high;
+    int side = 0;
+    for (int pass = 0; pass < 24; ++pass) {
+        const real last = zol;
+        zol = (low * fhigh - high * flow) / (fhigh - flow);
+        if (fabsf(zol - last) <= 1.0e-5f * zol) break;
+        const real f = mynn_aniso_residual(zol, br, za, z0, zt, gz1oz0, gz1ozt, sm, sh);
+        // The end kept twice running has its residual halved, so neither end
+        // can stand still.
+        if (f > 0.0f) {
+            high = zol; fhigh = f;
+            if (side == 1) flow *= 0.5f;
+            side = 1;
+        } else {
+            low = zol; flow = f;
+            if (side == -1) fhigh *= 0.5f;
+            side = -1;
+        }
+    }
+    return zol;
+}
+#endif
 
 extern "C" __global__
 void mynn_surface_column(
@@ -565,6 +669,16 @@ void mynn_surface_column(
         zol = fminf(fmaxf(mynn_zolrib(br, za, z0, zt, gz1oz0, gz1ozt, zol),
                            0.0f), zol_cap);
 #endif
+#ifdef MYNN_SFCLAY_ANISO
+        // pbl3d_opt = 1: slopes that follow the turbulence's anisotropy, and
+        // z/L solved again with them.  Water keeps MYNN's functions.
+        real aniso_m = 1.0f, aniso_h = 1.0f;
+        if (xland < 1.5f) {
+            mynn_aniso_slopes(br, aniso_m, aniso_h);
+            zol = mynn_aniso_zol(br, za, z0, zt, gz1oz0, gz1ozt,
+                                 aniso_m, aniso_h, zol_cap, zol);
+        }
+#endif
         real zolzt = zol * zt / za, zolz0 = zol * z0 / za;
         real zolza = zol * (za + z0) / za;
         real zol10 = zol * (10.0f + z0) / za;
@@ -577,6 +691,10 @@ void mynn_surface_column(
         psim10 = mynn_psim_stable(zol10) - mynn_psim_stable(zolz0);
         psih10 = mynn_psih_stable(zol10) - mynn_psih_stable(zolz0);
         psih2 = mynn_psih_stable(zol2) - mynn_psih_stable(zolz0);
+#ifdef MYNN_SFCLAY_ANISO
+        psim *= aniso_m; psim10 *= aniso_m;
+        psih *= aniso_h; psih10 *= aniso_h; psih2 *= aniso_h;
+#endif
     } else if (br == 0.0f) {
         regime = 3.0f; zol = 0.0f;
 #ifdef MYNN_SFCLAY_GSL_WRF39

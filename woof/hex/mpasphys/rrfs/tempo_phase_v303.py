@@ -973,7 +973,7 @@ def tail_source(device_math_source: str, max_levels: int, inline: str = "", corr
     lb = f"#define TEMPO_TAIL_LB __launch_bounds__(32, {mb})\n" if mb else ""
     return (f"#define TEMPO_NZ_MAX {max_levels}\n#define TEMPO_WARP 1\n" + lb + _shared_pow(device_math_source)
             + device_math_source + col + warp + layout_macros(words, "TM" in inline) + _tail_kernel(col, work, tend)
-            + t._mpas_source("fast"))
+            + t._mpas_source("fast", corrections))
 
 
 # ---------------------------------------------------------------------------------------------------

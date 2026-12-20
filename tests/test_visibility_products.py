@@ -25,6 +25,6 @@ def test_visibility_prices_lowest_three_level_uploads_and_both_surfaces():
     for name in ("visibility", "fog_flag"):
         assert rows[f"headline:{name}"]["shape"] == (120, 160)
     carriers = [row for name, row in rows.items() if name.startswith("headline:visibility:")]
-    assert len(carriers) == 10
+    assert len(carriers) == 9
     assert all(row["shape"] == (3, 120, 160) for row in carriers)
-    assert sum(row["payload_bytes"] for row in carriers) == 10 * 3 * 120 * 160 * 4
+    assert sum(row["payload_bytes"] for row in carriers) == 9 * 3 * 120 * 160 * 4

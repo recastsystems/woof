@@ -141,8 +141,19 @@ class HorizontalSnapshot:
     #: the reason to its refusal when a run requests a withheld field.
     #: ``None`` when nothing was withheld or the source does not say.
     withheld_fields: Mapping[str, str] | None = None
+    #: What the source's levels are, when a step after the mapping changed
+    #: ``PRES`` so that it no longer says: ``"isobaric"`` for a
+    #: pressure-level source whose ``PRES`` a roster member's anomaly scaled
+    #: with its surface (:mod:`woof.ensemble.roster_anomaly`).  ``None``
+    #: (every mapped snapshot): the initializer reads it off ``PRES``
+    #: (:func:`woof.ingest.real.source_column_assembly`).
+    source_levels: str | None = None
 
     def __post_init__(self) -> None:
+        if self.source_levels not in (None, "isobaric", "model"):
+            raise ValueError(
+                "source_levels must be None, 'isobaric' or 'model', got "
+                f"{self.source_levels!r}")
         if self.horizontal_operators is not None:
             object.__setattr__(
                 self, "horizontal_operators",
@@ -2400,7 +2411,7 @@ class DailyMeanAirTemperature:
         takes its posted leads and an archived cycle takes the whole day,
         whatever the download cache held.  Breakage it prevents: a nested
         HRRR run started while its cycle posted held its start state until
-        f023 posted (WOOF run_f530d559497471b8, 2026-10-29), and every
+        f023 posted (a recorded run, 2026-10-29), and every
         single domain until f017 of an hourly cycle; and, counted from the
         fetch's own progress, an archived cycle averaged 1 of 3 leads from a
         cold cache and 3 of 3 from a warm one (lake temperatures up to
@@ -2511,6 +2522,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                                 cpu_bridge=None,
                                 inland_water_search=None,
                                 target_lake=None,
+                                snow_statics=None,
                                 ) -> HorizontalSnapshot:
     """Interpolate every field in ``snapshot`` to mass/U/V Lambert points.
 
@@ -2550,6 +2562,11 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
     for a route that declares no ``water_temperature_statics`` here (GFS
     settles them later): a lake is inland water for the 2 m air
     (:func:`inland_air_reach`) even where it touches the domain's edge.
+
+    ``snow_statics`` (:class:`woof.ingest.snow_placement.SnowStatics`) is
+    the grid's terrain and land ice, for a snapshot whose source has its
+    snow placed by height (``snapshot.snow_placement``).  Every other
+    snapshot ignores it.
     """
     from woof.ingest.preprocess_backend import resolve_preprocess_backend
 
@@ -2597,7 +2614,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 relative_humidity_convention=relative_humidity_convention,
                 backend=backend, workers=workers, cpu_bridge=cpu_bridge,
                 inland_water_search=inland_water_search,
-                target_lake=target_lake)
+                target_lake=target_lake, snow_statics=snow_statics)
 
     def operand(name, values):
         return (snapshot.operand(name, values)
@@ -3001,6 +3018,29 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                 out[name + "_SFC"] = surface
             else:
                 out[name + "_SFC"] = out[name][int(np.argmax(snapshot.levels_hpa))]
+
+    if snapshot.snow_placement is not None and "SNOW" in out:
+        from woof.ingest.snow_placement import announce_placement, place_snow_by_height
+        from woof.ingest.soil_contract import MAPPED_SOIL_TEMPERATURE
+        if snow_statics is None:
+            # Without the terrain the snow of one mountain point would stay
+            # spread over every valley round it, in round spots.
+            raise ValueError(
+                f"{snapshot.snow_placement} has its snow placed by height, and this "
+                "route passed no terrain and land ice (snow_statics)")
+        soil_name = MAPPED_SOIL_TEMPERATURE
+        placed, placement_counts = place_snow_by_height(
+            {name: _as_host_float64(out[name]) for name in
+             ("SNOW", "SNOWH", "SKINTEMP", "SOURCE_OROGRAPHY", soil_name) if name in out},
+            {name: source_fields[name] for name in
+             ("SNOW", "LANDSEA", "SKINTEMP", "SOURCE_OROGRAPHY", soil_name)},
+            y=masked_target_coordinates()[0], x=masked_target_coordinates()[1],
+            land=_as_host_bool(target_land), statics=snow_statics, soil_name=soil_name)
+        for name, values in placed.items():
+            out[name] = engine.float32(values.astype(np.float32))
+        if placement_counts:
+            masked_repairs["SNOW"] = {**masked_repairs.get("SNOW", {}), **placement_counts}
+            announce_placement(placement_counts, source=snapshot.snow_placement, shape=mass_lat.shape)
 
     if fractional_recovery:
         signature = (mass_lat.shape, tuple(sorted(fractional_recovery.items())))

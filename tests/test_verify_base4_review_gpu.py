@@ -42,7 +42,7 @@ def _analysis_words(state, cfg):
 
 def test_strict_iau_real_step_keeps_dynamics_increments():
     if os.environ.get("GPUWM_WRF_EXACT") != "1":
-        pytest.skip("strict process")
+        pytest.skip("set GPUWM_WRF_EXACT=1 before import to exercise the strict IAU dynamics step")
     import cupy as cp
     from idealised_parent_fixture import _build_parent_state
     from woof.core.dycore import step
@@ -192,7 +192,7 @@ def test_offline_child_tick_zero_writes_real_reflectivity_artifact(tmp_path):
 @pytest.mark.parametrize("first_in_loop", [True, False])
 def test_direct_acoustic_matches_prepared_full_fields(boundary, first_in_loop, monkeypatch):
     if os.environ.get("GPUWM_WRF_EXACT") != "1":
-        pytest.skip("strict process")
+        pytest.skip("set GPUWM_WRF_EXACT=1 before import to compare strict direct and prepared acoustic fields")
     import cupy as cp
     from woof.core import acoustic
     from woof.core.kernels import module_source
@@ -235,7 +235,7 @@ def test_direct_acoustic_matches_prepared_full_fields(boundary, first_in_loop, m
 @pytest.mark.parametrize("producer", ["sase", "skebs", "sfire"])
 def test_strict_physics_producers_leave_map_division_to_fold(producer):
     if os.environ.get("GPUWM_WRF_EXACT") != "1":
-        pytest.skip("strict process")
+        pytest.skip("set GPUWM_WRF_EXACT=1 before import to check map division in the strict physics fold")
     import cupy as cp
     from woof.core.kernels import get_kernel
     from woof.core.physics import couple_sase_w_tendency

@@ -17,6 +17,8 @@ from woof.ad.regional.recorder import det_sum_axis
 
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _FUSED_EW_SRC = r"""
 extern "C" __global__
 void update_scalar_bwd_fused(
@@ -142,18 +144,13 @@ void pd_fold_sources_bwd_fused(
 }
 """
 
-_FUSED_EW_MOD = None
+_FUSED_EW_MOD: dict = {}
 
 
 def _get_fused_ew_mod():
-    global _FUSED_EW_MOD
-    if _FUSED_EW_MOD is None:
-        _FUSED_EW_MOD = cp.RawModule(code=_FUSED_EW_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _FUSED_EW_MOD.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:elementwise_glue_fused", source=_FUSED_EW_SRC,
-                      options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_FUSED_EW_MOD)
-    return _FUSED_EW_MOD
+    return load_unit(_FUSED_EW_MOD, "fused", _FUSED_EW_SRC,
+                     ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:elementwise_glue_fused")
 
 
 def _f64_grad_ptr(grads_in: dict, idx: int, expected_size: int):
@@ -162,7 +159,7 @@ def _f64_grad_ptr(grads_in: dict, idx: int, expected_size: int):
     g = grads_in[idx]
     if g is None:
         return 0, True
-    if g.dtype == cp.float64 and g.flags.c_contiguous and g.size == expected_size:
+    if g.dtype == W.dtype and g.flags.c_contiguous and g.size == expected_size:
         return int(g.data.ptr), True
     return 0, False
 
@@ -184,8 +181,8 @@ def _add_grad(grads_in: dict, idx: int, val: cp.ndarray):
 def _tan_or_zero(tangents_in: dict, idx: int, ref: cp.ndarray) -> cp.ndarray:
     t = tangents_in.get(idx)
     if t is None:
-        return cp.zeros(ref.shape, dtype=cp.float64)
-    return t.astype(cp.float64, copy=False)
+        return cp.zeros(ref.shape, dtype=W.dtype)
+    return t.astype(W.dtype, copy=False)
 
 
 def _param_names(meta_launch: dict) -> list[str]:
@@ -208,18 +205,18 @@ def bwd_phy_prep_mass(meta_launch, pre_args, cotangents_out, grads_in):
     idx_of = {nm: i for i, nm in enumerate(names)}
     sp_indices = [i for i, nm in enumerate(names) if nm.startswith("sp_")]
 
-    theta = pre_args[idx_of["theta"]].astype(cp.float64)
-    exner = pre_args[idx_of["exner"]].astype(cp.float64)
-    mu = pre_args[idx_of["mu"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64)
-    dnw = pre_args[idx_of["dnw"]].astype(cp.float64)
-    qv_rho = pre_args[idx_of["qv_rho"]].astype(cp.float64)
-    alt = pre_args[idx_of["alt"]].astype(cp.float64)
+    theta = pre_args[idx_of["theta"]].astype(W.dtype)
+    exner = pre_args[idx_of["exner"]].astype(W.dtype)
+    mu = pre_args[idx_of["mu"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype)
+    dnw = pre_args[idx_of["dnw"]].astype(W.dtype)
+    qv_rho = pre_args[idx_of["qv_rho"]].astype(W.dtype)
+    alt = pre_args[idx_of["alt"]].astype(W.dtype)
 
     qtot = cp.zeros_like(theta)
     for si in sp_indices:
-        qtot += pre_args[si].astype(cp.float64)
+        qtot += pre_args[si].astype(W.dtype)
     chm = c1h * mu + c2h
 
     d_T = cotangents_out.get(idx_of["temperature"])
@@ -228,15 +225,15 @@ def bwd_phy_prep_mass(meta_launch, pre_args, cotangents_out, grads_in):
     d_rho = cotangents_out.get(idx_of["rho"])
 
     if d_T is not None:
-        dT64 = d_T.astype(cp.float64)
+        dT64 = d_T.astype(W.dtype)
         _add_grad(grads_in, idx_of["theta"], dT64 * exner)
         _add_grad(grads_in, idx_of["exner"], dT64 * theta)
 
     d_q_eff = None
     if d_qtot is not None:
-        d_q_eff = d_qtot.astype(cp.float64).copy()
+        d_q_eff = d_qtot.astype(W.dtype).copy()
     if d_layer is not None:
-        dL64 = d_layer.astype(cp.float64)
+        dL64 = d_layer.astype(W.dtype)
         term_q = dL64 * chm * dnw
         d_q_eff = term_q if d_q_eff is None else (d_q_eff + term_q)
         _add_grad(grads_in, idx_of["mu"], dL64 * (1.0 + qtot) * dnw * c1h)
@@ -246,7 +243,7 @@ def bwd_phy_prep_mass(meta_launch, pre_args, cotangents_out, grads_in):
             _add_grad(grads_in, si, d_q_eff)
 
     if d_rho is not None:
-        dR64 = d_rho.astype(cp.float64)
+        dR64 = d_rho.astype(W.dtype)
         inv_alt = 1.0 / alt
         _add_grad(grads_in, idx_of["qv_rho"], dR64 * inv_alt)
         _add_grad(grads_in, idx_of["alt"], -dR64 * (1.0 + qv_rho) * inv_alt * inv_alt)
@@ -257,14 +254,14 @@ def jvp_phy_prep_mass(meta_launch, pre_args, tangents_in):
     idx_of = {nm: i for i, nm in enumerate(names)}
     sp_indices = [i for i, nm in enumerate(names) if nm.startswith("sp_")]
 
-    theta = pre_args[idx_of["theta"]].astype(cp.float64)
-    exner = pre_args[idx_of["exner"]].astype(cp.float64)
-    mu = pre_args[idx_of["mu"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64)
-    dnw = pre_args[idx_of["dnw"]].astype(cp.float64)
-    qv_rho = pre_args[idx_of["qv_rho"]].astype(cp.float64)
-    alt = pre_args[idx_of["alt"]].astype(cp.float64)
+    theta = pre_args[idx_of["theta"]].astype(W.dtype)
+    exner = pre_args[idx_of["exner"]].astype(W.dtype)
+    mu = pre_args[idx_of["mu"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype)
+    dnw = pre_args[idx_of["dnw"]].astype(W.dtype)
+    qv_rho = pre_args[idx_of["qv_rho"]].astype(W.dtype)
+    alt = pre_args[idx_of["alt"]].astype(W.dtype)
 
     d_theta = _tan_or_zero(tangents_in, idx_of["theta"], theta)
     d_exner = _tan_or_zero(tangents_in, idx_of["exner"], exner)
@@ -275,7 +272,7 @@ def jvp_phy_prep_mass(meta_launch, pre_args, tangents_in):
     qtot = cp.zeros_like(theta)
     d_qtot = cp.zeros_like(theta)
     for si in sp_indices:
-        qtot += pre_args[si].astype(cp.float64)
+        qtot += pre_args[si].astype(W.dtype)
         d_qtot += _tan_or_zero(tangents_in, si, pre_args[si])
 
     chm = c1h * mu + c2h
@@ -305,11 +302,11 @@ def bwd_phy_prep_column(meta_launch, pre_args, cotangents_out, grads_in):
     d_pint = cotangents_out.get(5)
     d_pres = cotangents_out.get(6)
 
-    d_p = cp.zeros((nz + 1, ny, nx), dtype=cp.float64)
+    d_p = cp.zeros((nz + 1, ny, nx), dtype=W.dtype)
     if d_pint is not None:
-        d_p += d_pint.astype(cp.float64).reshape(nz + 1, ny, nx)
+        d_p += d_pint.astype(W.dtype).reshape(nz + 1, ny, nx)
     if d_pres is not None:
-        dp64 = d_pres.astype(cp.float64).reshape(nz, ny, nx)
+        dp64 = d_pres.astype(W.dtype).reshape(nz, ny, nx)
         d_p[:-1] += 0.5 * dp64
         d_p[1:] += 0.5 * dp64
 
@@ -325,7 +322,7 @@ def jvp_phy_prep_column(meta_launch, pre_args, tangents_in):
     d_layer = _tan_or_zero(tangents_in, 0, layer).reshape(nz, ny, nx)
 
     # Forward: pint[nz] = ptop; for k=nz-1..0: pint[k] = pint[k+1] - layer[k]
-    d_pint = cp.zeros((nz + 1, ny, nx), dtype=cp.float64)
+    d_pint = cp.zeros((nz + 1, ny, nx), dtype=W.dtype)
     d_pint[:-1] = -cp.cumsum(d_layer[::-1], axis=0)[::-1]
     d_pres = 0.5 * (d_pint[:-1] + d_pint[1:])
     return {
@@ -341,7 +338,7 @@ def bwd_compose_pbl_rad_cu(meta_launch, pre_args, cotangents_out, grads_in):
     d_out = cotangents_out.get(3)
     if d_out is None:
         return
-    d64 = d_out.astype(cp.float64)
+    d64 = d_out.astype(W.dtype)
     _add_grad(grads_in, 0, d64)
     _add_grad(grads_in, 1, d64)
     _add_grad(grads_in, 2, d64)
@@ -380,7 +377,7 @@ def bwd_couple_momentum(meta_launch, pre_args, cotangents_out, grads_in):
         gw_ptr, ok_w = _f64_grad_ptr(grads_in, idx_of["wind"], nz * st)
         gm_ptr, ok_m = _f64_grad_ptr(grads_in, idx_of["muface"], st)
         if ok_w and ok_m and c1h_r.size == nz and c2h_r.size == nz and mu_r.size == st and (not has_msf or msf_r.size == st):
-            df64 = d_flux if (d_flux.dtype == cp.float64 and d_flux.flags.c_contiguous) else cp.ascontiguousarray(d_flux, dtype=cp.float64)
+            df64 = d_flux if (d_flux.dtype == W.dtype and d_flux.flags.c_contiguous) else cp.ascontiguousarray(d_flux, dtype=W.dtype)
             msf_mul = 1 if (has_msf and "__fmul_rn(v, msf" in meta_launch.get("body", "")) else 0
             _get_fused_ew_mod().get_function("couple_momentum_bwd_fused")(
                 ((st + 255) // 256,), (256,),
@@ -394,16 +391,16 @@ def bwd_couple_momentum(meta_launch, pre_args, cotangents_out, grads_in):
                 ),
             )
             return
-    wind = wind_r.astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64)
-    muface = pre_args[idx_of["muface"]].astype(cp.float64)
+    wind = wind_r.astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype)
+    muface = pre_args[idx_of["muface"]].astype(W.dtype)
     d_flux = cotangents_out.get(idx_of["flux"])
     if d_flux is None:
         return
-    d_v = d_flux.astype(cp.float64)
+    d_v = d_flux.astype(W.dtype)
     if "msf" in idx_of:
-        msf = pre_args[idx_of["msf"]].astype(cp.float64)
+        msf = pre_args[idx_of["msf"]].astype(W.dtype)
         body = meta_launch.get("body", "")
         msf_b = msf.reshape((1,) + wind.shape[1:])
         if "__fmul_rn(v, msf" in body:
@@ -421,10 +418,10 @@ def bwd_couple_momentum(meta_launch, pre_args, cotangents_out, grads_in):
 def jvp_couple_momentum(meta_launch, pre_args, tangents_in):
     names = _param_names(meta_launch)
     idx_of = {nm: i for i, nm in enumerate(names)}
-    wind = pre_args[idx_of["wind"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64)
-    muface = pre_args[idx_of["muface"]].astype(cp.float64)
+    wind = pre_args[idx_of["wind"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype)
+    muface = pre_args[idx_of["muface"]].astype(W.dtype)
 
     d_wind = _tan_or_zero(tangents_in, idx_of["wind"], wind)
     d_muface = _tan_or_zero(tangents_in, idx_of["muface"], muface)
@@ -435,7 +432,7 @@ def jvp_couple_momentum(meta_launch, pre_args, tangents_in):
     chm = c1h_b * mu_b + c2h_b
     d_v = d_wind * chm + wind * (c1h_b * d_mu_b)
     if "msf" in idx_of:
-        msf = pre_args[idx_of["msf"]].astype(cp.float64)
+        msf = pre_args[idx_of["msf"]].astype(W.dtype)
         body = meta_launch.get("body", "")
         msf_b = msf.reshape((1,) + wind.shape[1:])
         if "__fmul_rn(v, msf" in body:
@@ -451,8 +448,8 @@ def jvp_couple_momentum(meta_launch, pre_args, tangents_in):
 def bwd_omega_column_scan(meta_launch, pre_args, cotangents_out, grads_in):
     names = _param_names(meta_launch)
     idx_of = {nm: i for i, nm in enumerate(names)}
-    dnw = pre_args[idx_of["dnw"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
+    dnw = pre_args[idx_of["dnw"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
     rdx = float(pre_args[idx_of["rdx"]])
     rdy = float(pre_args[idx_of["rdy"]])
     nz = int(pre_args[idx_of["nz"]])
@@ -461,9 +458,9 @@ def bwd_omega_column_scan(meta_launch, pre_args, cotangents_out, grads_in):
     d_ww_raw = cotangents_out.get(idx_of["ww"])
     if d_ww_raw is None:
         return
-    d_ww = d_ww_raw.astype(cp.float64).reshape(nz + 1, ny, nx)
+    d_ww = d_ww_raw.astype(W.dtype).reshape(nz + 1, ny, nx)
 
-    adj_w = cp.zeros((nz, ny, nx), dtype=cp.float64)
+    adj_w = cp.zeros((nz, ny, nx), dtype=W.dtype)
     if nz > 1:
         adj_w[:-1] = cp.cumsum(d_ww[nz - 1:0:-1], axis=0)[::-1]
 
@@ -472,18 +469,18 @@ def bwd_omega_column_scan(meta_launch, pre_args, cotangents_out, grads_in):
 
     weight = dnw[:, None, None]
     if "msft" in idx_of:
-        msft = pre_args[idx_of["msft"]].astype(cp.float64).reshape(1, ny, nx)
+        msft = pre_args[idx_of["msft"]].astype(W.dtype).reshape(1, ny, nx)
         weight = weight * msft
     g = d_divv * weight
 
     ru_shape = pre_args[idx_of["ru"]].shape
     rv_shape = pre_args[idx_of["rv"]].shape
-    d_ru = cp.zeros((nz, ny, nx + 1), dtype=cp.float64)
+    d_ru = cp.zeros((nz, ny, nx + 1), dtype=W.dtype)
     d_ru[:, :, 1:] += rdx * g
     d_ru[:, :, :-1] -= rdx * g
     _add_grad(grads_in, idx_of["ru"], d_ru.reshape(ru_shape))
 
-    d_rv = cp.zeros((nz, ny + 1, nx), dtype=cp.float64)
+    d_rv = cp.zeros((nz, ny + 1, nx), dtype=W.dtype)
     d_rv[:, 1:, :] += rdy * g
     d_rv[:, :-1, :] -= rdy * g
     _add_grad(grads_in, idx_of["rv"], d_rv.reshape(rv_shape))
@@ -492,8 +489,8 @@ def bwd_omega_column_scan(meta_launch, pre_args, cotangents_out, grads_in):
 def jvp_omega_column_scan(meta_launch, pre_args, tangents_in):
     names = _param_names(meta_launch)
     idx_of = {nm: i for i, nm in enumerate(names)}
-    dnw = pre_args[idx_of["dnw"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64)
+    dnw = pre_args[idx_of["dnw"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype)
     rdx = float(pre_args[idx_of["rdx"]])
     rdy = float(pre_args[idx_of["rdy"]])
     nz = int(pre_args[idx_of["nz"]])
@@ -505,12 +502,12 @@ def jvp_omega_column_scan(meta_launch, pre_args, tangents_in):
 
     weight = dnw[:, None, None]
     if "msft" in idx_of:
-        msft = pre_args[idx_of["msft"]].astype(cp.float64).reshape(1, ny, nx)
+        msft = pre_args[idx_of["msft"]].astype(W.dtype).reshape(1, ny, nx)
         weight = weight * msft
 
     d_divv = weight * (rdx * (d_ru[:, :, 1:] - d_ru[:, :, :-1]) + rdy * (d_rv[:, 1:, :] - d_rv[:, :-1, :]))
     d_dmdt = det_sum_axis(d_divv, axis=0)
-    d_ww = cp.zeros((nz + 1, ny, nx), dtype=cp.float64)
+    d_ww = cp.zeros((nz + 1, ny, nx), dtype=W.dtype)
     if nz > 1:
         step_inc = -(dnw * c1h)[:, None, None] * d_dmdt[None, :, :] - d_divv
         d_ww[1:nz] = cp.cumsum(step_inc[:-1], axis=0)
@@ -559,7 +556,7 @@ def bwd_update_scalar(meta_launch, pre_args, cotangents_out, grads_in):
         if (ok0 and ok1 and ok2 and ok3 and ok4 and ok5
                 and c1h_r.size == nz and c2h_r.size == nz and mu0_r.size == st and mu_r.size == st
                 and (not has_msf or msft_r.size == st)):
-            dq64 = d_q if (d_q.dtype == cp.float64 and d_q.flags.c_contiguous) else cp.ascontiguousarray(d_q, dtype=cp.float64)
+            dq64 = d_q if (d_q.dtype == W.dtype and d_q.flags.c_contiguous) else cp.ascontiguousarray(d_q, dtype=W.dtype)
             body = meta_launch.get("body", "")
             clamp = 1 if (("max(v, T(0))" in body) or meta_launch.get("clamp", False)) else 0
             _get_fused_ew_mod().get_function("update_scalar_bwd_fused")(
@@ -572,20 +569,20 @@ def bwd_update_scalar(meta_launch, pre_args, cotangents_out, grads_in):
                     dq64,
                     np.uint64(gq0_p), np.uint64(gt_p), np.uint64(gp_p), np.uint64(gf_p),
                     np.uint64(gm0_p), np.uint64(gm_p),
-                    np.float64(pre_args[idx_of["dt_eff"]]),
+                    W.scalar(pre_args[idx_of["dt_eff"]]),
                     np.int32(nz), np.int32(ny), np.int32(nx),
                     np.int32(1 if has_msf else 0), np.int32(1 if has_phys else 0),
                     np.int32(1 if has_fixed else 0), np.int32(clamp),
                 ),
             )
             return
-    q0 = q0_r.astype(cp.float64)
-    tend = pre_args[idx_of["tend"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64).reshape(-1, 1, 1)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64).reshape(-1, 1, 1)
+    q0 = q0_r.astype(W.dtype)
+    tend = pre_args[idx_of["tend"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype).reshape(-1, 1, 1)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype).reshape(-1, 1, 1)
     nz, ny, nx = q0.shape
-    mu0 = pre_args[idx_of["mu0"]].astype(cp.float64).reshape(1, ny, nx)
-    mu = pre_args[idx_of["mu"]].astype(cp.float64).reshape(1, ny, nx)
+    mu0 = pre_args[idx_of["mu0"]].astype(W.dtype).reshape(1, ny, nx)
+    mu = pre_args[idx_of["mu"]].astype(W.dtype).reshape(1, ny, nx)
     dt_eff = float(pre_args[idx_of["dt_eff"]])
     d_q = cotangents_out.get(idx_of["q"])
     if d_q is None:
@@ -594,12 +591,12 @@ def bwd_update_scalar(meta_launch, pre_args, cotangents_out, grads_in):
     t = tend.copy()
     has_msf = "msft" in idx_of
     if has_msf:
-        msft = pre_args[idx_of["msft"]].astype(cp.float64).reshape(1, ny, nx)
+        msft = pre_args[idx_of["msft"]].astype(W.dtype).reshape(1, ny, nx)
         t = t * msft
     if "physics" in idx_of:
-        t = t + pre_args[idx_of["physics"]].astype(cp.float64)
+        t = t + pre_args[idx_of["physics"]].astype(W.dtype)
     if "fixed" in idx_of:
-        t = t + pre_args[idx_of["fixed"]].astype(cp.float64)
+        t = t + pre_args[idx_of["fixed"]].astype(W.dtype)
 
     chm0 = c1h * mu0 + c2h
     chm = c1h * mu + c2h
@@ -607,7 +604,7 @@ def bwd_update_scalar(meta_launch, pre_args, cotangents_out, grads_in):
 
     body = meta_launch.get("body", "")
     clamp = ("max(v, T(0))" in body) or meta_launch.get("clamp", False)
-    d_v = d_q.astype(cp.float64)
+    d_v = d_q.astype(W.dtype)
     if clamp:
         d_v = cp.where(v > 0.0, d_v, 0.0)
 
@@ -629,13 +626,13 @@ def bwd_update_scalar(meta_launch, pre_args, cotangents_out, grads_in):
 def jvp_update_scalar(meta_launch, pre_args, tangents_in):
     names = _param_names(meta_launch)
     idx_of = {nm: i for i, nm in enumerate(names)}
-    q0 = pre_args[idx_of["q0"]].astype(cp.float64)
-    tend = pre_args[idx_of["tend"]].astype(cp.float64)
-    c1h = pre_args[idx_of["c1h"]].astype(cp.float64).reshape(-1, 1, 1)
-    c2h = pre_args[idx_of["c2h"]].astype(cp.float64).reshape(-1, 1, 1)
+    q0 = pre_args[idx_of["q0"]].astype(W.dtype)
+    tend = pre_args[idx_of["tend"]].astype(W.dtype)
+    c1h = pre_args[idx_of["c1h"]].astype(W.dtype).reshape(-1, 1, 1)
+    c2h = pre_args[idx_of["c2h"]].astype(W.dtype).reshape(-1, 1, 1)
     nz, ny, nx = q0.shape
-    mu0 = pre_args[idx_of["mu0"]].astype(cp.float64).reshape(1, ny, nx)
-    mu = pre_args[idx_of["mu"]].astype(cp.float64).reshape(1, ny, nx)
+    mu0 = pre_args[idx_of["mu0"]].astype(W.dtype).reshape(1, ny, nx)
+    mu = pre_args[idx_of["mu"]].astype(W.dtype).reshape(1, ny, nx)
     dt_eff = float(pre_args[idx_of["dt_eff"]])
 
     d_q0 = _tan_or_zero(tangents_in, idx_of["q0"], q0)
@@ -646,14 +643,14 @@ def jvp_update_scalar(meta_launch, pre_args, tangents_in):
     t = tend.copy()
     d_t = d_tend.copy()
     if "msft" in idx_of:
-        msft = pre_args[idx_of["msft"]].astype(cp.float64).reshape(1, ny, nx)
+        msft = pre_args[idx_of["msft"]].astype(W.dtype).reshape(1, ny, nx)
         t = t * msft
         d_t = d_t * msft
     if "physics" in idx_of:
-        t = t + pre_args[idx_of["physics"]].astype(cp.float64)
+        t = t + pre_args[idx_of["physics"]].astype(W.dtype)
         d_t = d_t + _tan_or_zero(tangents_in, idx_of["physics"], pre_args[idx_of["physics"]])
     if "fixed" in idx_of:
-        t = t + pre_args[idx_of["fixed"]].astype(cp.float64)
+        t = t + pre_args[idx_of["fixed"]].astype(W.dtype)
         d_t = d_t + _tan_or_zero(tangents_in, idx_of["fixed"], pre_args[idx_of["fixed"]])
 
     chm0 = c1h * mu0 + c2h
@@ -691,7 +688,7 @@ def bwd_pd_fold_sources(meta_launch, pre_args, cotangents_out, grads_in):
         gs_res = [_f64_grad_ptr(grads_in, si, n) for si in s_indices]
         if ok0 and ok1 and all(ok for _, ok in gs_res) and d_out.size == n:
             gs_ptrs = [p for p, _ in gs_res] + [0] * (3 - len(s_indices))
-            d64 = d_out if (d_out.dtype == cp.float64 and d_out.flags.c_contiguous) else cp.ascontiguousarray(d_out, dtype=cp.float64)
+            d64 = d_out if (d_out.dtype == W.dtype and d_out.flags.c_contiguous) else cp.ascontiguousarray(d_out, dtype=W.dtype)
             _get_fused_ew_mod().get_function("pd_fold_sources_bwd_fused")(
                 ((n + 255) // 256,), (256,),
                 (
@@ -700,23 +697,23 @@ def bwd_pd_fold_sources(meta_launch, pre_args, cotangents_out, grads_in):
                     d64,
                     np.uint64(gq0_p), np.uint64(gc_p),
                     np.uint64(gs_ptrs[0]), np.uint64(gs_ptrs[1]), np.uint64(gs_ptrs[2]),
-                    np.float64(pre_args[idx_of["dt"]]),
+                    W.scalar(pre_args[idx_of["dt"]]),
                     np.uint64(n),
                 ),
             )
             return
-    chm0 = chm0_r.astype(cp.float64)
+    chm0 = chm0_r.astype(W.dtype)
     dt = float(pre_args[idx_of["dt"]])
     d_out = cotangents_out.get(idx_of["out"])
     if d_out is None:
         return
-    d64 = d_out.astype(cp.float64)
+    d64 = d_out.astype(W.dtype)
     inv_c = 1.0 / chm0
     _add_grad(grads_in, idx_of["q0"], d64)
     sum_s = cp.zeros_like(chm0)
     for si in s_indices:
         _add_grad(grads_in, si, d64 * (dt * inv_c))
-        sum_s += pre_args[si].astype(cp.float64)
+        sum_s += pre_args[si].astype(W.dtype)
     _add_grad(grads_in, idx_of["chm0"], -d64 * (dt * sum_s) * inv_c * inv_c)
 
 
@@ -724,7 +721,7 @@ def jvp_pd_fold_sources(meta_launch, pre_args, tangents_in):
     names = _param_names(meta_launch)
     idx_of = {nm: i for i, nm in enumerate(names)}
     s_indices = [i for i, nm in enumerate(names) if nm.startswith("s") and nm[1:].isdigit()]
-    chm0 = pre_args[idx_of["chm0"]].astype(cp.float64)
+    chm0 = pre_args[idx_of["chm0"]].astype(W.dtype)
     d_chm0 = _tan_or_zero(tangents_in, idx_of["chm0"], chm0)
     d_q0 = _tan_or_zero(tangents_in, idx_of["q0"], pre_args[idx_of["q0"]])
     dt = float(pre_args[idx_of["dt"]])
@@ -732,7 +729,7 @@ def jvp_pd_fold_sources(meta_launch, pre_args, tangents_in):
     sum_s = cp.zeros_like(chm0)
     d_sum_s = cp.zeros_like(chm0)
     for si in s_indices:
-        sum_s += pre_args[si].astype(cp.float64)
+        sum_s += pre_args[si].astype(W.dtype)
         d_sum_s += _tan_or_zero(tangents_in, si, pre_args[si])
     d_out = d_q0 + dt * (d_sum_s * inv_c - sum_s * inv_c * inv_c * d_chm0)
     return {idx_of["out"]: d_out.reshape(pre_args[idx_of["out"]].shape)}

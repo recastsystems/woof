@@ -12,7 +12,8 @@ from woof.core import gfs_radiation_fix as grf
 
 # Re-pinned at the GFS v17 fold (1 Dec 2026): record_module beside the compile (kernel manifest) moved the
 # file; the radiation twin is re-pinned to the same bytes (woof/ad/gfs_v17/radiation/twin.py).
-PINNED_GFS_RADIATION_PY_SHA256 = "b1d3eb808b36c59eed1291bf624e3df1ec86a64e14fb2cf723a90b17518104d6"
+# 3.0.18: the two table readers take the process-wide netCDF4 lock; the arithmetic is unchanged.
+PINNED_GFS_RADIATION_PY_SHA256 = "db34e6db5c8f55eaf6f833ae7e98dde4430601c1abec44b8efc40be388e0bd35"
 
 
 def _sha256(path: Path) -> str:

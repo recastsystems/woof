@@ -1952,17 +1952,18 @@ def test_a_declined_export_is_not_attempted_on_a_single_domain(
 def _deep_tree_root(tmp_path):
     """A 92-character output name in a 125-character folder: 277 deep."""
     if len(str(tmp_path)) >= 124:
-        pytest.skip("temporary root already exceeds the 125-character parent")
+        pytest.skip("cannot fit a 125-character child path here, use a shorter --basetemp")
     parent = tmp_path / ("p" * (125 - len(str(tmp_path)) - 1))
     return parent, parent / ("gfs-tree-domain-z80-" + "x" * 72)
 
 
 def test_a_gfs_domain_tree_too_deep_for_windows_is_refused_before_decode(
-        tmp_path, monkeypatch):
+        path_budget_root, monkeypatch):
     """The GFS door publishes the same domain tree the HRRR stage does,
     and prepared it to the end under a root whose header the forecast
     could not open.  It is refused before the manifest verification
     hashes a GRIB, and so before the bridge decodes a field."""
+    tmp_path = path_budget_root
     from woof import fetch_guard, gfs_direct
     from test_gfs_initial_perturbation import (
         _config, _cpu_preparation, _inputs)

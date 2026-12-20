@@ -163,18 +163,18 @@ def test_bad_initial_inventory_refuses_before_decode(tmp_path, change, message):
         read_initial_inputs(_request(tmp_path, **change))
 
 
-def _bound_evidence(tmp_path):
-    authorities = packaged_authorities("hrrr-prs-grib2-v1")
+def _bound_evidence(tmp_path, *, source="hrrr-prs", profile="hrrr-prs-grib2-v1", **changes):
+    authorities = packaged_authorities(profile)
     evidence = {f"{role}.json": Path(authorities[role]).read_bytes()
                 for role in ("mapping", "composition", "provenance")}
-    evidence["request.json"] = _request(tmp_path).read_bytes()
+    evidence["request.json"] = _request(tmp_path, source=source, **changes).read_bytes()
     # Contributor authorities are evidence exactly as decode_initial_analysis
     # writes them: hrrr-prs-grib2-v1 gained the vegetation_surface contributor
     # in 6a69b356f and its own contributor provenance in 533939492.
     for index, (_, value) in enumerate(sorted(
-            packaged_contributing_mappings("hrrr-prs-grib2-v1").items())):
+            packaged_contributing_mappings(profile).items())):
         evidence[f"contributing-{index}.json"] = Path(value).read_bytes()
-    for role, value in sorted(packaged_provenance_files("hrrr-prs-grib2-v1").items()):
+    for role, value in sorted(packaged_provenance_files(profile).items()):
         if value != authorities["provenance"]:
             evidence[f"{role}.json"] = Path(value).read_bytes()
     manifest = {f"{role}_sha256": hashlib.sha256(evidence[f"{role}.json"]).hexdigest()
@@ -189,7 +189,7 @@ def _bound_evidence(tmp_path):
                     primary_files=[{"path": "analysis.grib2", "sha256": "1" * 64}],
                     supplements={},
                     provenance={role: {"sha256": hashlib.sha256(Path(value).read_bytes()).hexdigest()}
-                                for role, value in packaged_provenance_files("hrrr-prs-grib2-v1").items()},
+                                for role, value in packaged_provenance_files(profile).items()},
                     decoders={"mapped_engine": {"sha256": "2" * 64}})
     evidence["input-manifest.json"] = json.dumps(manifest).encode()
     composed = {role: {"sha256": hashlib.sha256(evidence[name]).hexdigest()}
@@ -205,7 +205,7 @@ def _bound_evidence(tmp_path):
     root = tmp_path / "prepared"
     (root / "source-evidence").mkdir(parents=True)
     write_initial_evidence(root / "source-evidence", evidence)
-    receipt = {"schema": RECEIPT_SCHEMA, "source": "hrrr-prs",
+    receipt = {"schema": RECEIPT_SCHEMA, "source": source,
                "valid_time": "2026-01-01T00:00:00", "aerosol_source": "boundary-analysis",
                "evidence": {name: hashlib.sha256(data).hexdigest()
                             for name, data in evidence.items()}}
@@ -500,3 +500,105 @@ def test_manifest_must_bind_every_role_to_its_pinned_provenance(tmp_path, rows):
     _manifest_with(root, receipt, **rows)
     with pytest.raises(ValueError, match="input manifest binds different provenance"):
         validate_initial_evidence(root, receipt, valid_time=receipt["valid_time"])
+
+
+@pytest.mark.parametrize("start, cycle, lead", [
+    ("2026-12-12T04", "2026-12-12T03", 1), ("2026-12-12T03", "2026-12-12T03", 0),
+    ("2026-12-12T05", "2026-12-12T03", 2), ("2026-12-12T00", "2026-12-12T00", 0)])
+def test_rrfs_start_comes_from_the_latest_rrfs_cycle(start, cycle, lead):
+    """An RRFS start at an hour RRFS does not run is its latest cycle's forecast.
+    Breakage this prevents: a 04Z RRFS start with RRFS edges was refused,
+    "04Z is not a cycle this producer runs" (VKTJ streak work, 12 Dec 2026)."""
+    from woof.fetch import validate_fetch_hints
+    from woof.initial_source import initial_fetch_request
+    table = {"source": "rrfs", "initial_source": "rrfs-gfs", "cadence": 1,
+             "boundary_cycle_offset_hours": -lead, "boundary_lead_offset_hours": lead,
+             "boundary_cycle_fixed": True, "cycle": start, "hours": 12}
+    validate_fetch_hints(table, source="test")
+    request = initial_fetch_request(table)
+    assert request["source"] == "rrfs" and request["cycle"] == cycle
+    assert request.get("forecast_start_hour", 0) == lead
+    validate_fetch_hints(request, source="test")
+
+
+def test_hourly_start_source_keeps_its_own_hour():
+    from woof.initial_source import initial_fetch_request
+    table = {"source": "hrrr-prs", "initial_source": "hrrr-native", "cadence": 1,
+             "boundary_cycle_offset_hours": 0, "boundary_lead_offset_hours": 0,
+             "boundary_cycle_fixed": True, "cycle": "2026-12-12T04", "hours": 12}
+    assert initial_fetch_request(table) == {"source": "hrrr-native", "cycle": "2026-12-12T04",
+                                            "hours": 0, "as_posted": False}
+def test_rrfs_initial_state_selects_condensate_by_default(tmp_path):
+    state = "rrfs-prslev-2dfld-state-grib2-v1"
+    rrfs = dict(source="rrfs", blend="rrfs-gfs")
+    plain = read_initial_inputs(_request(tmp_path, **rrfs))
+    assert plain["profile"] == state
+    full = read_initial_inputs(_request(tmp_path, **rrfs, initial_profile=state))
+    assert full["profile"] == state
+    fields = json.loads(packaged_authorities(full["profile"])["mapping"].read_text())["fields"]
+    assert {"rain_water_mixing_ratio", "snow_mixing_ratio", "graupel_or_hail_mixing_ratio",
+            "cloud_water_mixing_ratio", "cloud_ice_mixing_ratio"} <= fields.keys()
+    for source, profile in (("hrrr-prs", state), ("rrfs", "hrrr-prs-grib2-v1"), ("rrfs", None)):
+        with pytest.raises(ValueError, match="profile"):
+            read_initial_inputs(_request(tmp_path, source=source, initial_profile=profile))
+
+
+def test_rrfs_initial_state_evidence_must_match_the_request(tmp_path):
+    state = "rrfs-prslev-2dfld-state-grib2-v1"
+    root, receipt = _bound_evidence(tmp_path, source="rrfs", profile="rrfs-prslev-2dfld-grib2-v1")
+    valid = receipt["valid_time"]
+    assert validate_initial_evidence(root, receipt, valid_time=valid) == receipt
+    path = root / "source-evidence" / "initial" / "request.json"
+    doc = json.loads(path.read_text())
+    doc["initial_profile"] = state
+    path.write_text(json.dumps(doc))
+    receipt["evidence"]["request.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="profile"):
+        validate_initial_evidence(root, receipt, valid_time=valid)
+
+
+REFS_CONDENSATE = "rrfs-ens-member-companion-condensate-grib2-v1"
+
+
+def test_a_refs_member_start_borrows_the_companion_condensate_by_default(tmp_path):
+    """Breakage: every WOOF-ArWen REFS start (its own, or refs-gfs inside GFS) began with no cloud or rain.  The f00 map
+    was empty under the 14 Dec 2026 storms, and on 17 Dec 00Z FSS20 (27 km) at +1 h was 0.10 against 0.51 for the
+    RRFS start."""
+    from woof.initial_source import initial_state_profile
+    assert initial_state_profile("rrfs-ens") == initial_state_profile("rrfsens") == REFS_CONDENSATE
+    # Alaska, Hawaii and Puerto Rico have no condensate profile: their members keep their own.
+    for source in ("rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"):
+        assert initial_state_profile(source) is None
+    assert read_initial_inputs(_request(tmp_path, source="rrfs-ens", blend="refs-gfs"))["profile"] == REFS_CONDENSATE
+    assert read_initial_inputs(_request(tmp_path, source="rrfs-ens"))["profile"] == REFS_CONDENSATE
+    assert read_initial_inputs(_request(tmp_path, source="rrfs-ens",
+                                        initial_profile=REFS_CONDENSATE))["profile"] == REFS_CONDENSATE
+    with pytest.raises(ValueError, match="profile"):
+        read_initial_inputs(_request(tmp_path, source="rrfs-ens",
+                                     initial_profile="rrfs-ens-member-companion-grib2-v1"))
+
+
+def test_a_refs_member_start_fetch_takes_the_companion_condensate_records():
+    """The start fetch asks the companion's file for the five condensates; the member's own files stay the member's."""
+    from datetime import datetime
+    from woof import fetch_routes
+    from woof.fetch import record_profile_plan
+    from woof.initial_source import initial_state_profile
+    plan = fetch_routes.resolve_request("rrfs-ens", cycle=datetime(2026, 12, 14, 12), hours=0, member="m003")
+    state = record_profile_plan(plan, initial_state_profile("rrfs-ens"))
+    roles = {obj.role: obj for obj in state.objects}
+    assert "/m003/" in roles["prslevnomads"].key and "/m003/" in roles["2dfldnomads"].key
+    companion = json.dumps(roles["companion_prslev"].record_index["select"])
+    assert all(name in companion for name in ("CLMR", "ICMR", "RWMR", "SNMR", "GRLE"))
+    member = json.dumps(roles["prslevnomads"].record_index["select"])
+    assert not any(name in member for name in ("CLMR", "ICMR", "RWMR", "SNMR", "GRLE"))
+
+
+def test_a_refs_members_own_start_is_that_member():
+    """Breakage: a run whose boundary source is a REFS member (no initial_source) took its start from the route's
+    default member, so m002-m005 would have started from m001 under their own edges."""
+    from woof.initial_source import own_start_request
+    hints = {"source": "rrfs-ens", "member": "m003", "cycle": "2026-12-14T12", "hours": 6, "cadence": 1}
+    assert own_start_request(hints) == {"source": "rrfs-ens", "cycle": "2026-12-14T12", "hours": 0,
+                                        "as_posted": False, "member": "m003"}
+    assert own_start_request({**hints, "cycle": "latest"}) is None

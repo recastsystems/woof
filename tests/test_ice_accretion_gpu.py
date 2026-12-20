@@ -25,6 +25,10 @@ def test_fram_accumulates_with_surface_and_type_gates_without_state_mutation():
     key = (1,0,0,"grid")
     owner.submit(key, 0, fields, full(0))
     a = owner.submit(key, 3600000000, fields, full(2.54))
+    # No SNOWNC: no frozen plane in the history, and every kept plane is an array (the collector receipt sums their
+    # bytes; a None there stopped finish_run).
+    assert "frozen" not in owner.history[key]
+    assert all(hasattr(v, "nbytes") for name, v in owner.history[key].items() if name != "tick")
     # FRAM 0.1 in/h, Tw=-2 C, 10 kt, low-wind cold branch.
     expected_ilr = .79*(.1395*.1**(-.541)) + .20*(-.0071*(-2)**3-.1039*(-2)**2-.3904*(-2)+.5545) + .01*(.0014*100+.0027*10+.7574)
     np.testing.assert_allclose(a["ice_accretion"].get()[:,3:], 2.54*expected_ilr*.394, rtol=2e-5)

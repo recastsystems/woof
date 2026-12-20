@@ -29,7 +29,8 @@ def _classic_template(template, directory):
     directory.mkdir(parents=True,exist_ok=True)
     with TemporaryDirectory(prefix='.dfi-template-',dir=directory) as temporary:
         converted = Path(temporary)/'wrfinput'
-        with Dataset(template) as source:
+        from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+        with netcdf4_session(), Dataset(template) as source:
             schema = ClassicSchema('cdf5')
             dimensions = {name:schema.def_dim(name,len(dim),unlimited=dim.isunlimited())
                           for name,dim in source.dimensions.items()}
@@ -52,6 +53,27 @@ def _classic_template(template, directory):
                     else:
                         writer.write_var(index,values[name])
         yield converted
+
+
+class _ReaderArrays:
+    """The ``array(name)`` face :func:`woof.wrf_direct._wrfinput_fields` reads.
+
+    Breakage this closes: a prepared-cache bundle carries a
+    :class:`woof.ingest.prepared_cache.PreparedCacheReader` (``read_array``),
+    and the filtered input asked it for ``array``, so every digital-filter
+    start from a prepared cache with ``dfi_write_filtered_input`` (the
+    default) stopped after its passes with an AttributeError.
+    """
+
+    def __init__(self, reader):
+        self._reader = reader
+
+    def array(self, name):
+        return self._reader.read_array(name)
+
+    @property
+    def _arrays(self):
+        return self._reader.arrays
 
 
 class DfiOutput:
@@ -174,8 +196,11 @@ class DfiOutput:
         else:
             geometry, _ = _load_static_geometry_receipt(
                 bundle.geometry_receipt_path,bundle.static_path)
+            cache = bundle.cache_reader
+            if not hasattr(cache,'array'):
+                cache = _ReaderArrays(cache)
             with np.load(bundle.static_path,allow_pickle=False) as static:
-                values = _wrfinput_fields(bundle.cache_reader,static,geometry,valid,
+                values = _wrfinput_fields(cache,static,geometry,valid,
                     p_top=float(node.state.p_top),mp_physics=cfg.mp_physics,
                     sf_surface_physics=cfg.sf_surface_physics,
                     num_soil_layers=soil_layer_count(cfg),run_config=configuration)

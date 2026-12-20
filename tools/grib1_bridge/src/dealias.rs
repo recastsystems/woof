@@ -261,6 +261,7 @@ pub unsafe extern "C" fn gpuwm_dealias_coarse_cost_f64(
         let cost_address = cost as usize;
         let error = AtomicI32::new(OK);
         std::thread::scope(|scope| {
+            let mut handles = Vec::new();
             for (start, stop) in worker_ranges(units, workers) {
                 let error = &error;
                 let cos_phi = &cos_phi;
@@ -268,7 +269,7 @@ pub unsafe extern "C" fn gpuwm_dealias_coarse_cost_f64(
                 let cos_d = &cos_d;
                 let sin_d = &sin_d;
                 let bounds = &bounds;
-                scope.spawn(move || {
+                handles.push(scope.spawn(move || {
                     let cost_ptr = cost_address as *mut f64;
                     let mut scratch = vec![0.0f64; 4 * widest.max(1)];
                     let mut column = vec![0.0f64; nspeed];
@@ -311,8 +312,9 @@ pub unsafe extern "C" fn gpuwm_dealias_coarse_cost_f64(
                             }
                         }
                     }
-                });
+                }));
             }
+            crate::parallel::join_all(handles);
         });
         let _ = cost_length;
         error.load(Ordering::Relaxed)

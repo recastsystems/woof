@@ -22,9 +22,9 @@ def _kernels():
     from woof.hex.cuda_backend.runtime import KernelCache
 
     cache = KernelCache(capability=require_cuda(min_compute=(12, 0)))
-    found = {name: cache.raw_kernel(name, scalars._SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars")
+    found = {name: scalars._scalar_kernel(cache, name)
              for name in scalars._KERNEL_NAMES}
-    found.update({name: cache.raw_kernel(name, multi._MULTI_SOURCE, module_key="hexcore.cuda_fullstep_lts_multi")
+    found.update({name: multi._multi_kernel(cache, name)
                   for name in multi._MULTI_KERNELS})
     return found
 

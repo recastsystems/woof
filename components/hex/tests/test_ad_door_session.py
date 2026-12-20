@@ -39,7 +39,8 @@ def _stand_in_runner_on_hidden_cards(monkeypatch):
 STORM = "hrrrv5-q3.96.38278.n40.60w91.30"
 
 # The runner's window mode with the loaded-program route (resident.rs), as in test_ad_door_speed.py, plus: a gradient
-# takes FAKE_SLEEP seconds; a REQUEST whose out folder holds FAKE_DIE_ON ends the program with no answer (a crash).
+# takes FAKE_SLEEP seconds, and with FAKE_HOLD set waits until that file exists; a REQUEST whose out folder holds
+# FAKE_DIE_ON ends the program with no answer (a crash).
 FAKE_RUNNER = r'''#!PYTHON
 import json, os, sys, time
 from pathlib import Path
@@ -54,6 +55,10 @@ MAY = {"out", "x0-planted", "objective", "dump-grad", "dump-state", "bstore", "s
 def gradient(w, name, index):
     out = Path(w["out"]); out.mkdir(parents=True, exist_ok=True)
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+    hold = os.environ.get("FAKE_HOLD")
+    until = time.monotonic() + 120.0
+    while hold and not Path(hold).exists() and time.monotonic() < until:
+        time.sleep(0.05)
     obj = json.loads(Path(w["objective"]).read_text())
     json.loads(Path(w["x0-dir"]).read_text())
     (out / "window.json").write_text(json.dumps({"objective": {"reverse_wall_s": 0.5, "name": obj.get("name")},
@@ -401,17 +406,44 @@ print("RESULT " + json.dumps({"name": doc["objective"]["name"], "pid": doc["pid"
 
 
 def test_two_commands_at_once_share_one_program_and_each_gets_its_own_answer(box, table, monkeypatch):
+    """THE BREAKAGE THE HOLD PREVENTS (0.7.12 price-cliff fold, 18 Dec 2026): the second command was started 0.25 s
+    after the first and had to reach the session lock inside the first's 1 s gradient. On a loaded host its start
+    took longer, it found the lock free, attached without waiting, and the test failed with nothing wrong in the
+    door: 9 of 64 copies run 32 at a time on c60e144d7. The program's first gradient now waits until the second
+    command has said it is waiting (FAKE_HOLD)."""
+    import threading
+
     monkeypatch.setenv("FAKE_SLEEP", "1.0")
+    go = box.tmp / "go"
+    monkeypatch.setenv("FAKE_HOLD", str(go))
     driver = box.tmp / "driver.py"
     driver.write_text(DRIVER)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
-    procs = []
+    procs, read = [], []
     for name in ("alpha", "beta"):
         procs.append(subprocess.Popen([sys.executable, str(driver), str(box.tmp), name, str(box.runner),
                                        str(box.plan)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True))
-        time.sleep(0.25)            # alpha holds the session lock when beta arrives
-    outs = [p.communicate(timeout=60) for p in procs]
+        streams = {"out": [], "err": []}
+        for key, pipe in (("out", procs[-1].stdout), ("err", procs[-1].stderr)):
+            reader = threading.Thread(target=lambda pipe=pipe, into=streams[key]: into.extend(pipe), daemon=True)
+            reader.start()
+            streams[key + "_reader"] = reader
+        read.append(streams)
+        time.sleep(0.25)
+    # Whichever took the lock first holds it, in its program's gradient, until the other says it waits for it.
+    until = time.monotonic() + 120.0
+    while (time.monotonic() < until and not any("is serving another command" in "".join(r["out"]) for r in read)
+           and all(p.poll() is None for p in procs)):
+        time.sleep(0.05)
+    go.touch()
+    for p in procs:
+        p.wait(timeout=60)
+    outs = []
+    for r in read:
+        r["out_reader"].join(timeout=10)
+        r["err_reader"].join(timeout=10)
+        outs.append(("".join(r["out"]), "".join(r["err"])))
     assert [p.returncode for p in procs] == [0, 0], outs
     results = {}
     for name, (out, _) in zip(("alpha", "beta"), outs):

@@ -223,6 +223,19 @@ class ForecastLedger:
                                  t_mono=mono, t_unix=unix)
                 self.first = True
             self.last = (mono, unix, attrs)
+        elif record["event"] == "phase":
+            # The runner's own phase clocks (preflight_verify, restore_prepared_cache,
+            # initialize_physics): forecast.construct, split.  Breakage it prevents: the
+            # 44.5 s from an ensemble's preparation to its first step in one
+            # run (10 Dec 2026) could not be split from the timeline.
+            duration = record.get("wall_seconds")
+            name = str(record.get("name") or "")
+            if isinstance(duration, (int, float)) and duration >= 0 and name.replace("_", "a").isalnum() \
+                    and name[:1].isalpha() and name == name.lower():
+                phase_attrs = {**attrs, "basis": "progress.jsonl.phase"}
+                self.ledger.emit("boot.forecast." + name, "begin", attrs=phase_attrs,
+                                 t_mono=mono - duration, t_unix=unix - duration)
+                self.ledger.emit("boot.forecast." + name, "end", attrs=phase_attrs, t_mono=mono, t_unix=unix)
         elif record["event"] in ("output_written", "restart_written"):
             stage = "forecast.output." + ("history" if record["event"] == "output_written" else "restart")
             duration = record.get("wall_seconds")

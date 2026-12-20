@@ -294,8 +294,8 @@ def shift_continuation(captured: dict[str, np.ndarray],
     ground takes its archived nest-only total, or zero if unvisited).  For those slots the cells of the
     old footprint's ``ring``-wide specified ring that land inside the new
     footprint take ``strip`` too: the nest never accumulated there.  A
-    disjoint plan (nothing shared) yields all-cold arrays, which is
-    exactly what a brand-new domain would carry.
+    disjoint plan (nothing shared) cold-starts spatial fields. Domain
+    clocks and calendars follow the nest even when it moves off its old grid.
     """
     from woof.avgflx_contract import PERSISTENT as AVGFLX_PERSISTENT
 
@@ -308,9 +308,8 @@ def shift_continuation(captured: dict[str, np.ndarray],
         if name in AVGFLX_PERSISTENT:
             shifted[name] = xp.zeros_like(value)
             continue
-        if name in ("fields/nday", "fields/nyear"):
-            # Domain clocks are independent of the placement and cannot be
-            # shifted or donor-filled as horizontal fields.
+        if value.ndim < 2:
+            # Domain clocks and calendars have no horizontal axes.
             shifted[name] = xp.array(value, copy=True)
             continue
         cold = np.float32(PHYSICS_CONTINUATION_COLD_VALUES.get(name, 0.0))
@@ -334,6 +333,24 @@ def shift_continuation(captured: dict[str, np.ndarray],
                 staged[..., stale] = seed[..., stale]
         shifted[name] = staged
     return shifted
+
+
+def new_placement_continuation(shifted: dict[str, np.ndarray]
+                               ) -> dict[str, np.ndarray]:
+    """What of a shifted continuation a move with NO OVERLAP restores.
+
+    Nothing spatial: every column of the new placement is ground the nest
+    did not hold, so its per-column driver state is the rebuilt driver's
+    own initialization -- exactly a newborn nest's -- not a cold constant
+    written over it.  What stays is what belongs to the DOMAIN rather than
+    to a column (clocks and calendars, ``ndim < 2``) and the precipitation
+    accumulators, which follow the same rule they follow on an overlap
+    move's fresh strip (:func:`woof.core.nest_accumulation.advance`: the
+    nest's own archived totals where it has been before, zero where it has
+    not; or the parent's, with the archive off).
+    """
+    return {name: value for name, value in shifted.items()
+            if getattr(value, "ndim", 0) < 2 or name in STRIP_ACCUMULATORS}
 
 
 def _old_ring_inside(shape, window, ring: int) -> np.ndarray:
@@ -662,7 +679,8 @@ __all__ = [
     "PHYSICS_CONTINUATION_COLD_VALUES", "STRIP_ACCUMULATION_RULE",
     "STRIP_ACCUMULATORS", "W0AVG_KEY",
     "accumulation_ring", "capture_carriers", "capture_continuation",
-    "continuation_slots", "parent_strip_accumulations",
+    "continuation_slots", "new_placement_continuation",
+    "parent_strip_accumulations",
     "relocatable_carriers", "restore_carriers", "restore_continuation",
     "seed_birth_accumulations", "shift_carriers", "shift_continuation",
 ]

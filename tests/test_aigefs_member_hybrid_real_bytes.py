@@ -5,7 +5,7 @@ levels, PDT 1 on every record, NO land-surface state of any kind) and
 the contributing source is the same 00Z cycle's physical 0.25-degree
 analysis, decoded through the PACKAGED donor mapping.  The composed
 decode must materialize the complete WRF-real canonical field set with
-the six borrowed fields held at their analysis values and surface
+the nine borrowed fields held at their analysis values and surface
 pressure reduced from each lead's own mean-sea-level pressure; a deterministic
 file claimed as a member primary must refuse (its PDT 0 comes with the
 master and local table versions 2 and 1 that no selector admits); an
@@ -63,8 +63,9 @@ requires_staged_bytes = pytest.mark.skipif(
 )
 
 BORROWED = (
-    "land_fraction", "skin_temperature", "soil_temperature",
-    "specific_humidity_2m", "terrain_height", "volumetric_soil_moisture",
+    "land_fraction", "sea_ice_fraction", "skin_temperature", "snow_depth",
+    "snow_water_equivalent", "soil_temperature", "specific_humidity_2m",
+    "terrain_height", "volumetric_soil_moisture",
 )
 
 
@@ -119,9 +120,10 @@ def test_a_real_member_composes_the_complete_field_set(tmp_path):
         datetime(2026, 8, 17, 0), datetime(2026, 8, 17, 6)]
     first, second = bundle.frames
     for frame in (first, second):
-        # The sixteen canonical fields and the member's own MSLP, which
-        # its surface pressure is reduced from.
-        assert len(frame.fields) == 17
+        # The sixteen canonical fields, the borrowed snow water, snow depth
+        # and sea ice, and the member's own MSLP, which its surface pressure
+        # is reduced from.
+        assert len(frame.fields) == 20
         assert frame.fields["air_temperature"].values.shape == (13, 721, 1440)
         assert frame.fields["soil_temperature"].values.shape == (4, 721, 1440)
         land = frame.fields["land_fraction"].values

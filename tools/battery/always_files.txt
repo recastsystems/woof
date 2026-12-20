@@ -99,9 +99,10 @@ tests/test_shipped_acknowledgement_justifications.py
 tests/test_evidence_axes.py
 
 # The FTZ receipt family: the receipt, the census it must agree with, and
-# the prose derived from it.  route_inventory.json pins a file:line and the
-# exact source text for every cupy kernel-construction site, and only
-# test_ftz_route_inventory.py regenerates it.  This is the family the audit
+# the prose derived from it.  route_inventory.json pins every cupy
+# kernel-construction site by file, qualified name and ordinal, with a hash
+# of the call's own source, and only test_ftz_route_inventory.py regenerates
+# it.  This is the family the audit
 # proved a depth-0, depth-1 AND depth-2 selector all miss on 6e9c690f0 --
 # precisely: the gate imports its own GENERATOR (tools/ftz_receipt/), so
 # touching that selects it, but it has no edge to the woof/core/ kernel
@@ -308,7 +309,7 @@ tests/test_mynn_water_gsd41.py
 # The device bodies remain GPU work; dynamic loading needs ALWAYS coverage.
 tests/test_thompson_fork_plain_powf_receipt.py
 
-# 2.9.0 obs move (hex global supersedes woof global): a repo-scanning gate that
+# 2.9.0 obs move (hex global supersedes gpuwm-global): a repo-scanning gate that
 # no engine module imports arwen_global again; it reads the tree, so no import
 # edge selects it.
 tests/test_obs_streams_in_engine.py

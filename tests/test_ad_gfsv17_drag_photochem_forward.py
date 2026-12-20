@@ -14,6 +14,7 @@ takes from the forward, how it maps the kernels' outputs onto the pool in both d
 from __future__ import annotations
 
 from dataclasses import replace
+import sys
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from woof.ad.gfs_v17 import pool as PL
 from woof.ad.gfsv17_drag_photochem import slots as S
 from woof.core import ugwpv1_gsldrag as U
+from woof.core.gfs_group import StepContext
 
 W, R = U.SLOT_WRITES, U.SLOT_READS
 GENERIC, NONORO = W["kdis_gw"], W["kdis_ngw"]
@@ -166,16 +168,23 @@ class _FwdDrag:
         self.settings = settings
         self.levels = L
 
-
-class _Owner:
-    def __init__(self, slot):
-        self.drag = slot
-
-    def ugwpv1_gsldrag(self, state, ctx):
-        return None
+    def run(self, cols, statics, *, dtp):
+        for x in (*cols.values(), *statics.values()):            # the record stands whatever the launch leaves behind
+            if x.flags.writeable and x.flags.owndata:
+                x[...] = -1.0
+        return {k: np.zeros_like(cols["u"]) for k in U.SLOT_WRITES}
 
 
-def _record(settings, statics, geometry):
+class _HostArrays:
+    """cupy's array functions on the host: the real GfsV17DragSlot packs, only the kernels are not there."""
+    asnumpy = staticmethod(np.asarray)
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+
+def _record(settings, statics, geometry, monkeypatch):
+    monkeypatch.setitem(sys.modules, "cupy", _HostArrays())
     rng = np.random.default_rng(3)
     snap = {std: rng.standard_normal(shape) for std, shape in _shapes().items() if std in R.values()}
     for std in R.values():                                       # kpbl, land mask, vegetation type
@@ -185,36 +194,43 @@ def _record(settings, statics, geometry):
     snap["timestep_for_physics"] = 60.0
     fwd = _FwdDrag(settings)
     tw = S.Ugwpv1Gsldrag()
-    snap.update(PL.forward_record(tw, _Owner(U.GfsV17DragSlot(fwd, statics, geometry)).ugwpv1_gsldrag))
-    return tw, snap, fwd
+
+    class State:
+        fields = {k: v.copy() if hasattr(v, "copy") else v for k, v in snap.items()}
+
+    ctx = StepContext(dt=20.0, kdt=1)
+    rec = PL.record_slot(U.GfsV17DragSlot(fwd, statics, geometry), tw, State(), ctx)
+    assert ctx.extra == {}                                       # the forecast's own context carries no recorder after
+    return tw, snap, rec, fwd
 
 
-def test_the_twin_takes_the_forwards_effective_settings_statistics_and_geometry():
+def test_the_twin_takes_the_forwards_effective_settings_statistics_and_geometry(monkeypatch):
     settings = replace(U.GfsV17DragSettings.for_mesh(15.0e3), do_ugwp_v1=False)     # whole mesh C768, NGW off
     rng = np.random.default_rng(4)
     statics = {k: rng.uniform(1, 2, N) for k in U.STATIC_FIELDS}
     statics.update({k: rng.uniform(1, 2, (4, N)) for k in U.STATIC_PLANES})
     geometry = {k: rng.uniform(1, 2, N) for k in ("dx", "xlat_d", "sinlat")}
-    tw, snap, fwd = _record(settings, statics, geometry)
-    twin = tw._build_twin(snap)
+    want = {k: v.copy() for k, v in (*statics.items(), *geometry.items())}
+    tw, snap, rec, fwd = _record(settings, statics, geometry, monkeypatch)
+    twin = tw._build_twin(rec)
     assert twin.drag is fwd and twin.drag.settings.resolution == "C768" and not twin.drag.settings.do_ugwp_v1
-    cols, stat, dtp = tw._pack(snap)
-    for k, v in statics.items():
-        np.testing.assert_array_equal(stat[k], v)
-    for k, v in geometry.items():
-        np.testing.assert_array_equal(cols[k], v)
+    cols, stat, dtp = tw._pack(rec)
+    assert dtp == 20.0                                           # the launch's step, not the pool's 60 s
+    for k in statics:                                            # copies, as the forward packed them when it ran
+        np.testing.assert_array_equal(stat[k], want[k])
+    for k in geometry:
+        np.testing.assert_array_equal(cols[k], want[k])
+    np.testing.assert_array_equal(cols["u"], snap[R["u"]])
     np.testing.assert_array_equal(cols["phii"], snap[R["phii"]] - snap[R["phii"]][0:1])
-    statics["var"][...] = -1.0                                   # a copy, as the forward packed it when it ran
-    assert (tw._pack(snap)[1]["var"] > 0).all()
+    np.testing.assert_array_equal(cols["phil"], snap[R["phil"]] - snap[R["phii"]][0:1])
 
 
 def test_a_record_without_the_forward_is_refused_by_name():
     tw = S.Ugwpv1Gsldrag()
-    with pytest.raises(KeyError, match="forward_record"):
+    with pytest.raises(KeyError, match="record_slot"):
         tw._build_twin({})
-    with pytest.raises(TypeError, match="drag slot"):
-        PL.forward_record(tw, lambda state, ctx: None)
-    assert PL.forward_record(S.Ugwpv1GsldragPost(), lambda state, ctx: None) == {}
+    with pytest.raises(ValueError, match="launched no drag"):
+        PL.record_slot(lambda state, ctx: None, tw, None, StepContext(dt=20.0, kdt=1))
 
 
 # ---------------------------------------------------------------------------- photochemistry, both switches off

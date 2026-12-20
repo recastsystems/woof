@@ -9,6 +9,7 @@ back; every picture drawn after the switch must be radar's.
 
 from __future__ import annotations
 
+import errno
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -18,14 +19,13 @@ from urllib.parse import urlparse, parse_qs
 
 import pytest
 
-playwright_api = pytest.importorskip("playwright.sync_api")
+from gui_test_browser import browser_api, launch_chromium
 
 GUI = Path(__file__).resolve().parents[1] / "woof" / "gui"
 #: The fixture server binds in this range: the other ports on the test machines belong to other services.
 PORTS = range(8770, 8800)
 HELD_S = 1.0
 #: Set when the page has asked for the temperature picture, which the server then holds back.
-ASKED = threading.Event()
 GEOREF = {"projection": {"kind": "geographic", "central_meridian_deg": 0},
           "plot_rect_px": {"x": 0, "y": 0, "width": 200, "height": 200},
           "extent": {"x_min": -100, "x_max": -80, "y_min": 30, "y_max": 50},
@@ -98,7 +98,7 @@ class Fixture(BaseHTTPRequestHandler):
         if path.startswith("/api/runs/late/files/"):
             temperature = "2m_temperature" in path
             if temperature:
-                ASKED.set()
+                self.server.asked.set()
                 time.sleep(HELD_S)
             return self._send(_svg("#ff0000" if temperature else "#00ff00"), "image/svg+xml")
         if path.startswith("/static/"):
@@ -120,38 +120,33 @@ def fixture_server():
         try:
             server = ThreadingHTTPServer(("127.0.0.1", port), Fixture)
             break
-        except OSError:
-            continue
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
     if server is None:
         pytest.skip("No free port in 8770-8799")
+    server.asked = threading.Event()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
+        yield f"http://127.0.0.1:{server.server_address[1]}", server.asked
     finally:
         server.shutdown()
         server.server_close()
 
 
 def test_a_late_picture_of_another_map_is_never_drawn_over_the_map_picked(fixture_server):
-    with playwright_api.sync_playwright() as p:
-        browser = None
-        for channel in ("chrome", "msedge", None):
-            try:
-                browser = p.chromium.launch(channel=channel, headless=True) if channel else p.chromium.launch(headless=True)
-                break
-            except Exception:  # noqa: BLE001 - try the next browser this computer has
-                continue
-        if browser is None:
-            pytest.skip("No Chromium-family browser is installed")
+    with browser_api().sync_playwright() as p:
+        browser = launch_chromium(p)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
             errors: list[str] = []
             page.on("pageerror", lambda err: errors.append(str(err)))
-            page.goto(fixture_server + "/")
+            url, asked = fixture_server
+            page.goto(url + "/")
             page.wait_for_function("() => window.ready === true", timeout=20000)
             # The first map (temperature) is still loading, held back by the server; radar is picked meanwhile.
-            assert ASKED.wait(10), "the page never asked for the first map's picture"
+            assert asked.wait(10), "the page never asked for the first map's picture"
             # The chip's own click handler, as a tap on it runs it: the top bar may be laid out with the chip
             # folded away until the first map has drawn, and the pick must land while that map is still held.
             page.locator(".quick button").nth(1).dispatch_event("click")

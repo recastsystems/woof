@@ -15,8 +15,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 ORACLE = ROOT / "tools/tiedtke_wrf461_oracle"
 sys.path.insert(0, str(ORACLE))
+# Seventeen oracle folders hold a check.py: take this one, and leave none behind for the next file on the worker.
+for _name in ("transcribe", "check"):
+    sys.modules.pop(_name, None)
 import transcribe as tr
 import check as oracle
+for _name in ("transcribe", "check"):
+    sys.modules.pop(_name, None)
 from woof.core import tiedtke
 
 

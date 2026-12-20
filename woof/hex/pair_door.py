@@ -213,11 +213,9 @@ def forecast_option_table() -> dict[str, bool]:
 def authored_forecast_argv(arguments: argparse.Namespace) -> list[str]:
     """The ONE authored forecast vector, rebuilt from the parsed request.
 
-    Every forecast option resolves to an explicit token here, defaults
-    included, for two reasons.  The manifest then records WHAT RAN rather
-    than what was typed, and the two legs are explicit in the same way, so
-    the identity proof compares tokens rather than an absence against a
-    default that could later change.
+    Both legs share the same parsed values. Keep disabled switches implicit
+    only where the forecast parser already defaults to False. Preserve the
+    order of values for each repeatable option.
 
     The per-leg destinations are excluded: they are derived, not authored.
     """
@@ -236,6 +234,12 @@ def authored_forecast_argv(arguments: argparse.Namespace) -> list[str]:
         if action.nargs == 0:
             if value:
                 argv.append(action.option_strings[0])
+            elif isinstance(action, argparse.BooleanOptionalAction) and action.default is not False:
+                argv.append(next(s for s in action.option_strings if s.startswith("--no-")))
+            continue
+        if isinstance(action, argparse._AppendAction):
+            for item in value:
+                argv.extend((action.option_strings[0], str(item)))
             continue
         argv += [action.option_strings[0], str(value)]
     return argv
@@ -244,11 +248,17 @@ def authored_forecast_argv(arguments: argparse.Namespace) -> list[str]:
 # ---------------------------------------------------------------------------
 # the identity proof
 # ---------------------------------------------------------------------------
-def _tokenise(argv: Sequence[str], leg: str) -> dict[str, str | None]:
+def _tokenise(argv: Sequence[str], leg: str) -> dict[str, str | list[str] | None]:
     """``argv`` as ``{flag: value}``, or a refusal that names the bad token."""
 
     table = forecast_option_table()
-    seen: dict[str, str | None] = {}
+    repeatable = {
+        flag for action in _forecast_actions()
+        if isinstance(action, argparse._AppendAction)
+        for flag in action.option_strings
+    }
+    repeated: dict[str, list[str]] = {}
+    seen: dict[str, str | list[str] | None] = {}
     tokens = list(argv)
     index = 0
     while index < len(tokens):
@@ -278,11 +288,15 @@ def _tokenise(argv: Sequence[str], leg: str) -> dict[str, str | None]:
                     f"a value.  A trailing flag with no value cannot be "
                     f"compared against the other leg"
                 )
-            seen[token] = tokens[index + 1]
+            if token in repeatable:
+                repeated.setdefault(token, []).append(tokens[index + 1])
+            else:
+                seen[token] = tokens[index + 1]
             index += 2
         else:
             seen[token] = None
             index += 1
+    seen.update(repeated)
     return seen
 
 
@@ -348,7 +362,7 @@ def assert_pair_identity(
         per_leg[flag] = {"control": control[flag], "treatment": treatment[flag]}
 
     allowed = set(PER_LEG_FLAGS) | {SOURCE_TABLE_FLAG}
-    value_differs: dict[str, list[str | None]] = {}
+    value_differs: dict[str, list[str | list[str] | None]] = {}
     control_only: list[str] = []
     treatment_only: list[str] = []
     drifted = (

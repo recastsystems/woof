@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from conftest import requires_gpu
 
 
 def _host_staged_diagnostic(monkeypatch):
@@ -117,7 +118,7 @@ def test_slab_analysis_writes_full_domain_rust_artifact(tmp_path, monkeypatch):
         assert np.all(field == 15)
 
 
-@pytest.mark.skipif(os.environ.get("GPUWM_WRF_EXACT") != "1", reason="strict process")
+# Call the strict fold directly. Only the full step needs a strict process.
 @pytest.mark.parametrize("physics", [False, True])
 def test_strict_iau_fold_keeps_all_dynamics_and_scalar_rates(physics):
     from woof.da.iau import IauStepTendencies
@@ -135,20 +136,44 @@ def test_strict_iau_fold_keeps_all_dynamics_and_scalar_rates(physics):
     _fold_physics_wrf(state, specs, pt)
     stage = SimpleNamespace(**{k: z.copy() for k in slow})
     pt.strict_stage_tendencies().add_to_slow(stage)
-    assert [float(getattr(stage, k).flat[0]) for k in slow] == [1, 2, 3, 4, 5]
+    for k, rate in zip(slow, [1, 2, 3, 4, 5], strict=True):
+        np.testing.assert_array_equal(getattr(stage, k), np.full_like(z, rate), err_msg=k)
     expected = [10, 20, 30, 40, 0, 66] if physics else [0, 0, 0, 0, 0, 6]
-    assert [float(v.flat[0]) for v in slots.values()] == expected
+    for k, rate in zip(slots, expected, strict=True):
+        np.testing.assert_array_equal(slots[k], np.full_like(z, rate), err_msg=k)
 
 
+@requires_gpu
 def test_bookkeeping_observation_compiles_actual_default_kernels():
-    from conftest import requires_gpu
-    if os.environ.get("GPUWM_NO_LOCAL_GPU") == "1":
-        pytest.skip("needs the card queue")
-    import cupy as cp
-    if not cp.cuda.runtime.getDeviceCount():
-        pytest.skip("needs GPU")
     from woof.verify.smallstep_bookkeeping_oracle import _observed_module
     module = _observed_module()
     for name in ("small_step_init_uv", "small_step_init_column",
                  "small_step_finish_uv", "small_step_finish_column"):
         module.get_function(name)
+
+
+@pytest.mark.skipif(os.environ.get("GPUWM_WRF_EXACT") == "1",
+                    reason="Exact WRF initializes this field to zero")
+@pytest.mark.parametrize("mp", [10, 40])
+@pytest.mark.parametrize("mode, override, expected", [
+    ("correct", None, False), ("exact", None, True),
+    ("correct", True, True), ("exact", False, False),
+])
+def test_analysis_slab_keeps_morrison_melting_policy(monkeypatch, mp, mode, override, expected):
+    from woof import correct_mode
+    from woof.core.refl import analysis_refl_10cm, morrison_refl_melting_for
+
+    _host_staged_diagnostic(monkeypatch)
+    shape = (3, 75, 8)
+    state = SimpleNamespace(qv=np.ones((3, 1, 8), np.float32),
+                            _streamed_domain=_store_endpoint(shape),
+                            refl10cm_from_melting=override)
+    cfg = SimpleNamespace(mp_physics=mp, **correct_mode.resolve(mode).settings)
+    assert morrison_refl_melting_for(state, cfg) is expected
+
+    def diagnose(slab, cfg):
+        return np.full_like(slab.qv, morrison_refl_melting_for(slab, cfg))
+
+    monkeypatch.setattr("woof.core.state_reflectivity.diagnose", diagnose)
+    frame = analysis_refl_10cm(state, cfg, shape=shape)
+    np.testing.assert_array_equal(frame, np.full(shape, expected, np.float32))

@@ -272,7 +272,11 @@ def test_the_capsule_states_whether_compile_is_inside_the_clock():
     capsule = _capsule()
     assert capsule["compile"]["included_in_clock"] is True
     assert capsule["compile"]["kernel_compile_seconds"] == 61.0
-    assert "kernel_compile" in capsule["clock"]["stages"] or True
+    # Compilation is already inside the measured stages. Adding another
+    # 61 seconds here would double-count it in the 251-second run.
+    assert capsule["clock"]["stages"] == {
+        "prepare": 5.0, "forecast": 134.0, "render": 108.0,
+    }
 
 
 def test_a_cold_course_run_on_a_warm_cache_refuses_before_the_clock_starts():

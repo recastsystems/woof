@@ -11,9 +11,9 @@ use rustwx_render::{ColorScale, ExtendMode, LegendControls, RenderDensity, Weath
 use serde::{Deserialize, Serialize};
 
 use crate::compare::{SheetHeader, compose_sheet, difference, difference_scale, ladder_scale};
-use crate::panel::{PanelRequest, layout_path, render_panel};
+use crate::panel::{PanelRequest, canvas_size, layout_path, render_panel};
 
-pub const USAGE: &str = "rw_compare --mode latlon-pair --file A.nc --file B.nc \\\n  --label A=LABEL --label B=LABEL --field z500 --field t850 --field t2m \\\n  --field msl --field u10m_v10m_speed --field tcwv \\\n  [--region global|lat0,lat1,lon0,lon1] --valid YYYY-MM-DDTHH:MMZ --out-dir DIR \\\n  [--threads 12] [--width 1200 --height 760] [--variable-table TABLE.json]\n\
+pub const USAGE: &str = "rw_compare --mode latlon-pair --file A.nc --file B.nc \\\n  --label A=LABEL --label B=LABEL --field z500 --field t850 --field t2m \\\n  --field msl --field u10m_v10m_speed --field tcwv \\\n  [--region global|lat0,lat1,lon0,lon1] --valid YYYY-MM-DDTHH:MMZ --out-dir DIR \\\n  [--threads 12] [--width N --height N] [--variable-table TABLE.json]\n\
 --print-variable-table prints the built-in JSON table for editing.\n\
 Variables must be 2-D (lat,lon) or (lon,lat), on regular 1-D axes.\n\
 Only coincident coordinates are compared, with cosine-latitude weights.\n\
@@ -738,7 +738,8 @@ fn options(args: &[String]) -> Result<Options, String> {
     let (mut files, mut fields) = (Vec::new(), Vec::new());
     let mut labels = ["A".to_string(), "B".to_string()];
     let (mut out, mut valid, mut table) = (None, None, None);
-    let (mut threads, mut width, mut height) = (12usize, 1200u32, 760u32);
+    let mut threads = 12usize;
+    let (mut width, mut height) = (None, None);
     let mut region_label = "global".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -768,8 +769,8 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--valid" => valid = Some(crate::nowcast_frames::parse_utc(value)?),
             "--region" => region_label = value.clone(),
             "--threads" => threads = value.parse().map_err(|_| "invalid --threads")?,
-            "--width" => width = value.parse().map_err(|_| "invalid --width")?,
-            "--height" => height = value.parse().map_err(|_| "invalid --height")?,
+            "--width" => width = Some(value.parse().map_err(|_| "invalid --width")?),
+            "--height" => height = Some(value.parse().map_err(|_| "invalid --height")?),
             "--variable-table" => table = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown latlon-pair option {key:?}")),
         }
@@ -780,7 +781,9 @@ fn options(args: &[String]) -> Result<Options, String> {
     if fields.is_empty() {
         return Err("latlon-pair requires at least one --field".into());
     }
-    if threads == 0 || threads > 256 || width < 640 || height < 400 {
+    let sized = width.is_some() || height.is_some();
+    let (width, height) = canvas_size(width, height, (1200, 760));
+    if threads == 0 || threads > 256 || (sized && (width < 640 || height < 400)) {
         return Err("use 1..256 threads and panels at least 640x400".into());
     }
     let rows = if let Some(path) = table {
@@ -1001,7 +1004,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     }
     let start = Instant::now();
     let opt = options(args)?;
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = rustwx_render::threads::pool_builder()
         .num_threads(opt.threads)
         .build()
         .map_err(|e| e.to_string())?;

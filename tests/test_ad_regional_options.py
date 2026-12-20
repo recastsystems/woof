@@ -71,7 +71,8 @@ def test_the_kernel_self_test_refuses_the_regional_options():
     assert "belong to a regional case" in proc.stdout
 
 
-def test_every_regional_derivative_module_compiles_without_contraction_in_fast_mode(monkeypatch):
+@pytest.mark.parametrize("real", ["f64", "f32"])
+def test_every_regional_derivative_module_compiles_without_contraction_in_fast_mode(monkeypatch, real):
     # Breakage it prevents: a derivative module compiled with multiply-adds contracted, so its tangent-linear
     # (ad::Dual, fused) and its adjoint (the ad::RevVar tape or a hand-written reverse sweep, two roundings)
     # linearise about primals a few ULPs apart. Fast mode drops --fmad=false at the compile boundary unless the
@@ -80,6 +81,7 @@ def test_every_regional_derivative_module_compiles_without_contraction_in_fast_m
     import importlib
     import re
     from woof import cuda_subnormals, numerics
+    from woof.ad.regional import precision
     kernel_manifest = importlib.import_module("woof.certify.kernel_manifest")
     from woof.ad.regional.families import NO_CONTRACTION
     from woof.ad.regional.families.acoustic_adv import (acoustic_col_ad, acoustic_simple_ad, acoustic_uv_ad,
@@ -109,18 +111,18 @@ def test_every_regional_derivative_module_compiles_without_contraction_in_fast_m
     monkeypatch.setattr(numerics, "mode", lambda: "fast")
     monkeypatch.setattr(rrtmgp, "_MOD_CACHE", {})
     monkeypatch.setattr(pbl, "_MODULE_CACHE", {})
-    monkeypatch.setattr(pbl, "_SFCDIAGS_MOD", None)
-    monkeypatch.setattr(thompson, "_MODULE", None)
-    monkeypatch.setattr(dycore, "_BWD_MOD", None)
-    monkeypatch.setattr(dycore, "_JVP_MOD", None)
+    monkeypatch.setattr(pbl, "_SFCDIAGS_MOD", {})
+    monkeypatch.setattr(thompson, "_MODULE", {})
+    monkeypatch.setattr(dycore, "_BWD_MOD", {})
+    monkeypatch.setattr(dycore, "_JVP_MOD", {})
     monkeypatch.setattr(acoustic_col_ad, "_MODS", {})
     for m in (acoustic_simple_ad, acoustic_uv_ad, advection_ad, pd_advection_ad):
-        monkeypatch.setattr(m, "_MOD", None)
-    monkeypatch.setattr(pd_advection_ad, "_HELD_MOD", None)
+        monkeypatch.setattr(m, "_MOD", {})
+    monkeypatch.setattr(pd_advection_ad, "_HELD_MOD", {})
     monkeypatch.setattr(pbl, "_YSU_HELD_AD_CACHE", {})
-    monkeypatch.setattr(elementwise, "_FUSED_EW_MOD", None)
-    diff_lbc._load_mod.cache_clear()
-    try:
+    monkeypatch.setattr(elementwise, "_FUSED_EW_MOD", {})
+    monkeypatch.setattr(diff_lbc, "_MODS", {})
+    with precision.use(real):
         rrtmgp._get_mod("rrtmgp_ad_kernels.cu")
         rrtmgp._get_mod("rrtmgp_rte_ad.cu")
         pbl._get_generated_kernel("ysu_480", "ysu_column", "tl")
@@ -136,12 +138,11 @@ def test_every_regional_derivative_module_compiles_without_contraction_in_fast_m
         pd_advection_ad._get_held_mod()
         pbl._get_ysu_held_ad_kernel()
         elementwise._get_fused_ew_mod()
-        les._compile("kessler", "tl", "")
-    finally:
-        diff_lbc._load_mod.cache_clear()
+        les._compile("kessler", "tl", "", precision.W.ctype)
     families = pathlib.Path(rrtmgp.__file__).resolve().parents[1]
-    sites = sum(len(re.findall(r"cp\.RawModule\(", p.read_text(encoding="utf-8"))) for p in families.rglob("*.py"))
-    # 16 compile sites; rrtmgp_rad's loader and the generated pbl loader each built two modules above.  A new
+    sites = sum(len(re.findall(r"cp\.RawModule\(|\bload_unit\(", p.read_text(encoding="utf-8")))
+                for p in families.rglob("*.py"))
+    # 16 compile sites (a RawModule, or woof.ad.regional.precision.load_unit, which makes one); rrtmgp_rad's loader and the generated pbl loader each built two modules above.  A new
     # compile site is added to the calls above.
     assert (sites, len(seen)) == (16, 18), (sites, len(seen))
     for opts in seen:

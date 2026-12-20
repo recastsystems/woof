@@ -219,6 +219,9 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
             from woof.hex.uh_layers import attach_rank
             stack["uh_layers_receipt"] = attach_rank(stack, local["prepared"].mesh, cp,
                                                      initial=restart_entry is None)
+            if restart_entry is not None:
+                from woof.hex.uh_layers import restore_words
+                restore_words(stack.get("uh_layers"), restart_entry.get("uh_layers", {}))
             # The GFS-format stream (WOOF_HEX_GFS_HISTORY, or a suite row that arms it) on this rank's owned cells;
             # the coordinator gathers every rank's rows at each frame and writes one gfs-sfcf file (gfs_history).
             # A resume continues the stream this rank's checkpoint entry carries.
@@ -287,10 +290,16 @@ def op_setup_exchange(
         trim_round_b=bool(trim_round_b),
     )
     driver = ctx.stack["driver"]
+    exchanger.scalar_comm = getattr(ctx, "scalar_comm", None)
     driver.halo_exchanger_v841 = exchanger
     exchanger.interior_edge_mask = ctx.stack["interior_edge_mask"]
     if regional:
         _exchange_before_scalar_boundary_adjust(driver.regional_v841, exchanger)
+    elif exchanger.scalar_comm is not None:
+        # The ordinary rank step is constructed independently of the single-card forecast.
+        # Bind after the exchanger so the planner can check for rank agreement.
+        from woof.hex import scalar_substep
+        scalar_substep.install(driver)
     negotiate = getattr(ctx.transport, "negotiate_p2p", None)
     if negotiate is not None:
         negotiate()
@@ -325,7 +334,12 @@ def op_release_preparation(ctx):
 
 def op_first_call(ctx):
     from woof.hex import f000_first_call
-    return f000_first_call.read_arwen_first_call(ctx.stack["backend"], ctx.cp)
+    # A limited-area seam is one column wider than the local cells (the garbage column); the first call's fields are
+    # cut to the local cells, as the one-card driver cuts them (solve_cells), so the coordinator assembles them over the
+    # owned union.  THE BREAKAGE THIS PREVENTS (bake 2, 11 Dec 2026, a 3 km region on arwen_mpas_column on two cards):
+    # 'rank 0 cell: entity axis 78728 is not an expected extent (77377, 78727)' at the first step.
+    return f000_first_call.read_arwen_first_call(ctx.stack["backend"], ctx.cp,
+                                                 solve_cells=int(ctx.layout.n_local_cells))
 
 
 def op_advance(ctx, *, step, refl_due, first, card_selection, last=False, expected_time=None):
@@ -885,9 +899,39 @@ def replay_spec(door_replay):
     return {"numerics": numerics.mode(), "repo": door_replay["repo"], "request": door_replay["request"],
             "driver_argv": list(door_replay["driver_argv"]), "constants": _module_constants(),
             "registrations": run_time_registry.snapshot(),
+            "mesh_rows_text": mesh_rows_snapshot(),
             # The engine tree a run names is put on sys.path when it is first imported
             # (cuda_arwen_physics_v841); a rank process imports from the same places.
             "sys_path": list(sys.path)}
+
+
+def mesh_rows_snapshot() -> list[str]:
+    """The text of every runtime mesh-rows document this process reads ($WOOF_HEX_MESH_ROWS), for the rank requests."""
+    from woof.hex import mesh_rows
+    return [path.read_text() for path in mesh_rows.row_files() if path.is_file()]
+
+
+def adopt_mesh_rows(texts) -> list[str]:
+    """Make the forecast process's runtime mesh rows this rank process's own, when they are not on this host's disk.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6, gfs_v17 15 km on 16 cards over two boxes, 9 Dec 2026): the door
+    writes the own-mesh row (with the init's level count) beside --out on the lead host and names it in
+    $WOOF_HEX_MESH_ROWS; a joined host's ranks found no such file, bound the mesh from its grid and static alone,
+    and refused: "neither None nor ...native.static.nc declares nVertLevels".  The rows travel in the request and
+    are written under this host's temporary directory, so every host binds the row the lead bound.
+    """
+    from woof.hex import mesh_rows
+    if not texts or all(path.is_file() for path in mesh_rows.row_files()) and mesh_rows.row_files():
+        return []
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="gpuwm-hex-mesh-rows-"))
+    paths = []
+    for index, text in enumerate(texts):
+        path = folder / f"rows-{index}.json"
+        path.write_text(text)
+        paths.append(str(path))
+    os.environ[mesh_rows.MESH_ROWS_ENVIRONMENT] = os.pathsep.join(paths)
+    return paths
 
 
 def bootstrap(spec):
@@ -902,8 +946,14 @@ def bootstrap(spec):
     from woof.hex import numerics, run_time_registry
     numerics.set_mode(spec["numerics"], source="same-host rank process request")
     registered = run_time_registry.replay(spec.get("registrations"))
+    adopted = adopt_mesh_rows(spec.get("mesh_rows_text"))
     from woof.hex import forecast_door as door
     binding, driver = door._load_drivers(spec["repo"])
+    if adopted:
+        from woof.hex import mesh_rows as _mesh_rows
+        for path in adopted:
+            for name, row in _mesh_rows.apply_rows({}, binding.MeshBinding, rows=_mesh_rows.read_rows(path)).items():
+                binding.MESH_BINDINGS.setdefault(name, row)
     door._bind(binding, driver, spec["request"])
     args = driver.parse_args(spec["driver_argv"])
     driver.resolve_driver_physics(args)
@@ -911,6 +961,58 @@ def bootstrap(spec):
     record = _apply_module_constants(spec["constants"])
     record["registrations_replayed"] = registered
     return driver, record
+
+
+#: Bytes a time when the lead streams a file to a joined host.
+FILE_CHUNK_BYTES = 64 * 2**20
+
+
+def lead_only_files(host) -> list[str]:
+    """Files a rank reads by path that only the lead host wrote: gfs_v17's start companion beside the physics init.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6, gfs_v17 15 km on 16 cards over two boxes, 9 Dec 2026): every rank of
+    the joined host refused at construct, "physics_order 'gfs_v17_group' runs GFS v17's physics group from the gfs_v17
+    start door's companion file (<physics-init>.gfs_v17.nc); none was given": the lead writes
+    ``<physics-init>.gfs_v17.nc`` on its own disk, and the joined host's ranks look for it by path on theirs.
+    """
+    init = (host or {}).get("surface_init_path")
+    if init is None:
+        return []
+    base = Path(str(init))
+    return sorted(str(path) for path in base.parent.glob(base.name + ".gfs_v17*") if path.is_file())
+
+
+def send_files(link, paths) -> None:
+    """Stream ``paths`` over ``link`` (chunks, then an empty chunk per file), in the order the plan names them."""
+    for path in paths:
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(FILE_CHUNK_BYTES)
+                link.send(chunk)
+                if not chunk:
+                    break
+
+
+def receive_files(link, entries) -> list[str]:
+    """Write the files the lead streams (``entries``: [{"path", "bytes"}]) at the same paths on this host."""
+    written = []
+    for entry in entries:
+        target = Path(entry["path"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".partial")
+        size = 0
+        with open(partial, "wb") as handle:
+            while True:
+                chunk = link.recv()
+                if not chunk:
+                    break
+                handle.write(chunk)
+                size += len(chunk)
+        if size != int(entry["bytes"]):
+            raise RuntimeError(f"{target}: received {size} bytes of {int(entry['bytes'])} from the lead host")
+        os.replace(partial, target)
+        written.append(str(target))
+    return written
 
 
 class ProcessRankGroup:
@@ -973,13 +1075,26 @@ class ProcessRankGroup:
         session, local_ranks = getattr(self, "session", None), getattr(self, "local", None)
         try:
             if session is not None:
+                # A joined host that exits non-zero stops this host's ranks as a failed local rank would.
+                if hasattr(session, "on_failure"):
+                    session.on_failure(self._child_failed)
                 # Each joined host learns its ranks and cards, then starts their processes; they link back here.
+                files = lead_only_files(getattr(self.ctx, "host", None))
                 plan = dict(host_of_rank=list(self.plan.host_of_rank), card_of_rank=list(self.plan.card_of_rank),
-                            timeout=self.timeout)
+                            timeout=self.timeout,
+                            files=[dict(path=path, bytes=os.path.getsize(path)) for path in files])
                 for host in range(1, len(self.plan.hosts)):
                     session.host_link(host).send(plan)
+                    send_files(session.host_link(host), files)
             self.group.start()
             self.started = True
+            # This route has a separate frame channel. Use the idle local output sockets for
+            # one integer collective, keeping it out of the command and asynchronous frame streams.
+            if session is None and getattr(self.group, "output_links", None):
+                from woof.hex.rank_processes import ProcessComm
+                self.ctx.scalar_comm = ProcessComm(0, self.size, self.group.output_links)
+                for request in requests[1:]:
+                    request["scalar_ranks"] = self.size
             for rank in getattr(self, "remote", ()):
                 self.group.step_links[rank] = session.rank_link("step", rank, self.timeout)
             self.halo_links = {peer: (self.group.halo_sockets[peer], self.group.halo_flags.pop(peer))
@@ -1552,11 +1667,6 @@ def worker(job, rank, spec_text):
         data_shared = False
     else:
         link = Link(socket.socket(fileno=int(spec["step"])), timeout=idle, name=f"step-{rank}-0")
-        # The output link is the MPAS route's writer channel; this route gathers frames on the step link.
-        try:
-            socket.socket(fileno=int(spec["output"])).close()
-        except OSError:
-            pass
         data = socket.socket(fileno=int(spec["data"])) if "data" in spec else None
         data_shared = True
     ctx = None
@@ -1570,6 +1680,14 @@ def worker(job, rank, spec_text):
         shared = spec.get("shared")
         request = link.recv(None if shared is None else SharedObjectsView(int(shared)).resolve)
         ctx = _child_context(rank, spec, request)
+        if "output" in spec:
+            output = socket.socket(fileno=int(spec["output"]))
+            if request.get("scalar_ranks"):
+                from woof.hex.rank_processes import ProcessComm
+                scalar = Link(output, timeout=idle, name=f"scalar-{rank}-0")
+                ctx.scalar_comm = ProcessComm(rank, request["scalar_ranks"], {0: scalar})
+            else:
+                output.close()
         ctx.frame_sender = sender
         if sender is not None:
             from woof.hex.frame_transport import cuda_register, cuda_unregister
@@ -1620,6 +1738,8 @@ def worker(job, rank, spec_text):
         code = 1
     finally:
         close_error = None
+        if getattr(ctx, "scalar_comm", None) is not None:
+            ctx.scalar_comm.close()
         if sender is not None:
             # Another host's frames still on the wire are sent before this rank reports closed (rank 0's history
             # writer waits for them); a same-host rank's segments stay readable in rank 0 after it exits.
@@ -1837,6 +1957,8 @@ def serve_joined_host(arguments) -> int:
     from woof.hex.rank_processes import RankProcesses
     session = multihost.current()
     plan = session.host_link().recv()
+    # Files only the lead wrote (gfs_v17's start companion), at the same paths here, before any rank starts.
+    receive_files(session.host_link(), plan.get("files", []))
     host = int(session.host_index)
     local = [rank for rank, owner in enumerate(plan["host_of_rank"]) if int(owner) == host]
     os.environ["WOOF_HEX_PROCESS_TRANSPORT"] = "nccl"

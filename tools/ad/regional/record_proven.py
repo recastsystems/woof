@@ -3,13 +3,18 @@
 """Write woof/ad/regional/PROVEN.json: per family, the architectures its card gates passed on.
 
     python tools/ad/regional/record_proven.py --arch sm_89,sm_120 [--family NAME ...] [--cuda sm_89=13 --cuda sm_120=12,13]
+    python tools/ad/regional/record_proven.py --single --arch sm_120 [--family NAME ...] --checks "what ran"
     python tools/ad/regional/record_proven.py --check
 
 Run it only after the card gates of the families named (default: every family
 folder except proven.SEPARATELY_PROVEN, recorded only when named) passed
 on every architecture named, at the tree whose kernel files it
 records (woof.ad.regional.proven.kernel_files); the other families' entries
-are kept as they are.  ``--check`` fails when a recorded file's sha256 no
+are kept as they are.  ``--single`` records the architectures the gates of
+the single-precision build (``woof adjoint-test CASE --ad-grad-prec f32``)
+passed on, beside the double record, which must already cover the same files;
+recording a family's double gates again drops its single entry, whose files
+those were not.  ``--check`` fails when a recorded file's sha256 no
 longer matches, or a family folder or a kernel file is not in the record.
 A developer and release tool; nothing here runs on a user's machine.
 """
@@ -52,6 +57,8 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--arch", help="comma-separated architectures the gates passed on, e.g. sm_89,sm_120")
     g.add_argument("--check", action="store_true", help="fail if a kernel file changed since the record")
+    ap.add_argument("--single", action="store_true",
+                    help="record the gates of the single-precision build (--ad-grad-prec f32), beside the double record")
     ap.add_argument("--family", action="append", help="a family to record (repeatable; default: all)")
     ap.add_argument("--checks", action="append", default=[], help="what ran (repeatable), kept in the entry")
     ap.add_argument("--not-proven", action="append", default=[], metavar="ARCH=KERNEL=REASON",
@@ -82,6 +89,13 @@ def main(argv=None) -> int:
     for fam in chosen:
         if fam not in proven.family_names():
             raise SystemExit(f"record_proven: no family folder {fam}")
+        if args.single:
+            now = {rel: proven.file_sha256(rel) for rel in proven.kernel_files(fam)}
+            if fams.get(fam, {}).get("files") != now:
+                raise SystemExit(f"record_proven: --single {fam}: its files are not the ones the double record holds; "
+                                 "record its double gates first")
+            fams[fam]["single"] = {"proven_on": archs, "checks": list(args.checks)}
+            continue
         fams[fam] = {"proven_on": archs, "checks": list(args.checks),
                      "files": {rel: proven.file_sha256(rel) for rel in proven.kernel_files(fam)}}
         if args.cuda:
@@ -103,7 +117,8 @@ def main(argv=None) -> int:
     rec["families"] = dict(sorted(fams.items()))
     proven.RECORD.write_text(json.dumps(rec, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"record_proven: {proven.RECORD.relative_to(ROOT)}: "
-          + "; ".join(f"{f} on {', '.join(fams[f]['proven_on'])}" for f in chosen))
+          + "; ".join(f"{f} on {', '.join((fams[f]['single'] if args.single else fams[f])['proven_on'])}"
+                      + (" in single precision" if args.single else "") for f in chosen))
     return 0
 
 

@@ -878,18 +878,124 @@ def read_contract_fields(
     for name in names:
         wanted.extend(scalar_names if name == "scalars" else [name])
     out: dict[str, np.ndarray] = {}
-    dataset = _rust_open(path)
+    batched = _batched_contract_reads_on()
+    dataset = (_take_prefetched(path) if batched else None) or _rust_open(path)
     missing = [name for name in wanted if name not in dataset.variables]
     if missing:
         raise ContractRefusal(f"{path}: lacks contract fields {missing}")
+    if batched:
+        # Every field under the policy its own read sets, decoded in one bridge run (Dataset.prefetch: each
+        # variable decoded exactly as its first read would decode it).
+        for name in wanted:
+            dataset.variables[name].set_auto_mask(False)
+        prefetch = getattr(dataset, "prefetch", None)
+        if prefetch is not None:
+            prefetch(wanted)
     for name in wanted:
         variable = dataset.variables[name]
         variable.set_auto_mask(False)
         data = np.asarray(variable[time_index] if variable.dimensions[0] == "Time" else variable[:])
         if data.ndim == 2:
             data = data.T
-        out[name] = np.ascontiguousarray(data, dtype=np.float32)
+        if batched:
+            # np.ascontiguousarray's bytes, written in blocks on host threads (host_parallel.contiguous_copy).
+            from .host_parallel import contiguous_copy
+            out[name] = contiguous_copy(data, dtype=np.float32)
+        else:
+            out[name] = np.ascontiguousarray(data, dtype=np.float32)
     return out
+
+
+#: Analyses whose contract-field decode started early (prefetch_contract_fields), by file state: a Future of the
+#: opened bridge Dataset with those fields decoded (None when the decode failed or the file moved).
+_PREFETCH_LOCK = __import__("threading").Lock()
+_PREFETCHED: dict[tuple, Any] = {}
+
+
+def _analysis_prefetch_on() -> bool:
+    """``WOOF_HEX_DA_ANALYSIS_PREFETCH=0``: decode the analysis only when the recouple reads it, as before."""
+    return os.environ.get("WOOF_HEX_DA_ANALYSIS_PREFETCH", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def prefetch_contract_fields(
+    path: Path,
+    names: Sequence[str] = RECOUPLED_INPUTS,
+    *,
+    scalar_names: Sequence[str] = DEFAULT_SCALAR_NAMES,
+) -> None:
+    """Start :func:`read_contract_fields`' decode of ``path`` on a host thread, for the recouple that will read it.
+
+    THE COST THIS REMOVES (3 h hrrrv5 warm restart, 17 Dec 2026): the DA analysis (637 MB, HDF5, read through the
+    rw_netcdf bridge) was decoded only after the 4.57 GB restart carrier had been read, verified and unpickled,
+    although neither read depends on the other.  Started before the carrier load (checkpoint_v842.resolve_route),
+    the decode runs beside it; the first :func:`read_contract_fields` of the file in the same state takes the opened
+    Dataset, whose fields were decoded by the same bridge run under the same policy its own reads set
+    (Dataset.prefetch), so the words are the same.  Taken once; a file whose state moved (device, inode, size,
+    modification or change time) is never served; a decode that fails is dropped and the reader decodes as before.
+    Every species of ``scalar_names`` the file holds is decoded; the reader takes the ones it analyses.
+    """
+
+    if not (_batched_contract_reads_on() and _analysis_prefetch_on()):
+        return
+    from concurrent.futures import Future
+    import threading
+    from woof.netcdf_bridge import _file_state
+    try:
+        state = _file_state(path)
+    except OSError:
+        return
+    with _PREFETCH_LOCK:
+        if state in _PREFETCHED:
+            return
+        future: Future = Future()
+        _PREFETCHED[state] = future
+
+    def run():
+        try:
+            dataset = _rust_open(path)
+            wanted = []
+            for name in names:
+                wanted.extend(scalar_names if name == "scalars" else [name])
+            wanted = [name for name in dict.fromkeys(wanted) if name in dataset.variables]
+            for name in wanted:
+                dataset.variables[name].set_auto_mask(False)
+            dataset.prefetch(wanted)
+            future.set_result(dataset if _file_state(path) == state else None)
+        except BaseException:  # noqa: BLE001 - the reader decodes the file itself and meets the error
+            future.set_result(None)
+
+    threading.Thread(target=run, name="hex-analysis-prefetch", daemon=True).start()
+
+
+def _take_prefetched(path: Path):
+    """The Dataset a :func:`prefetch_contract_fields` of ``path`` in its current state decoded (waiting for it),
+    handed out once; None otherwise."""
+
+    if not _PREFETCHED:
+        return None
+    from woof.netcdf_bridge import _file_state
+    try:
+        state = _file_state(path)
+    except OSError:
+        return None
+    with _PREFETCH_LOCK:
+        future = _PREFETCHED.pop(state, None)
+    return None if future is None else future.result()
+
+
+def forget_prefetched() -> None:
+    """Drop every prefetched analysis nobody took."""
+
+    with _PREFETCH_LOCK:
+        _PREFETCHED.clear()
+
+
+def _batched_contract_reads_on() -> bool:
+    """``WOOF_HEX_CONTRACT_BATCH_READS=0``: decode each contract field in its own bridge run and convert it on one
+    thread, as before.  THE COST THIS REMOVES (3 h hrrrv5 warm restart's DA recouple, py-spy on a rented 96 GB
+    card's host, 17 Dec 2026): read_contract_fields held the forecast thread 1.8 s, 0.88 s in one bridge run per
+    field and 0.91 s in the one-thread transposed float32 copies."""
+    return os.environ.get("WOOF_HEX_CONTRACT_BATCH_READS", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def compare_fields(
@@ -998,6 +1104,15 @@ def recouple_da_cycling(
 
     from woof.hex.driver import load_mpas_initial_state
 
+    # The receipt's analysis SHA256 on its own thread while the recouple runs (the same digest).  THE COST THIS
+    # REMOVES (same profile as _batched_contract_reads_on): 0.42 s of the forecast thread for the 637 MB analysis.
+    analysis_digest = None
+    if _batched_contract_reads_on():
+        from concurrent.futures import ThreadPoolExecutor
+        _digest_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hex-analysis-sha256")
+        analysis_digest = _digest_pool.submit(_sha256_file, Path(analysis_path))
+        _digest_pool.shutdown(wait=False)
+
     record = analysis_record_for_restart(
         analysis_path, init_path=init_path, expected_valid_time=expected_valid_time,
         n_cells=n_cells, n_edges=n_edges,
@@ -1046,7 +1161,8 @@ def recouple_da_cycling(
         "upstream": "MPAS-A v8.4.1 mpas_atm_core.F:522-530 config_do_DAcycling -> atm_init_coupled_diagnostics",
         "hex_routine": "woof.hex.driver.load_mpas_initial_state (public rho/theta/qv/u/w branch)",
         "analysis": str(analysis_path),
-        "analysis_sha256": _sha256_file(Path(analysis_path)),
+        "analysis_sha256": (analysis_digest.result() if analysis_digest is not None
+                            else _sha256_file(Path(analysis_path))),
         "analysis_record": int(record),
         "analysis_valid_time": str(expected_valid_time),
         "analysis_identity_equals_init": True,

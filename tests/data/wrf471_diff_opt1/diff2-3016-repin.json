@@ -1,0 +1,149 @@
+{
+ "what": "Exact word pins of the diff_opt=2 metric trajectories (3 steps, km_opt 2 and 4, open and periodic, dry and moist) from 3.0.16. The 2.8.8 pins (diff2-288-baseline.npz) are kept unchanged as the record of what 2.8.8 to 3.0.15 ran.",
+ "why": "3.0.16 runs WRF's positive-definite final stage, with advect_scalar_pd's own open-edge terms, on radiative-open domains, for moisture and for turbulence energy; earlier releases skipped the limiter there. Only the cases with open edges move: turbulence energy and what it feeds (km_opt 2), and six words of water vapour (km_opt 4, moist). Every periodic case is the 2.8.8 words.",
+ "engine_commit": "a0b0092ab65bdf5082346b97aaac022cebfc383a",
+ "device": "NVIDIA GeForce RTX 5090",
+ "baseline_sha256": "51adf3d0dbad2cc2c2b9405b029d8220e9450362346d43926028dcbd5815fb25",
+ "previous_baseline_sha256": "04a315d1cfe54e5f8d71d7822f6a802ea5f8cac406605a99d4a0cd905a7f2a5e",
+ "attribution": {
+  "moved_words_before_the_merge": 0,
+  "commit_before": "5f7936cd94ed4061d5a431d033553b65e3d1fd98",
+  "moved_words_at_the_merge": 3704,
+  "change": "open domains take the positive-definite final stage with WRF's open-edge terms"
+ },
+ "moved_vs_2_8_8": {
+  "by_case": {
+   "diff2_k2_b0": 0,
+   "diff2_k2_b1": 3698,
+   "diff2_k4_b0": 0,
+   "diff2_k4_b1": 6
+  },
+  "fields": {
+   "diff2_k2_b1_m0_scratch_smag_kh": {
+    "words": 648,
+    "moved": 92,
+    "max_relative": 3.129031757419435e-07
+   },
+   "diff2_k2_b1_m0_scratch_smag_khv": {
+    "words": 648,
+    "moved": 108,
+    "max_relative": 4.5995282723803846e-07
+   },
+   "diff2_k2_b1_m0_scratch_smag_km": {
+    "words": 648,
+    "moved": 105,
+    "max_relative": 2.8161284935599366e-07
+   },
+   "diff2_k2_b1_m0_scratch_smag_kmv": {
+    "words": 648,
+    "moved": 108,
+    "max_relative": 3.9203337991735307e-07
+   },
+   "diff2_k2_b1_m0_scratch_smag_rth": {
+    "words": 648,
+    "moved": 172,
+    "max_relative": 1.2410667063808013e-05
+   },
+   "diff2_k2_b1_m0_scratch_smag_rtke": {
+    "words": 648,
+    "moved": 241,
+    "max_relative": 0.0002655924925855429
+   },
+   "diff2_k2_b1_m0_scratch_smag_ru": {
+    "words": 702,
+    "moved": 91,
+    "max_relative": 3.0426488083465944e-06
+   },
+   "diff2_k2_b1_m0_scratch_smag_rv": {
+    "words": 720,
+    "moved": 89,
+    "max_relative": 9.40105966394267e-07
+   },
+   "diff2_k2_b1_m0_scratch_smag_rw": {
+    "words": 756,
+    "moved": 126,
+    "max_relative": 1.5888450367658742e-05
+   },
+   "diff2_k2_b1_m0_scratch_smag_tke_tmp": {
+    "words": 648,
+    "moved": 309,
+    "max_relative": 4.201022088545598e-05
+   },
+   "diff2_k2_b1_m0_tke": {
+    "words": 648,
+    "moved": 359,
+    "max_relative": 2.5225864652343153e-05
+   },
+   "diff2_k2_b1_m1_scratch_smag_kh": {
+    "words": 648,
+    "moved": 84,
+    "max_relative": 2.3890994946457294e-07
+   },
+   "diff2_k2_b1_m1_scratch_smag_khv": {
+    "words": 648,
+    "moved": 107,
+    "max_relative": 5.869337512614674e-07
+   },
+   "diff2_k2_b1_m1_scratch_smag_km": {
+    "words": 648,
+    "moved": 97,
+    "max_relative": 2.658415653389387e-07
+   },
+   "diff2_k2_b1_m1_scratch_smag_kmv": {
+    "words": 648,
+    "moved": 107,
+    "max_relative": 5.584995852791517e-07
+   },
+   "diff2_k2_b1_m1_scratch_smag_rqv": {
+    "words": 648,
+    "moved": 55,
+    "max_relative": 8.271397045013144e-06
+   },
+   "diff2_k2_b1_m1_scratch_smag_rth": {
+    "words": 648,
+    "moved": 172,
+    "max_relative": 6.428432841577701e-06
+   },
+   "diff2_k2_b1_m1_scratch_smag_rtke": {
+    "words": 648,
+    "moved": 256,
+    "max_relative": 0.0003486750348675035
+   },
+   "diff2_k2_b1_m1_scratch_smag_ru": {
+    "words": 702,
+    "moved": 89,
+    "max_relative": 8.93692985180336e-06
+   },
+   "diff2_k2_b1_m1_scratch_smag_rv": {
+    "words": 720,
+    "moved": 99,
+    "max_relative": 2.8717929715182983e-05
+   },
+   "diff2_k2_b1_m1_scratch_smag_rw": {
+    "words": 756,
+    "moved": 129,
+    "max_relative": 5.0143326341125046e-05
+   },
+   "diff2_k2_b1_m1_scratch_smag_tke_tmp": {
+    "words": 648,
+    "moved": 327,
+    "max_relative": 7.263770917599204e-05
+   },
+   "diff2_k2_b1_m1_tke": {
+    "words": 648,
+    "moved": 375,
+    "max_relative": 2.5297534479357032e-05
+   },
+   "diff2_k2_b1_m1_w": {
+    "words": 756,
+    "moved": 1,
+    "max_relative": 1.100203812756313e-07
+   },
+   "diff2_k4_b1_m1_qv": {
+    "words": 648,
+    "moved": 6,
+    "max_relative": 1.164153027449797e-07
+   }
+  }
+ }
+}

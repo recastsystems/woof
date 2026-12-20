@@ -110,6 +110,14 @@ These checks do not establish observation skill. Source and licence pins,
 replay instrumentation and commands live in
 [`tools/sst_surface_wrf461_oracle`](../../tools/sst_surface_wrf461_oracle/README.md).
 See [surface analysis details](../surface-analysis.md) for the input contract.
+## Experimental options that cut across schemes
+
+Three opt-in keys, off by default, each described with its scope, refusals,
+derivative and measured cost in [Physics options](../physics-options.md):
+`pbl3d_opt = 1` (horizontal terms of MYNN's turbulence budget and anisotropic
+surface similarity), `cloud_shadow_3d = 1` (cloud shadows along the slanted path
+to the sun) and `p3_wet_ice_refl = 1` (P3 reflectivity with wet ice).
+
 ## Regional coefficient controls
 
 The opt-in family in `woof/knobs/families/physics.toml` exposes 33
@@ -1827,11 +1835,19 @@ domain admits it (MYNN with the legacy RRTMG pair, no SPP, no scalar plume
 mixing); a written value, including `"wrf_461"`, is kept. Both generations
 are graded word for word against their own Fortran: WRF v4.6.1's driver,
 and the fork's driver with `bl_mynn_cloud_tendency_form = "gsd_41"`. By
-default `gsd_41` keeps two declared departures from the fork, each a fix
-of a fork defect rather than a parity miss: the cloud tendency form
+default `gsd_41` keeps three declared departures from the fork, each a fix
+of a fork defect rather than a parity miss: its vertical fluxes carry the
+air density (`mynn_column_mass`, 3.0.16: the fork's leave it out, which
+loses the water they lift, 30% of the surface evaporation in a 2 h
+May afternoon forecast at 3 km), the cloud tendency form
 `"wrf_461"` (the fork heats with the pre-mixing condensate and clips
 negative condensate in the tendency, which creates water) and the squared
 `0.5*qkw**2` at the fork's `:995`, which every other generation writes.
+Under `wrf_461` and `gsd_41` the moisture repair heats its layer once
+(`mynn_fill_heat_once`, 3.0.18): WRF 4.6.1 adds the latent heat of a
+cloud-water or ice fill to the liquid-water potential temperature and
+again through the filled condensate; the default takes the order of
+NCAR/MYNN-EDMF v6.1.0.
 
 WRF v4.6.1 zeroes QKE, QC_BL and CLDFRA_BL after its cycled keep decision; WOOF carries them by default with `cycling = true`.
 The QKE seed decision uses the domain's lowest-level maximum and float32
@@ -1954,7 +1970,10 @@ definition and for the measured difference between the two.
 ## Land surface (`sf_surface_physics`)
 
 Pleim-Xiu (`sf_surface_physics = 7`) runs the native two-layer CUDA
-column through the stock WRF namelist and `woof go` doors. WRF's PX
+column from a WRF input file: `woof run --wrfinput DIR` and `woof go
+--wrfinput DIR` with the stock WRF namelist. woof has no soil ingest for
+its two layers, so a forcing source or a met_em directory is refused
+before anything is fetched or prepared. WRF's PX
 module and embedded land-use tables are identical in the pinned 4.6.1
 and 4.7.1 sources. The source and public-domain licence pins live under
 `tools/pxlsm_wrf461_oracle`; the runtime is `woof/core/pxlsm_runtime.py`.
@@ -2013,8 +2032,15 @@ surface-driver checks. Use longwave and shortwave options 1, 3 or 4;
 option 4 shortwave requires `ra_rrtmg_variant = 'rrtmg_legacy'` for the four
 spectral flux and albedo carriers. Lake coupling and NLCD40 land use remain
 refused for the concrete constraints recorded in the SSiB registry row.
-Its default path enables fast arithmetic and repairs the native sea-ice
-return units; strict numerics retains native arithmetic and pins two
+Its default path enables fast arithmetic, repairs the native sea-ice
+return units, and measures the lowest model level from the canopy top where
+that level lies at or below it. WRF's own surface-layer routine (RASIT5)
+returns a negative friction velocity there: about -3.7 m/s in the gfortran
+build of WRF v4.6.1 over 35 m evergreen forest with the level at 29 m. SSiB's
+canopy tops are 35 m (evergreen broadleaf), 20 m (deciduous and mixed
+forest, cropland type 12) and 14 to 18 m (needleleaf and savanna types).
+Columns whose level is above the canopy keep every word. Strict numerics
+retains native arithmetic, the negative values included, and pins two
 native undefined local reads to zero. Source hashes and the public-domain notice are
 in `woof/data/ssib/MANIFEST.json` and `WRF-LICENSE.txt`.
 
@@ -2233,6 +2259,11 @@ non-chemistry radiation path. Column arithmetic, cloud fraction, packing and
 unpacking run on the GPU. Fast numerics remain the default; strict replay
 uses `GPUWM_NUMERICS=strict`. The oracle and its source, compiler and table
 identities are under `tools/gsfcsw_wrf461_oracle/`.
+
+A model top near 400 hPa or lower down leaves no layer above the border the
+scheme puts between high and middle cloud, and WRF then reads a level it never
+sets. woof keeps that border, and the one between middle and low cloud, at least
+one layer down, here and in the new Goddard scheme (`ra_sw_physics = 5`).
 
 The CUDA kernel uses a private, warp-coalesced workspace, bounded to 4,096
 columns at a time. Its maximum workspace is 535,379,968 bytes. On sm_120
@@ -2457,9 +2488,21 @@ A whole-forecast diagnostic profile attributes 57.9% of sampled inclusive
 CAM cycles to native `radcswmx`: its 19 spectral intervals and maximum/random
 cloud-overlap configurations require separate adding-method solves.
 This additional native work is the named opt-in cost. Fast physics is
-REAL32. The static fast image contains four binary64 multiply instructions
-inside CUDA float trigonometric range reduction; it does not run a binary64 CAM
-physics path. The profile is attribution, not a lower bound.
+REAL32, with one exception since 3.0.18: a shortwave layer whose
+delta-Eddington divisor 1 - (lm mu)**2 is within 0.01 of zero is evaluated in
+binary64, as native CAM evaluates every layer. In REAL32 such a layer could
+return any flux at all (19,420 W m-2 at the ground in one column of a 9 km
+run), and the land surface under it then heated by hundreds of kelvin in one
+step. The profile is attribution, not a lower bound.
+Cloud optics by band follow native WRF in both modes since 3.0.18. Native
+CAM tests `wavmin` against 0.700, 0.701 and 0.702 in REAL(R8) but fills it
+from four-byte literals, so in a standard WRF build (four-byte default
+reals) none of the tests holds and solar bands 10 to 16 keep the visible
+cloud optics. Until 3.0.17 the fast image compared in REAL32, found all
+seven, and gave them the near-infrared optics, which absorb more: on one
+9 km frame over southern Brazil the ground under cloud got 12 W m-2 less
+sunlight on average than strict numerics gives, 80 at most. After the change
+the two agree within 0.03 W m-2 on that frame.
 See [the forecast receipt](../evidence/retime-20261102/cam-summary.json) and
 [the native work profile](../evidence/retime-20261102/cam-native-work-clock-profile.json).
 Fresh strict WRF 4.7.1 replay compares 397,632 defined words at zero
@@ -2644,9 +2687,9 @@ fields `tr17_1` through `tr17_8` through the existing CUDA scalar transport.
 `tracer_adv_opt=0` uses ordinary advection and `1` uses positive-definite
 advection. The independent `tracer_mix2_off`, `tracer_mix6_off` and
 `tracer_pblmix` controls import per domain. Unsupported native packages and
-advection operators refuse by name. Positive-definite radiative-open
-boundaries refuse because the required native open-boundary flux blocks
-are missing. No PBL is WRF's tracer-mixing no-op; a selected PBL must
+advection operators refuse by name. Positive-definite advection runs on
+radiative-open boundaries with WRF's own open-edge terms. No PBL is WRF's
+tracer-mixing no-op; a selected PBL must
 declare its native heat-exchange coefficient producer.
 
 The fields participate in native wrfinput and wrfrst import, direct WRF
@@ -3023,8 +3066,8 @@ with Grell-Freitas, SASE on the revised MM5 surface layer, and the three
 large-eddy closures (1.5-order TKE, 3D Smagorinsky, constant K). None of
 them reads anything source-specific, so none of them is a source's
 choice to make, and every source that names any suite at all names all
-six. On the prepared single-domain route that is sixty-eight of its
-sixty-nine sources; the other one is the caller-supplied composition row,
+six. On the prepared single-domain route that is seventy-five of its
+seventy-six sources; the other one is the caller-supplied composition row,
 which names no suite because the caller states the physics. A source
 with no measured suite of its own is not emptied: it reports the suites
 that route names for every source it HAS measured, with the limitation
@@ -3402,7 +3445,7 @@ Three consequences worth stating plainly:
   compile to the run's own layer count and derive the Planck sources in
   the solver, so its only bound is the kernels' 32-bit indices per
   chunk (2,683 layers at the default 3,125-column chunk, above anything
-  the 256-level acoustic core admits); the preflight records it and the
+  the 1,024-level acoustic core admits); the preflight records it and the
   solver refuses a chunk past it. Only the routes that launch the
   stand-alone Planck-source kernel (`staged_solvers`, a strict
   `GPUWM_WRF_EXACT=1` process) keep its fixed `pfrac[128]`, and the
@@ -3531,8 +3574,24 @@ WRF's against station observations. Urban options 2 and 3 are
 refused, as WRF refuses them (module_check_a_mundo.F:505-518). A nest that
 moves or is spawned mid-run is refused with mosaic on when the experiment
 loads: it rebuilds the physics without the tiles, which only the
-initialization doors build. The offline child (`woof downscale`) is refused
-with mosaic on for the same reason. A domain that streams through `[tiles]`
+initialization doors build.
+
+The offline child (`woof downscale`) inherits Noah mosaic with the parent's
+physics. It builds tiles from its own WPS_GEOG land fractions by default.
+With `--child-surface-from`, a child-grid `wrfinput` supplies the soil and
+processed `LANDUSEF`. A `geo_em` file supplies terrain and raw fractions.
+The child interpolates the parent's soil onto that grid and applies the
+same land fraction adjustments as an in-tree nest.
+
+With `--parent-terrain` and no surface file, the child takes its donor
+cell's fractions from the parent history or reconstructs them from the
+mosaic tiles in `--parent-restart`. This requires a checkpoint with at
+least as many tiles as the child when the history lacks `LANDUSEF`.
+A supplied surface file must carry its own fractions. Warm starts copy the
+tile categories, weights and land state on the overlap. Newly exposed
+cells keep their own initialization.
+
+A domain that streams through `[tiles]`
 or splits through `[devices]` runs mosaic (experimental, 3.0.10): each tile
 buffer or slab builds its tiles with the initialization door's builder and
 is filled with the domain's tiles. Stock-WRF export does not inventory mosaic land state. Off mode retains
@@ -3844,10 +3903,28 @@ are in the lane report and diagnostic oracle directory.
 ## Digital-filter initialization
 
 Stock `dfi_opt=1/2/3` selects WRF DFL, DDFI or TDFI before the forecast.
+DDFI and TDFI begin with a backward integration, set up as WRF's
+`dfi_bck_init` sets it: a negative time step, no physics, diffusion or
+damping, and only water vapour transported. As in WRF, every advection flux
+multiplies its upwind dissipation by the sign of the time step, so that
+dissipation damps in the direction the model integrates; without the sign
+the backward pass went to not-a-number on real 3 km starts.
+`moist_adv_dfi_opt` must be 0, WRF's default, with 2 and 3: its
+positive-definite (1) and monotonic (2) transports do not carry the sign and
+are refused with them by name. A DFL forecast starts at the midpoint of its
+window and the
+history clock starts there too, so a 450 s window with hourly history writes
+frames at +3 min 45 s, +1 h 3 min 45 s and so on, and none at the requested end.
 Filters `dfi_nfilter=0..8`, the native stop dates, cutoff, saved hydrometeors,
 constant boundaries, DFI timestep, history and filtered-input controls reach
-the resident CUDA model. The Rust runtime submits a complete signed pass;
-backward integration stays on the GPU. Forecast restart restores the filtered
+the resident CUDA model, on every forecast route: `woof go` on one domain or a
+tree, and `woof run`. Each pass runs on the GPU as it goes, with the
+forecast's own model step.
+`WOOF_DFI_CAPTURE=1` (experimental) captures each pass whole as one graph
+that the Rust runtime submits; it needs every scheme of the suite to be
+capturable, and the HRRR and RRFS suites' radiation and RUC land surface are
+not. `[devices]` and `--stream-init store` refuse `dfi_opt` by name: the
+passes hold the whole domain on one card. Forecast restart restores the filtered
 state and does not repeat DFI. Nest feedback is suppressed during DFI and
 restored to the requested forecast mode; ensemble members filter their own
 initial conditions. Fast numerics remains the default.
@@ -3861,6 +3938,13 @@ cover stock single-domain and two-domain inputs; temperature and reflectivity
 were inspected with Rust maps, and temperature, dewpoint and wind compared
 with hourly ASOS observations. These records establish that case and the
 module contracts, rather than whole-model bitwise parity for every composition.
+TDFI (backward to -1200 s, forward -600 s to +600 s) and DDFI (-1200 s to
++1200 s) were run on two real 3 km starts with the HRRR suite, 3 h each (an
+RRFS ensemble member over Hawaii, 132 x 106; HRRR over the Ohio Valley,
+292 x 230): each filtered start is finite and valid at the analysis time, and
+the first hour's domain-mean surface-pressure tendency falls from 170 Pa/h
+(unfiltered start) to 78 (TDFI) and 80 (DDFI) over Hawaii, and from 593 to 175
+and 161 over the Ohio Valley.
 
 `dfi_nfilter=8` is opt-in: **native WRF 4.7.1 fails here; this fixes it,
 not bitwise to WRF**. RHOFIL clears and copies beyond `FROW(0:NOSIZE)` and

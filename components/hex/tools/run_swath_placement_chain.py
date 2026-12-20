@@ -98,7 +98,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # -- 2/3. plan, priced through the real generator ----------------------
     plan_dir = out / "plan"
     legs.append(_run(
-        [sys.executable, "-m", "hexcore", "swath", "plan",
+        [sys.executable, "-m", "woof.hex", "swath", "plan",
          "--history", str(history), "--out", str(plan_dir),
          "--card", arguments.card, "--mesh-exe", str(engine)],
         label="woof hex swath plan (prices through rw_mpas_mesh --dry-run)",
@@ -129,7 +129,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             continue
         cull = json.loads(receipt_path.read_text(encoding="utf-8"))
         legs.append(_run(
-            [sys.executable, "-m", "hexcore", "mesh-check",
+            [sys.executable, "-m", "woof.hex", "mesh-check",
              "--grid", str(grid_path), "--grid-only"],
             label=f"woof hex mesh-check --grid-only ({slot})",
         ))

@@ -46,6 +46,7 @@ def main():
         body=[]
         if name=='gsfcswrad': body.extend(['real center_lat','real thresh,co2','parameter (thresh=1.e-9)'])
         if name=='sorad': body.extend(['real co2'])
+        closing=None  # statements left of the loop that finds the cloud borders
         for s in f['body']:
             if s=='implicit none': continue
             s=re.sub(r'\bpresent\s*\([^)]*\)', '.true.',s)
@@ -70,6 +71,14 @@ def main():
                         if name=='gsfcswrad' and not re.search(r'\b(its|ite|kts|kte)\b',dm[2]): continue
                         f['hidden'][dm[1]]=(typ,dm[2]); f['args'].append(dm[1])
             body.append(s)
+            if name=='gsfcswrad' and s.replace(' ','')=='icb(i)=k': closing=3
+            elif closing:
+                closing-=1
+                if closing==0:
+                    # Border 1 makes cldflx read level 0, which WRF never sets.
+                    body += ['do i=its,ite','if (ict(i).lt.kts+1) ict(i)=kts+1',
+                             'if (icb(i).lt.kts+1) icb(i)=kts+1','enddo']
+        if name=='gsfcswrad' and closing!=0: raise RuntimeError('the cloud border loop moved')
         out.append('subroutine '+name+'('+','.join(f['args'])+')')
         data_statements=[s for s in body if s.startswith('data ')]
         body=[s for s in body if not s.startswith('data ')]

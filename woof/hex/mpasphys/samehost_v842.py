@@ -268,6 +268,7 @@ class SameHostRankExecution(RankExecution):
             skip_final_d=skip_final_d,
             trim_round_b=trim_round_b,
         )
+        self.exchanger.scalar_comm = self.comm
         mask = interior_edges(self.inputs[0].arrays['cellsOnEdge'],
                               n_owned_cells=self.partition.n_owned_cells,
                               n_owned_edges=self.partition.n_owned_edges)

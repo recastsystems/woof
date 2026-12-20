@@ -986,7 +986,7 @@ def test_the_filename_label_does_not_rename_the_model_on_the_map(tmp_path, monke
 
 def test_a_view_label_reaches_only_a_converter_that_takes_it(tmp_path, monkeypatch, capsys):
     """THE BREAKAGE (2026-10-30): the site menu read 'Core zoom · 8 → 38 km' over a picture
-    headlined '(hex 133-6.9 km) ... Δx 8.063 km' (run_713c9e1913164e02).  The door passes the
+    headlined '(hex 133-6.9 km) ... Δx 8.063 km' (the recorded run).  The door passes the
     view's headline as rw_mpas_convert --grid-label; a converter built before the flag refuses
     unknown flags, so it keeps the mesh's headline, said once, and the view still draws."""
     from types import SimpleNamespace
@@ -1096,7 +1096,7 @@ def test_a_later_pass_reuses_the_frames_the_live_draws_converted(monkeypatch, tm
 
 
 def test_the_global_window_has_no_more_columns_than_its_picture(monkeypatch):
-    """global_picture_window: owner canary run_b8d705f1f8db9c92 (48 h 96 -> 3 km zoom globe, 2026-10-30) rendered its
+    """global_picture_window: owner a trial run (48 h 96 -> 3 km zoom globe, 2026-10-30) rendered its
     global view from the mesh's 3 km median spacing, 4240 x 2121 = 9.0 M points for an 1800-pixel picture, and the
     renderer was killed for host memory at 85-96 GB. The picture's grid is one column per pixel; a mesh coarser than
     that keeps its own spacing."""

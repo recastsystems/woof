@@ -222,6 +222,61 @@ CONVECTION_OFF_BELOW_M: float = 3_000.0
 #: anchor admits, and no finer row loses its Grell-Freitas anchor.
 NTIEDTKE_AT_OR_ABOVE_M: float = 20_000.0
 
+#: P3 (mp 50 to 53) and ISHMAEL (mp 55), as WRF numbers them: the microphysics that take no convection scheme by
+#: default on a limited-area mesh at convection-permitting spacing (2026-12-15).
+EXPLICIT_ICE_MICROPHYSICS: frozenset[int] = frozenset({50, 51, 52, 53, 55})
+
+#: On a limited-area mesh whose finest cell is under this spacing, P3 and ISHMAEL get no convection scheme under
+#: ``auto``, where the 3 km ruling would turn Grell-Freitas on (3 km up to here).  HRRR and RRFS run no convection
+#: scheme at 3 km, and neither does ArWen's own 3 km configuration (``cu_physics = 0``).  The finest cell decides for
+#: the whole mesh: the column seam has no per-column cumulus switch, so a graded regional mesh's rim cells (up to
+#: about 7.7 km on the regional door's own 3 km meshes) run without convection too, as HRRR's whole domain does.
+EXPLICIT_ICE_CONVECTION_OFF_BELOW_M: float = 4_000.0
+
+#: The 2026-12-15 decision, quoted where its threshold lives.
+EXPLICIT_ICE_RULING: str = (
+    "2026-12-15: on hex's WOOF-ArWen regional route P3 and ISHMAEL (mp 50 to 53 and 55) run no convection scheme by "
+    "default when the limited-area mesh's finest cell is under 4 km; Thompson, hex's default suite, global meshes "
+    "and zoom globes keep the 3 km ruling.  A run that asks for convection gets it"
+)
+
+#: What the 2026-12-15 decision fixes, measured, so the default names its own evidence.
+EXPLICIT_ICE_MEASUREMENT: str = (
+    "Grell-Freitas at 3 km draws false banded streaks of 15 to 30 dBZ where the radar is clear, and P3 draws the "
+    "stratiform shield weakly beside it.  MEASURED (2026-12-15, hex regional 3 km core graded to 7.7 km, HRRR start, "
+    "3 h, against MRMS composite reflectivity): Oklahoma 6 May 2024 21Z, P3 FSS 20 dBZ 0.56 with Grell-Freitas and "
+    "0.69 without (HRRR's own forecast 0.76), shield 0.43 against 0.76 of the radar's; Iowa 15 July 2024 21Z, FSS "
+    "20 dBZ 0.82 both ways"
+)
+
+
+def _microphysics_number(microphysics: Any) -> int | None:
+    """WRF's mp_physics number of a microphysics selector (``mp_p3``), a registry option or a number, or None."""
+
+    if microphysics is None:
+        return None
+    if isinstance(microphysics, bool):
+        raise ConvectionAdmissionError(f"microphysics={microphysics!r} is not a microphysics selection")
+    if isinstance(microphysics, int):
+        return int(microphysics)
+    from .convective_ice import microphysics_number
+
+    return microphysics_number(microphysics)
+
+
+def explicit_ice_without_convection(
+    finest_spacing_m: float, *, microphysics: Any = None, limited_area: bool = False
+) -> bool:
+    """True when the 2026-12-15 decision takes the cumulus scheme off: P3 or ISHMAEL on a limited-area mesh whose
+    finest cell is at or above the 3 km ruling's threshold and under ``EXPLICIT_ICE_CONVECTION_OFF_BELOW_M``."""
+
+    spacing = _positive_length("finest_spacing_m", finest_spacing_m)
+    return (
+        bool(limited_area)
+        and _microphysics_number(microphysics) in EXPLICIT_ICE_MICROPHYSICS
+        and CONVECTION_OFF_BELOW_M <= spacing < EXPLICIT_ICE_CONVECTION_OFF_BELOW_M
+    )
+
 #: The ruling, quoted where the threshold lives so the number never travels
 #: without the authority that set it.
 RULING: str = (
@@ -310,11 +365,20 @@ def _positive_length(name: str, value: Any) -> float:
     return result
 
 
-def convection_for_spacing(finest_spacing_m: float) -> str:
-    """The cumulus scheme the rulings select at this grid spacing."""
+def convection_for_spacing(
+    finest_spacing_m: float, *, microphysics: Any = None, limited_area: bool = False
+) -> str:
+    """The cumulus scheme the rulings select at this grid spacing, for this microphysics on this kind of domain.
+
+    ``microphysics`` is the run's microphysics (an MPAS selector such as ``mp_p3`` or WRF's mp_physics number) and
+    ``limited_area`` whether the mesh is a limited-area one: P3 and ISHMAEL on a limited-area mesh finer than
+    ``EXPLICIT_ICE_CONVECTION_OFF_BELOW_M`` take no cumulus scheme (:data:`EXPLICIT_ICE_RULING`).  Every place that
+    decides a run's convection passes both, so they decide alike (tests/test_convection_sites_agree.py)."""
 
     spacing = _positive_length("finest_spacing_m", finest_spacing_m)
     if spacing < CONVECTION_OFF_BELOW_M:
+        return SCHEME_OFF
+    if explicit_ice_without_convection(spacing, microphysics=microphysics, limited_area=limited_area):
         return SCHEME_OFF
     if spacing >= NTIEDTKE_AT_OR_ABOVE_M:
         return SCHEME_NTIEDTKE
@@ -322,12 +386,14 @@ def convection_for_spacing(finest_spacing_m: float) -> str:
 
 
 def default_convection_scheme(
-    *, nominal_dx_m: float, minimum_dc_edge_m: float | None = None
+    *, nominal_dx_m: float, minimum_dc_edge_m: float | None = None, microphysics: Any = None,
+    limited_area: bool = False,
 ) -> str:
     """The scheme a BARE run gets -- no flag, no argument, no opt-in."""
 
     return convection_decision(
-        nominal_dx_m=nominal_dx_m, minimum_dc_edge_m=minimum_dc_edge_m
+        nominal_dx_m=nominal_dx_m, minimum_dc_edge_m=minimum_dc_edge_m, microphysics=microphysics,
+        limited_area=limited_area,
     )["scheme"]
 
 
@@ -490,6 +556,8 @@ def convection_decision(
     requested: str = "auto",
     cell_spacing_m: Any | None = None,
     coarsest_dx_m: float | None = None,
+    microphysics: Any = None,
+    limited_area: bool = False,
 ) -> dict[str, Any]:
     """Decide the run's cumulus selection, and record why.
 
@@ -506,6 +574,12 @@ def convection_decision(
     is read.  When either shows a variable-resolution mesh the decision is
     taken per cell (module docstring); on a uniform mesh both are ignored
     and the decision is the whole-mesh one, unchanged.
+
+    ``microphysics`` and ``limited_area`` are the run's microphysics and
+    whether its mesh is limited-area: P3 and ISHMAEL on a limited-area mesh
+    whose finest cell is under 4 km take no cumulus scheme under ``auto``
+    (:data:`EXPLICIT_ICE_RULING`), uniform or graded.  The decision records
+    both, so a second place that decides the same run can be held to them.
     """
 
     per_cell = _per_cell_summary(
@@ -514,17 +588,44 @@ def convection_decision(
         coarsest_dx_m=coarsest_dx_m,
     )
     if per_cell is not None:
-        return _variable_mesh_decision(
+        decision = _variable_mesh_decision(
             nominal_dx_m=nominal_dx_m,
             minimum_dc_edge_m=minimum_dc_edge_m,
             requested=requested,
             per_cell=per_cell,
+            microphysics=microphysics,
+            limited_area=limited_area,
         )
-    return _uniform_mesh_decision(
-        nominal_dx_m=nominal_dx_m,
-        minimum_dc_edge_m=minimum_dc_edge_m,
-        requested=requested,
-    )
+    else:
+        decision = _uniform_mesh_decision(
+            nominal_dx_m=nominal_dx_m,
+            minimum_dc_edge_m=minimum_dc_edge_m,
+            requested=requested,
+            microphysics=microphysics,
+            limited_area=limited_area,
+        )
+    decision["microphysics"] = _microphysics_number(microphysics)
+    decision["limited_area"] = bool(limited_area)
+    return decision
+
+
+def require_same_inputs(decision: Any, *, microphysics: Any, limited_area: bool) -> None:
+    """Refuse a decision taken for another microphysics or another kind of domain than the run's.
+
+    THE BREAKAGE THIS PREVENTS: the bind decides the cumulus selection and the driver runs it; since 2026-12-15 the
+    decision depends on the microphysics and on whether the mesh is limited-area, so a bind handed one microphysics
+    and a driver running another would run P3 with a scheme its own rule switches off (or the other way round), and
+    the receipt would name a decision the run did not make."""
+
+    want = (_microphysics_number(microphysics), bool(limited_area))
+    held = (decision.get("microphysics"), bool(decision.get("limited_area")))
+    if held != want:
+        raise ConvectionAdmissionError(
+            f"the convection decision was taken for microphysics {held[0]!r} on a "
+            f"{'limited-area' if held[1] else 'global'} mesh and this run is microphysics {want[0]!r} on a "
+            f"{'limited-area' if want[1] else 'global'} mesh.  One decision, one source: both places must decide "
+            "from the same microphysics and the same domain"
+        )
 
 
 def _check_request(requested: str) -> None:
@@ -545,6 +646,8 @@ def _variable_mesh_decision(
     minimum_dc_edge_m: float | None,
     requested: str,
     per_cell: dict[str, Any],
+    microphysics: Any = None,
+    limited_area: bool = False,
 ) -> dict[str, Any]:
     """The per-cell decision on a variable-resolution mesh."""
 
@@ -553,10 +656,18 @@ def _variable_mesh_decision(
     coarsest = float(per_cell["coarsest_cell_spacing_m"])
     below_cells = per_cell["cells_below_threshold"]
     # The bands are read at the finest cell's SCHEME spacing.
-    ruled = convection_for_spacing(finest)
+    ruled = convection_for_spacing(finest, microphysics=microphysics, limited_area=limited_area)
+    explicit_ice = explicit_ice_without_convection(finest, microphysics=microphysics, limited_area=limited_area)
     below = finest < CONVECTION_OFF_BELOW_M
     coarse_scheme = convection_for_spacing(coarsest)
-    if below and coarse_scheme != SCHEME_OFF:
+    if explicit_ice:
+        per_cell["status"] = (
+            f"P3 and ISHMAEL on a limited-area mesh whose finest cell ({finest:g} m) is under "
+            f"{EXPLICIT_ICE_CONVECTION_OFF_BELOW_M:g} m run no convection scheme (2026-12-15); the column seam has "
+            f"no per-column cumulus switch, so the rim cells (up to {coarsest:g} m) run without convection too, as "
+            f"HRRR's whole domain does"
+        )
+    elif below and coarse_scheme != SCHEME_OFF:
         # The 3 km ruling per cell needs a per-column cumulus switch the
         # column seam does not have, so this mesh keeps the whole-mesh
         # answer it had before rather than running the closure in cells the
@@ -589,6 +700,8 @@ def _variable_mesh_decision(
             f"({finest:g}-{coarsest:g} m): {per_cell['status']}; the run "
             f"selects {label(scheme)} with no flag passed"
         )
+        if explicit_ice:
+            note += ("; --convection gf runs Grell-Freitas" )
     else:
         scheme = _REQUESTED_SCHEMES[requested]
         source = "explicit" if requested in _RULED_REQUESTS else "suite"
@@ -626,6 +739,7 @@ def _variable_mesh_decision(
         "ntiedtke_threshold_m": NTIEDTKE_AT_OR_ABOVE_M,
         "coarse_band": coarse,
         "variable_resolution": per_cell,
+        "explicit_ice_rule": _explicit_ice_record(explicit_ice),
         "ruling": RULING,
         "ntiedtke_ruling": NTIEDTKE_RULING,
         "breakage": BREAKAGE,
@@ -650,8 +764,10 @@ def _uniform_mesh_decision(
     nominal_dx_m: float,
     minimum_dc_edge_m: float | None,
     requested: str,
+    microphysics: Any = None,
+    limited_area: bool = False,
 ) -> dict[str, Any]:
-    """The whole-mesh decision, unchanged from before 2026-10-11."""
+    """The whole-mesh decision, unchanged from before 2026-10-11 but for P3 and ISHMAEL on limited-area meshes."""
 
     if requested not in REQUESTS:
         raise ConvectionAdmissionError(
@@ -666,11 +782,21 @@ def _uniform_mesh_decision(
     spacing = finest_spacing(
         nominal_dx_m=nominal_dx_m, minimum_dc_edge_m=minimum_dc_edge_m
     )
-    ruled = convection_for_spacing(spacing)
+    ruled = convection_for_spacing(spacing, microphysics=microphysics, limited_area=limited_area)
+    explicit_ice = explicit_ice_without_convection(spacing, microphysics=microphysics, limited_area=limited_area)
     below = spacing < CONVECTION_OFF_BELOW_M
     coarse = spacing >= NTIEDTKE_AT_OR_ABOVE_M
 
-    if requested == "auto":
+    if requested == "auto" and explicit_ice:
+        scheme = ruled
+        source = "resolution"
+        note = (
+            f"the ruling decided this: P3 and ISHMAEL on a limited-area mesh whose finest spacing ({spacing:g} m) is "
+            f"under {EXPLICIT_ICE_CONVECTION_OFF_BELOW_M:g} m run no convection scheme (2026-12-15), as HRRR and "
+            f"RRFS do at 3 km; Grell-Freitas there made false streaks and a weak stratiform shield.  The run selects "
+            f"{label(scheme)} with no flag passed; --convection gf runs Grell-Freitas"
+        )
+    elif requested == "auto":
         scheme = ruled
         source = "resolution"
         if coarse:
@@ -736,10 +862,23 @@ def _uniform_mesh_decision(
         "threshold_m": CONVECTION_OFF_BELOW_M,
         "below_threshold": below,
         "ntiedtke_threshold_m": NTIEDTKE_AT_OR_ABOVE_M,
+        "explicit_ice_rule": _explicit_ice_record(explicit_ice),
         "ruling": RULING,
         "ntiedtke_ruling": NTIEDTKE_RULING,
         "breakage": BREAKAGE,
         "note": note,
+    }
+
+
+def _explicit_ice_record(applied: bool) -> dict[str, Any]:
+    """The 2026-12-15 decision as a receipt records it: whether it took the scheme off here, and its authority."""
+
+    return {
+        "applied": bool(applied),
+        "microphysics": sorted(EXPLICIT_ICE_MICROPHYSICS),
+        "threshold_m": EXPLICIT_ICE_CONVECTION_OFF_BELOW_M,
+        "ruling": EXPLICIT_ICE_RULING,
+        "measurement": EXPLICIT_ICE_MEASUREMENT,
     }
 
 
@@ -757,6 +896,12 @@ __all__ = [
     "SCHEME_OFF",
     "SCHEME_NTIEDTKE",
     "EVERY_STEP_SCHEMES",
+    "EXPLICIT_ICE_CONVECTION_OFF_BELOW_M",
+    "EXPLICIT_ICE_MEASUREMENT",
+    "EXPLICIT_ICE_MICROPHYSICS",
+    "EXPLICIT_ICE_RULING",
+    "explicit_ice_without_convection",
+    "require_same_inputs",
     "VARIABLE_MESH_BREAKAGE",
     "VARIABLE_MESH_SPREAD",
     "cell_spacing_m",

@@ -110,23 +110,24 @@ include docs/ncep-suite.md
 # under docs/public because the claim-backing gate and the resolved-
 # scale receipt read it there.
 exclude docs/public/ANNOUNCEMENT-DRAFT.md
-include docs/public/img/arwen-desktop-2.7.png
 include docs/public/receipts/physics-composition-walk.json
 include docs/public/receipts/surface-moisture-ledger-accounting.json
-include docs/2.7.5-development-record.md docs/2.7.6-development-record.md
 include docs/ADAPTIVE-TIMESTEP.md docs/AUTOMATIC-STREAMING-SEARCH.md
 include docs/ENSEMBLE_PROVIDERS.md docs/SFIRE-IDEAL.md docs/SFIRE-STATIC.md
 include docs/ensemble-family-products.md
 include docs/adapt-validation-contract.md docs/arbitrary-verified-adapters.md
 include docs/amd-backend.md docs/rocm-license-audit.json
-include docs/ad.md
+include docs/ad.md docs/physics-options.md
 include docs/colour-scales.md docs/regional-fast.md docs/storm-scale-fast.md
+include docs/arwen-plus.md docs/lake-state-initialization.md
 # The pages the release note and the README send readers to (tests/test_sdist_carries_named_docs.py).
 include docs/receipts/gfs-v17-columns.json
 include docs/receipts/gfs-v17-precipitation-transpose.json
 include docs/adjoint.md docs/adjoint-exact-against-held.md docs/ad-torch.md docs/gfs-v17.md docs/samf-ccpp.md
 include docs/adjoint-five-tests.md docs/adjoint-linear-window.md
 include docs/PHYSICS-PARAMETERS.md
+# WOOF-RDA's page, which the 1.2.3 CHANGELOG entry sends a reader to.
+include docs/rda.md
 # Every page the README, the CHANGELOG or the package's own text (a refusal, a
 # help line, a doctor finding, a registry row) sends a reader to, so a link
 # followed inside the unpacked source finds its page.  The 3.0.8 candidate's
@@ -134,11 +135,10 @@ include docs/PHYSICS-PARAMETERS.md
 # them the NetCDF format contract `woof doctor` and `woof adapt` cite and the
 # pages the `--storm-nests` and `--smoke-radiation` help lines name.
 # tests/test_sdist_carries_referenced_docs.py walks all three sources.
-include CHANGELOG.md PROVENANCE.md PERF-SURVEY.md tools/arwen-tui/README.md
-include docs/release-1.9-assembly-notes.md
+include CHANGELOG.md PROVENANCE.md
 include docs/SNOW-PAPERS.md docs/analysis-bundle-wrf.md docs/background-contract.md
 include docs/cumulus-bmj.md docs/cumulus-cu6.md docs/cumulus-cu99.md docs/cumulus-osas.md
-include docs/dev/GUI-API.md docs/dynamics-options.md docs/intermediate-format.md
+include docs/dynamics-options.md docs/intermediate-format.md
 include docs/les/ATTEMPT1-EXPECTATIONS.md docs/les/ATTEMPT1-INGEST-FINDING.md docs/microphysics-retiming.md
 include docs/native-mapped-source-authoring.md docs/obs-goes-cwp-operator-spec.md docs/physics/pxsfclay.md
 include docs/rrtmg-controls-proof.md docs/shallow-wrf471.md docs/solar-products.md docs/storm-nests.md
@@ -146,13 +146,15 @@ include docs/wdm6_oracle_known_deltas.md docs/wind-farms.md docs/wrf_ruc_runtime
 include tools/amd_qualification.sh
 include docs/benchmark.md docs/benchmarks.md docs/cells.md docs/cumulus-new-tiedtke.md
 include docs/public-cumulus-aerosol.md docs/cumulus-mskf.md docs/mp40-aerosol-status.md
-include docs/desktop-package-launcher.md
 include docs/dev/a65-preparation-peaks.md docs/dev/mynn-gsd41.md docs/dev/verify-exact.md
 include docs/ensemble-output-contract.md docs/ensemble-wrf-stochastic-import.md
-include docs/gf_gamma_known_delta.md docs/grib2-export.md docs/install.md
+include docs/awips-export.md docs/gf_gamma_known_delta.md docs/grib2-export.md docs/install.md docs/simulated-radar.md
 include docs/migrating-from-wps.md docs/ml-export.md docs/mpas-seam.md
-include docs/native_source_adapters.md docs/nowcast-frames.md docs/obs-scorecard.md
-include docs/run-output-folders.md docs/run-plan.md
+include docs/mpas-mesh-generation.md
+include docs/native_source_adapters.md docs/nest-lifecycle.md docs/nowcast-frames.md docs/obs-scorecard.md
+include docs/verify-ensemble.md
+include docs/cf-diagnostic-rendering.md
+include docs/render-output-layout.md docs/run-output-folders.md docs/run-plan.md
 include docs/scoreboard-nightly.md docs/water-temperature-overlay.md
 recursive-include docs/manual *.md
 recursive-include docs/integration-kit *.md *.json *.py

@@ -17,7 +17,18 @@ An experiment may carry the same table, or reference a relative set file
 with `[physics_params] set = "member.toml"`. Unknown constants, invalid
 values, conflicting set sources and constants whose schemes run on no
 domain refuse before the forecast. Ranges and exact CUDA source sites live
-in `woof/physics_params_registry_v1.json`. CASE(1) mixing-length parameters
+in `woof/physics_params_registry_v1.json`. The KIAPS SAS (`sas.*`,
+cu_physics 14) and BouLac (`boulac.*`, bl_pbl_physics 8) rows carry each
+constant's physical limits rather than a band around its default: signs
+and non-zero values where the scheme divides by or takes a power of the
+constant, fractions within their range, temperatures in kelvin, and the
+pairs the scheme needs ordered (`sas.tf < sas.tcr`, `sas.dx1km < sas.dx5km`,
+checked with the set's values and the defaults of the constants it leaves
+out). A refusal quotes what breaks past the limit. `sas.c0` stops at
+2.0776e-3 m-1 because the scheme itself takes `min(c0, 2.0776e-3)`
+everywhere it reads it. BouLac's 1/3 (the w* exponent) and 0.61
+(Rv/Rd - 1 in the virtual temperature) are not tunable and are not rows.
+CASE(1) mixing-length parameters
 do not change CASE(2). Roughness rows exclude seasonal crops whose roughness
 receives a subtractive seasonal adjustment.
 

@@ -63,7 +63,7 @@ Only an intentionally viewer-only or remote-control installation should use
 ## Geography and offline setup
 
 `woof setup --with-geog` stages native tools, physics tables and geography.
-The default geography set is about 2.7 GB to download and 34 GB unpacked.
+The default geography set is about 2.7 GB to download and 32 GB unpacked.
 Use `woof fetch-geog --list` to inspect the datasets before downloading.
 `woof fetch-geog --datasets wrf` stages only the regional set; the doctor
 can still report missing mesh geography for global workflows.
@@ -98,6 +98,6 @@ when a newer version has only a source distribution.
 The desktop GUI is separate from the `woof` package. Choose its archive
 from the [release assets](https://github.com/recastsystems/arwen/releases)
 and retain the application resources and license notices beside it.
-Windows starts with `WOOF-ArWen.exe`; Linux uses `Start WOOF-ArWen.sh --python PATH`
+Windows starts with `ArWen.exe`; Linux uses `Start ArWen.sh --python PATH`
 with the forecast environment's Python. The
-[desktop guide](GUI.md) covers the interface and remote operation.
+[desktop guide](https://github.com/recastsystems/arwen/blob/v3.0.18/docs/public/GUI.md) covers the interface and remote operation.

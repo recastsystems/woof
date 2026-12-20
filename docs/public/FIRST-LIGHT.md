@@ -26,7 +26,7 @@ the shape of the path will not.
   (venvs, data, outputs) reached 7.6 GB, dominated by hourly output
   frames at ~198 MB each.
 - Static geography: the WPS_GEOG tree, staged by `woof fetch-geog`
-  (~2.7 GB one-time download, ~34 GB unpacked; see
+  (~2.7 GB one-time download, ~32 GB unpacked; see
   [DATA.md](DATA.md#static-geography-wps_geog)).
 
 ## 1. Install (measured: a few minutes from clean)
@@ -69,7 +69,7 @@ python -m venv .venv && source .venv/bin/activate
 python -m pip install -e recast-woof-data
 python -m pip install -e '.[gpu-cu12,render]'   # or gpu-cu13
 woof fetch-tables --wif   # optional: the first run stages missing tables and the aerosol climatology
-woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~34 GB unpacked
+woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~32 GB unpacked
 for workspace in tools/grib1_bridge tools/rustwx tools/zarr_bridge tools/rw_wps tools/region_global_dealias tools/nextgen_hydrofabric tools/nextgen_forcing tools/nextgen_verify tools/hydro_world tools/hydro_world_params tools/nextgen_reservoir_prepare tools/hydro_world_init tools/ocean_prepare tools/rw-bathy tools/wind-table tools/nextgen_output tools/rw_icechunk tools/cam_tables tools/waves_data tools/dfi-runtime tools/tslist_bridge tools/aerosol_grid tools/storm_merge tools/tc_vitals tools/tc_frames_io tools/tc-verify; do
   (cd "$workspace" && cargo fetch --locked && cargo build --release --locked --offline)
 done
@@ -84,7 +84,7 @@ python -m venv .venv; .\.venv\Scripts\Activate.ps1
 python -m pip install -e recast-woof-data
 python -m pip install -e '.[gpu-cu12,render]'   # or gpu-cu13
 woof fetch-tables --wif   # optional: the first run stages missing tables and the aerosol climatology
-woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~34 GB unpacked
+woof fetch-geog       # WPS_GEOG static tree: ~2.7 GB down, ~32 GB unpacked
 foreach ($workspace in 'tools\grib1_bridge', 'tools\rustwx', 'tools\zarr_bridge', 'tools\rw_wps', 'tools\region_global_dealias', 'tools\nextgen_hydrofabric', 'tools\nextgen_forcing', 'tools\nextgen_verify', 'tools\hydro_world', 'tools\hydro_world_params', 'tools\nextgen_reservoir_prepare', 'tools\hydro_world_init', 'tools\ocean_prepare', 'tools\rw-bathy', 'tools\wind-table', 'tools\nextgen_output', 'tools\rw_icechunk', 'tools\cam_tables', 'tools\waves_data', 'tools\dfi-runtime', 'tools\tslist_bridge', 'tools\aerosol_grid', 'tools\storm_merge', 'tools\tc_vitals', 'tools\tc_frames_io', 'tools\tc-verify') {
   Push-Location $workspace; cargo fetch --locked; cargo build --release --locked --offline; Pop-Location
 }
@@ -283,7 +283,10 @@ different cycle, source or area selects a separate cache; repeating a matching
 request reuses verified inputs. Existing data are preserved, including the flat
 data folders created by older versions. You do not need to choose another folder
 between forecasts. Use `--data-dir DIR` only when deliberately managing a specific
-download directory yourself.
+download directory yourself. Files in DIR that match the run are used as they are,
+downloaded by hand or not, and the rest is downloaded. No file there is moved: the
+run names each one that does not match, and keeps its own files in a `request-*`
+folder inside DIR.
 
 Configs that declare `[case_data]` use the same `woof go CONFIG.toml`
 command. Their named inputs go directly through preparation and the

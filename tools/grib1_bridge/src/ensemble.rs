@@ -66,17 +66,19 @@ pub unsafe extern "C" fn gpuwm_ensemble_recenter_f32(
         let output = std::slice::from_raw_parts_mut(out, cells*members);
         std::thread::scope(|scope| {
             let mut remaining = output;
+            let mut handles = Vec::new();
             for (start, stop) in worker_ranges(cells*members, workers) {
                 let (chunk, rest) = remaining.split_at_mut(stop-start);
                 remaining = rest;
-                scope.spawn(move || {
+                handles.push(scope.spawn(move || {
                     for (offset, target) in chunk.iter_mut().enumerate() {
                         let position = start+offset;
                         let index = position % cells;
                         *target = cell(base[index], donors, index, cells, population, selected[position / cells] as usize, [amplitude, bound, lower, upper]);
                     }
-                });
+                }));
             }
+            crate::parallel::join_all(handles);
         });
         OK
     })).unwrap_or(ERR_PANIC)

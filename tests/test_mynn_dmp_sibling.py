@@ -86,14 +86,19 @@ def test_default_source_pin_unchanged():
     # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was c30d06fb.
     # RE-PINNED for 3.0.8 (k2arch p2): mynn_pbl.cu default arm moved by the differentiation-tool
     # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-k2arch-cloud-mynn.md. Was 53096ac0.
-    assert hashlib.sha256(source.encode()).hexdigest() == "455c1ff025a2a72253645d270148d5133a28a512da3707450141013f394dc073"
+    # RE-PINNED for 3.0.16: correct-mode MY2 (MYNN_COLUMN_MASS) and its post-conversion entry; the
+    # default arm compiles every entry to the same PTX (receipt named in test_mp8_frozen). Was 455c1ff0.
+    # RE-PINNED for 3.0.18: correct-mode MY3 (MYNN_FILL_HEAT_ONCE) in the tendency kernel; the
+    # default arm compiles every entry to the same PTX (receipt named in test_mp8_frozen). Was e07f4c69.
+    assert hashlib.sha256(source.encode()).hexdigest() == "09cf823f294520f19be0d2923a1aa567212ddd0e76cd654554a1c840c499169a"
 
 
 def test_export_arm_is_the_frozen_sibling_dmp_entry():
     source = _without_gsd41(_export_arm(_read("mynn_pbl.cu"), True))
     # RE-PINNED for 3.0.8 (01): mynn_pbl.cu plume-export DMP entry moved by the differentiation-tool
     # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was a83ed1f7.
-    assert hashlib.sha256(_dmp_entry(source).encode()).hexdigest() == "7c4a137c2649eb381d8ed6ca9899ec6e0246fd98df530f80d5c28651619d6475"
+    # RE-PINNED for 3.0.16: the MYNN_COLUMN_MASS block (gsd_41 only) sits beside the export lines. Was 7c4a137c.
+    assert hashlib.sha256(_dmp_entry(source).encode()).hexdigest() == "f842e9d60fb82f4fc16ab3cc53ae7c72e5b4ad91db017c733a41ab155dee73c5"
 
 
 def test_the_marker_is_actually_exercised():
@@ -148,7 +153,7 @@ def test_default_dmp_still_launches_the_original_module(shape):
         assert namespace["mynn_pbl_kernel"](*args, shape=shape) is original
     assert calls == [("mynn_pbl", "mynn_dmp_mf_columns", shape)] * 2
 
-    assert ('mynn_pbl_kernel("mynn_dmp_mf_columns", bl_mynn_version, '
-            '(nz, 1, ncol))') in core
+    assert ('mynn_pbl_kernel("mynn_dmp_mf_columns", bl_mynn_version, (nz, 1, ncol),\n'
+            '                                 mynn_column_mass=mynn_column_mass)') in core
     assert ('get_kernel("mynn_dmp_sibling", "mynn_dmp_mf_columns", '
             '(nz, 1, ncol))') in core

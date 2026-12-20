@@ -4,9 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 pytestmark=pytest.mark.skipif(os.environ.get('GPUWM_NO_LOCAL_GPU')=='1',reason='CPU-only check')
+import _numerics_child
 @pytest.mark.parametrize('n',[12,24,42,60])
 @pytest.mark.parametrize('co2tf',[0,1])
-def test_full_initialization(n,co2tf):
+def _full_initialization_words(n,co2tf):
  import cupy as cp
  from woof.core.gfdleta import GFDLTables,_OFFSETS,_LAYOUT
  with np.load(Path(__file__).parent/f'fixtures/gfdleta/column/init-{n}.npz') as z:
@@ -16,6 +17,17 @@ def test_full_initialization(n,co2tf):
    bad=np.flatnonzero(got[off:off+count]!=want[off:off+count])
    if len(bad):stats.append((name,len(bad),[(int(k),f'{got[off+k]:08X}',f'{want[off+k]:08X}') for k in bad[:3]]))
   assert not stats,stats
+
+
+# The fixture words are WRF 4.6.1's own. The product reaches them on the WRF-exact
+# route (GPUWM_WRF_EXACT=1: --fmad=false and glibc-faithful math). Default runs
+# use hardware math and FMA contraction by design (docs/public/PHYSICS.md,
+# GFDL-Eta: "Default hardware math deliberately has its own numerics"), so the
+# word check runs in a child that selects WRF-exact numerics before the first
+# compile. Run in the default process it fails on every card.
+def test_full_initialization():
+    _numerics_child.run(__file__, ['_full_initialization_words'], 'strict', '1')
+
 
 def test_conrad_override_cannot_redefine_the_native_table_pin(tmp_path):
  import cupy as cp

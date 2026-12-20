@@ -110,8 +110,9 @@ def discover(row, valid_time):
     parsed = urlparse(base)
     if parsed.scheme != "https" or parsed.username or parsed.password:
         raise ValueError("chemistry listings require credential-free HTTPS")
-    with urlopen(base, timeout=45) as stream:
-        listing = stream.read(16 * 1024 * 1024 + 1)
+    # A transient failure or a listing cut short is fetched again (woof.hex.net_retry).
+    from .net_retry import read_url
+    listing = read_url(base, timeout=45, limit=16 * 1024 * 1024, opener=lambda *a, **k: urlopen(*a, **k))
     if len(listing) > 16 * 1024 * 1024:
         raise ValueError("source listing exceeds 16 MiB")
     parser = _Links()
@@ -143,14 +144,26 @@ def fetch(row, valid_time, destination):
     # partial belongs to its earlier producer and must never be discarded.
     target = part.open("xb")
     try:
-        with target, urlopen(url, timeout=90) as stream:
-            expected = getattr(stream, "headers", {}).get("Content-Length")
-            if getattr(stream, "status", 200) != 200:
-                raise ValueError("chemistry fetch requires a complete HTTP 200 response")
-            shutil.copyfileobj(stream, target, 4 * 1024 * 1024)
-            target.flush()
-            if expected is not None and part.stat().st_size != int(expected):
-                raise ValueError("truncated chemistry response: Content-Length differs from downloaded bytes")
+        from .net_retry import ShortBody, retrying
+
+        def attempt():
+            target.seek(0)
+            target.truncate()
+            with urlopen(url, timeout=90) as stream:
+                expected = getattr(stream, "headers", {}).get("Content-Length")
+                if getattr(stream, "status", 200) != 200:
+                    raise ValueError("chemistry fetch requires a complete HTTP 200 response")
+                shutil.copyfileobj(stream, target, 4 * 1024 * 1024)
+                target.flush()
+                if expected is not None and part.stat().st_size != int(expected):
+                    raise ShortBody(b"", int(expected) - part.stat().st_size)
+
+        # A transient failure or a body cut short is fetched again into the same claimed partial (woof.hex.net_retry).
+        with target:
+            try:
+                retrying(attempt)
+            except ShortBody as error:
+                raise ValueError("truncated chemistry response: Content-Length differs from downloaded bytes") from error
         if part.stat().st_size == 0:
             raise ValueError("empty chemistry source response")
         # Publish without replacing a file another producer created while

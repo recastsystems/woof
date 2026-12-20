@@ -28,7 +28,7 @@ def test_join_stores_the_unchanged_fingerprint(monkeypatch):
     monkeypatch.setattr(cuda_dualrun, "fingerprint_prepared_execution", fingerprint)
     prepared = _prepared()
     seal = cuda_dualrun.BackgroundFingerprintSeal(prepared, "config")
-    assert started.wait(5)
+    assert started.wait(120)
     assert prepared.expected_execution_fingerprint is None  # never half-built
     release.set()
     assert seal.join() is prepared

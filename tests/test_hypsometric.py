@@ -12,6 +12,7 @@ import textwrap
 
 import numpy as np
 import pytest
+from conftest import requires_gpu
 
 from woof.config import RunConfig, load_config
 from woof.core import constants as c
@@ -449,9 +450,9 @@ def test_cpu_opt2_operators_take_the_portable_log1pf(monkeypatch):
 
 
 @pytest.mark.gpu
+@requires_gpu
 def test_device_opt1_key_is_bitwise_inert():
     import cupy as cp
-    from conftest import requires_gpu  # noqa: F401  (collection guard)
     from woof.core.diagnostics import update_diagnostics
     from woof.core.state import init_at_rest
 
@@ -470,6 +471,7 @@ def test_device_opt1_key_is_bitwise_inert():
 
 
 @pytest.mark.gpu
+@requires_gpu
 @pytest.mark.parametrize("opt", [1, 2])
 def test_device_matches_mirror_both_options(opt):
     import cupy as cp

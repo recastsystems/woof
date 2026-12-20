@@ -3,8 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
-SOURCE_EXTENSION_SHA = '5e98f102c26c34362dd8847d6a28bce8e87a247ec03731c3c15a21fec7bd581d'
-DIFFUSION_CACHE_EXTENSION_SHA = "6e6ee83679ba768bd94668fdbecd9a8fe14202a7ce8cf9045c51cde885f1bac6"
+SOURCE_EXTENSION_SHA = '81ece5ad71637ed73853710d1e3efa9dc8256bd354f595248ae11e4822aa386d'
+DIFFUSION_CACHE_EXTENSION_SHA = "2906b676771c16ce069f0c508a73bdf92fdf69a1449619f913daaa64af126a88"
 
 PROOF_SHAS = {
     # Recaptured for the 3.0.0 fix batch after a comment-only glibc_flt32.cuh edit moved smag2d's
@@ -264,7 +264,35 @@ def _source_extension(root, name, before, after, schema=None):
         # (whose dycore.py is the previous seal's after-pin) against 32c0ee8df0, zero differing words in all three
         # families on an RTX 5090 (sm_120), CuPy 14.2.0, NVRTC 13.4, GPUWM_NUMERICS=strict; no pin changes.
         # Previously 143cc666e0.
-        assert replay["base"] == "86fb42f05dc0170d66542529b87289a0e5cb6ef6"
+        # Re-measured for 3.0.15 E3 (12 Dec 2026) after cb694668ea (KF-CuP strict) and 9e9ce3ed86 (one stable function
+        # per symbol) moved the loader: base 32c0ee8df0 (whose loader is the previous seal's after-pin) against
+        # 885bd9d549, zero differing words in all three families on an RTX 5090 (sm_120), CuPy 14.2.0, NVRTC 13.4,
+        # GPUWM_NUMERICS=strict; no pin changes. Previously 86fb42f05d.
+        # Re-measured for 3.0.16 after the wave-30 physics (the closed and w30 kernel forms) moved the loader: base
+        # 5f7936cd94 (whose loader is the previous seal's after-pin) against 130b7a65cc, RTX 5090, NVRTC 13.4,
+        # zero differing words in all three families; no pin changes. Previously 32c0ee8df0.
+        # Re-measured for 3.0.16 after two orchestration sources moved with no kernel change: dycore.py (1a9c40ab88,
+        # seam buffers wait for the kernels that write them; aff9d79b4a and 7abbe19913, one capture scratch array per
+        # stream and shape) and nvrtc_ptx_cache.py (the kernel cache lock): base 130b7a65cc (the tip of the previous
+        # seal) against fd8f9115a4 and again against b9d73504b5, RTX 5090, NVRTC 13.4, GPUWM_NUMERICS=strict, zero
+        # differing words in all three families both times; no pin changes. Previously 5f7936cd94.
+        # Measured again at 745ad008de after the opt-in folds moved dycore.py and acoustic.py (ArWen+ 2d12207820 and
+        # 7b70ee401a, the sixth-order filter bypass fe13acecf0; each off by default): the same base, zero differing
+        # words in all three families; no pin changes.
+        # Re-measured for 3.0.17 after the backward advection tier (f439a880f2: the loader builds the advection
+        # unit's dt < 0 tier in memory; dycore.py runs a negative step inside it, with a8e9a60526) moved the loader
+        # and dycore.py: base 745ad008de (the tip of the previous seal) against af085969d8 (3.0.17 candidate
+        # 39128a515a plus the registry history), RTX 5090, NVRTC 13.4, GPUWM_NUMERICS=strict, zero differing words
+        # in all three families; dycore.py re-earned as a moved source; no pin changes. Previously 130b7a65cc.
+        # Re-measured for 3.0.18 after the opt-in ground-floor tier (4d85f43213) and the tiers above 256 levels
+        # (833e166e5b) moved the loader and acoustic.py, and CuPy 14.3 support (6debea146c) moved nvrtc_ptx_cache.py:
+        # base af085969d8 (the tip of the previous seal) against 55ceebf568, compute 12.0 card, NVRTC 13.4, GPUWM_NUMERICS=strict, zero differing words in all
+        # three families; both re-earned as moved sources; no pin changes. Previously 745ad008de.
+        # Re-measured after 15b9d3fb4c let dycore.step take a forcing window that holds no physics rates under use_theta_m:
+        # base 55ceebf568 (the tip of the previous seal) against dacfa95627, compute 12.0 card, NVRTC 13.4,
+        # GPUWM_NUMERICS=strict, zero differing words in all three families; dycore.py re-earned as a moved source; no pin
+        # changes. Previously af085969d8.
+        assert replay["base"] == "55ceebf5683590e36f5bf398c90212276e60704d"
         assert replay["measurements"] == measured["measurements"]
         assert replay["numerics"] == "strict"
         assert replay["generator"] == "tools/assembled_legacy_replay.py"

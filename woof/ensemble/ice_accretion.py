@@ -22,8 +22,8 @@ def memory_plan(shape):
     """One serialized callback workspace per device and geometry."""
     from woof.ensemble.batch_storage import BatchArraySpec, BatchMemoryPlan
     names = ("T2", "Q2", "PSFC", "U10", "V10", "QRAIN", "QSNOW", "TSK", "QGRAUP",
-             "zero", "previous_rain", *FIELDS, "liquid_out", "horizontal_out", "radial_out",
-             "wetbulb_out", "rate_out")
+             "SNOWNC", "GRAUPELNC", "zero", "previous_rain", "frozen", "previous_frozen", *FIELDS, "liquid_out", "horizontal_out",
+             "radial_out", "wetbulb_out", "rate_out")
     return BatchMemoryPlan(tuple(BatchArraySpec(f"ice:{n}", tuple(shape), "shared") for n in names), reserved_bytes=0)
 
 
@@ -92,6 +92,16 @@ class SavedFrameIce:
         zero.fill(0)
         skin = surface("TSK") if "TSK" in fields else inputs["T2"]
         graupel = surface("QGRAUP") if "QGRAUP" in fields else zero
+        # The model's frozen water (SNOWNC + GRAUPELNC): a cold mix or untyped interval's liquid is freezing rain
+        # (TYPED LIQUIDS, ens-ptype check r3 defect 2); without the snow counter that liquid is left out as before.
+        have_frozen = "SNOWNC" in fields
+        frozen = get("frozen")
+        if have_frozen:
+            xp.copyto(frozen, surface("SNOWNC"))
+            if "GRAUPELNC" in fields:
+                frozen += surface("GRAUPELNC")
+        else:
+            frozen.fill(0)
         prior = self.history.get(key)
         if prior is not None and tick <= prior["tick"]:
             raise ValueError("saved-frame ice clock must advance; duplicate output would double accretion")
@@ -100,6 +110,8 @@ class SavedFrameIce:
             # precipitation/type sample. Keep that uncertainty visible.
             previous_rain = get("previous_rain")
             xp.copyto(previous_rain, rain)
+            previous_frozen = get("previous_frozen")
+            xp.copyto(previous_frozen, frozen)
             previous = tuple(get(name) for name in FIELDS)
             for value in previous:
                 value.fill(0 if tick == 0 else xp.nan)
@@ -110,6 +122,8 @@ class SavedFrameIce:
             self.last_interval = hours
             previous_rain = get("previous_rain")
             previous_rain.set(prior["rain"])
+            previous_frozen = get("previous_frozen")
+            previous_frozen.set(prior["frozen"]) if prior.get("frozen") is not None else previous_frozen.fill(np.nan)
             previous = tuple(get(name) for name in FIELDS)
             for name, value in zip(FIELDS, previous):
                 value.set(prior[name])
@@ -119,9 +133,13 @@ class SavedFrameIce:
             ((count+255)//256,), (256,),
             (rain, previous_rain, *previous,
              inputs["T2"], skin, inputs["Q2"], inputs["PSFC"], inputs["U10"], inputs["V10"],
-             inputs["QRAIN"], inputs["QSNOW"], graupel, *outputs,
-             np.uint64(count), np.float64(hours), np.int32("TSK" in fields)))
+             inputs["QRAIN"], inputs["QSNOW"], graupel, frozen, previous_frozen, *outputs,
+             np.uint64(count), np.float64(hours), np.int32("TSK" in fields), np.int32(have_frozen)))
+        # Without the snow counter the frozen plane is left out, not stored as None: the collector receipt sums every
+        # history array's bytes, and a None stopped finish_run (AttributeError) for a member frame with the ice inputs
+        # and no SNOWNC. The next frame reads its absence as before (previous_frozen NaN).
         self.history[key] = {"tick": tick, "rain": xp.asnumpy(rain),
+                            **({"frozen": xp.asnumpy(frozen)} if have_frozen else {}),
                             **{name: xp.asnumpy(array) for name, array in zip(FIELDS, outputs)}}
         return {**dict(zip(FIELDS, outputs)), "freezing_rain_rate": outputs[4]}
 

@@ -89,53 +89,27 @@ def forecast_directory(scratch):
 # compiles once under flock and peer ranks immediately hit the identical disk entry.
 _FLOCK_MARK = "_hexcore_nvrtc_flock_wrapped"
 _FLOCK_ENV = "WOOF_HEX_NVRTC_FLOCK"
-_FLOCK_THREAD_LOCKS_GUARD = None
-_FLOCK_THREAD_LOCKS: dict[str, object] = {}
-_FLOCK_LOCAL = None
+_FLOCK_WHAT = "a kernel module"
 
 
-def _held_locks() -> set[str]:
-    import threading
-    global _FLOCK_LOCAL
-    if _FLOCK_LOCAL is None:
-        _FLOCK_LOCAL = threading.local()
-    held = getattr(_FLOCK_LOCAL, "held_locks", None)
-    if held is None:
-        held = set()
-        _FLOCK_LOCAL.held_locks = held
-    return held
-
-
-def _get_thread_lock(lock_key: str):
-    import threading
-    global _FLOCK_THREAD_LOCKS_GUARD
-    if _FLOCK_THREAD_LOCKS_GUARD is None:
-        _FLOCK_THREAD_LOCKS_GUARD = threading.Lock()
-    with _FLOCK_THREAD_LOCKS_GUARD:
-        lk = _FLOCK_THREAD_LOCKS.get(lock_key)
-        if lk is None:
-            lk = threading.RLock()
-            _FLOCK_THREAD_LOCKS[lock_key] = lk
-        return lk
+def _held_locks() -> dict:
+    """The kernel locks this thread holds (:func:`woof.hex.kernel_cache_lock.mine`)."""
+    from ..kernel_cache_lock import mine
+    return mine()
 
 
 @contextmanager
 def _nvrtc_module_flock(cache_dir: str | None, key_parts: tuple):
-    """Acquire per-module thread RLock + POSIX fcntl.flock inside ``cache_dir/.nvrtc_locks``.
+    """Hold one module's lock inside ``cache_dir/.nvrtc_locks``, against other processes and threads.
 
-    Tracks currently-held lock paths in ``threading.local()`` so nested re-entry on the same
-    thread (e.g. an outer CuPy compile wrapper calling an inner compile helper for the same
-    module) NEVER opens a second file description and self-deadlocks POSIX ``flock()``.
+    A thread that holds it already goes straight on: CuPy's compile entry is wrapped at more than one
+    layer.  The wait for another holder has an end, and the lock of a run that ended or stopped is taken
+    over (:mod:`woof.hex.kernel_cache_lock`).
     """
     if os.environ.get(_FLOCK_ENV, "1").strip().lower() in {"0", "false", "no", "off"}:
         yield
         return
     if not cache_dir:
-        yield
-        return
-    try:
-        import fcntl
-    except ImportError:
         yield
         return
     import hashlib
@@ -147,45 +121,10 @@ def _nvrtc_module_flock(cache_dir: str | None, key_parts: tuple):
             h.update(repr(part).encode("utf-8", errors="replace"))
         h.update(b"\0")
     digest = h.hexdigest()[:24]
-    lock_dir = os.path.join(str(cache_dir), ".nvrtc_locks")
-    lock_path = os.path.abspath(os.path.join(lock_dir, f"{digest}.lock"))
-    held = _held_locks()
-    if lock_path in held:
-        # Same thread already holds this lockfile's POSIX flock: skip re-opening/re-locking!
+    lock_path = os.path.abspath(os.path.join(str(cache_dir), ".nvrtc_locks", f"{digest}.lock"))
+    from ..kernel_cache_lock import held
+    with held(lock_path, _FLOCK_WHAT):
         yield
-        return
-    tlock = _get_thread_lock(lock_path)
-    with tlock:
-        if lock_path in held:
-            yield
-            return
-        fd = None
-        try:
-            os.makedirs(lock_dir, exist_ok=True)
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o666)
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except OSError:
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                fd = None
-            yield
-            return
-        held.add(lock_path)
-        try:
-            yield
-        finally:
-            held.discard(lock_path)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(fd)
-            except OSError:
-                pass
 
 
 def install_nvrtc_compile_flock(compiler=None) -> bool:

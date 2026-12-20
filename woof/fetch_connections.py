@@ -101,7 +101,7 @@ RESERVE_FRACTION = 5
 #: The share of the box's slots a caller assigned to the fetch running in this context, or None (the
 #: default: the share is sized from the slots free now).  The ensemble door sets it in each member
 #: download's own thread (woof.ensemble.recipe_door._DownloadAdmission).  THE BREAKAGE IT PREVENTS (WOOF
-#: run_d69fe03b6b76beae, ICON-EU time-lagged x7, 26 Nov 2026): downloads started a few seconds apart sized
+#: the recorded run, ICON-EU time-lagged x7, 26 Nov 2026): downloads started a few seconds apart sized
 #: their pools from the sockets free at their start, so five of seven members fetched 879 objects one at a
 #: time and the run spent 1,754 s fetching what one member fetches in 68-155 s.
 ASSIGNED_SHARE: contextvars.ContextVar = contextvars.ContextVar("gpuwm_fetch_assigned_share", default=None)

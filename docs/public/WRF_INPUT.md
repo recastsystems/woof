@@ -42,3 +42,38 @@ ten minutes and 11 history frames; the standard moist pair completes thirty
 minutes, 150 steps and 31 frames. Shared linear and nonlinear forcing also pass
 an actual resident versus streamed dycore comparison. Other layouts and physics retain their capability checks;
 this witness does not certify all combinations.
+
+## Experimental along-edge interpolation
+
+With hourly WRF boundary records, try quarter-hourly estimates of water
+vapor, potential temperature and horizontal wind on the outer domain.
+
+```sh
+woof run --wrfinput /path/to/wrf-run --edge-advect-minutes 15 --outdir out/advected
+```
+
+The option is off by default. Use a positive whole number of minutes that
+divides each source interval into at least two parts. The GPU traces samples
+in both directions along the edge using the mean tangential wind at each
+level. It blends the samples in time and retains the supplied endpoints.
+The translation fades near corners. Mass, geopotential and any other linear
+tables keep their original rates. The shorter intervals also change when the
+boundary clock resets and when any active condensate hold is evaluated.
+
+These are estimates from the supplied records. The method cannot recover
+features outside the boundary strips or measure motion across them. It uses
+additional memory for the intermediate tables. It refuses nonlinear
+moist-to-dry boundary conversion because splitting that conversion into
+linear segments would change the temperature law. See `edge_advection` in
+`input/wrf-import.json` and `input.source_identity` in the run receipt.
+
+In a 3 km forecast, 15-minute estimates shortened a straight rain band
+at hour ten from 209 km to 166 km. The band remained visible.
+
+## Experimental vapor relaxation
+
+`woof run --wrfinput DIR --outdir OUT --qv-relaxation-mass step_start`
+pairs vapor with dry mass at the start of a step during relaxation.
+The default is `standard`. The same 3 km test with this option alone
+kept the hour-ten band at 209 km. See [vapor relaxation](../vapor-relaxation.md)
+for the mass calculation and restart rules.

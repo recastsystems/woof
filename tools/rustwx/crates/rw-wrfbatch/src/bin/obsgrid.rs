@@ -77,8 +77,7 @@ fn parse_args() -> Result<Invocation, String> {
     let mut radar: Option<usize> = None;
     let mut rings_km: Vec<f64> = Vec::new();
     let mut sites = false;
-    let mut width = 1_200u32;
-    let mut height = 900u32;
+    let (mut width, mut height) = (None, None);
     let mut source_label = "NEXRAD Level-II (gridded)".to_string();
     let mut overlays_path: Option<PathBuf> = None;
     let mut annotate_path: Option<PathBuf> = None;
@@ -114,14 +113,14 @@ fn parse_args() -> Result<Invocation, String> {
             }
             "--sites" => sites = true,
             "--width" => {
-                width = value()?
+                width = Some(value()?
                     .parse()
-                    .map_err(|err| format!("invalid --width: {err}"))?
+                    .map_err(|err| format!("invalid --width: {err}"))?)
             }
             "--height" => {
-                height = value()?
+                height = Some(value()?
                     .parse()
-                    .map_err(|err| format!("invalid --height: {err}"))?
+                    .map_err(|err| format!("invalid --height: {err}"))?)
             }
             "--source-label" => source_label = value()?,
             "--overlays" => overlays_path = Some(PathBuf::from(value()?)),
@@ -148,6 +147,8 @@ fn parse_args() -> Result<Invocation, String> {
             ));
         }
     }
+    // No size: the canvas is planned from the observation grid.
+    let (width, height) = rw_wrfbatch::panel::canvas_size(width, height, (1_200, 900));
     // Rings without sites is a legitimate request (planning circles with
     // no clutter) but sites without rings is the common one, so neither
     // implies the other and both are stated.

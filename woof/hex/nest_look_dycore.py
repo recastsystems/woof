@@ -1,6 +1,6 @@
 """``[hex_nests]`` sources both physics routes form from the hex dycore's own resident arrays.
 
-THE BREAKAGE THIS PREVENTS (WOOF owner canary run_9948508bd7cfdee3, 2026-10-29): the trigger
+THE BREAKAGE THIS PREVENTS (WOOF owner a trial run, 2026-10-29): the trigger
 table (``data/nest-trigger-fields.v1.json``) offers ``wmax`` (source ``w``), ``mucape``
 (``cape``) and ``uh25`` (``updraft_helicity_max``), and the WOOF Hex form offers Updraft and
 CAPE chips, but both routes passed ``refl10cm`` as their only source.  Every such table was

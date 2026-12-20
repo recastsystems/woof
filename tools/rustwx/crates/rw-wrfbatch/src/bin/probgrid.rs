@@ -140,8 +140,7 @@ fn parse_args() -> Result<Invocation, String> {
     let mut vars = String::new();
     let mut scale = "severe".to_string();
     let mut domain = "native_grid".to_string();
-    let mut width = 1200u32;
-    let mut height = 900u32;
+    let (mut width, mut height) = (None, None);
     let mut source_label = "WOOF".to_string();
     let mut overlays_path: Option<PathBuf> = None;
     let mut annotate_path: Option<PathBuf> = None;
@@ -154,8 +153,8 @@ fn parse_args() -> Result<Invocation, String> {
             "--vars" => vars = value()?,
             "--scale" => scale = value()?,
             "--domain" => domain = value()?,
-            "--width" => width = value()?.parse().map_err(|err| format!("invalid --width: {err}"))?,
-            "--height" => height = value()?.parse().map_err(|err| format!("invalid --height: {err}"))?,
+            "--width" => width = Some(value()?.parse().map_err(|err| format!("invalid --width: {err}"))?),
+            "--height" => height = Some(value()?.parse().map_err(|err| format!("invalid --height: {err}"))?),
             "--source-label" => source_label = value()?,
             "--overlays" => overlays_path = Some(PathBuf::from(value()?)),
             "--annotate" => annotate_path = Some(PathBuf::from(value()?)),
@@ -176,6 +175,8 @@ fn parse_args() -> Result<Invocation, String> {
     if vars.is_empty() {
         return Err("--vars names no variable".to_string());
     }
+    // No size: the canvas is planned from the probability grid.
+    let (width, height) = rw_wrfbatch::panel::canvas_size(width, height, (1200, 900));
     Ok(Invocation::Run(Box::new(Args {
         grid: grid.ok_or("--grid is required")?,
         out_dir: out_dir.ok_or("--out-dir is required")?,

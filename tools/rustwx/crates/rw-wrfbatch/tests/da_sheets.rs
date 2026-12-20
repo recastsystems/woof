@@ -137,12 +137,20 @@ fn failure(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn sheet_size(columns: u32, rows: u32) -> (u32, u32) {
+/// Assert the sheet at `png` holds `columns` x `rows` panels and `extra` rows under them.
+///
+/// Since 3.0.16 a panel whose header its rows would cut is drawn with the header laid out whole, on a canvas taller
+/// than the WIDTH x HEIGHT asked for by the rows that takes, and every cell of its sheet is as tall as its tallest
+/// panel, each panel standing at its cell's bottom (compare::compose_sheet_rows). The sheet is the header band, the
+/// cells, the gutters and the extra rows exactly: WIDTH wide cells, and one cell height, never less than HEIGHT, that
+/// divides what the rest leaves.
+fn assert_sheet(png: &Path, columns: u32, rows: u32, extra: u32) {
     let metrics = rw_wrfbatch::compare::sheet_metrics(WIDTH);
-    (
-        columns * WIDTH + (columns - 1) * metrics.gap,
-        metrics.header_height + rows * HEIGHT + (rows - 1) * metrics.gap,
-    )
+    let (width, height) = image::image_dimensions(png).unwrap();
+    assert_eq!(width, columns * WIDTH + (columns - 1) * metrics.gap, "{}", png.display());
+    let cells = height.checked_sub(metrics.header_height + (rows - 1) * metrics.gap + extra).unwrap_or(0);
+    assert!(cells % rows == 0 && cells / rows >= HEIGHT,
+            "{}: {height} rows do not hold {rows} row(s) of one cell height of at least {HEIGHT}", png.display());
 }
 
 fn s(path: &Path) -> &str {
@@ -171,7 +179,7 @@ fn increment_sheet_draws_prior_posterior_and_their_difference() {
     ]);
     let (_, png, receipt) = ok(&output);
     assert_eq!(png.file_name().unwrap(), "inc.png");
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(3, 4));
+    assert_sheet(&png, 3, 4, 0);
     let rows = receipt["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 4, "two fields at two heights");
     assert_eq!(rows[0]["level"], "1000 m AGL");
@@ -200,7 +208,7 @@ fn increment_input_is_drawn_without_state_offsets_and_refusals_are_named() {
         "--width", &width, "--height", &height,
     ]);
     let (_, png, receipt) = ok(&output);
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(1, 1));
+    assert_sheet(&png, 1, 1, 0);
     let stats = &receipt["rows"][0]["increment"];
     assert_eq!(stats["max"], 1.5, "theta's 300 K is a state offset, not part of an increment");
     assert_eq!(stats["min"], -0.5);
@@ -212,7 +220,7 @@ fn increment_input_is_drawn_without_state_offsets_and_refusals_are_named() {
     let (_, png, receipt) = ok(&rw_compare(&["--mode", "increment", "--out-dir", s(&out), "--name", "grid",
         "--field", "qv,theta", "--height-agl", "1000,2000,3000", "--increment", s(&increment),
         "--width", &width, "--height", &height]));
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(3, 2));
+    assert_sheet(&png, 3, 2, 0);
     let cells = receipt["rows"].as_array().unwrap();
     assert_eq!(cells.len(), 6);
     assert_eq!(cells[3]["level"], "1000 m AGL");
@@ -256,7 +264,7 @@ fn spread_sheet_reports_the_member_standard_deviation() {
         "--mode", "spread", "--out-dir", s(&dir.join("out")), "--members", s(&dir.join("m_*.nc")),
         "--field", "refc", "--columns", "pmm,mean,spread", "--width", &width, "--height", &height,
     ]));
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(3, 1));
+    assert_sheet(&png, 3, 1, 0);
     let row = &receipt["rows"][0];
     assert_eq!(row["level"], "column maximum");
     assert!((row["spread"]["mean"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{row}");
@@ -286,7 +294,7 @@ fn stamp_sheet_lays_out_stamps_paintball_maximum_and_pmm() {
         "--width", &width, "--height", &height,
     ]));
     // Two stamps, paintball at 35 and 45 dBZ, the maximum and the PMM.
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(6, 2));
+    assert_sheet(&png, 6, 2, 0);
     assert_eq!(receipt["thresholds"], serde_json::json!([35.0, 45.0]));
     assert_eq!(receipt["rows"][0]["member_numbers"], serde_json::json!([0, 1, 2, 3]));
     assert!(stdout.contains("PAINTBALL_LEGEND\t0=#1f77b4 1=#aec7e8"), "{stdout}");
@@ -311,7 +319,7 @@ fn omb_sheet_marks_rejected_observations_and_splits_types() {
         "--mode", "omb", "--out-dir", s(&dir.join("out")), "--obs", s(&obs), "--grid", s(&grid),
         "--width", &width, "--height", &height,
     ]));
-    assert_eq!(image::image_dimensions(&png).unwrap(), sheet_size(2, 1));
+    assert_sheet(&png, 2, 1, 0);
     let panels = receipt["panels"].as_array().unwrap();
     assert_eq!(panels[0]["type"], "temperature_2m");
     assert_eq!((panels[0]["used"].as_u64(), panels[0]["rejected"].as_u64()), (Some(2), Some(1)));
@@ -323,8 +331,7 @@ fn omb_sheet_marks_rejected_observations_and_splits_types() {
         "--mode", "omb", "--out-dir", s(&dir.join("out")), "--obs", s(&obs), "--background", s(&grid),
         "--field", "refc", "--types", "temperature_2m", "--name", "over", "--width", &width, "--height", &height,
     ]));
-    let (w, h) = sheet_size(1, 1);
-    assert_eq!(image::image_dimensions(&png).unwrap(), (w, h + 78));
+    assert_sheet(&png, 1, 1, 78);
     let refused = failure(&rw_compare(&["--mode", "omb", "--out-dir", s(&dir.join("out")), "--obs", s(&obs),
         "--grid", s(&grid), "--all"]));
     assert!(refused.contains("one unit"), "{refused}");

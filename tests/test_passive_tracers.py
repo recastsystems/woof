@@ -89,11 +89,13 @@ def test_held_pbl_rates_are_checkpointed_and_missing_rate_fails(monkeypatch):
 
 def test_selectors_refuse_other_native_packages_and_operators():
     for changes, message in ((dict(tracer_opt=1), "non-Chem"),
-                             (dict(tracer_opt=2, tracer_adv_opt=2), "monotonic"),
-                             (dict(tracer_opt=2, open_x=True), "open-boundary PD")):
+                             (dict(tracer_opt=2, tracer_adv_opt=2), "monotonic")):
         with pytest.raises(ValueError, match=message):
             validate_passive_tracers(_cfg(**changes))
     validate_passive_tracers(_cfg(tracer_opt=2))  # no PBL: native no-op
+    # 3.0.16: the positive-definite final stage carries WRF's open edge
+    # blocks (moist.add_open_pd_boundary_terms), so open domains are taken.
+    validate_passive_tracers(_cfg(tracer_opt=2, open_x=True))
 
 
 def test_stock_namelist_import_keeps_domain_tracer_controls(tmp_path):

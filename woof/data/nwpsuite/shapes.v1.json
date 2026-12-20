@@ -5,7 +5,8 @@
       "engine": "gpuwm-hex",
       "door": "woof hex forecast",
       "argv_template": [
-        "gpuwm-hex",
+        "woof",
+        "hex",
         "forecast",
         "--mesh",
         "{mesh}",
@@ -466,7 +467,8 @@
       "engine": "gpuwm-hex",
       "door": "woof hex ensemble",
       "argv_template": [
-        "gpuwm-hex",
+        "woof",
+        "hex",
         "ensemble",
         "--manifest",
         "{prepared.manifest}",
@@ -648,7 +650,8 @@
       "engine": "gpuwm-hex",
       "door": "woof hex forecast",
       "argv_template": [
-        "gpuwm-hex",
+        "woof",
+        "hex",
         "forecast",
         "--mesh",
         "{mesh}",
@@ -1109,7 +1112,8 @@
       "engine": "gpuwm-hex",
       "door": "woof hex forecast",
       "argv_template": [
-        "gpuwm-hex",
+        "woof",
+        "hex",
         "forecast",
         "--mesh",
         "{mesh}",
@@ -1570,7 +1574,7 @@
       "engine": "gpuwm-hex",
       "door": "woof preset run",
       "argv_template": [
-        "gpuwm",
+        "woof",
         "preset",
         "run",
         "{preset}",
@@ -1629,13 +1633,13 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:213"
+          "source": "woof/model_presets.py:213"
         },
         "mesh": {
           "type": "string",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/model_presets.py:215",
+          "source": "woof/model_presets.py:215",
           "row_key": "mesh",
           "unit": "identity"
         },
@@ -1643,13 +1647,13 @@
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:218"
+          "source": "woof/model_presets.py:218"
         },
         "init-source": {
           "type": "string",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/model_presets.py:219",
+          "source": "woof/model_presets.py:219",
           "row_key": "ic",
           "unit": "source"
         },
@@ -1657,7 +1661,7 @@
           "type": "number",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/model_presets.py:220",
+          "source": "woof/model_presets.py:220",
           "row_key": "cycle.lead",
           "unit": "h"
         },
@@ -1665,55 +1669,55 @@
           "type": "integer",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:221"
+          "source": "woof/model_presets.py:221"
         },
         "card": {
           "type": "string",
           "action": "store",
           "admission": "placement",
-          "source": "gpuwm/model_presets.py:222"
+          "source": "woof/model_presets.py:222"
         },
         "fingerprint-every": {
           "type": "integer",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:223"
+          "source": "woof/model_presets.py:223"
         },
         "grid": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         },
         "static": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         },
         "init": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         },
         "lbc-dir": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         },
         "invariant": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         },
         "out": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/model_presets.py:227"
+          "source": "woof/model_presets.py:227"
         }
       }
     },
@@ -1721,7 +1725,7 @@
       "engine": "gpuwm",
       "door": "woof run-plan",
       "argv_template": [
-        "gpuwm",
+        "woof",
         "run-plan",
         "{run_plan}"
       ],
@@ -1751,7 +1755,7 @@
         "run_plan"
       ],
       "alternate_argv_template": [
-        "gpuwm",
+        "woof",
         "go",
         "{derived_config}",
         "--cycle",
@@ -1764,169 +1768,169 @@
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6618"
+          "source": "woof/go_cli.py:6618"
         },
         "warm-kernels": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6620"
+          "source": "woof/go_cli.py:6620"
         },
         "static-cache-root": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6622"
+          "source": "woof/go_cli.py:6622"
         },
         "static-cache-key": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6624"
+          "source": "woof/go_cli.py:6624"
         },
         "readiness-fold": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6626"
+          "source": "woof/go_cli.py:6626"
         },
         "live-products-width": {
           "type": "integer",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6628"
+          "source": "woof/go_cli.py:6628"
         },
         "outdir": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6633"
+          "source": "woof/go_cli.py:6633"
         },
         "restart": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6641"
+          "source": "woof/go_cli.py:6641"
         },
         "prepare-only": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6646"
+          "source": "woof/go_cli.py:6646"
         },
         "tiles": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6648"
+          "source": "woof/go_cli.py:6648"
         },
         "prepared-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6657"
+          "source": "woof/go_cli.py:6657"
         },
         "wps-namelist": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6660"
+          "source": "woof/go_cli.py:6660"
         },
         "data-dir": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6663"
+          "source": "woof/go_cli.py:6663"
         },
         "geog-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6667"
+          "source": "woof/go_cli.py:6667"
         },
         "transport": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6671"
+          "source": "woof/go_cli.py:6671"
         },
         "cycle": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6676"
+          "source": "woof/go_cli.py:6676"
         },
         "whole-cycle": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6684"
+          "source": "woof/go_cli.py:6684"
         },
         "late-after-minutes": {
           "type": "number",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6689"
+          "source": "woof/go_cli.py:6689"
         },
         "readiness": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6695"
+          "source": "woof/go_cli.py:6695"
         },
         "no-probe": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6699"
+          "source": "woof/go_cli.py:6699"
         },
         "supplement": {
           "type": "string",
           "action": "append",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6702"
+          "source": "woof/go_cli.py:6702"
         },
         "products": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6713"
+          "source": "woof/go_cli.py:6713"
         },
         "no-verify-visuals": {
           "type": "boolean",
           "action": "store_false",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6721"
+          "source": "woof/go_cli.py:6721"
         },
         "grib2": {
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6723"
+          "source": "woof/go_cli.py:6723"
         },
         "section": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6731"
+          "source": "woof/go_cli.py:6731"
         },
         "keep-checkpoints": {
           "type": "integer",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6742"
+          "source": "woof/go_cli.py:6742"
         },
         "dry-run": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6748"
+          "source": "woof/go_cli.py:6748"
         },
         "devices": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/go_cli.py:6751",
+          "source": "woof/go_cli.py:6751",
           "row_key": "cards",
           "unit": "count"
         },
@@ -1934,31 +1938,31 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6753"
+          "source": "woof/go_cli.py:6753"
         },
         "recipe": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:125"
+          "source": "woof/ensemble/door.py:125"
         },
         "trajectories": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:133"
+          "source": "woof/ensemble/door.py:133"
         },
         "restart-roster": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:140"
+          "source": "woof/ensemble/door.py:140"
         },
         "members": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/ensemble/door.py:142",
+          "source": "woof/ensemble/door.py:142",
           "row_key": "members",
           "unit": "count"
         },
@@ -1966,7 +1970,7 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/ensemble/door.py:144"
+          "source": "woof/ensemble/door.py:144"
         }
       }
     },
@@ -1974,7 +1978,7 @@
       "engine": "gpuwm",
       "door": "woof ensemble",
       "argv_template": [
-        "gpuwm",
+        "woof",
         "run-plan",
         "{run_plan}"
       ],
@@ -2005,7 +2009,7 @@
         "run_plan"
       ],
       "alternate_argv_template": [
-        "gpuwm",
+        "woof",
         "go",
         "{derived_config}",
         "--cycle",
@@ -2022,169 +2026,169 @@
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6618"
+          "source": "woof/go_cli.py:6618"
         },
         "warm-kernels": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6620"
+          "source": "woof/go_cli.py:6620"
         },
         "static-cache-root": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6622"
+          "source": "woof/go_cli.py:6622"
         },
         "static-cache-key": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6624"
+          "source": "woof/go_cli.py:6624"
         },
         "readiness-fold": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6626"
+          "source": "woof/go_cli.py:6626"
         },
         "live-products-width": {
           "type": "integer",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6628"
+          "source": "woof/go_cli.py:6628"
         },
         "outdir": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6633"
+          "source": "woof/go_cli.py:6633"
         },
         "restart": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6641"
+          "source": "woof/go_cli.py:6641"
         },
         "prepare-only": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6646"
+          "source": "woof/go_cli.py:6646"
         },
         "tiles": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6648"
+          "source": "woof/go_cli.py:6648"
         },
         "prepared-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6657"
+          "source": "woof/go_cli.py:6657"
         },
         "wps-namelist": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6660"
+          "source": "woof/go_cli.py:6660"
         },
         "data-dir": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6663"
+          "source": "woof/go_cli.py:6663"
         },
         "geog-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6667"
+          "source": "woof/go_cli.py:6667"
         },
         "transport": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6671"
+          "source": "woof/go_cli.py:6671"
         },
         "cycle": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6676"
+          "source": "woof/go_cli.py:6676"
         },
         "whole-cycle": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6684"
+          "source": "woof/go_cli.py:6684"
         },
         "late-after-minutes": {
           "type": "number",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6689"
+          "source": "woof/go_cli.py:6689"
         },
         "readiness": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6695"
+          "source": "woof/go_cli.py:6695"
         },
         "no-probe": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6699"
+          "source": "woof/go_cli.py:6699"
         },
         "supplement": {
           "type": "string",
           "action": "append",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6702"
+          "source": "woof/go_cli.py:6702"
         },
         "products": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6713"
+          "source": "woof/go_cli.py:6713"
         },
         "no-verify-visuals": {
           "type": "boolean",
           "action": "store_false",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6721"
+          "source": "woof/go_cli.py:6721"
         },
         "grib2": {
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6723"
+          "source": "woof/go_cli.py:6723"
         },
         "section": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6731"
+          "source": "woof/go_cli.py:6731"
         },
         "keep-checkpoints": {
           "type": "integer",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6742"
+          "source": "woof/go_cli.py:6742"
         },
         "dry-run": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6748"
+          "source": "woof/go_cli.py:6748"
         },
         "devices": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/go_cli.py:6751",
+          "source": "woof/go_cli.py:6751",
           "row_key": "cards_per_member",
           "unit": "count"
         },
@@ -2192,31 +2196,31 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6753"
+          "source": "woof/go_cli.py:6753"
         },
         "recipe": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:125"
+          "source": "woof/ensemble/door.py:125"
         },
         "trajectories": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:133"
+          "source": "woof/ensemble/door.py:133"
         },
         "restart-roster": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:140"
+          "source": "woof/ensemble/door.py:140"
         },
         "members": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/ensemble/door.py:142",
+          "source": "woof/ensemble/door.py:142",
           "row_key": "members",
           "unit": "count"
         },
@@ -2224,7 +2228,7 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/ensemble/door.py:144"
+          "source": "woof/ensemble/door.py:144"
         }
       }
     },
@@ -2232,7 +2236,7 @@
       "engine": "gpuwm",
       "door": "woof run-plan",
       "argv_template": [
-        "gpuwm",
+        "woof",
         "run-plan",
         "{run_plan}"
       ],
@@ -2267,169 +2271,169 @@
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6618"
+          "source": "woof/go_cli.py:6618"
         },
         "warm-kernels": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6620"
+          "source": "woof/go_cli.py:6620"
         },
         "static-cache-root": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6622"
+          "source": "woof/go_cli.py:6622"
         },
         "static-cache-key": {
           "type": "string",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6624"
+          "source": "woof/go_cli.py:6624"
         },
         "readiness-fold": {
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6626"
+          "source": "woof/go_cli.py:6626"
         },
         "live-products-width": {
           "type": "integer",
           "action": "store",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6628"
+          "source": "woof/go_cli.py:6628"
         },
         "outdir": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6633"
+          "source": "woof/go_cli.py:6633"
         },
         "restart": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6641"
+          "source": "woof/go_cli.py:6641"
         },
         "prepare-only": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6646"
+          "source": "woof/go_cli.py:6646"
         },
         "tiles": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6648"
+          "source": "woof/go_cli.py:6648"
         },
         "prepared-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6657"
+          "source": "woof/go_cli.py:6657"
         },
         "wps-namelist": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6660"
+          "source": "woof/go_cli.py:6660"
         },
         "data-dir": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6663"
+          "source": "woof/go_cli.py:6663"
         },
         "geog-root": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6667"
+          "source": "woof/go_cli.py:6667"
         },
         "transport": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6671"
+          "source": "woof/go_cli.py:6671"
         },
         "cycle": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6676"
+          "source": "woof/go_cli.py:6676"
         },
         "whole-cycle": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6684"
+          "source": "woof/go_cli.py:6684"
         },
         "late-after-minutes": {
           "type": "number",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6689"
+          "source": "woof/go_cli.py:6689"
         },
         "readiness": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6695"
+          "source": "woof/go_cli.py:6695"
         },
         "no-probe": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6699"
+          "source": "woof/go_cli.py:6699"
         },
         "supplement": {
           "type": "string",
           "action": "append",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6702"
+          "source": "woof/go_cli.py:6702"
         },
         "products": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6713"
+          "source": "woof/go_cli.py:6713"
         },
         "no-verify-visuals": {
           "type": "boolean",
           "action": "store_false",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6721"
+          "source": "woof/go_cli.py:6721"
         },
         "grib2": {
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6723"
+          "source": "woof/go_cli.py:6723"
         },
         "section": {
           "type": "string",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6731"
+          "source": "woof/go_cli.py:6731"
         },
         "keep-checkpoints": {
           "type": "integer",
           "action": "store",
           "admission": "passthrough",
-          "source": "gpuwm/go_cli.py:6742"
+          "source": "woof/go_cli.py:6742"
         },
         "dry-run": {
           "type": "boolean",
           "action": "store_true",
           "admission": "rate",
-          "source": "gpuwm/go_cli.py:6748"
+          "source": "woof/go_cli.py:6748"
         },
         "devices": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/go_cli.py:6751",
+          "source": "woof/go_cli.py:6751",
           "row_key": "cards",
           "unit": "count"
         },
@@ -2437,31 +2441,31 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "refuse",
-          "source": "gpuwm/go_cli.py:6753"
+          "source": "woof/go_cli.py:6753"
         },
         "recipe": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:125"
+          "source": "woof/ensemble/door.py:125"
         },
         "trajectories": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:133"
+          "source": "woof/ensemble/door.py:133"
         },
         "restart-roster": {
           "type": "string",
           "action": "store",
           "admission": "rate",
-          "source": "gpuwm/ensemble/door.py:140"
+          "source": "woof/ensemble/door.py:140"
         },
         "members": {
           "type": "integer",
           "action": "store",
           "admission": "row",
-          "source": "gpuwm/ensemble/door.py:142",
+          "source": "woof/ensemble/door.py:142",
           "row_key": "members",
           "unit": "count"
         },
@@ -2469,7 +2473,7 @@
           "type": "boolean",
           "action": "store_true",
           "admission": "passthrough",
-          "source": "gpuwm/ensemble/door.py:144"
+          "source": "woof/ensemble/door.py:144"
         }
       }
     }

@@ -1,0 +1,35 @@
+{
+  "source": "gpuwm/core/kernels/pbl3d.cu",
+  "source_sha256": "8e15d4ec1ac261eaa829f2d4acc74a7d5d40e34479602fcd8d87bc9e583cdf7d",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "pbl3d_qke",
+      "tl_name": "pbl3d_qke_tl",
+      "ad_name": "pbl3d_qke_ad",
+      "args": [
+        {"name": "u", "type": "real", "role": "in", "array_id": 0},
+        {"name": "v", "type": "real", "role": "in", "array_id": 1},
+        {"name": "th", "type": "real", "role": "in", "array_id": 2},
+        {"name": "qv", "type": "real", "role": "in", "array_id": 3},
+        {"name": "zw", "type": "real", "role": "in", "array_id": 4},
+        {"name": "pblh", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msf", "type": "real", "role": "in", "array_id": 6},
+        {"name": "qke", "type": "real", "role": "in", "array_id": 7},
+        {"name": "out", "type": "real", "role": "out"},
+        {"name": "dx", "type": "real", "role": "passive_scalar"},
+        {"name": "dt", "type": "real", "role": "passive_scalar"},
+        {"name": "c_h", "type": "real", "role": "passive_scalar"},
+        {"name": "k_max", "type": "real", "role": "passive_scalar"},
+        {"name": "strength", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "advect", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_x", "type": "int", "role": "passive_scalar"},
+        {"name": "wrap_y", "type": "int", "role": "passive_scalar"},
+        {"name": "level0", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use chrono::{Datelike, NaiveDate};
 use rustwx_render::{
     Rgba, RgbaImage, draw_circle_fill_aa, draw_circle_stroke_aa, draw_line_aa_width,
-    draw_polyline_aa, draw_text, draw_text_bold, draw_wind_barb, fill_polygon, text_width,
+    draw_polyline_aa, draw_text, draw_text_bold, draw_wind_barb_sided, fill_polygon, text_width,
     text_width_bold,
 };
 use rayon::prelude::*;
@@ -634,6 +634,11 @@ fn draw_hodograph(img: &mut RgbaImage, rect: (f64, f64, f64, f64), w: &WindProfi
     }
 }
 
+/// Whether a point's barbs have their feathers on the southern side: south of the equator, as the maps beside it do.
+fn barbs_southern(point: &PointSpec) -> bool {
+    point.lat < 0.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_sounding(
     path: &Path,
@@ -823,7 +828,7 @@ fn draw_sounding(
             continue;
         }
         last_y = y;
-        draw_wind_barb(&mut img, bx, y, c.u[k] * KNOTS, c.v[k] * KNOTS, INK, 34.0, 2);
+        draw_wind_barb_sided(&mut img, bx, y, c.u[k] * KNOTS, c.v[k] * KNOTS, INK, 34.0, 2, barbs_southern(point));
     }
     draw_text(&mut img, "Wind (kt)", bx as i32 - 30, rect.3 as i32 + 8, SUBTLE, 2);
 
@@ -1053,7 +1058,7 @@ fn draw_meteogram(
     let every = (s.leads_h.len() / 24).max(1);
     for (i, x) in xs.iter().enumerate() {
         if i % every == 0 {
-            draw_wind_barb(&mut img, *x, p.y0 + 32.0, s.u10_kt[i], s.v10_kt[i], INK, 26.0, 2);
+            draw_wind_barb_sided(&mut img, *x, p.y0 + 32.0, s.u10_kt[i], s.v10_kt[i], INK, 26.0, 2, barbs_southern(point));
         }
     }
 
@@ -1618,6 +1623,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The soundings and meteograms of a southern point have the barbs of the maps beside them.
+    #[test]
+    fn a_point_south_of_the_equator_draws_southern_barbs() {
+        let points = parse_points("Suva@-18.14,178.44;Matroosberg@-33.39,19.68;Singapore@1.35,103.82").unwrap();
+        let southern: Vec<bool> = points.iter().map(barbs_southern).collect();
+        assert_eq!(southern, vec![true, true, false]);
+    }
 
     #[test]
     fn a_column_frame_is_in_the_sounding_windows_units_and_shape() {

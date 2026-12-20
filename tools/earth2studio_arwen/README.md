@@ -26,7 +26,7 @@ own CUDA stack). Install this package beside Earth2Studio and tell it where
 woof is:
 
 ```sh
-pip install earth2studio-arwen            # in the Earth2Studio environment
+pip install ./tools/earth2studio_arwen    # from a woof checkout, in the Earth2Studio environment
 export WOOF_PYTHON=/path/to/gpuwm-env/bin/python   # where `pip install recast-woof[all-cu13]` ran
 export GPUWM_CASE_DATA_ROOT=/path/to/case-data      # woof's static geography (WPS_GEOG) lives here
 ```

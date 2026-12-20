@@ -109,6 +109,11 @@ _BATCH007_DEFAULTS = {'tracer_opt': 0,
  'opt_tksno': 1,
  'noahmp_snow_tinit': 2,
  'noahmp_wetland': 0,
+ # The experimental physics options (woof.core.pbl3d, cloud_shadow3d,
+ # p3_wet_ice): keyword-only, off.
+ 'pbl3d_opt': 0,
+ 'cloud_shadow_3d': 0,
+ 'p3_wet_ice_refl': 0,
  'snicar_solarspec_opt': 0,
  'snicar_bandnumber_opt': 2,
  'snicar_solver_opt': 1,
@@ -360,10 +365,29 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     assert groundwater.kw_only and groundwater.default == 30.0
     assert names.index("wtddt")==names.index("opt_tdrn")+1
     names.remove("wtddt")
+    assert names.pop() == "vinterp_ground_floor"
+    assert RunConfig.__dataclass_fields__["vinterp_ground_floor"].default is False
+    assert RunConfig.__dataclass_fields__["vinterp_ground_floor"].kw_only
+    # Theta relaxed on inflow cells only (experimental, opt-in): off,
+    # keyword-only, appended last.
+    assert names.pop() == "relax_theta_inflow_only"
+    assert RunConfig.__dataclass_fields__["relax_theta_inflow_only"].default is False
+    assert RunConfig.__dataclass_fields__["relax_theta_inflow_only"].kw_only
+    assert names.pop() == "rain_mix6_off"
+    assert RunConfig.__dataclass_fields__["rain_mix6_off"].default is False
+    assert RunConfig.__dataclass_fields__["rain_mix6_off"].kw_only
     for name, default in _BATCH007_DEFAULTS.items():
         field = RunConfig.__dataclass_fields__[name]
         assert field.kw_only and field.default == default, name
     names = [name for name in names if name not in _BATCH007_DEFAULTS]
+    assert names.pop() == "qv_relaxation_mass"
+    vapor = RunConfig.__dataclass_fields__["qv_relaxation_mass"]
+    assert vapor.kw_only and vapor.default == "standard"
+    # The RUC snow energy closure (experimental, opt-in): off, keyword-only,
+    # appended last.
+    assert names.pop() == "ruc_snow_closure"
+    assert RunConfig.__dataclass_fields__["ruc_snow_closure"].default is False
+    assert RunConfig.__dataclass_fields__["ruc_snow_closure"].kw_only
     # The lateral-boundary hydrometeor envelope (ARWEN item 10): 25 km, the
     # constant every earlier run served with, keyword-only, appended last.
     assert names.pop() == "lbc_hydrometeor_envelope_km"
@@ -575,6 +599,12 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     from woof import correct_mode
     assert names[-4:] == ['sf_ocean_physics', 'oml_hml0', 'oml_gamma', 'oml_relaxation_time']
     names = names[:-4]
+    # 3.0.18 MY3 (MYNN repair fill heat), keyword-only like HN1.
+    assert names.pop() == 'mynn_fill_heat_once'
+    assert RunConfig.__dataclass_fields__['mynn_fill_heat_once'].kw_only
+    # 3.0.16 MY2 (MYNN column water), keyword-only like HN1.
+    assert names.pop() == 'mynn_column_mass'
+    assert RunConfig.__dataclass_fields__['mynn_column_mass'].kw_only
     # 3.0.3 ML1's second key (BouLac and k-epsilon PBL length sign).
     assert names.pop() == 'pbl_boulac_down_sign'
     assert RunConfig.__dataclass_fields__['pbl_boulac_down_sign'].kw_only
@@ -598,7 +628,8 @@ def test_new_fields_are_reviewed_defaults_appended_last():
      'wdm6_conservative_surface', 'thompson_cloud_surface_booking',
      'wsm3_conservative_surface', 'wsm5_conservative_surface',
      'wsm7_conservative_surface', 'hydrometeor_handover_numbers',
-     'noahmp_melt_reset_esat', 'mynn_boulac_down_sign', 'pbl_boulac_down_sign'):
+     'noahmp_melt_reset_esat', 'mynn_boulac_down_sign', 'pbl_boulac_down_sign',
+     'mynn_column_mass', 'mynn_fill_heat_once'):
         assert RunConfig.__dataclass_fields__[field].default is correct_mode.CORRECT_KEYS_DEFAULT
         assert correct_mode.CORRECT_KEYS_DEFAULT is (not correct_mode.STRICT)
     from woof.lightning_contract import LIGHTNING_DEFAULTS
@@ -986,6 +1017,9 @@ def _check_frozen_defaults(actual):
         assert actual.pop(name) is default
     for key, value in (("sst_skin", 0), ("sst_update", 0), ("surface_analysis", ""), ("tmn_update", 0), ("lagday", 150)):
         assert actual.pop(key) == value
+    assert actual.pop("rain_mix6_off") is False
+    assert actual.pop("relax_theta_inflow_only") is False
+    assert actual.pop("vinterp_ground_floor") is False
     assert actual.pop("aercu_opt") == 0
     # Derived marker (2582c065c99): whether h_sca_adv_order was left unset.
     actual.pop("_legacy_h_sca")
@@ -1028,7 +1062,8 @@ def _check_frozen_defaults(actual):
                          ("opt_runsrf", 0), ("opt_runsub", 0),
                          # The boundary hydrometeor envelope at the 25 km
                          # every earlier run served with (ARWEN item 10).
-                         ("lbc_hydrometeor_envelope_km", 25.0)):
+                         ("lbc_hydrometeor_envelope_km", 25.0),
+                         ("qv_relaxation_mass", "standard")):
         assert actual.pop(field) == value, field
     for field,value in (("urban_ucm_generation","wrf_471"),("urban_treeoption",-1),
                         ("urban_ttscheme",-1),("urban_fvg",-1.),("urban_table_dir","")):
@@ -1075,6 +1110,10 @@ def _check_frozen_defaults(actual):
     assert actual.pop("mynn_boulac_down_sign") is CORRECT_KEYS_DEFAULT
     # 3.0.3: ML1's second key, the BouLac and k-epsilon PBL length sign.
     assert actual.pop("pbl_boulac_down_sign") is CORRECT_KEYS_DEFAULT
+    # 3.0.16: MY2, the MYNN column water key, same default.
+    assert actual.pop("mynn_column_mass") is CORRECT_KEYS_DEFAULT
+    # 3.0.18: MY3, the MYNN repair fill-heat key, same default.
+    assert actual.pop("mynn_fill_heat_once") is CORRECT_KEYS_DEFAULT
     # Declared default correction, 2.8.8 (test above).
     assert actual.pop("terrain_clock") == "local_face"
     assert actual.pop("use_rap_aero_icbc") is False
@@ -1156,6 +1195,8 @@ def _check_frozen_defaults(actual):
     assert actual.pop("ruc_qvg_cold_start") == "wrf"
     assert actual.pop("ruc_2m_diagnostic") == "flux"
     assert actual.pop("ruc_snow") == "wrf_461"
+    # The RUC snow energy closure (experimental, opt-in): off.
+    assert actual.pop("ruc_snow_closure") is False
     assert actual.pop("v_sca_adv_order") == 3
     assert actual.pop("v_mom_adv_order") == 3
     assert actual.pop("h_mom_adv_order") == 5

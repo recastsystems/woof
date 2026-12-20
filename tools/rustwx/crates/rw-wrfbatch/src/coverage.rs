@@ -103,7 +103,7 @@ pub fn outline_layer(unobserved: &[bool]) -> Option<ContourLayer> {
         show_extrema: false,
         pattern: ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None,
     })
 }
 

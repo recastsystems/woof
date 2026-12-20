@@ -1080,7 +1080,7 @@ class RRTMLongwaveRadiation:
         from woof.core import constants as c
         from woof.core.mynn_radiation import (merge_mynn_bl_clouds,
                                                mynn_bl_cloud_active,
-                                               wrf_itimestep)
+                                               wrf_itimestep, phase_elapsed)
         from woof.core.rrtmg_legacy import legacy_cloud_fraction_flags
         from woof.core.rrtmgp import cal_cldfra1, cal_cldfra2
 
@@ -1164,7 +1164,7 @@ class RRTMLongwaveRadiation:
                            if active_bl else None),
                 bl_pbl_physics=getattr(cfg, "bl_pbl_physics", 0),
                 icloud_bl=(getattr(cfg, "icloud_bl", 0) if self.icloud == 1 else 0),
-                itimestep=(wrf_itimestep(state.elapsed_seconds, cfg.dt)
+                itimestep=(wrf_itimestep(phase_elapsed(state), cfg.dt)
                            if active_bl else 1),
                 bl_mynn_version=getattr(cfg, "bl_mynn_version", "wrf_461"),
                 temperature=t_cols if active_bl else None)

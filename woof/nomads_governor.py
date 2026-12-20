@@ -271,6 +271,25 @@ def _unusable(lock: Path, why: str) -> None:
           file=sys.stderr, flush=True)
 
 
+#: A hold shorter than this is ordinary spacing and is not announced.
+HOLD_NOTICE_S = 30.0
+
+
+def _say_hold(cooldown_until_ms: int, wait_s: float) -> None:
+    """Say once per cooldown, in one line, that NOMADS requests are held.
+
+    The hold is 15 minutes by default and was silent: on 19 Dec 2026 two
+    ``domain --cycle latest`` commands looked hung until they were stopped.
+    """
+
+    key = f"cooldown {cooldown_until_ms}"
+    if wait_s < HOLD_NOTICE_S or key in _warned:
+        return
+    _warned.add(key)
+    print(f"woof: NOMADS answered that this machine asks too often; its NOMADS requests are held "
+          f"for {wait_s / 60.0:.1f} min, then go on by themselves.", file=sys.stderr, flush=True)
+
+
 def _acquire(lock: Path, *, sleeper=time.sleep) -> _Sentinel | None:
     """Take the sentinel, or ``None`` when it cannot be taken.
 
@@ -426,7 +445,11 @@ def pace(url: str, *, sleeper=None, max_wait_s: float | None = None) -> None:
             sleep_until = max(cooldown_until_ms, last_request_ms + gap_ms)
             if sleep_until > now:
                 sentinel.release()
-                sleeper((sleep_until - now) / 1000.0)
+                wait_s = (sleep_until - now) / 1000.0
+                if sleep_until == cooldown_until_ms and (
+                        max_wait_s is None or wait_s <= sleeper.left):
+                    _say_hold(cooldown_until_ms, wait_s)
+                sleeper(wait_s)
                 continue
             if not write_state(state, now, cooldown_until_ms):
                 # The record did not land, so the next process will not
@@ -565,7 +588,7 @@ def paced_urlopen(request: Request | str, *, timeout: float | None = None,
                     # first left the body unreadable, so ECMWF's AWS mirror's
                     # 503 SlowDown never matched its 600 s throttle row and an
                     # IFS 0.1-degree fetch gave up after 5 rounds in 30 s
-                    # (WOOF run_19793057ff2979e3, exit 75, 2026-10-29).
+                    # (a recorded run, exit 75, 2026-10-29).
                     from woof.fetch_endpoints import answer_code
                     answer_code(error)
                 error.close()

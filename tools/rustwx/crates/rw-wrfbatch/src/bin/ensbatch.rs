@@ -25,7 +25,7 @@
 //!             [--products mean,spread,prob,pmm,paintball,max]
 //!             [--threshold V] [--neighborhood-km V] [--frames all|N]
 //!             [--nan-policy mask|refuse] [--pmm-tie-rule flat-index|average]
-//!             [--accept-status LIST] [--width N] [--height N]
+//!             [--accept-status LIST] [--width N --height N | --layout-scale S]
 //!             [--source-label TEXT] [--overlays FILE] [--annotate FILE]
 //! rw_ensbatch --list-fields | --help | --abi
 //! ```
@@ -46,18 +46,13 @@ use rustwx_render::{
 };
 use rusty_weather::render_all::StoreFieldSource;
 use rw_wrfbatch::annotate::{MapOverlays, PanelAnnotations, parse_color};
-use rw_wrfbatch::panel::{PanelRequest, layout_path, render_panel, safe_component};
+use rw_wrfbatch::panel::{PanelRequest, canvas_size, layout_path, render_panel, safe_component};
 use rw_wrfbatch::scales;
 use rw_wrfbatch::wrf_process::{WrfProcessMessage, WrfProcessOptions, spawn_process_paths};
 
 /// The `--abi` contract line, in the shape the two sibling binaries use:
 /// the vocabulary the PYTHON half parses, not a version number.
 use crate::cli_contracts::ENSBATCH as ABI_MARKER;
-
-/// The uncalibrated-ensemble stamp.  These products have never been
-/// verified against observations, and a panel that does not say so gets
-/// screenshotted into a briefing that assumes it was.
-const EXPERIMENTAL_STAMP: &str = "EXPERIMENTAL -- uncalibrated ensemble";
 
 /// Member statuses averaged without an explicit opt-in.
 ///
@@ -154,7 +149,60 @@ fn field_specs() -> Vec<FieldSpec> {
             unit_slug: "ft",
             default_threshold: 5000.0,
         },
+        // The winter fields of the ArWen route's ensemble (woof ensemble/precip_type.py), the same names, units and
+        // thresholds (series_thresholds), made from each member's own history (rw_wrfbatch::ptype_series), not from
+        // a store import. 23 Nov 2026: a hex ensemble drew no snow, sleet or freezing rain.
+        FieldSpec { name: "ptype_snow", title: "snow at the valid time", units: "1", unit_slug: "", default_threshold: 0.5 },
+        FieldSpec { name: "ptype_ice_pellets", title: "sleet at the valid time", units: "1", unit_slug: "", default_threshold: 0.5 },
+        FieldSpec { name: "ptype_freezing_rain", title: "freezing rain at the valid time", units: "1", unit_slug: "", default_threshold: 0.5 },
+        FieldSpec { name: "ptype_rain", title: "rain at the valid time", units: "1", unit_slug: "", default_threshold: 0.5 },
+        FieldSpec { name: "snow_10to1_total", title: "snowfall since the start, 10:1 (snow and sleet)", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_kuchera_total", title: "snowfall since the start, Kuchera ratio", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_nbm_total", title: "snowfall since the start, NBM snow ratio", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_liquid_total", title: "snow since the start (liquid)", units: "mm", unit_slug: "mm", default_threshold: 2.54 },
+        FieldSpec { name: "snow_model_total", title: "snowfall since the start, model snow (land model density)", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_depth_now", title: "snow depth", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "freezing_rain_total", title: "freezing rain since the start (liquid)", units: "mm", unit_slug: "mm", default_threshold: 1.0 },
+        FieldSpec { name: "ice_pellets_total", title: "sleet since the start (liquid)", units: "mm", unit_slug: "mm", default_threshold: 0.254 },
+        FieldSpec { name: "rain_liquid_total", title: "rain since the start (not freezing)", units: "mm", unit_slug: "mm", default_threshold: 2.54 },
+        // The single run's 24 h snowfalls and snow depth change (winter products check r3, defect 6).
+        FieldSpec { name: "snow_10to1_24h", title: "24 h snowfall, 10:1 (snow and sleet)", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_kuchera_24h", title: "24 h snowfall, Kuchera ratio", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_nbm_24h", title: "24 h snowfall, NBM snow ratio", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_model_24h", title: "24 h snowfall, model snow (land model density)", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
+        FieldSpec { name: "snow_depth_change", title: "snow depth change since the start", units: "mm", unit_slug: "mm", default_threshold: 25.4 },
     ]
+}
+
+/// The probability thresholds of the winter fields, first the default: the ArWen route's DEFAULT_THRESHOLDS rows
+/// (woof ensemble/batch_products.py), so both routes offer the same chances.
+fn series_thresholds(field: &str) -> Option<&'static [f64]> {
+    Some(match field {
+        "snow_10to1_total" | "snow_kuchera_total" | "snow_nbm_total" | "snow_model_total"
+        | "snow_10to1_24h" | "snow_kuchera_24h" | "snow_nbm_24h" | "snow_model_24h" => &[25.4, 50.8, 101.6, 152.4, 203.2, 304.8],
+        "snow_depth_change" => &[25.4, 152.4, 304.8],
+        "snow_depth_now" => &[25.4, 152.4, 304.8],
+        "snow_liquid_total" => &[2.54, 6.35, 12.7, 25.4],
+        "freezing_rain_total" => &[1.0, 5.0, 10.0],
+        "ice_pellets_total" => &[0.254, 2.54, 6.35, 12.7],
+        "rain_liquid_total" => &[2.54, 12.7, 25.4],
+        "ptype_snow" | "ptype_ice_pellets" | "ptype_freezing_rain" | "ptype_rain" => &[0.5],
+        _ => return None,
+    })
+}
+
+/// The colours a winter field is drawn on: the single run's snowfall product for snow depths, its precipitation
+/// colours for liquid amounts; a type's chance has none (field_panel draws it on the probability colours).
+fn series_style(field: &str) -> Option<rustwx_products::viewer::StoreVariableStyle> {
+    use rustwx_products::viewer::operational_style_for_store_variable as style;
+    match field {
+        "snow_10to1_total" | "snow_kuchera_total" | "snow_nbm_total" | "snow_model_total" | "snow_depth_now"
+        | "snow_10to1_24h" | "snow_kuchera_24h" | "snow_nbm_24h" | "snow_model_24h" | "snow_depth_change" => rw_wrfbatch::ensemble_products::snowfall_style("mm"),
+        "snow_liquid_total" | "freezing_rain_total" | "ice_pellets_total" | "rain_liquid_total" => style("rain_total",
+            &serde_json::to_value(FieldSelector::surface(CanonicalField::TotalPrecipitation)).ok()?, "mm",
+            rustwx_core::ModelId::WrfGdex),
+        _ => None,
+    }
 }
 
 /// The canonical store selector each field reads.
@@ -248,6 +296,8 @@ struct Args {
     tie_rule: PmmTieRule,
     width: u32,
     height: u32,
+    /// `--layout-scale`: each planned canvas this many times its standard size.
+    layout_scale: f64,
     source_label: String,
     overlays: Option<MapOverlays>,
     annotations: Option<PanelAnnotations>,
@@ -258,7 +308,7 @@ fn usage() -> &'static str {
 (--manifest FILE.json | --member N=WRFOUT_OR_MEMBER_DIR ...) [--field refl|uh|precip|t2|wspd10|visibility|fog_prob] \
 [--products mean,spread,prob,pmm,paintball,max] [--threshold V] [--neighborhood-km V] \
 [--frames all|N] [--nan-policy mask|refuse] [--pmm-tie-rule flat-index|average] \
-[--accept-status LIST] [--domain dNN] [--width N] [--height N] [--source-label TEXT] \
+[--accept-status LIST] [--domain dNN] [--width N --height N | --layout-scale S] [--source-label TEXT] \
 [--overlays FILE.json] [--annotate FILE.json]\n       \
 rw_ensbatch --list-fields | --help | --abi"
 }
@@ -287,8 +337,8 @@ fn parse_args() -> Result<Invocation, String> {
     let mut frames: Option<usize> = None;
     let mut nan_policy = NanPolicy::Mask;
     let mut tie_rule = PmmTieRule::FlatIndex;
-    let mut width = 1_200u32;
-    let mut height = 900u32;
+    let (mut width, mut height) = (None, None);
+    let mut layout_scale: Option<f64> = None;
     let mut source_label = crate::cli_contracts::default_source_label();
     let mut accept_status: Vec<String> =
         DEFAULT_ACCEPT_STATUS.iter().map(|s| s.to_string()).collect();
@@ -368,14 +418,14 @@ fn parse_args() -> Result<Invocation, String> {
                     .collect();
             }
             "--width" => {
-                width = value()?
+                width = Some(value()?
                     .parse()
-                    .map_err(|err| format!("invalid --width: {err}"))?
+                    .map_err(|err| format!("invalid --width: {err}"))?)
             }
             "--height" => {
-                height = value()?
+                height = Some(value()?
                     .parse()
-                    .map_err(|err| format!("invalid --height: {err}"))?
+                    .map_err(|err| format!("invalid --height: {err}"))?)
             }
             // Which nest to reduce.  A member directory holding two
             // nests is two forecasts, and the roster loader refuses it
@@ -390,6 +440,13 @@ fn parse_args() -> Result<Invocation, String> {
                 domain = Some(token);
             }
             "--source-label" => source_label = value()?,
+            "--layout-scale" => {
+                let scale: f64 = value()?.parse().map_err(|err| format!("invalid --layout-scale: {err}"))?;
+                if !(0.25..=4.0).contains(&scale) {
+                    return Err(format!("--layout-scale {scale} is outside 0.25 to 4"));
+                }
+                layout_scale = Some(scale);
+            }
             "--overlays" => overlays_path = Some(PathBuf::from(value()?)),
             "--annotate" => annotate_path = Some(PathBuf::from(value()?)),
             "--list-fields" => return Ok(Invocation::ListFields),
@@ -420,7 +477,8 @@ fn parse_args() -> Result<Invocation, String> {
                     NUMBER=MEMBER_DIR (its whole series)"
             .to_string());
     }
-    if field_selector(&field).is_none() && field_variable(&field).is_none() {
+    if field_selector(&field).is_none() && field_variable(&field).is_none()
+        && !rw_wrfbatch::ptype_series::is_field(&field) {
         return Err(format!(
             "unknown --field {field:?}; --list-fields prints the vocabulary"
         ));
@@ -441,6 +499,12 @@ fn parse_args() -> Result<Invocation, String> {
         }
     }
 
+    if layout_scale.is_some() && (width.is_some() || height.is_some()) {
+        return Err("--layout-scale sizes a planned canvas; --width and --height name the pixels instead".into());
+    }
+    let layout_scale = layout_scale.unwrap_or(1.0);
+    // No size: each map's canvas is planned from the members' grid (a whole globe keeps its own canvas).
+    let (width, height) = canvas_size(width, height, rw_wrfbatch::ensemble_products::DEFAULT_CANVAS);
     Ok(Invocation::Run(Box::new(Args {
         store_root: store_root.ok_or("--store-root is required")?,
         out_dir: out_dir.ok_or("--out-dir is required")?,
@@ -455,6 +519,7 @@ fn parse_args() -> Result<Invocation, String> {
         tie_rule,
         width,
         height,
+        layout_scale,
         source_label,
         overlays: overlays_path
             .as_deref()
@@ -759,6 +824,8 @@ pub(crate) fn main() -> ExitCode {
                     spec.unit_slug,
                     if matches!(spec.name, "snowfall_win" | "snow10_win" | "snowkuchera_win" | "snow_depth") {
                         rustwx_calc::snow::EXCEEDANCE_MM.iter().map(|v|v.to_string()).collect::<Vec<_>>().join(",")
+                    } else if let Some(list) = series_thresholds(spec.name) {
+                        list.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
                     } else { spec.default_threshold.to_string() }
                 );
             }
@@ -781,6 +848,12 @@ pub(crate) fn main() -> ExitCode {
 }
 
 fn run(args: Args) -> Result<(), String> {
+    if args.layout_scale != 1.0 {
+        rustwx_render::set_layout_mode(rustwx_render::LayoutMode::Auto {
+            class: rustwx_render::SizeClass::Standard,
+            scale: args.layout_scale,
+        });
+    }
     let specs = field_specs();
     let spec = specs
         .iter()
@@ -798,13 +871,43 @@ fn run(args: Args) -> Result<(), String> {
     let mut geometry: Option<(Vec<f32>, Vec<f32>, Option<rustwx_core::GridProjection>)> = None;
     let mut style: Option<rustwx_products::viewer::StoreVariableStyle> = None;
     let mut member_stores: Vec<(u32, PathBuf, String, String, u16)> = Vec::new();
+    // Whether the members are one frame of a moving nest, cut to its place.
+    let mut nest_frame = false;
+
+    // The winter fields come from each member's own history (rw_wrfbatch::ptype_series), not from an import.
+    let series = rw_wrfbatch::ptype_series::is_field(&args.field);
+    if series {
+        let index = args.frames.unwrap_or(0);
+        for (number, wrfouts) in &args.members {
+            let frame = wrfouts.get(index).ok_or_else(|| format!(
+                "member {number}: --frames {index} out of range; it has {} frame(s)", wrfouts.len()))?;
+            let member = rw_wrfbatch::ptype_series::member_field(frame, &args.field)
+                .map_err(|err| format!("member {number}: {err}"))?;
+            if let Some((lat, _, _)) = &geometry {
+                if lat.len() != member.ny * member.nx {
+                    return Err(format!("member {number}: grid is {}x{}; the first member's grid has {} point(s). \
+                        An ensemble of two grids is not an ensemble", member.ny, member.nx, lat.len()));
+                }
+            } else {
+                geometry = Some((member.lat_deg.clone(), member.lon_deg.clone(), member.projection.clone()));
+                style = series_style(&args.field);
+            }
+            planes.push(MemberPlane {
+                number: *number,
+                values: member.values.iter().map(|value| f64::from(*value)).collect(),
+                ny: member.ny,
+                nx: member.nx,
+            });
+        }
+    }
+    let import_members: &[(u32, Vec<PathBuf>)] = if series { &[] } else { &args.members };
 
     // The import keeps only the planes the drawn fields read (import_scope).
     let import_scope = import_scope(&args.field);
     // Every member imports at once (each on its own worker; their frames
     // share the importer's memory budget) and is collected in member order.
     let mut tasks = Vec::with_capacity(args.members.len());
-    for (number, wrfouts) in &args.members {
+    for (number, wrfouts) in import_members {
         let store_root = args.store_root.join(format!("member_{number:03}"));
         std::fs::create_dir_all(&store_root)
             .map_err(|err| format!("create {}: {err}", store_root.display()))?;
@@ -876,8 +979,12 @@ fn run(args: Args) -> Result<(), String> {
     }
 
     for (number, store_root, model, run_slug, slot) in &member_stores {
+        // A moving nest is drawn on its place at this frame, as a single run is.
         let source = StoreFieldSource::open(store_root, model, run_slug, *slot)
+            .map_err(|err| err.to_string())
+            .and_then(StoreFieldSource::following_the_nest)
             .map_err(|err| format!("member {number}: open store: {err}"))?;
+        nest_frame |= source.follows_moving_nest();
         let Some(variable) = field_variable(&args.field).map(str::to_string)
             .or_else(|| selector.as_ref().and_then(|s| source.resolve(s).map(str::to_string))) else {
             return Err(format!(
@@ -984,11 +1091,21 @@ fn run(args: Args) -> Result<(), String> {
 
     let domain_token = format!("ens{:02}", stack.len());
     let valid_day = "ensemble".to_string();
+    // The valid time as the ensemble's other maps write it ("Valid Mon 14 Dec 00Z"), from the members' frame name.
+    let valid_line = args.members.first()
+        .and_then(|(_, frames)| frames.get(args.frames.unwrap_or(0)))
+        .and_then(|frame| frame_valid_stamp(frame))
+        .map(|stamp| format!("Valid {}", rw_wrfbatch::ensemble_products::valid_text(&stamp)));
     let mut rendered = 0usize;
     let mut failed = 0usize;
 
     let mut jobs: Vec<(String, f64)> = Vec::new();
     for product in &args.products {
+        // A type flag (0/1): its chance is the probability map (>= 0.5) and its paintball; its mean is that map
+        // again and its spread, max and matched mean say nothing more (the ArWen route draws the same set).
+        if spec.name.starts_with("ptype_") && !matches!(product.as_str(), "prob" | "paintball") {
+            continue;
+        }
         jobs.push((product.clone(), threshold));
         if product == "prob" {
             if matches!(spec.name,"visibility"|"fog_prob") && args.threshold.is_none() && args.thresholds.is_empty() {
@@ -997,6 +1114,8 @@ fn run(args: Args) -> Result<(), String> {
             let defaults: Vec<f64> = if args.threshold.is_none() && args.thresholds.is_empty()
                 && matches!(args.field.as_str(), "snowfall_win" | "snow10_win" | "snowkuchera_win" | "snow_depth") {
                 rustwx_calc::snow::EXCEEDANCE_MM[1..].to_vec()
+            } else if let (None, true, Some(list)) = (args.threshold, args.thresholds.is_empty(), series_thresholds(&args.field)) {
+                list[1..].to_vec()
             } else { args.thresholds.clone() };
             for extra in defaults { jobs.push((product.clone(), extra)); }
         }
@@ -1017,6 +1136,8 @@ fn run(args: Args) -> Result<(), String> {
             style.as_ref(),
             &domain_token,
             &valid_day,
+            valid_line.as_deref(),
+            nest_frame,
         );
         match outcome {
             Ok(Some(path)) => {
@@ -1054,14 +1175,34 @@ fn render_product(
     style: Option<&rustwx_products::viewer::StoreVariableStyle>,
     domain_token: &str,
     valid_day: &str,
+    valid: Option<&str>,
+    nest_frame: bool,
 ) -> Result<Option<PathBuf>, String> {
     let members = stack.len();
+    // A winter amount (snowfall, snow depth, liquid by type) is drawn as the single run draws the same quantity: its
+    // colour classes, flat fill, class-break bar and inches (rw_wrfbatch::ensemble_products::winter_amount_presentation;
+    // amount check, 23 Nov 2026: a stepped bar painted the snowfall means one class high).
+    let amount = rw_wrfbatch::ensemble_products::winter_amount_presentation(&spec.name)
+        .filter(|_| matches!(product, "mean" | "max" | "spread" | "pmm"));
+    let amount_style = match (&amount, style) {
+        (Some(a), Some(s)) => Some(rustwx_products::viewer::StoreVariableStyle {
+            scale: a.scale.clone(), convert: a.convert, display_units: a.display_units.clone(),
+            legend_mode: a.legend.mode, ..s.clone() }),
+        _ => None,
+    };
+    let style = amount_style.as_ref().or(style);
     // The paintball's bar is its member key: one category band per member
     // number in that member's contour colour (see `paintball_member_key`).
     let legend = LegendControls {
         density: LevelDensity::default(),
         mode: if product == "paintball" {
             LegendMode::Categories
+        } else if let Some(a) = &amount {
+            a.legend.mode
+        } else if spec.name == "precip" && matches!(product, "mean" | "max" | "min" | "pmm" | "lpmm" | "spread") {
+            // The total precipitation's classes and class-break bar, as the single run draws it (a spread of an
+            // amount is an amount).
+            style.map(|s| s.legend_mode).unwrap_or(LegendMode::Stepped)
         } else {
             LegendMode::Stepped
         },
@@ -1079,10 +1220,10 @@ fn render_product(
             let (values, scale, units) = field_panel(&mean, style, spec, threshold);
             (
                 values,
-                format!("Ensemble mean {} ({members} members)", spec.title),
+                format!("Ensemble mean {}", spec.title),
                 units,
                 scale,
-                coverage_line(coverage, args, members),
+                subtitle_line(coverage, members, valid),
                 Vec::new(),
                 format!("ens_mean_{}", spec.name),
                 true,
@@ -1096,10 +1237,10 @@ fn render_product(
             let (values, scale, units) = field_panel(&max, style, spec, threshold);
             (
                 values,
-                format!("Ensemble max {} ({members} members)", spec.title),
+                format!("Ensemble max {}", spec.title),
                 units,
                 scale,
-                coverage_line(coverage, args, members),
+                subtitle_line(coverage, members, valid),
                 Vec::new(),
                 format!("ens_max_{}", spec.name),
                 true,
@@ -1107,16 +1248,21 @@ fn render_product(
         }
         "spread" => {
             let spread = ensemble_spread(stack, 1, args.nan_policy).map_err(|e| e.to_string())?;
-            let upper = finite_max(&spread).unwrap_or(1.0);
+            // A spread of an amount is an amount: the amount's classes and inches (the winter amounts, and the rain
+            // since the start on the total precipitation's classes). Every other spread on a ramp of a fixed top per
+            // field (spread_top), never one fitted to the frame. THE BREAKAGE THIS PREVENTS (WOOF, 14 Dec 2026): the
+            // ramp ran to each frame's largest spread, so one spread read in other colours frame to frame and run to run.
+            let (values, units, scale) = match (&amount, style) {
+                (Some(a), _) => (spread.iter().map(|v| a.convert.apply(*v as f32)).collect(), a.display_units.clone(), a.scale.clone()),
+                (None, Some(s)) if spec.name == "precip" => (spread.iter().map(|v| s.convert.apply(*v as f32)).collect(), s.display_units.clone(), s.scale.clone()),
+                _ => (to_f32(&spread), spec.units.to_string(), scales::spread_scale(spread_top(spec.name, spec.units))),
+            };
             (
-                to_f32(&spread),
-                format!(
-                    "Ensemble spread (1 sigma, ddof=1) {} ({members} members)",
-                    spec.title
-                ),
-                spec.units.to_string(),
-                scales::spread_scale(upper),
-                coverage_line(coverage, args, members),
+                values,
+                format!("Ensemble spread {}", spec.title),
+                units,
+                scale,
+                subtitle_line(coverage, members, valid),
                 Vec::new(),
                 format!("ens_spread_{}", spec.name),
                 true,
@@ -1135,13 +1281,17 @@ fn render_product(
             };
             (
                 to_f32(&probability),
-                format!(
-                    "Chance of {} {} {}{neighborhood} ({members} members)",
-                    spec.title, if below {"<"} else {">"}, threshold_label(spec, threshold)
-                ),
+                if spec.units == "1" && spec.name.starts_with("ptype_") {
+                    format!("Chance of {}{neighborhood}", spec.title)
+                } else {
+                    format!(
+                        "Chance of {} {} {}{neighborhood}",
+                        spec.title, if below {"<"} else {">"}, threshold_label(spec, threshold)
+                    )
+                },
                 "fraction".to_string(),
                 scales::probability_scale(),
-                coverage_line(coverage, args, members),
+                subtitle_line(coverage, members, valid),
                 Vec::new(),
                 format!(
                     "ens_prob_{}_p{}{}{}{}",
@@ -1165,24 +1315,15 @@ fn render_product(
                 args.tie_rule.as_str()
             );
             let (values, scale, units) = field_panel(&pmm, style, spec, threshold);
-            let note = format!(
-                "PMM tie rule {}; {:.1}% of the mean field is plateau (largest group {})",
-                args.tie_rule.as_str(),
-                100.0 * ties.tied_fraction,
-                ties.largest_tie_group
-            );
             (
                 values,
                 format!(
-                    "Probability-matched mean {} ({members} members)",
+                    "Probability-matched mean {}",
                     spec.title
                 ),
                 units,
                 scale,
-                match coverage.caption() {
-                    Some(caption) => format!("{note} | {caption}"),
-                    None => note,
-                },
+                subtitle_line(coverage, members, valid),
                 Vec::new(),
                 format!("ens_pmm_{}", spec.name),
                 true,
@@ -1206,7 +1347,7 @@ fn render_product(
                     show_extrema: false,
                     pattern: Default::default(),
                     major_every: None,
-                    major_width: None,
+                    major_width: None, rules: None,
                 });
             }
             let roster = stack
@@ -1218,10 +1359,15 @@ fn render_product(
             println!("PAINTBALL_LEGEND\t{roster}");
             (
                 vec![f32::NAN; stack.points()],
-                format!(
-                    "Paintball {} {} {} ({members} members)",
-                    spec.title, if matches!(spec.name,"visibility"|"fog_prob"){"<"}else{">"}, threshold_label(spec, threshold)
-                ),
+                // A type flag reads plainly (winter products check r3, defect 7: "Paintball snow at the valid time > 0.5").
+                if spec.name.starts_with("ptype_") {
+                    format!("Paintball: {} (each member where it shows)", spec.title)
+                } else {
+                    format!(
+                        "Paintball {} {} {}",
+                        spec.title, if matches!(spec.name,"visibility"|"fog_prob"){"<"}else{">"}, threshold_label(spec, threshold)
+                    )
+                },
                 "member (contour colour)".to_string(),
                 // The member key is drawn ON the picture as the colour bar:
                 // one labelled band per member number in that member's
@@ -1231,7 +1377,7 @@ fn render_product(
                 // which member drew which.  The roster also stays on stdout
                 // (PAINTBALL_LEGEND) for the Python half.
                 paintball_member_key(stack.numbers()),
-                format!("{members} members | contour at {threshold} {}", spec.units),
+                subtitle_line(coverage, members, valid),
                 contours,
                 format!("ens_paintball_{}", spec.name),
                 // The fill is all-NaN; the bar is the category member key,
@@ -1242,7 +1388,20 @@ fn render_product(
         other => return Err(format!("unknown product {other}")),
     };
 
-    let subtitle_right = format!("source: {} | {EXPERIMENTAL_STAMP}", args.source_label);
+    // A moving nest's frame says the area it shows, as the single run's does;
+    // first, so the row's ellipsis never cuts it.
+    let subtitle_left = if nest_frame {
+        format!("{} | {subtitle_left}", rusty_weather::batch_render::NEST_FRAME_AREA)
+    } else {
+        subtitle_left
+    };
+    // The source alone, as on every other map: the header read "source: Init GEFS 2026-12-13 18Z x5 | EXPERIMENTAL --
+    // uncalibrated ensemble", jargon on every map a customer saw (WOOF R6.18 staging, 14 Dec 2026).
+    let subtitle_right = format!("source: {}", args.source_label);
+    // A whole globe on the single run's globe canvas (rw_wrfbatch::ensemble_products::ensemble_canvas).
+    let (width, height) = rw_wrfbatch::ensemble_products::ensemble_canvas(args.width, args.height, lat_deg, lon_deg);
+    let scaled = |pixels: u32| (f64::from(pixels) * args.layout_scale).round() as u32;
+    let (width, height) = (scaled(width), scaled(height));
     let out_path = layout_path(
         &args.out_dir,
         domain_token,
@@ -1267,8 +1426,8 @@ fn render_product(
         subtitle_left,
         subtitle_center: None,
         subtitle_right,
-        width: args.width,
-        height: args.height,
+        width,
+        height,
         contours,
         colorbar,
         overlays: args.overlays.as_ref(),
@@ -1312,23 +1471,58 @@ fn paintball_member_key(numbers: &[u32]) -> ColorScale {
 /// publish its denominator is the thing the propagate-NaN policy was right
 /// to refuse; publishing it is what makes masking accurate, and the panel is
 /// where a reader will see it.
-fn coverage_line(
-    coverage: &rustwx_ensemble::MissingnessReport,
-    args: &Args,
-    members: usize,
-) -> String {
-    coverage.caption().unwrap_or_else(|| {
-        format!(
-            "{members} members, all finite | nan-policy {}",
-            args.nan_policy.as_str()
-        )
+fn subtitle_line(coverage: &rustwx_ensemble::MissingnessReport, members: usize, valid: Option<&str>) -> String {
+    let roster = if coverage.nonfinite_values == 0 {
+        format!("{members} members")
+    } else {
+        format!("{members} members, fewer in places")
+    };
+    match valid {
+        Some(valid) => format!("{roster} | {valid}"),
+        None => roster,
+    }
+}
+
+/// The valid time of the members' frame, from its file name ("wrfout_d01_2026-12-14_00:00:00",
+/// "history.2026-12-14_00.00.00.nc"): "2026-12-14_00:00:00", or None when the name carries none.
+fn frame_valid_stamp(frame: &std::path::Path) -> Option<String> {
+    let name = frame.file_name()?.to_str()?;
+    let bytes = name.as_bytes();
+    (0..bytes.len().saturating_sub(18)).find_map(|i| {
+        let s = &bytes[i..i + 19];
+        let digits = |r: std::ops::Range<usize>| s[r].iter().all(u8::is_ascii_digit);
+        let shaped = digits(0..4) && s[4] == b'-' && digits(5..7) && s[7] == b'-' && digits(8..10)
+            && matches!(s[10], b'_' | b'T') && digits(11..13) && matches!(s[13], b':' | b'_' | b'.')
+            && digits(14..16) && matches!(s[16], b':' | b'_' | b'.') && digits(17..19);
+        shaped.then(|| format!("{}_{}:{}:{}", &name[i..i + 10], &name[i + 11..i + 13], &name[i + 14..i + 16], &name[i + 17..i + 19]))
     })
+}
+
+/// The top of a spread map's ramp in the field's stored units, fixed per field (the ArWen ensemble's spread tops):
+/// 2 m temperature 3 K, 10 m wind and gust 10 m s-1, reflectivity 30 dBZ, updraft helicity 150 (its low layers 75),
+/// a chance or a fraction 1; anything else 50.
+fn spread_top(field: &str, units: &str) -> f64 {
+    if units == "1" {
+        return 1.0;
+    }
+    match field {
+        "t2" => 3.0,
+        "wspd10" | "gust" => 10.0,
+        "refl" => 30.0,
+        "uh" => 150.0,
+        "uh01" | "uh02" | "uh03" => 75.0,
+        _ => 50.0,
+    }
 }
 
 /// A threshold in the units its reader thinks in: snowfall (stored mm of
 /// snow) in inches, wind (stored m/s) in mph, anything else as stored.
 /// Breakage it prevents: a 6 in snowfall chance was titled "> 152.4 mm".
 fn threshold_label(spec: &FieldSpec, threshold: f64) -> String {
+    if matches!(spec.name, "snow_liquid_total" | "freezing_rain_total" | "ice_pellets_total" | "rain_liquid_total") {
+        // Liquid amounts read in inches, as on the precipitation maps (0.01, 0.1, 0.25 in).
+        return format!("{} in", ((threshold / 25.4) * 100.0).round() / 100.0);
+    }
     if spec.name.contains("snow") && spec.units == "mm" {
         let inches = threshold / 25.4;
         if (inches - inches.round()).abs() < 0.05 {
@@ -1374,6 +1568,11 @@ fn field_panel(
         // No operational ladder resolved: say so rather than inventing
         // one.  A generic ramp under a reflectivity title would be read
         // as the NWS table by anyone who has seen the deterministic panel.
+        None if spec.units == "1" && spec.name.starts_with("ptype_") => (
+            to_f32(values),
+            scales::probability_scale(),
+            "fraction".to_string(),
+        ),
         None => (
             to_f32(values),
             scales::spread_scale(threshold * 2.0),
@@ -1382,18 +1581,6 @@ fn field_panel(
     }
 }
 
-fn finite_max(values: &[f64]) -> Option<f64> {
-    values
-        .iter()
-        .copied()
-        .filter(|value| value.is_finite())
-        .fold(None, |best: Option<f64>, value| {
-            Some(match best {
-                None => value,
-                Some(best) => best.max(value),
-            })
-        })
-}
 
 /// The filename token for a neighbourhood radius: `9` -> `_r9km`.
 ///
@@ -1446,6 +1633,22 @@ fn grid_spacing_km(lat_deg: &[f32], lon_deg: &[f32], ny: usize, nx: usize) -> f6
 mod tests {
     use super::*;
 
+    #[test]
+    fn enprod_maps_read_their_members_and_valid_time_and_keep_fixed_spread_tops() {
+        use std::path::Path;
+        // The valid time comes from the members' frame name, in the words the ensemble's other maps use.
+        assert_eq!(frame_valid_stamp(Path::new("/r/t000/member_001/wrfout_d01_2026-12-14_00:00:00")).as_deref(),
+                   Some("2026-12-14_00:00:00"));
+        assert_eq!(frame_valid_stamp(Path::new("history.2026-12-14_06.00.00.nc")).as_deref(), Some("2026-12-14_06:00:00"));
+        assert_eq!(frame_valid_stamp(Path::new("wrfout_d01_2026-12-14_00_00_00")).as_deref(), Some("2026-12-14_00:00:00"));
+        assert_eq!(frame_valid_stamp(Path::new("member_001")), None);
+        assert_eq!(format!("Valid {}", rw_wrfbatch::ensemble_products::valid_text("2026-12-14_00:00:00")),
+                   "Valid Mon 14 Dec 00Z");
+        // Every spread keeps one top per field, whatever the frame's spread.
+        assert_eq!((spread_top("t2", "K"), spread_top("wspd10", "m s-1"), spread_top("refl", "dBZ")), (3.0, 10.0, 30.0));
+        assert_eq!((spread_top("uh", "m2 s-2"), spread_top("uh01", "m2 s-2"), spread_top("fog_prob", "1")), (150.0, 75.0, 1.0));
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -1492,6 +1695,27 @@ mod tests {
 
     fn accepted() -> Vec<String> {
         DEFAULT_ACCEPT_STATUS.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn winter_fields_have_the_arwen_routes_names_thresholds_and_colours() {
+        let names: Vec<_> = field_specs().iter().map(|s| s.name).collect();
+        // snow_sleet_liquid_total is the single run's 10:1 window counter (snowfall.rs typed_counter), not an ensemble
+        // field: the typed-liquids merge (62b4e5e3) added it to FIELDS and this test failed since.
+        for (field, units) in rw_wrfbatch::ptype_series::FIELDS.iter().filter(|(f, _)| *f != "snow_sleet_liquid_total") {
+            let spec = field_specs().into_iter().find(|s| s.name == *field)
+                .unwrap_or_else(|| panic!("{field} missing from rw_ensbatch's vocabulary ({names:?})"));
+            assert_eq!(spec.units, *units, "{field}");
+            let list = series_thresholds(field).unwrap();
+            assert_eq!(list[0], spec.default_threshold, "{field}: the default is the first threshold");
+            if *units == "mm" {
+                assert!(series_style(field).is_some_and(|s| s.display_units == "in"), "{field} draws in inches");
+            }
+        }
+        assert_eq!(series_thresholds("snow_10to1_total").unwrap(), &[25.4, 50.8, 101.6, 152.4, 203.2, 304.8]);
+        let spec = field_specs().into_iter().find(|s| s.name == "ice_pellets_total").unwrap();
+        assert_eq!(threshold_label(&spec, 6.35), "0.25 in");
+        assert!(field_selector("ptype_snow").is_none(), "made from the history, not a store plane");
     }
 
     #[test]
@@ -1687,6 +1911,7 @@ mod tests {
             tie_rule: PmmTieRule::FlatIndex,
             width: 480,
             height: 360,
+            layout_scale: 1.0,
             source_label: "test".to_string(),
             overlays: None,
             annotations: None,
@@ -1708,6 +1933,8 @@ mod tests {
             Some(style),
             "ens02",
             "ensemble",
+            Some("Valid Mon 14 Dec 00Z"),
+            false,
         )
         .expect("render")
         .expect("a mean or PMM panel is drawn");
@@ -1756,6 +1983,7 @@ mod tests {
             tie_rule: PmmTieRule::FlatIndex,
             width: 480,
             height: 360,
+            layout_scale: 1.0,
             source_label: "test".to_string(),
             overlays: None,
             annotations: None,
@@ -1764,7 +1992,7 @@ mod tests {
         let draw = |product: &str| {
             render_product(
                 product, &args, &spec, &stack, &coverage, spec.default_threshold, 0.0,
-                &lat, &lon, None, None, "ens02", "ensemble",
+                &lat, &lon, None, None, "ens02", "ensemble", Some("Valid Mon 14 Dec 00Z"), false,
             )
             .expect("render")
             .expect("panel drawn")

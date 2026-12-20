@@ -70,8 +70,7 @@ def test_missing_schemes_are_declared_and_never_substituted():
     assert det["components"]["cumulus"]["option"] == "off"
     assert det["settings"]["cu_physics"] == 0
     refused = {e["setting"]: e["package"] for e in det["declared_refused"]}
-    assert refused["bl_mynn_tkeadvect"] == "C2"
-    assert det["settings"]["bl_mynn_tkeadvect"] is False
+    assert refused["isncovr_opt"] == "C3"
 
 
 def test_a_null_component_cannot_be_runnable():
@@ -144,17 +143,17 @@ _C4_C10 = {"ozone-and-water-vapour-photochemistry", "hail-diagnostic",
 _RUNNABLE_DECLARATIONS = {
     "rrfs-sas-deterministic": (
         {"deep-convection", "smoke-and-dust"} | _C4_C10,
-        {"bl_mynn_tkeadvect", "mix_chem", "isncovr_opt", "iovr", "iaer"}),
+        {"mix_chem", "isncovr_opt", "iovr", "iaer"}),
     "rrfs-sas-enkf-members": (
         {"deep-convection"} | _C4_C10,
-        {"bl_mynn_tkeadvect", "mix_chem", "isncovr_opt", "iovr", "iaer"}),
+        {"mix_chem", "isncovr_opt", "iovr", "iaer"}),
     "rrfs-sas-nogwd-fire-weather": (
         {"deep-convection", "ozone-and-water-vapour-photochemistry",
          "lightning-threat", "hourly-maxima"},
-        {"bl_mynn_tkeadvect", "isncovr_opt", "iovr", "iaer"}),
+        {"isncovr_opt", "iovr", "iaer"}),
     "rrfs-ensemble-member-2": (
         {"deep-convection", "stochastic-physics"} | _C4_C10,
-        {"bl_mynn_tkeadvect", "isncovr_opt", "iovr", "iaer"}),
+        {"isncovr_opt", "iovr", "iaer"}),
 }
 
 
@@ -184,6 +183,52 @@ def test_the_runnable_suites_declare_exactly_their_absences():
         row = ss.resolved_suite(doc, suite_id)
         assert {e["part"] for e in row["declared_missing"]} == parts, suite_id
         assert {e["setting"] for e in row["declared_refused"]} == settings, suite_id
+
+
+def test_rrfs_suites_advect_tke_as_their_source_does():
+    # RRFS v1 advects TKE (bl_mynn_tkeadvect = .true. in det/, enkf/, firewx/
+    # and ensphy2/3/5 input.nml) and the engine runs it on MYNN, so no suite
+    # runs MYNN without it behind a declared refusal (package C2 retired).
+    doc = TABLES["rrfs-v1"]
+    defaults = doc["source_rules"]["defaults"]
+    block = physics_registry()[ss.REGISTRY_BLOCK]["systems"]["rrfs-v1"]["suites"]
+    advecting = set()
+    for suite_id in doc["suites"]:
+        row = ss.resolved_suite(doc, suite_id)
+        source = ss._effective_source_value(row, defaults, "bl_mynn_tkeadvect")
+        for declared in (row["declared_refused"], block[suite_id]["declared_refused"]):
+            assert "bl_mynn_tkeadvect" not in {e["setting"] for e in declared}, suite_id
+        if source:
+            advecting.add(suite_id)
+        if row["runnable"]:
+            assert row["settings"]["bl_mynn_tkeadvect"] is source is True, suite_id
+            assert block[suite_id]["settings"]["bl_mynn_tkeadvect"] is True, suite_id
+    assert advecting == set(_RRFS_V1_SOURCE) - {
+        "rrfs-ensemble-member-1", "rrfs-ensemble-member-4"}
+    for profile in doc["profiles"]:
+        experiment = tomllib.loads((ROOT / profile["config"]).read_text("utf-8"))
+        assert experiment["shared"]["bl_mynn_tkeadvect"] is True, profile["config"]
+
+
+def test_the_suite_with_tke_advection_resolves_to_registry_mynn():
+    # The registry's MYNN option pinned bl_mynn_tkeadvect = false, so a run
+    # carrying the suite recorded its physics as an unresolved selection and
+    # a named-template door refused it.
+    from woof.physics_compat import validate_physics_capabilities
+    det = ss.resolved_suite(TABLES["rrfs-v1"], "rrfs-sas-deterministic")
+    assert validate_physics_capabilities(dict(det["settings"]))["pbl"] == "mynn"
+    mynn = physics_registry()["components"]["pbl"]["options"]["mynn"]["constraints"]
+    assert "bl_mynn_tkeadvect" not in mynn.get("required_settings", {})
+    assert mynn["admitted_setting_values"]["bl_mynn_tkeadvect"] == [False, True]
+
+
+def test_a_suite_that_runs_a_value_its_source_does_not_set_is_named():
+    doc = copy.deepcopy(TABLES["rrfs-v1"])
+    doc["suites"]["rrfs-sas-deterministic"]["settings"]["bl_mynn_tkeadvect"] = False
+    for suite_id in ("rrfs-sas-deterministic", "rrfs-sas-enkf-members"):
+        problems = ss.source_declaration_problems(doc, suite_id)
+        assert any("bl_mynn_tkeadvect = False" in p and "no declared-refused row" in p
+                   for p in problems), suite_id
 
 
 def test_a_silent_absence_on_a_derived_row_is_named():

@@ -105,10 +105,23 @@ def test_a_moved_hex_file_pin_is_one_line_not_a_stale_twin(monkeypatch, capsys):
     assert pins.stale(Twin) == ["file:core/gfs_v17_bind.py"]
 
 
+def _backend_variable_restored_after(monkeypatch):
+    """Clear WOOF_BACKEND so that teardown puts back whatever it was, absent included.
+
+    woof.backend.select writes os.environ itself, and monkeypatch.delenv on an absent name
+    records nothing to restore, so the "hip" written below outlived this test and sent every
+    later test in the same process down the ROCm path: tests/test_spot_restart_request.py
+    failed loading /opt/rocm/lib/libamdhip64.so on a machine with no ROCm (3.0.16 run of
+    15 Dec 2026).  setenv first records the original state.
+    """
+    monkeypatch.setenv("WOOF_BACKEND", "")
+    monkeypatch.delenv("WOOF_BACKEND")
+
+
 def test_a_rocm_only_cupy_selects_the_amd_backend_with_one_line(monkeypatch, capsys):
     import woof.backend as backend
 
-    monkeypatch.delenv("WOOF_BACKEND", raising=False)
+    _backend_variable_restored_after(monkeypatch)
     monkeypatch.setattr(backend, "rocm_only_cupy", lambda: True)
     monkeypatch.setattr(backend, "_selected", None)
     assert backend.consume_backend_option(["run", "case.toml"]) == ["run", "case.toml"]
@@ -123,7 +136,7 @@ def test_a_rocm_only_cupy_selects_the_amd_backend_with_one_line(monkeypatch, cap
 def test_a_cuda_cupy_leaves_the_default_alone(monkeypatch):
     import woof.backend as backend
 
-    monkeypatch.delenv("WOOF_BACKEND", raising=False)
+    _backend_variable_restored_after(monkeypatch)
     monkeypatch.setattr(backend, "rocm_only_cupy", lambda: False)
     backend.consume_backend_option(["run"])
     assert "WOOF_BACKEND" not in backend.os.environ

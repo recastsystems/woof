@@ -11,9 +11,47 @@ DFI_KEYS = frozenset(('dfi_opt','dfi_savehydmeteors','dfi_nfilter',
     'moist_adv_dfi_opt','dfi_constant_bc','dfi_time_dim'))
 
 
+#: The selectors a run may use: WRF's four.  2 (DDFI) and 3 (TDFI) begin
+#: with a backward integration, which runs with WRF's sign of the time step
+#: on the advection's upwind dissipation (woof.core.advection.time_direction).
+SUPPORTED_SELECTORS = (0,1,2,3)
+
+SELECTOR_NAMES = {1:'DFL',2:'DDFI',3:'TDFI'}
+
+
+def backward_moisture_refusal(selector, moist_adv_dfi_opt):
+    """Why a backward filter cannot move water vapour with ``moist_adv_dfi_opt``; None when it can.
+
+    Breakage this closes: the backward pass of dfi_opt 2 and 3 transports
+    only water vapour, with ``moist_adv_dfi_opt``'s scheme.  The
+    positive-definite (1) and monotonic (2) transports do not carry the sign
+    of the time step that the ordinary transport (0) carries, so going
+    backward their upwind dissipation would amplify grid-scale noise in the
+    vapour instead of damping it.
+    """
+    if selector not in (2,3) or moist_adv_dfi_opt == 0:
+        return None
+    scheme = {1:'positive-definite',2:'monotonic'}.get(moist_adv_dfi_opt,'selected')
+    return (f'moist_adv_dfi_opt = {moist_adv_dfi_opt} with dfi_opt = {selector} '
+            f'({SELECTOR_NAMES[selector]}) is not supported: the backward '
+            f'integration would move water vapour with the {scheme} transport, '
+            'which does not carry the sign of the time step and so amplifies '
+            'grid-scale noise going backward. Set moist_adv_dfi_opt = 0 '
+            "(WRF's default), or dfi_opt = 1 (DFL), which integrates forward only")
+
+
 def validate_dfi(cfg):
-    if type(cfg.dfi_opt) is not int or cfg.dfi_opt not in (0,1,2,3):
+    """The check every configuration door shares (config.validate_run_config)."""
+    if type(cfg.dfi_opt) is not int or cfg.dfi_opt not in SUPPORTED_SELECTORS:
         raise ValueError('dfi_opt must be 0 (off), 1 (DFL), 2 (DDFI) or 3 (TDFI)')
+    validate_dfi_controls(cfg)
+    refusal = backward_moisture_refusal(cfg.dfi_opt, cfg.moist_adv_dfi_opt)
+    if refusal is not None:
+        raise ValueError(refusal)
+
+
+def validate_dfi_controls(cfg):
+    """WRF's own limits on the filter's controls, for every native selector."""
     if not cfg.dfi_opt:
         return
     if cfg.bl_pbl_physics == 10:
@@ -52,6 +90,34 @@ def validate_dfi(cfg):
     for key in ('dfi_write_filtered_input','dfi_write_dfi_history','dfi_constant_bc'):
         if type(getattr(cfg,key)) is not bool:
             raise ValueError(key+' must be boolean')
+
+
+#: The commands whose forecast runners run the filter
+#: (woof.core.dfi_initialization.initialize_tree): the prepared
+#: single-domain and domain-tree runners and the case-data route.
+FILTERING_ROUTES = "woof go and woof run"
+
+
+def refuse_unfiltered_route(exp, route):
+    """Refuse ``dfi_opt`` by name on a route that does not run the filter.
+
+    Breakage this closes: the ensemble engine's member legs integrate
+    through the frozen single-domain loop
+    (woof.runtime.integrate_prepared_case), which has no digital-filter
+    call, so a member configured with ``dfi_opt`` started from the
+    unfiltered analysis and nothing said so.  The refusal names the
+    commands that do run the filter.
+    """
+    selector = max((int(getattr(dc.run, 'dfi_opt', 0) or 0) for dc in exp.domains),
+                   default=0)
+    if not selector:
+        return
+    raise ValueError(
+        f"dfi_opt = {selector} (digital-filter initialization) is not run by "
+        f"the {route} route; refused rather than ignored, because the forecast "
+        "would start from the unfiltered analysis under a configuration that "
+        f"asks for the filter.  {FILTERING_ROUTES} run it: run this "
+        "configuration there, or set dfi_opt = 0.")
 
 
 def import_dfi(inp, *, error):
@@ -99,6 +165,9 @@ def import_dfi(inp, *, error):
     domains, dynamics, boundary = (inp.get(key,{}) for key in ('domains','dynamics','bdy_control'))
     result['time_step_dfi'] = (domains.get('time_step_dfi') or [-1])[0]
     result['moist_adv_dfi_opt'] = (dynamics.get('moist_adv_dfi_opt') or [0])[0]
+    refusal = backward_moisture_refusal(selector, result['moist_adv_dfi_opt'])
+    if refusal is not None:
+        raise error('dynamics','moist_adv_dfi_opt',result['moist_adv_dfi_opt'],refusal)
     result['dfi_constant_bc'] = (boundary.get('constant_bc') or [False])[0]
     return result
 
@@ -113,7 +182,12 @@ def registry_parameters():
                     default=default,per_domain=key=='moist_adv_dfi_opt',
                     consuming_read='woof/core/dfi_initialization.py')
             for key,default in defaults.items()}
-    rows['dfi_opt']['enum'] = [0,1,2,3]
+    # WRF's four: the list is part of the physics identity every
+    # preparation binds, and a shorter one refused each 3.0.15 preparation.
+    rows['dfi_opt']['enum'] = list(SUPPORTED_SELECTORS)
+    rows['dfi_opt']['warnings'] = ['2 (DDFI) and 3 (TDFI) begin with a backward '
+        'integration; with them moist_adv_dfi_opt must be 0, and its 1 and 2 are '
+        'refused by name.']
     rows['dfi_savehydmeteors']['enum'] = [0,1]
     rows['dfi_nfilter']['enum'] = list(range(9))
     rows['dfi_nfilter']['warnings'] = ['Opt-in filter 8: '+RHO_LABEL+

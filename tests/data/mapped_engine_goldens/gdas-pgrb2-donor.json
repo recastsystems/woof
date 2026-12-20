@@ -2,7 +2,7 @@
   "decode": {
     "mapping": {
       "name": "rw-wps-gdas-pgrb2-donor.mapping.json",
-      "sha256": "35e0d4e2895b38a2702952fabc97fb9f53594b41dbb2d511e39a13458f72f8cf"
+      "sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd"
     },
     "refusal": {
       "message": "mapped lateral-boundary forcing requires at least two times",
@@ -27,7 +27,10 @@
             "northward_wind_10m",
             "relative_humidity",
             "relative_humidity_2m",
+            "sea_ice_fraction",
             "skin_temperature",
+            "snow_depth",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity_2m",
             "surface_pressure",
@@ -315,6 +318,23 @@
                 "gdas.t00z.pgrb2.0p25.f000:582"
               ]
             },
+            "sea_ice_fraction": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "7377159f0105d7a82a89ae0034eadb4ccea8c62ea48de7ee03d0e2e394b9b0f3",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t00z.pgrb2.0p25.f000:682"
+              ]
+            },
             "skin_temperature": {
               "axes": [
                 "y",
@@ -330,6 +350,42 @@
               ],
               "source_references": [
                 "gdas.t00z.pgrb2.0p25.f000:562"
+              ]
+            },
+            "snow_depth": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 2.34728,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "e65338f820f0381b2a306f5bb8b331ce11e38c08751fdf43e32b6ed070eb986a",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t00z.pgrb2.0p25.f000:577",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
+              ]
+            },
+            "snow_water_equivalent": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 239.376,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "17aed9dcf3fb2c731e49ffff5841381fa3aebaed9d4ae56a78a54fccdaa10beb",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "gdas.t00z.pgrb2.0p25.f000:576",
+                "missing_policy:landmask_zero_water:land_fraction_threshold_0.5"
               ]
             },
             "soil_temperature": {
@@ -449,7 +505,7 @@
       ],
       "mapping": {
         "name": "rw-wps-gdas-pgrb2-donor.mapping.json",
-        "sha256": "35e0d4e2895b38a2702952fabc97fb9f53594b41dbb2d511e39a13458f72f8cf"
+        "sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd"
       },
       "materialization": {
         "error": "mapped lateral-boundary forcing requires at least two times",
@@ -466,8 +522,8 @@
     "verdict": "INSPECTED"
   },
   "measured_on": {
-    "machine": "AMD64",
-    "system": "Windows"
+    "machine": "x86_64",
+    "system": "Linux"
   },
   "schema": "gpuwm-mapped-parity-digest-v2",
   "source": "gdas-pgrb2-donor"

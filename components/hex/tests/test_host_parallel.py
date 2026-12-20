@@ -144,6 +144,8 @@ def test_contiguous_copy_caps_workers_and_honors_lower_setting(forced_threads, m
         seen.append(kwargs['max_workers'])
         return real(*args, **kwargs)
     monkeypatch.setattr(host_parallel, 'ThreadPoolExecutor', executor)
+    # No kept pool yet (WOOF_HEX_HOST_POOL): the call's pool is started through the executor observed above.
+    monkeypatch.setattr(host_parallel, '_POOLS', {})
     value = np.arange(101*2*7, dtype=np.int64).reshape(101,2,7).transpose(2,1,0)
     result = host_parallel.contiguous_copy(value, dtype=value.dtype)
     assert result.tobytes() == np.ascontiguousarray(value).tobytes()

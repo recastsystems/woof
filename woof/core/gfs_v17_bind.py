@@ -430,8 +430,10 @@ class GfsV17Bindings:
     def surface(self):
         if self._surface is None:
             from woof.core.gfs_surface import GfsSurface, GfsSurfaceSettings
+            from woof.core.noahmp_gfs import suite_options
+            # the 2 m diagnostic of GFS takes the DIAG word of the land model (WOOF_GFS_V17_NOAHMP_OPTIONS)
             self._surface = GfsSurface(self.ncol, GfsSurfaceSettings(
-                precision="double" if self.numerics == "strict" else "single"))
+                precision="double" if self.numerics == "strict" else "single", opt_diag=suite_options()["DIAG"]))
         return self._surface
 
     def bindings_full(self) -> dict:
@@ -588,6 +590,10 @@ class GfsV17Bindings:
             rad_dir = ensure_radiation_data_dir(self.radiation_data)
             self._rad = GfsRadiation(self.nlev, precision="double" if self.numerics == "strict" else "single",
                                      data_dir=rad_dir)
+            from woof.core import gfs_radiation_w30
+            if gfs_radiation_w30.enabled():
+                # WOOF_GFS_RRTMGP_W30=1 (experimental, opt-in): another cloud form.
+                gfs_radiation_w30.attach(self._rad)
         return self._rad
 
     def nsst(self, state, ctx) -> None:

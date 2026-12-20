@@ -28,6 +28,7 @@ readers drift apart without anyone noticing.
 from __future__ import annotations
 
 from datetime import datetime
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -127,37 +128,63 @@ def netcdf_candidates() -> tuple[Path, ...]:
     return tuple(candidates)
 
 
+def reader_abi_problem(path: Path) -> str | None:
+    """Check once per binary, including after an in-place reinstall."""
+    try:
+        info = path.stat()
+    except OSError as error:
+        return f"cannot be inspected ({error})"
+    return _probe_reader(path, (info.st_ino, info.st_mtime_ns, info.st_size))
+
+
+@lru_cache(maxsize=8)
+def _probe_reader(path: Path, identity: tuple[int, int, int]) -> str | None:
+    """Older readers have the dtype marker but no stored words."""
+    from woof.bridges import bridge_abi_matches, ensure_executable, quiet_loader_errors
+
+    if not bridge_abi_matches(NETCDF_NAME, path)[0]:
+        return "lacks the water_layer_conversion and source_soil_recovery reader contract"
+    try:
+        with quiet_loader_errors():
+            reply = subprocess.run(
+                [str(ensure_executable(path)), "--abi"], capture_output=True,
+                timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return "cannot report its capabilities with --abi"
+    available = reply.stdout.decode("ascii", errors="replace").split()
+    required = (INVENTORY_SCHEMA, DUMP_SCHEMA, "water_layer_conversion",
+                "source_soil_recovery", "stored_words_record_v1", "stored_words_v1",
+                "dump_window_v1", "dump_sample_window_v1", "dump_sample_window_masked_v1")
+    for token in required:
+        if token not in available:
+            return f"lacks reader capability {token}"
+    return None
+
+
 def find_netcdf_bin() -> Path | None:
-    """First candidate that can supply numeric and character records, or None.
+    """First candidate, or None. A stale reader must never select another copy.
 
     An environment override naming a missing file is a hard error:
     explicit configuration must fail loudly, not fall through.
     """
 
     override = os.environ.get(NETCDF_ENV)
-    incompatible = []
     for candidate in netcdf_candidates():
         if candidate.is_file():
             resolved = accept_resolved(candidate.resolve())
-            from woof.bridges import bridge_abi_matches
-            compatible, _ = bridge_abi_matches(NETCDF_NAME, resolved)
-            if not compatible:
-                incompatible.append(resolved)
-                if override and candidate == Path(override):
-                    break
-                continue
+            problem = reader_abi_problem(resolved)
+            if problem:
+                raise NetcdfDecodeError(
+                    f"The NetCDF reader {NETCDF_NAME} at {resolved} {problem}. "
+                    "This input route requires numeric and character records, "
+                    "including WRF Times. Replace it with this release's reader.\n"
+                    + netcdf_remedy())
             return resolved
         if override and candidate == Path(override):
             raise FileNotFoundError(
                 f"{NETCDF_ENV} names a missing file: {candidate}.  Point it "
                 f"at a built {NETCDF_NAME} binary, or unset {NETCDF_ENV} to "
                 f"use the resolution ladder.")
-    if incompatible:
-        raise NetcdfDecodeError(
-            f"The NetCDF reader at {incompatible[0]} cannot supply the numeric "
-            "and character records, layer water conversion and source-layer soil recovery this input route requires, including "
-            "WRF Times. Replace it with this release's reader.\n"
-            + netcdf_remedy())
     return None
 
 

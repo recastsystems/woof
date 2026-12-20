@@ -39,10 +39,10 @@ def test_D16_source_local_metadata_is_editable(tmp_path):
     package = tmp_path / "woof"
     package.mkdir()
     (package / "__init__.py").write_text("")
-    (tmp_path / "pyproject.toml").write_text('[project]\nname="woof"\nversion="2.8.8"\n')
-    info = tmp_path / "gpuwm.egg-info"
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="recast-woof"\nversion="2.8.8"\n')
+    info = tmp_path / "recast_woof.egg-info"
     info.mkdir()
-    (info / "PKG-INFO").write_text("Metadata-Version: 2.1\nName: woof\nVersion: 2.8.8\n")
+    (info / "PKG-INFO").write_text("Metadata-Version: 2.1\nName: recast-woof\nVersion: 2.8.8\n")
     (info / "SOURCES.txt").write_text("woof/__init__.py\npyproject.toml\n")
     shape = describe_install(package, PathDistribution(info))
     assert shape["editable"]

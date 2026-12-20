@@ -335,9 +335,9 @@ STAGED_SOURCES: dict[str, dict[str, object]] = {
     # resolves two surface fields out of the whole atmosphere.
     "aigfs-nomads": {
         "mapping": "rw-wps-aigfs-nomads-grib2.mapping.json",
-        "files": _files("aigfs", "NOMADS.aigfs.t00z.pres.f000.grib2",
-                        "NOMADS.aigfs.t00z.sfc.f000.grib2",
-                        "NOMADS.aigfs.t00z.sfc.f006.grib2"),
+        "files": _files("aigfs", "aigfs.20261219.t12z.pres.f000.grib2",
+                        "aigfs.20261219.t12z.sfc.f000.grib2",
+                        "aigfs.20261219.t12z.sfc.f006.grib2"),
     },
     # Member-bearing bytes: the embedded ensemble identity path.
     "aigefs-member-hybrid": {
@@ -384,8 +384,8 @@ STAGED_SOURCES: dict[str, dict[str, object]] = {
     # does not carry, and both engines must give it.
     "aigfs-gdas-hybrid-pres": {
         "mapping": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-        "files": _files("aigfs-hybrid",
-                        "NOMADS.aigfs.t00z.pres.f006.grib2"),
+        "files": _files("aigfs",
+                        "aigfs.20261219.t12z.pres.f006.grib2"),
     },
     # HRRR's public pressure product, whole files: the 1799x1059 Lambert
     # grid under complex/spatial-differencing packing -- the exact octet
@@ -1176,22 +1176,21 @@ COMPOSED_SOURCES: dict[str, dict[str, object]] = {
     # golden for these bytes is a REFUSAL naming the missing surface
     # state; compose is what supplies it.
     #
-    # The input set is the one the hybrid lane's end-to-end proof used
-    # and the staging tree's own README names: the recon-staged NOMADS
-    # pres/sfc pair at f000, the f006 pres object the hybrid lane added
-    # (recon staged pres at f000 only), the f006 sfc object, and the
-    # same-cycle GDAS donor.  Operational NOMADS bytes, not the S3
-    # re-publication, because the packaged mapping's selectors resolve
-    # against the operational product layout.
+    # The input set is one operational cycle, 2026-12-19 12Z: the NOMADS
+    # pres/sfc pairs at f000 and f006 and the same-cycle GDAS donor, as
+    # `woof prep --source aigfs` downloads them.  Operational NOMADS
+    # bytes, not the S3 re-publication, because the packaged mapping's
+    # selectors resolve against the operational product layout.  NOMADS
+    # keeps ten days, so the staging tree holds the copy.
     "aigfs": {
         "primary": (
-            *_files("aigfs", "NOMADS.aigfs.t00z.pres.f000.grib2",
-                    "NOMADS.aigfs.t00z.sfc.f000.grib2"),
-            *_files("aigfs-hybrid", "NOMADS.aigfs.t00z.pres.f006.grib2"),
-            *_files("aigfs", "NOMADS.aigfs.t00z.sfc.f006.grib2"),
+            *_files("aigfs", "aigfs.20261219.t12z.pres.f000.grib2",
+                    "aigfs.20261219.t12z.sfc.f000.grib2"),
+            *_files("aigfs", "aigfs.20261219.t12z.pres.f006.grib2"),
+            *_files("aigfs", "aigfs.20261219.t12z.sfc.f006.grib2"),
         ),
         "supplement": _SUPPLEMENT_DONOR,
-        "donor_files": _files("crosssource", "gdas.t00z.pgrb2.0p25.f000"),
+        "donor_files": _files("crosssource", "gdas.20261219.t12z.pgrb2.0p25.f000"),
     },
     # The same borrow with an ENSEMBLE MEMBER primary: member identity
     # has to survive a cross-source join, and the donor is single-member.
@@ -2701,6 +2700,14 @@ def test_the_compose_registry_covers_every_registered_composition_source():
         # Lambert grid, which only the Rust engine reads (grib1.rs tests,
         # and the 2012-03-02 Kentucky run in the research-ready record).
         "nam218": "no staged NAM 218 analysis pair",
+        # 3.0.16: RAP's own grid is rotated lat-lon (NCEP GDT 3.32769), which
+        # the Python engine refuses to decode, so there is no two-engine
+        # comparison; grib-core and the mapped engine hold the placement and
+        # the wind turn in their own tests.
+        "rap13": "no staged RAP wrfprs pair; rotated lat-lon is read by the "
+                 "Rust engine only",
+        "rap-native-na": "no staged RAP wrfnat pair; rotated lat-lon is read "
+                         "by the Rust engine only",
         "nam": "no staged NAM awphys forecast pair; it reads the nam218 profile",
         "rrfs-public": "no staged RRFS retrospective file; it reads the rrfs "
                        "profile with one file in both roles",

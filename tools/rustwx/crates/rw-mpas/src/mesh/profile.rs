@@ -80,6 +80,8 @@ pub static VALIDATE: Counter = Counter::new("validate");
 pub static DENSITY: Counter = Counter::new("density.bulk_eval");
 /// Writing the netCDF.
 pub static EMIT: Counter = Counter::new("emit.write");
+/// The edge-ratio finish ([`crate::mesh::pinch`]).
+pub static PINCH: Counter = Counter::new("pinch.finish");
 
 // --- inside the hull ----------------------------------------------------
 //
@@ -176,6 +178,7 @@ static ALL: &[&Counter] = &[
     &VALIDATE,
     &DENSITY,
     &EMIT,
+    &PINCH,
 ];
 
 static CHECKED: AtomicBool = AtomicBool::new(false);

@@ -1,7 +1,8 @@
 # Prepared nested forecast recovery
 
 The prepared nested runner automatically retries a typed full-state health
-failure from the run's last committed restart. There are at most two retries.
+failure from the run's last committed restart. There are at most two retries,
+and one more when a failure came after the step was raised back (below).
 This path addresses the Toronto and Boston nested d02 `w` health-gate failure
 immediately after d01 synchronization (`post-d01-sync.d02`). It does not
 replace the separate adaptive-clock fix for earlier d01 nonfinite failures.
@@ -15,6 +16,16 @@ down to the 0.01 s adaptive clock lattice. Both CFL targets are halved. The
 minimum clamp is lowered when needed so it cannot overrule the reduced cap.
 The adaptive resume driver applies a retuned cap before the first resumed
 step. No health bound, physics setting or restart identity check is relaxed.
+
+The shorter clock is not kept for the rest of the run. Once the retried run is
+1,800 s of model time past the failed time, the caps and both CFL targets go
+back to the configured values in four equal parts, one every 900 s, so a run
+that recovers once is on its own clock 4,500 s after the failed time. Each raise
+is a row in the receipt (`attempts[].clock_raises`) and a
+`stability_clock_raised` line in the log. If the health check fails again after
+a raise, the run rewinds to its last restart, goes back to the shorter clock
+that had carried it and keeps it to the end; that retry is marked
+`after_clock_raise` and does not count against the two.
 
 Restart settings must write a checkpoint before failure. Production templates
 should set `restart_interval_s = 3600.0`. A missing, torn, incompatible,

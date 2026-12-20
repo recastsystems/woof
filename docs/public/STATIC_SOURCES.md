@@ -18,12 +18,53 @@ source = "hrrr-conus-v4"
 The `hrrr`, `hrrr-prs` and `hrrr-native` configuration metadata selects this
 row by default. A defaulted row is used only on its own projection. When a
 configuration names no `[static] source` and its `[projection]` differs from
-the row's (another `map_proj`, `truelat1`, `truelat2` or `stand_lon`), the
-statics build from WPS_GEOG exactly as they did before the row existed. The
-static receipt then carries `static_source_fallback` with the reason
-"defaulted source did not match; WPS_GEOG used" and the differing values.
+the row's (another `map_proj`, `truelat1`, `truelat2` or `stand_lon`: every
+`woof domain --point` or `--polygon` domain), no field is taken from the
+file. The statics build from WPS_GEOG, with the datasets the row names in
+`off_cone_geog_data_res`: for `hrrr-conus-v4` that is `bnu_soil_30s`, HRRR's
+own soil texture (the BNU pair, 16 MB to download and 1.9 GB unpacked). No
+one states that pair's licence ([DATA.md](DATA.md#provenance-and-attribution)),
+so no default download stages it: such a domain reads it where the geography
+tree holds it. Elsewhere it builds on SoilGrids, as 3.0.15 did, prints one
+line with the command that adds the pair, and its static receipt says
+`NOT_STAGED`. HRRR's analysed soil moisture is made on the BNU texture. On
+SoilGrids texture, the dominant category differs from HRRR's on
+58% of the land of a 2.5 km Midwest domain; with the BNU pair 12% differ, the
+sampling of one map onto two grids. Every domain of a nested tree takes the
+same texture. Land use, leaf area and terrain stay on the default datasets.
+The static receipt carries
+`static_source_fallback` with the reason "defaulted source did not match;
+WPS_GEOG used", the differing values and the tokens used. An explicit
+`[static] source = "hrrr-conus-v4"` with `source_fields = ["recipe"]` says the
+same thing.
 A source the configuration names itself is never set aside: a projection
 that differs from the row's is refused, naming the row.
+
+Experimental, off by default: a recipe-only source can name the WPS_GEOG
+datasets itself, at any spacing and on any projection.
+
+```toml
+[static]
+source = "hrrr-conus-v4"
+source_fields = ["recipe"]
+geog_data_res = "bnu_soil_30s+modis_15s"
+```
+
+`modis_15s` is the 15 arc-second MODIS land use HRRR's own file is made from.
+It agrees with that file on 91% of the land of the same Midwest domain; the
+default 30 arc-second set agrees on 77%, with more open cropland, so smoother
+ground and a faster 10 m wind. Measured on one case, the Arctic front of 18
+Dec 2025 (2.5 km, 480 x 480, 6 h from HRRR's 18Z analysis, about 445
+stations): the 10 m wind vector error at +3 h is 3.38 m/s, against 3.50 on the
+default land use and 3.26 in HRRR's own forecast, and 2 m temperature is
+unchanged. Limits: the set has no lake class, so inland lakes keep the
+source's surface temperature and the lake model has no lake to run. It is 65
+MB to download and 3.7 GB unpacked; `woof fetch-geog --config CONFIG.toml`
+stages it; datasets named here and not staged are refused, never replaced.
+A token the static builder does not build is refused by name, and
+so is the key beside any other `source_fields`. The stock WRF namelist written
+beside a native HRRR preparation keeps `num_land_cat = 21`; set it to 20 to
+run stock WRF on this land use.
 
 The domain planner aligns native-spacing configurations to source mass
 points. A hand-written configuration at that spacing can keep a fractional
@@ -39,9 +80,12 @@ default inventory, wherever the namelist's `geog_data_res` is `default`. For
 texture; built on WPS's default STATSGO texture, a 1 km domain disagreed with
 HRRR's soil category on 63% of land cells, read the soil 0.05 wetter in RUC
 moisture availability, and forecast cold and moist 2 m air. The coverage
-report records `static_source_recipe`. The two soil datasets and
-`lai_modis_30s` are not in the WRF door's mandatory nine; a missing one is
-refused with its fetch:
+report records `static_source_recipe`. The two soil datasets are read where
+the geography tree holds them; elsewhere such a domain builds on SoilGrids and
+prints the command that adds them (through 3.0.15 it was refused, and
+`fetch-geog --config` staged them). `lai_modis_30s` is not in the WRF door's
+mandatory nine: `fetch-geog --config` stages it, and a run without it is
+refused. Both fetches together:
 
 ```console
 woof fetch-geog --datasets bnu_soiltype_top,bnu_soiltype_bot,lai_modis_30s --source ncar --root GEOG_ROOT
@@ -65,7 +109,9 @@ full file and the Rust inventory reader extracts the original record by
 its numeric selector. A selected field sharing an envelope with unrelated
 fields is refused rather than appending those extra quantities.
 
-For controlled comparisons, `source_fields` can select `soil`, `landuse`,
+`source_fields = ["recipe"]` takes no field from the file and binds the
+domain to neither its projection nor its spacing: only the row's off-cone
+datasets are used. For controlled comparisons, `source_fields` can select `soil`, `landuse`,
 `terrain`, `vegetation`, `albedo`, `soil_temperature`, `lake_depth` or
 `drag`. Its default is `all`.
 

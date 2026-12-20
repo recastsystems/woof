@@ -76,9 +76,9 @@ Notable flags:
   a cache tree inside a directory you are about to hand to the renderer
   publishes temporaries as products.
 
-Under the door, unchanged: `src/hexcore/drivers/run_cuda_v841_forecast.py` is the
+Under the door, unchanged: `woof/hex/drivers/run_cuda_v841_forecast.py` is the
 arbitrary-case driver whose `execute_forecast` is the integration loop,
-and `src/hexcore/drivers/mpas_mesh_binding.py` is the registry it binds through. Both
+and `woof/hex/drivers/mpas_mesh_binding.py` is the registry it binds through. Both
 remain runnable directly, and
 `tools/run_cuda_v841_forecast_mesh.py --selftest` still validates the mesh
 binding in both directions: the correct bind must pass and a wrong name,
@@ -186,7 +186,7 @@ port's numerical contract was first measured on sm_120; an architecture
 holds an **anchor** when the same contract has been measured again on real
 hardware of it, a contract receipt and a frozen-authority anchor, each row
 pinned to its evidence by SHA-256
-(`src/hexcore/cuda_backend/arch_admission.py`). **sm_86 holds one**
+(`woof/hex/cuda_backend/arch_admission.py`). **sm_86 holds one**
 (2026-08-25, a 10 GiB RTX 3080) and **sm_89 holds one** (2026-09-24, an
 RTX 4090, so the RTX 40 series and the L40S), each with the guard-cost
 ceiling measured on its card (1.75 and 1.55). The preflight prints one line
@@ -360,7 +360,7 @@ step receipt). No output byte depends on it.
 
 **What is proven:** checkpoint/restart with bitwise-identical continuation
 is a property of the port, established in the full-physics proof harness
-(`src/hexcore/drivers/run_cuda_v841_full_physics_x4.py`): a host checkpoint is taken
+(`woof/hex/drivers/run_cuda_v841_full_physics_x4.py`): a host checkpoint is taken
 mid-run in a fresh process, restored, and the restarted history file
 matches the uninterrupted run's byte for byte. The checkpoint schema is
 versioned (v3: it additionally carries GF's per-step advective-forcing

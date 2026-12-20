@@ -593,7 +593,7 @@ class ResidentNestedEdgeFactory:
                 parent.copy_mutations_to_originals(tuple(_STATE_NAMES.get(name, name) for name in self.fields[gid]))
         elif kind == "feedback_finalize":
             edge.feedback_finalize()
-            if edge.feedback:
+            if edge.feedback and not edge._wrf_exact:
                 parent.copy_mutations_to_originals(("p", "al", "alt"))
         else:
             raise ValueError("resident edge factory received a non-edge operation")
@@ -957,6 +957,9 @@ def _replay_edge_metadata(node, edge, kind, slot):
             if candidate is not node or kind != "feedback_commit":
                 raise ValueError("packed feedback metadata replay differs from the original child")
             if original.feedback:
+                # The packed edge wrote the prognostics; the original coupler
+                # writes every other feedback row on this member.
+                original.feedback_commit_beside_packed_edge(node, start=start)
                 original.feedback_count += 1
                 original.last_feedback_ticks = int(node.clock.ticks)
 

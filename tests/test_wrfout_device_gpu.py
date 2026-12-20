@@ -39,9 +39,15 @@ def _reference_frame(state):
 
 def _check_file(path, expected):
     import netCDF4
+    from woof.io.wrfout import resolve_history_compression
 
     with netCDF4.Dataset(path) as dataset:
-        assert dataset.data_model == "NETCDF3_64BIT_OFFSET"
+        # History is lossless-compressed NetCDF-4 by default since 4ed5a3d471 (2026-10-28); `none` keeps the
+        # classic CDF-2 frame. This file was written on 2 Oct and its two-card rows, which skip on every one-card
+        # gate, still expected CDF-2 when they first ran again (3.0.17, two RTX PRO 6000, 18 Dec).
+        assert dataset.data_model == {
+            "deflate": "NETCDF4_CLASSIC",
+            "none": "NETCDF3_64BIT_OFFSET"}[resolve_history_compression()]
         dataset.set_auto_mask(False)
         for name, value in expected.items():
             actual = np.asarray(dataset.variables[name][0])

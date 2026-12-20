@@ -264,8 +264,23 @@ _TOP_LEVEL_EXCLUDES = {
     # Own-geography preparation belongs to the offline forecast child;
     # its parent-history readers are excluded with that route.
     "offline_child_geography.py",
+    # The child's restart (woof downscale --restart, 3.0.16) reads woof.offline_child at import; its importers are
+    # offline_child_run.py and downscale.py, both excluded.  Staged, it refused the whole standalone wheel.
+    "offline_child_resume.py",
     "offline_child_run.py",
     "offline_child_smoke.py",
+    # The offline child's edge planning and its perimeter strips (3.0.15):
+    # offline_edge.py reads woof.offline_child at import, and parent_strip.py
+    # is written by a forecasting parent and read by the downscale door; both
+    # belong to the forecast routes excluded above.  tile_budget_scope.py
+    # carries a declared card from the run and go doors (woof.cli, excluded)
+    # and reads woof.domain_wizard.  A preprocessing wheel runs none of them.
+    "offline_edge.py",
+    # Parent-frame transport by storm motion (3.0.16, opt-in) reads woof.offline_child at import; its importers are
+    # offline_child.py and offline_edge.py, both excluded.
+    "offline_transport.py",
+    "parent_strip.py",
+    "tile_budget_scope.py",
     # Moving nest-downs (`woof downscale --follow`, `--warm-from`): the
     # moving child orchestrator, its warm start from a parent restart and the
     # follow-target detector.  Their only importers are downscale.py and
@@ -1181,6 +1196,11 @@ _OPTIONAL_STAGED_IMPORTS = {
         "inside price_child, reached only by the downscale door's plan "
         "review and the offline child runner, both forecast routes; the "
         "preparation wheel prices no child",
+    ("woof/downscale_pricing.py", "woof.domain_wizard"):
+        "declared_card bounds the child's card by the capacity a downscale "
+        "run declares (--vram-gib, --card), read from the wizard's card "
+        "table; reached only by the downscale door and the offline child "
+        "runner, both forecast routes; the preparation wheel prices no child",
     ("woof/core/streaming.py", "woof.core.cam_ozone"):
         "live tile physics initialization; pure ozone config dependencies "
         "are staged separately in ozone_contract",
@@ -1938,8 +1958,9 @@ license-files = ["LICENSE", "NOTICE", "licenses/LICENSE-rust-libm.txt", "license
 # project's own GPU extras (see pyproject.toml): a CuPy wheel carries the
 # compiler and no CUDA headers, so on a driver-only box every device call
 # dies with "Failed to find CUDA headers", and [ctk] -- a CuPy 14 extra --
-# is what supplies a matching toolkit as wheels.
-gpu = ["cupy-cuda12x[ctk]>=14.0"]
+# is what supplies a matching toolkit as wheels.  The same requirement as
+# the parent's gpu-cu12 extra (tests/test_native_wrf_distribution.py).
+gpu = ["cupy-cuda12x[ctk]>=14.0,<14.3"]
 geog = ["rasterio>=1.3", "pyproj>=3.6"]
 
 [project.scripts]

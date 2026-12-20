@@ -195,13 +195,32 @@ def capabilities():
             "keepalive_v1": True, "launch_attempt_v1": True}
 
 
+#: The escalation over a job's owned tree: each signal, by name, and the
+#: seconds its processes have to exit before the next one is sent. Named, not
+#: the signal values, so this module still imports where SIGKILL does not
+#: exist (a Windows client reads these constants).
+STOP_LADDER = (("SIGINT", 3), ("SIGTERM", 3), ("SIGKILL", 3))
+
+#: How long the stop door waits, at most, for the wrapper to finish the ladder
+#: and record the stop. The rungs are 9 s, but every pass of each rung also
+#: walks /proc for the job's processes, and on a loaded node with thousands of
+#: processes one walk takes a second or more: the fixed 16 s this replaced
+#: answered "stop has not confirmed termination" for a stop that was still
+#: finishing. The door returns as soon as the stop is recorded, or as soon as
+#: the wrapper is gone without one; this bound only ends a wait on a wrapper
+#: that is still alive. A client's deadline for `stop` covers it
+#: (``woof.remote_cli.STOP_SECONDS``).
+STOP_CONFIRM_SECONDS = 60
+
+
 def _reap_owned(token, *, child=None):
     """The token-bounded escalation over exactly this job's owned tree.
 
     The wrapper runs it as it exits; the stop door runs the same ladder when a
     wrapper exited without proving the tree was gone. One function, both doors.
     """
-    for signum, seconds in ((signal.SIGINT, 3), (signal.SIGTERM, 3), (signal.SIGKILL, 3)):
+    for name, seconds in STOP_LADDER:
+        signum = getattr(signal, name)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             owned = _owned_processes(token)
@@ -1029,15 +1048,22 @@ def _stop(directory):
     if job["state"] != "running":
         raise ValueError(f"cannot prove ownership of this {job['state']} job; no signal was sent")
     _write(directory / "stop.json", {"token": record["token"], "requested_at": _now()})
-    deadline = time.monotonic() + 16
+    owner = _json(directory / "started.json")["identity"]
+    deadline = time.monotonic() + STOP_CONFIRM_SECONDS
     while time.monotonic() < deadline:
         job = _status(directory)
         if job["state"] in TERMINAL:
             # Wrapper may still be returning after its durable result. Exclude
             # only that verified owner; its child tree must actually be gone.
-            owner = _json(directory / "started.json")["identity"]
             if not _owned_processes(record["token"], owner_pid=owner["pid"]):
                 return {"job": job}
+        elif job["state"] == "cleanup_failed":
+            # The wrapper ran the whole ladder and recorded what survived it;
+            # waiting longer changes nothing, and the record says what to do.
+            raise ValueError("stop signalled this job, but " + job["error"])
+        elif job["state"] != "running":
+            # The wrapper is gone without a result: nothing will record one.
+            break
         time.sleep(.05)
     raise ValueError("stop has not confirmed termination of all owned processes; reconnect and inspect status/logs")
 

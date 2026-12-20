@@ -60,7 +60,8 @@ def test_legacy_kernels_match_native_fortran_words():
     import cupy as cp
     from test_zadvect_implicit import _kernel_results, _same_bits
 
-    results = _kernel_results(cp, variant="wrf_legacy", fixture=FIXTURE)
+    results = _kernel_results(cp, variant="wrf_legacy", fixture=FIXTURE,
+                              flux_form=False)
     with np.load(FIXTURE) as data:
         for name, (actual, shape, region) in results.items():
             assert np.isfinite(actual).all(), name
@@ -74,7 +75,9 @@ def test_legacy_differs_from_modern_split_on_the_same_input():
     import cupy as cp
     from test_zadvect_implicit import _kernel_results
 
-    old = _kernel_results(cp, variant="wrf_legacy", fixture=FIXTURE)
-    modern = _kernel_results(cp, variant="wrf_471", fixture=FIXTURE)
+    old = _kernel_results(cp, variant="wrf_legacy", fixture=FIXTURE,
+                          flux_form=False)
+    modern = _kernel_results(cp, variant="wrf_471", fixture=FIXTURE,
+                             flux_form=False)
     assert np.any(old["wwI"][0].view(np.uint32) != modern["wwI"][0].view(np.uint32))
     assert np.any(old["rth_t"][0].view(np.uint32) != modern["rth_t"][0].view(np.uint32))

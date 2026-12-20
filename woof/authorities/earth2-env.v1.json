@@ -13,17 +13,50 @@
     "cyclone": ["cupy", "cucim", "skimage"],
     "windgust-afno": ["physicsnemo"],
     "precip-afno": ["physicsnemo"],
-    "fcn3": ["torch_harmonics", "makani", "moviepy"]
+    "fcn3": ["torch_harmonics", "makani.models", "physicsnemo", "moviepy"],
+    "sfno": ["torch_harmonics", "makani.models", "physicsnemo", "moviepy", "pynvml"],
+    "transformers": ["transformers", "ecmwf.opendata"]
+  },
+  "class_extras": {
+    "note": "The extra earth2studio 0.19.0 asks for where a model row's earth2studio_extra is not it, by earth2studio class.",
+    "AIFS2": "aifs2",
+    "AIFS2ENS": "aifs2ens",
+    "FuXiS2S": "fuxi",
+    "GraphCastOperational": "graphcast",
+    "GraphCastSmall": "graphcast",
+    "InterpModAFNO": "interp-modafno",
+    "StormCastCONUS": "stormcast-conus",
+    "WeatherNext2Cyclones": "weathernext",
+    "WeatherNext2CyclonesMini": "weathernext",
+    "WindgustAFNO": "windgust-afno"
+  },
+  "own_source": {
+    "note": "Distributions an extra names that PyPI gives to another project or to nobody. Every install line and build takes them from this source. module is one only the meant project holds; a check for the extra refuses an interpreter whose distribution of that name lacks it.",
+    "makani": {"project": "NVIDIA's makani", "licence": "Apache-2.0", "module": "makani.models", "requirement": "makani @ git+https://github.com/NVIDIA/makani.git@b38fcb2799d7dbc146fa60459f3f9823394a8bf1", "pypi": "another project: Dubai address helpers, 1.0.0 uploaded 2026-12-14"},
+    "weathernext": {"project": "Google DeepMind's weathernext", "module": "weathernext", "requirement": "weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "pypi": "no such project on 2026-12-19"},
+    "earth2grid": {"project": "NVIDIA's earth2grid", "module": "earth2grid", "requirement": "earth2grid @ git+https://github.com/NVlabs/earth2grid.git@11dcf1b0787a7eb6a8497a3a5a5e1fdcc31232d3", "pypi": "no such project on 2026-12-19"}
   },
   "extra_substitutes": {
     "cu12": {
       "cyclone": ["scikit-image>=0.25.2", "cupy-cuda12x", "cucim-cu12>=25.4.0"],
       "fcn3": ["torch-harmonics @ git+https://github.com/NVIDIA/torch-harmonics.git@a632ca748a12bd9f74dbc1e00653317810991f74", "makani @ git+https://github.com/NVIDIA/makani.git@b38fcb2799d7dbc146fa60459f3f9823394a8bf1", "ruamel.yaml>=0.18.14", "scipy>=1.10.0", "moviepy"],
-      "reason": "earth2studio 0.19.0's [cyclone] extra names the CUDA 13 wheels (cupy-cuda13x, cucim-cu13), which do not load on a CUDA 12 driver; on cu12 the same packages are installed for that major. fcn3: see cu13"
+      "sfno": ["torch-harmonics @ git+https://github.com/NVIDIA/torch-harmonics.git@a632ca748a12bd9f74dbc1e00653317810991f74", "makani @ git+https://github.com/NVIDIA/makani.git@b38fcb2799d7dbc146fa60459f3f9823394a8bf1", "ruamel.yaml>=0.18.14", "scipy>=1.10.0", "moviepy", "pynvml>=12.0.0"],
+      "gencast": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda12]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "graphcast": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda12]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "weathernext": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda12]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "dlesym": ["nvidia-physicsnemo>=2.2.0", "earth2grid @ git+https://github.com/NVlabs/earth2grid.git@11dcf1b0787a7eb6a8497a3a5a5e1fdcc31232d3", "omegaconf>=2.3.0", "hydra-core>=1.3.2"],
+      "transformers": ["transformers==5.27.1", "ecmwf-opendata>=0.3.29"],
+      "reason": "earth2studio 0.19.0's [cyclone] extra names the CUDA 13 wheels (cupy-cuda13x, cucim-cu13), which do not load on a CUDA 12 driver; on cu12 the same packages are installed for that major. fcn3, sfno, gencast, graphcast, weathernext, dlesym: see cu13. The transformers extra is not an earth2studio extra: it installs Hugging Face transformers (Apache-2.0), whose weather-forecasting classes the Earth-2 rows with a transformers block run (WeatherNext 2), and ecmwf-opendata, which the IFS initial-condition source opens"
     },
     "cu13": {
       "fcn3": ["torch-harmonics @ git+https://github.com/NVIDIA/torch-harmonics.git@a632ca748a12bd9f74dbc1e00653317810991f74", "makani @ git+https://github.com/NVIDIA/makani.git@b38fcb2799d7dbc146fa60459f3f9823394a8bf1", "ruamel.yaml>=0.18.14", "scipy>=1.10.0", "moviepy"],
-      "reason": "earth2studio 0.19.0's [fcn3] extra names makani, which is not on PyPI (earth2studio's own [tool.uv.sources] takes makani and torch-harmonics from these git revisions), so a wheel install of earth2studio[fcn3] cannot resolve it and the managed environment had no torch_harmonics or makani: every FCN3 run there died at model import (2.9.4 landing, 2026-10-20). The same packages are installed from earth2studio 0.19.0's pinned revisions; torch-harmonics is BSD-3-Clause, makani Apache-2.0, built with --no-build-isolation as the recipe installs earth2studio"
+      "sfno": ["torch-harmonics @ git+https://github.com/NVIDIA/torch-harmonics.git@a632ca748a12bd9f74dbc1e00653317810991f74", "makani @ git+https://github.com/NVIDIA/makani.git@b38fcb2799d7dbc146fa60459f3f9823394a8bf1", "ruamel.yaml>=0.18.14", "scipy>=1.10.0", "moviepy", "pynvml>=12.0.0"],
+      "gencast": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda13]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "graphcast": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda13]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "weathernext": ["weathernext @ git+https://github.com/google-deepmind/weathernext.git@9c034db1ff412d5db6cbe6bb0c5c9afc5a267719", "dm-haiku>=0.0.14", "jax[cuda13]>=0.4.26", "flax>=0.10.6", "dm-tree>=0.1.9"],
+      "dlesym": ["nvidia-physicsnemo>=2.2.0", "earth2grid @ git+https://github.com/NVlabs/earth2grid.git@11dcf1b0787a7eb6a8497a3a5a5e1fdcc31232d3", "omegaconf>=2.3.0", "hydra-core>=1.3.2"],
+      "transformers": ["transformers==5.27.1", "ecmwf-opendata>=0.3.29"],
+      "reason": "earth2studio 0.19.0's [fcn3] and [sfno] extras name makani, and PyPI's makani is another project (Dubai address helpers, 1.0.0 uploaded 2026-12-14; before that date the name did not resolve and every FCN3 run died at model import, 2.9.4 landing, 2026-10-20). earth2studio's own [tool.uv.sources] takes makani and torch-harmonics from these git revisions, which a wheel install does not see. [gencast], [graphcast] and [weathernext] name weathernext and [dlesym] names earth2grid the same way, and PyPI has neither. The same packages are installed from earth2studio 0.19.0's pinned revisions; torch-harmonics is BSD-3-Clause, makani Apache-2.0, built with --no-build-isolation as the recipe installs earth2studio. The transformers extra is not an earth2studio extra: it installs Hugging Face transformers (Apache-2.0), whose weather-forecasting classes the Earth-2 rows with a transformers block run (WeatherNext 2), and ecmwf-opendata, which the IFS initial-condition source opens"
     }
   },
   "recipe_by_driver_major": {

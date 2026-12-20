@@ -1,0 +1,61 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index 470bfecb53bffe7a2f56a91d110e95f455f6e06d..b5224f7e815e7117af6333b4c3716907143bc1e0 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -510,7 +510,9 @@ pub fn render_direct_recipes_chunked_from_loader(
+ }
+ 
+ /// The optional context fields of one recipe (see the chunked loader).
+-pub(crate) fn optional_context_selectors(recipe: &PlotRecipe) -> Vec<FieldSelector> {
++/// Public so the importer that scopes a named request (rw-wrfbatch wrf_process::required_fields_for_products)
++/// asks for the same context planes the map reads.
++pub fn optional_context_selectors(recipe: &PlotRecipe) -> Vec<FieldSelector> {
+     let mut out = Vec::new();
+     if matches!(
+         recipe.filled.selector.map(|selector| selector.vertical),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 49997104916b1e5eab676f6474958e69e83806a4..700e4e84af10a45609643a2dc4eccb7e3c83e1d1 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -539,6 +539,17 @@ fn named_product_request(products: &str) -> bool {
+     !terms.is_empty() && terms.iter().all(|term| {
+         matches!(*term, "all" | "direct" | "derived" | "windowed")
+             || known.iter().any(|slug| slug == term)
++            // A plane asked for by name (var:NAME) is scoped like a product: wrf_process::required_fields_for_products
++            // requires exactly the plane it names.
++            //
++            // THE COST THIS REMOVES (gpuwm-hex 0.7.6, a 96 -> 3 km zoom globe, 9 Dec 2026): hex's products door
++            // adds var:wrf_snow_level_ft to a view over high ground and var:wrf_seaice / var:wrf_sst over ice and sea
++            // (REGIME_PRODUCTS), and one such term made the whole request unnamed, so every import of that view
++            // computed every diagnostic, column plane and volume of the frame: 147-185 s for the 953 x 1360 context
++            // view and 156-170 s for the 0.2 degree globe on 8 cores, against about 10-20 s for what its products read;
++            // about 280 s an hour inside a live draw. The planes a scoped import writes are the ones the whole import
++            // writes for them.
++            || term.strip_prefix("var:").is_some_and(|name| !name.trim().is_empty())
+     })
+ }
+ 
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index 44c69cd1350d7d32727e9b20af28e9bf4e975f47..04938f656943f292f40e60269d5704a852e206e2 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -839,6 +839,19 @@ pub fn required_fields_for_products(products: &str) -> Option<Vec<String>> {
+                     .filter_map(|requirement| requirement.selector)
+                     .map(store_name_for_selector),
+             );
++            // The planes the map reads when the store holds them and draws without when it does not
++            // (rustwx_products::direct::optional_context_selectors: the surface pressure under a pressure level for the
++            // smooth below-ground mask, the terrain under sea-level pressure). THE BREAKAGE THIS PREVENTS (gpuwm-hex
++            // 0.7.6, a 3 km zoom globe, 9 Dec 2026): a scoped import left them out, so the 925, 850, 700 and 600 hPa charts
++            // of a scoped view had their below-ground mask one pixel off along its edge (801 of 1.4 million pixels on
++            // the core's 850 hPa chart) against the same view imported whole.
++            if let Some(recipe) = rustwx_models::plot_recipe(term) {
++                names.extend(
++                    rustwx_products::direct::optional_context_selectors(recipe)
++                        .into_iter()
++                        .map(store_name_for_selector),
++                );
++            }
+         } else if derived.iter().any(|slug| *slug == term) {
+             names.push(term.to_string());
+             if term == "theta_e_2m_10m_winds" {

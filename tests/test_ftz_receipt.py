@@ -223,6 +223,11 @@ def test_each_arm_matches_the_site_it_claims(receipt):
     for route_id, (path, kind, enclosing) in expected.items():
         site = ri.find_site(inventory, file=path, constructor_kind=kind,
                             enclosing=enclosing)
+        # The probe writes the arm's site as file:line through ri.locate;
+        # the inventory pins the site by symbol and must still find it.
+        line = ri.locate(site, ROOT)
+        assert (ROOT / path).read_text(encoding="utf-8").splitlines()[
+            line - 1].strip() == site["text"], route_id
         recorded = receipt["routes"][route_id]
         recorded_path, _, recorded_line = recorded["site"].rpartition(":")
         assert recorded_path == path

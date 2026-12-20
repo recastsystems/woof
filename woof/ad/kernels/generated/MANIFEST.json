@@ -28,7 +28,49 @@
         "sm_90",
         "sm_120"
       ]
+    },
+    {
+      "stem": "cloud_shadow3d",
+      "module": "cloud_shadow3d",
+      "kernels": [
+        "cloud_shadow3d_layers",
+        "cloud_shadow3d_slant",
+        "cloud_shadow3d_ring",
+        "cloud_shadow3d_flux"
+      ],
+      "notice": "generated from gpuwm's own kernel (Apache-2.0, this repository)",
+      "strip_comments": true,
+      "proven_on": [
+        "sm_89",
+        "sm_120"
+      ]
+    },
+    {
+      "stem": "p3_wet_ice",
+      "module": "p3_wet_ice",
+      "kernels": [
+        "p3_wet_ice_reflectivity"
+      ],
+      "notice": "generated from gpuwm's own kernel (Apache-2.0, this repository)",
+      "strip_comments": true,
+      "proven_on": [
+        "sm_89",
+        "sm_120"
+      ]
+    },
+    {
+      "stem": "pbl3d",
+      "module": "pbl3d",
+      "kernels": [
+        "pbl3d_qke"
+      ],
+      "notice": "generated from gpuwm's own kernel (Apache-2.0, this repository)",
+      "strip_comments": true,
+      "proven_on": [
+        "sm_89",
+        "sm_120"
+      ]
     }
   ],
-  "proven_on_means": "every check of gpuwm adjoint-test --kernels (G1 to G4, the window, checkpoints, refusals) passed on the shipped states on each listed card architecture (a 24 GB compute capability 8.9 card, sm_89, and a 16 GB compute capability 12.0 card, sm_120, CuPy 14.2.0, NVRTC 13.4, 26 Nov 2026 UTC; a compute capability 9.0 card, sm_90, under CUDA 13.0, 1 Dec 2026 UTC); on any other architecture the command runs them and warns once (--allow-unproven-arch silences the warning)"
+  "proven_on_means": "every check of gpuwm adjoint-test --kernels (G1 to G4, the window, checkpoints, refusals) passed on the shipped states on each listed card architecture (a 24 GB compute capability 8.9 card, sm_89, and a 16 GB compute capability 12.0 card, sm_120, CuPy 14.2.0, NVRTC 13.4, 26 Nov 2026 UTC; a compute capability 9.0 card, sm_90, under CUDA 13.0, 1 Dec 2026 UTC; the physics options' kernels with --physics-options on sm_89 and sm_120, 15 Dec 2026 UTC); on any other architecture the command runs them and warns once (--allow-unproven-arch silences the warning)"
 }

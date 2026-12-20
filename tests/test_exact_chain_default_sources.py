@@ -5,11 +5,10 @@ import pytest
 from woof.core import kernels
 
 BASE_SOURCES = {
-    # RE-PINNED for 3.0.8: 7930eba20f (the NSSL CCN override, nssl_cccn !=
-    # 0.5e9) put its arithmetic inside `#ifdef NSSL2_VARIABLE_CCCN` blocks of
-    # these two blobs; the default never defines it, and with those blocks
-    # taken out the bytes are the 2.8.9 base blobs below (DEFAULT_COMPILED).
-    'nssl2_nucond_default.cu': '45a31a20d2e957a70607189a63ebbad1500dcf6f10399dccba969da59383f38a',
+    # The CCN override and the graupel number bound each have their
+    # own macro. The production fast path enables the latter whenever
+    # frozen fields are present. Check the original source separately.
+    'nssl2_nucond_default.cu': 'ee7af417f2d1c11dc05bbc81f79c51cb81e13558982349c85afe88a630a22a93',
     'nssl2_default.cu': '37173f1bcc9ec0fd6c6f4afe060c0d984bcd14abc5d4841d05aa62e6ac85d3ea',
     'nssl2_fused_gs_default.cu': '07dff4bf34509e89b75683a83d356c4691b6eab1aa96140af3e6fa5b00fe429b',
     'nssl2_driver_support_default.cu': '5f0c1fa888b7d350fa6c8274d932f3f5721c08e59f9ee06d93312d62dbdcf4bb',
@@ -29,8 +28,7 @@ BASE_SOURCES = {
     # mode-selected default blob exists for it.
 }
 
-#: The 2.8.9 base blobs, as the default build compiles them: the source with
-#: every `#ifdef NSSL2_VARIABLE_CCCN` block replaced by its `#else` arm.
+# The 2.8.9 sources with variable CCN and the graupel bound disabled.
 DEFAULT_COMPILED = {
     'nssl2_nucond_default.cu': 'b4819a1e912924fe2e30c33897585e3a46c32e89dcb3ab43eb1ee32b212b6db1',
     'nssl2_driver_support_default.cu': '12f193c6918056b995577930304867cd8369a46ab1facfcde589d244cbd6eca8',
@@ -65,9 +63,10 @@ def _without_macro(data: bytes, macro: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("filename", sorted(DEFAULT_COMPILED))
-def test_the_default_build_compiles_the_base_blob(filename):
+def test_base_blob_is_intact_outside_nssl_extensions(filename):
     root = Path(kernels.__file__).parent
     data = _without_macro((root / filename).read_bytes(), b"NSSL2_VARIABLE_CCCN")
+    data = _without_macro(data, b"NSSL2_GRAUPEL_INTERCEPT")
     assert hashlib.sha256(data).hexdigest() == DEFAULT_COMPILED[filename]
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from tools.keps_wrf471_oracle.replay import read_capture
+import _numerics_child
 
 FIXTURES = Path(__file__).resolve().parents[1] / "woof/data/keps/wrf471"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text())
@@ -34,7 +35,9 @@ def test_real_input_replay_with_native_undefined_witness(name):
     pytest.importorskip('cupy')
     from tools.keps_wrf471_oracle.replay import replay
     from woof.wrf_exact import ENABLED
-    assert ENABLED, 'set GPUWM_WRF_EXACT=1 before importing the production loader'
+    if not ENABLED:
+        pytest.skip('word witness runs under GPUWM_WRF_EXACT=1 '
+                    '(test_real_input_replay_in_a_wrf_exact_child)')
     original_path = FIXTURES / 'original' / (name + '.xz')
     defined_path = FIXTURES / 'defined' / (name + '.xz')
     original, defined = read_capture(original_path), read_capture(defined_path)
@@ -49,3 +52,17 @@ def test_real_input_replay_with_native_undefined_witness(name):
     for field, words in original[2].items():
         witness = words.view(np.uint32) != defined[2][field].view(np.uint32)
         assert raw['fields'][field]['differing_words'] == int(witness.sum())
+
+
+@pytest.mark.gpu
+def test_real_input_replay_in_a_wrf_exact_child():
+    """A default process cannot select WRF-exact arithmetic after import, so
+    every GPU leg runs the seven-capture word witness in a WRF-exact child."""
+    if os.environ.get('GPUWM_NO_LOCAL_GPU') == '1':
+        pytest.skip('native replay requires a card')
+    pytest.importorskip('cupy')
+    from woof.wrf_exact import ENABLED
+    if ENABLED:
+        pytest.skip('this process is WRF-exact: the witness ran in place')
+    _numerics_child.run(__file__, ['test_real_input_replay_with_native_undefined_witness'],
+                        'strict', '1')

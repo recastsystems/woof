@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import concurrent.futures
+import os
 import threading
 import time
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -55,6 +57,7 @@ class _StubCompiler:
 
 
 def _fresh(monkeypatch, compiler):
+    monkeypatch.setattr(kernel_plan.compile_memory, "available_mib", lambda: 512_000)   # not this machine's free memory
     monkeypatch.setattr(kernel_plan, "_compiler", lambda: compiler)
     monkeypatch.setattr(kernel_plan, "compiler_identity", lambda: {"stub": 1})
     monkeypatch.setattr(kernel_plan, "_current_device", lambda: None)
@@ -104,6 +107,68 @@ def test_unrecorded_dynamic_requests_share_the_process_compiler(monkeypatch, pla
     assert submitted[0][0]["source"] == "new generated reduction"
     assert submitted[0][1] == "89"
     assert kernel_plan._state["counts"]["dynamic_pool_compiles"] == 1
+
+
+def test_a_request_after_a_compile_worker_died_is_compiled_by_the_run(monkeypatch, plan_dir):
+    """A dead worker (the OOM killer, a crash inside NVRTC) breaks the whole pool, which then refuses every submit:
+    the next new kernel used to raise BrokenProcessPool into the forecast."""
+    from concurrent.futures.process import BrokenProcessPool
+    compiler = _StubCompiler()
+    _fresh(monkeypatch, compiler)
+    assert kernel_plan.install(plan_dir=plan_dir, tag_text="worker-died")
+
+    def refuse(*args, **kwargs):
+        raise BrokenProcessPool("A child process terminated abruptly, the process pool is not usable anymore")
+
+    kernel_plan._state.update(compiler_pool=SimpleNamespace(submit=refuse), replay={}, worker_identity="stub")
+    result = compiler._compile_using_nvrtc_no_warning("new generated reduction", arch="89")
+    assert result[0].startswith(b"image:new generated reduction:")
+    assert len(compiler.calls) == 1   # compiled once, by the run itself
+    counts = kernel_plan._state["counts"]
+    assert counts["failed_then_inline"] == 1 and counts["inline_compiles"] == 1
+    assert not counts.get("dynamic_pool_compiles")
+
+
+def _stub_worker_compile(arguments, arch, identity, *, trace=False):
+    """What a compile worker does, without NVRTC.  A source ``dies`` ends its process abruptly the first time."""
+    source = arguments["source"]
+    if source.startswith("dies:"):
+        mark = Path(source.split(":", 1)[1])
+        if not mark.exists():
+            mark.touch()
+            os._exit(11)
+    time.sleep(0.05)
+    return (f"image:{source}".encode(), None), {"pid": os.getpid(), "seconds": 0.05, "cpu_seconds": 0.0}
+
+
+def test_a_forecast_goes_on_when_a_compile_worker_dies_in_the_middle_of_it(monkeypatch, plan_dir, tmp_path):
+    """THE BREAKAGE (3.0.17): a compile worker that dies (the OOM killer, a crash inside NVRTC) broke the pool for good,
+    and the next new kernel a step asked for raised BrokenProcessPool into the forecast.  Real worker processes: the run
+    asks for its kernels one after another, one of them kills its worker and later a worker is killed from outside."""
+    import signal
+    from woof import kernel_compile_worker
+    compiler = _StubCompiler()
+    _fresh(monkeypatch, compiler)
+    monkeypatch.setattr(kernel_compile_worker, "compile_request", _stub_worker_compile)
+    assert kernel_plan.install(plan_dir=plan_dir, tag_text="worker-dies")
+    record = dict(pool_compiled=0, pool_failed=0, pool_seconds=0.0, pool_cpu_seconds=0.0, pool_processes=[], last_done=None)
+    pool = kernel_plan.compiler_pool(2)
+    kernel_plan._state.update(compiler_pool=pool, replay=record, worker_identity="stub")
+    try:
+        images = []
+        for step, source in enumerate(["a", "b", f"dies:{tmp_path / 'mark'}", "c", "d", "e", "f"]):
+            if step == 5:
+                for worker in record["pool_processes"]:
+                    try:
+                        os.kill(worker["pid"], getattr(signal, "SIGKILL", signal.SIGTERM))
+                    except OSError:
+                        pass   # the one that already died
+                time.sleep(0.5)
+            images.append(compiler._compile_using_nvrtc_no_warning(source, arch="89")[0])
+        assert [image.split(b":")[1] for image in images] == [b"a", b"b", b"dies", b"c", b"d", b"e", b"f"]
+        assert not compiler.calls and record["pool_failed"] == 0   # the workers compiled every one
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def test_startup_keeps_the_process_compiler_for_first_step_discoveries(monkeypatch, plan_dir):
@@ -466,6 +531,51 @@ def test_a_first_run_compiles_its_static_plan_ahead_and_serves_identical_results
     assert kernel_plan.receipt()["replay"]["static_compiled"] == 3
 
 
+def _compiled_here(kernel_aot):
+    """NVRTC compiles counted for this thread (what woof.kernel_compile_notice publishes a module's compile from)."""
+    return (getattr(kernel_aot._COUNTS, "value", None) or {"jit": 0})["jit"]
+
+
+def test_a_load_the_static_plan_compiled_ahead_counts_that_compile(monkeypatch, plan_dir):
+    """THE BREAKAGE THIS PREVENTS (3.0.17 first-run check, RTX 5090 and RTX 5070 Ti): the Thompson module compiled in
+    the static plan's worker during the preparation, the run's load joined that finished flight and counted itself
+    served, and woof's record said 0 compiled in the pre-warm and 0 in the run while CuPy's cache held a new 4.9 MB
+    image.  The plan's calls count the compile, and the one load that takes it counts it as its own (the per-thread
+    count woof.kernel_compile_notice publishes a module's compile from); a later load of it is served."""
+    from woof import kernel_aot
+    here = _StubCompiler()
+    _fresh(monkeypatch, here)
+    assert kernel_plan.install(plan_dir=plan_dir, tag_text="first run")
+    kernel_plan.start()
+    load = _loader(here, "src:", [])
+    assert kernel_plan.submit(kernel_plan.ahead, load, "thompson").result(5) == "compiled"
+    kernel_plan.close()
+    monkeypatch.setattr(kernel_aot, "_COUNTS", threading.local())
+    load("thompson")
+    assert _compiled_here(kernel_aot) == 1
+    load("thompson")
+    assert _compiled_here(kernel_aot) == 1
+    assert len(here.calls) == 1
+    assert kernel_plan.receipt()["calls"]["static_compiles"] == 1
+
+
+def test_a_load_a_recorded_plan_compiled_ahead_counts_that_compile(monkeypatch, plan_dir):
+    """The same for a configuration's second start: its recorded plan compiles on the pool before the run asks."""
+    from woof import kernel_aot
+    requests = [(("A", ("--std=c++17",), None, "a.cu"), {})]
+    _record_run(monkeypatch, plan_dir, _StubCompiler(), requests)
+    second = _StubCompiler()
+    _fresh(monkeypatch, second)
+    assert kernel_plan.install(plan_dir=plan_dir, tag_text="forecast --mesh")
+    record = kernel_plan.start()
+    kernel_plan.close()
+    _wait(lambda: record["pool_compiled"] == 1)
+    monkeypatch.setattr(kernel_aot, "_COUNTS", threading.local())
+    second._compile_using_nvrtc_no_warning(*requests[0][0])
+    assert _compiled_here(kernel_aot) == 1
+    assert kernel_plan.receipt()["calls"]["replay_compiles"] == 1
+
+
 def test_a_static_capture_whose_image_is_on_disk_compiles_and_records_nothing(monkeypatch, plan_dir):
     here = _StubCompiler()
     _fresh(monkeypatch, here)
@@ -592,6 +702,9 @@ def test_recorded_process_jobs_leave_warm_threads_free(monkeypatch, plan_dir, tr
         # Both compilers are held running. A GPU warm callback must still
         # get a thread, and the flight table must own the process proxies.
         assert kernel_plan.submit(lambda: "warm").result(timeout=1) == "warm"
+        deadline = time.monotonic() + 10
+        while len(jobs) < 2 and time.monotonic() < deadline:   # the spawner thread hands them over
+            time.sleep(0.01)
         assert len(jobs) == 2
         assert all(isinstance(f, kernel_plan._ProcessCompileFuture)
                    for f in kernel_plan._flight.values())
@@ -774,8 +887,13 @@ def test_an_idle_compile_worker_does_not_hold_the_exit():
             raise OSError("wakeup pipe closed")
 
     kernel_plan._drop_at_exit(Raising(), processes)
+    deadline = time.monotonic() + 10
     for process in list(processes.values()):
-        process.join(10)
+        # The pool's manager thread may collect the ended worker first: join() then returns at once,
+        # and is_alive() stays True until that thread has written the exit status (1 in 40 here).
+        while process.is_alive() and time.monotonic() < deadline:
+            process.join(0.1)
+            time.sleep(0.01)
         assert not process.is_alive()
     pool.shutdown(wait=True, cancel_futures=True)
 
@@ -829,6 +947,7 @@ def test_a_worker_stopped_mid_result_does_not_hold_the_exit():
 _POOL_OPENER = """
 import os, sys, threading, time
 from woof import kernel_plan
+kernel_plan.compile_memory.available_mib = lambda: 64_000   # not this machine's free memory
 pools = []
 def setup():
     pool = kernel_plan.compiler_pool(2)

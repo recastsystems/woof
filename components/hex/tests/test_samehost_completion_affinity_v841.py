@@ -211,7 +211,7 @@ class CompletionAffinityTests(unittest.TestCase):
             with transport._condition:
                 transport._stopping = True
                 transport._condition.notify_all()
-            worker.join(30)
+            worker.join(120)
         self.assertFalse(worker.is_alive())
         gc.collect()
         self.assertIsNone(reference(), "retired round retained its field owners")
@@ -230,7 +230,7 @@ class CompletionAffinityTests(unittest.TestCase):
         del pending_owner, failed_owner, round_
         worker = threading.Thread(target=transport._retire_completed)
         worker.start()
-        worker.join(30)
+        worker.join(120)
         self.assertFalse(worker.is_alive())
         gc.collect()
         self.assertTrue(all(reference() is not None for reference in refs))

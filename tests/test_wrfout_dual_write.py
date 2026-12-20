@@ -2,8 +2,10 @@
 
 One identical stream of frames is written through BOTH engines --
 ``engine="python"`` (netCDF4/HDF5, the 2.4 writer) and ``engine="rust"``
-(the classic writer behind ``woof.io.nc_writer_bridge``, the 2.5.0
-default) -- and the two files must be semantically identical: same
+(the writer behind ``woof.io.nc_writer_bridge``, the 2.5.0 default; since
+2.9.10 its default container is lossless compressed NetCDF-4, and
+``--history-compression none`` writes classic CDF-2) -- and the two files
+must be semantically identical: same
 structure, same attribute inventory with bitwise-equal values, same
 variables in the same order, bitwise-equal payloads.  Where the product
 renderer is available, ``rw_wrfbatch`` renders of the two files must be
@@ -237,7 +239,7 @@ _CASES = {
 }
 
 
-def _write_case(directory, case, engine):
+def _write_case(directory, case, engine, compression=None):
     """One case's history through one engine; same basename either way."""
     spec = _CASES[case]()
     directory.mkdir(parents=True, exist_ok=True)
@@ -245,7 +247,8 @@ def _write_case(directory, case, engine):
     writer = WrfoutWriter(
         path, nx=_NX, ny=_NY, nz=_NZ, dx=spec["dx"], dy=spec["dx"],
         global_attrs=spec["attrs"], soil_layers=spec["soil_layers"],
-        field_schema=spec["frames"][0], engine=engine)
+        field_schema=spec["frames"][0], engine=engine,
+        compression=compression)
     try:
         for stamp, frame in zip(spec["stamps"], spec["frames"]):
             writer.write_frame(stamp, frame)
@@ -270,13 +273,28 @@ def test_both_engines_write_the_same_tape(dual_pair):
     assert problems == [], f"{case}: {problems}"
 
 
-def test_the_two_containers_are_the_expected_two(dual_pair):
-    """The one difference the flip makes is the envelope, and only that."""
-    _case, python_path, rust_path = dual_pair
+def test_the_two_containers_are_the_expected_two(dual_pair, tmp_path):
+    """The one difference the flip makes is the envelope, and only that.
+
+    The Rust engine's default envelope is lossless compressed NetCDF-4
+    (shuffle and deflate; the default since 2.9.10, 4ed5a3d471, as
+    docs/public/CLI-OPTIONS.md states for --history-compression), and
+    ``none`` writes the classic CDF-2 envelope.  The netCDF4 workaround
+    engine writes uncompressed NetCDF-4 classic either way.
+    """
+    case, python_path, rust_path = dual_pair
     with netCDF4.Dataset(python_path) as ds:
         assert ds.file_format == "NETCDF4_CLASSIC"
+        assert not ds.variables["T"].filters()["zlib"]
     with netCDF4.Dataset(rust_path) as ds:
+        assert ds.file_format == "NETCDF4_CLASSIC"
+        filters = ds.variables["T"].filters()
+        assert filters["zlib"] and filters["shuffle"], filters
+    classic = _write_case(tmp_path / "rust-none", case, "rust",
+                          compression="none")
+    with netCDF4.Dataset(classic) as ds:
         assert ds.file_format == "NETCDF3_64BIT_OFFSET"
+    assert semantic_diff(python_path, classic) == []
 
 
 def test_rw_wrfbatch_renders_are_byte_identical(dual_pair, tmp_path):

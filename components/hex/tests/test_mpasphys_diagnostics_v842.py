@@ -74,15 +74,18 @@ def test_complete_output_on_published_initial_columns():
     import cupy as cp
     from woof.hex.mpasphys.compile_v842 import MpasPhysicsKernelCache
     from woof.hex.mpasphys.diagnostics_v842 import output_diagnostics
-    work=Path(__file__).resolve().parents[3]
-    folder=work/'scratch/real-columns/decoded'
+    # The decoded native init columns and libinitial_carriers.so, as test_mpasphys_numeric_v842 reads them
+    # (tools/native_physics_reference/diagnostics_reference/build.py --init ... --columns ... writes both).
+    if not os.environ.get('MPAS_PHYSICS_REAL_COLUMNS') or not os.environ.get('MPAS_PHYSICS_REFERENCE_DIR'):
+        pytest.skip('set MPAS_PHYSICS_REAL_COLUMNS and MPAS_PHYSICS_REFERENCE_DIR (diagnostics_reference/build.py --columns)')
+    folder=Path(os.environ['MPAS_PHYSICS_REAL_COLUMNS'])
     shape=json.loads((folder/'shape.json').read_text())
     nl,nc=shape['n_levels'],shape['n_cells']
     def read(name):
         return np.asfortranarray(np.frombuffer((folder/(name+'.bin')).read_bytes(),dtype='<f4').reshape(nc,nl).T)
     rho,zz,dry_theta,qv=(read(name) for name in ('rho','zz','theta','qv'))
     mass,theta_m=(np.empty((nl,nc),np.float32,order='F') for _ in range(2))
-    init=ctypes.CDLL(str(work/'scratch/native-driver/libinitial_carriers.so'))
+    init=ctypes.CDLL(str(Path(os.environ['MPAS_PHYSICS_REFERENCE_DIR'])/'libinitial_carriers.so'))
     init.initialize_carriers.argtypes=[ctypes.c_int]*2+[ctypes.c_void_p]*6
     init.initialize_carriers(nl,nc,*[a.ctypes.data for a in (rho,zz,dry_theta,qv,mass,theta_m)])
     # Pressure inputs remain synthetic: this is an output-boundary replay,

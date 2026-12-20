@@ -1,0 +1,1794 @@
+{
+  "thompson_adapter_prepare": {
+    "func_name": "thompson_adapter_prepare",
+    "tl_name": "thompson_adapter_prepare_tl",
+    "ad_name": "thompson_adapter_prepare_ad",
+    "mode": "point",
+    "shared_reads": true,
+    "default_max_nodes": 64,
+    "n_grad_arrays": 12,
+    "size_arg_idx": 21,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "thb",
+        "role": "in_1d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "thp",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "phb",
+        "role": "in_1d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "php",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "th",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 5,
+        "name": "pii",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 6,
+        "name": "temperature",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 7,
+        "name": "dz",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 8,
+        "name": "saved_theta",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 9,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 10,
+        "name": "qi",
+        "role": "inout_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 11,
+        "name": "ni",
+        "role": "inout_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 12,
+        "name": "qr",
+        "role": "inout_3d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 13,
+        "name": "nr",
+        "role": "inout_3d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 14,
+        "name": "qs",
+        "role": "inout_3d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 15,
+        "name": "qg",
+        "role": "inout_3d",
+        "arr_id": 11
+      },
+      {
+        "orig_idx": 16,
+        "name": "entry_graupel",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 17,
+        "name": "warm_entry",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 18,
+        "name": "graupelncv",
+        "role": "out_2d_sub",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 19,
+        "name": "micro_columns",
+        "role": "out_2d_sub",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 20,
+        "name": "gravity",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 21,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 22,
+        "name": "columns",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 23,
+        "name": "thb_full",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 24,
+        "name": "phb_full",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_adapter_entry": {
+    "func_name": "thompson_adapter_entry",
+    "tl_name": "thompson_adapter_entry_tl",
+    "ad_name": "thompson_adapter_entry_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 128,
+    "n_grad_arrays": 8,
+    "size_arg_idx": 10,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qc",
+        "role": "in_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "qi",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "qr",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qs",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qg",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "graupel_number_per_kg",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 9,
+        "name": "micro_columns",
+        "role": "passive_out",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "columns",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_frozen_vapor_cloud_network": {
+    "func_name": "thompson_frozen_vapor_cloud_network",
+    "tl_name": "thompson_frozen_vapor_cloud_network_tl",
+    "ad_name": "thompson_frozen_vapor_cloud_network_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 2048,
+    "n_grad_arrays": 12,
+    "size_arg_idx": 44,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qi",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "ni",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "qs",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qg",
+        "role": "inout_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qr",
+        "role": "inout_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "nr",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "temperature",
+        "role": "inout_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 9,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 10,
+        "name": "ice_deposition_partition",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "ice_to_snow_mass",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "ice_to_snow_number",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "tcs_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 14,
+        "name": "tmr_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 15,
+        "name": "tcs_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 16,
+        "name": "tmr_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 17,
+        "name": "tcr_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 18,
+        "name": "tms_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 19,
+        "name": "tcr_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 20,
+        "name": "tms_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 21,
+        "name": "tnr_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 22,
+        "name": "tnr_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 23,
+        "name": "tnr_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 24,
+        "name": "tnr_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 25,
+        "name": "tcg_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 26,
+        "name": "tmr_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 27,
+        "name": "tcr_gacr",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 28,
+        "name": "tnr_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 29,
+        "name": "tnr_gacr",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 30,
+        "name": "rain_to_ice_mass",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 31,
+        "name": "rain_to_ice_number",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 32,
+        "name": "rain_to_graupel_mass",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 33,
+        "name": "rain_to_graupel_number",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 34,
+        "name": "rain_cloud_efficiency",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 35,
+        "name": "cloud_to_ice_mass",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 36,
+        "name": "cloud_to_ice_number",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 37,
+        "name": "graupel_number_shadow",
+        "role": "inout_3d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 38,
+        "name": "snow_velocity_boost",
+        "role": "inout_3d",
+        "arr_id": 11
+      },
+      {
+        "orig_idx": 39,
+        "name": "track_graupel_number",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 40,
+        "name": "include_snow_rime_conversion",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 41,
+        "name": "include_cold_rain",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 42,
+        "name": "include_cold_cloud",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 43,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 44,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_warm_frozen_source_network": {
+    "func_name": "thompson_warm_frozen_source_network",
+    "tl_name": "thompson_warm_frozen_source_network_tl",
+    "ad_name": "thompson_warm_frozen_source_network_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 2048,
+    "n_grad_arrays": 11,
+    "size_arg_idx": 31,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "qr",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "nr",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qs",
+        "role": "inout_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qg",
+        "role": "inout_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "graupel_number_per_kg",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "graupel_melt_marker",
+        "role": "inout_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "snow_melt_marker",
+        "role": "inout_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "temperature",
+        "role": "inout_3d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 9,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 10,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 11,
+        "name": "rain_cloud_efficiency",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "snow_cloud_efficiency",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "tcs_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 14,
+        "name": "tmr_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 15,
+        "name": "tcs_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 16,
+        "name": "tmr_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 17,
+        "name": "tcr_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 18,
+        "name": "tms_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 19,
+        "name": "tcr_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 20,
+        "name": "tms_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 21,
+        "name": "tnr_racs1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 22,
+        "name": "tnr_racs2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 23,
+        "name": "tnr_sacr1",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 24,
+        "name": "tnr_sacr2",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 25,
+        "name": "tcg_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 26,
+        "name": "tmr_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 27,
+        "name": "tcr_gacr",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 28,
+        "name": "tnr_racg",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 29,
+        "name": "tnr_gacr",
+        "role": "table_f64",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 30,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 31,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_cloud_saturation_adjust_with_presence": {
+    "func_name": "thompson_cloud_saturation_adjust_with_presence",
+    "tl_name": "thompson_cloud_saturation_adjust_with_presence_tl",
+    "ad_name": "thompson_cloud_saturation_adjust_with_presence_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 256,
+    "n_grad_arrays": 8,
+    "size_arg_idx": 8,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "temperature",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "reference_density",
+        "role": "inout_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "reference_temperature",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "condensation_marker",
+        "role": "inout_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "cloud_presence",
+        "role": "inout_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "n",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_rain_evaporation_with_density_history_and_presence": {
+    "func_name": "thompson_rain_evaporation_with_density_history_and_presence",
+    "tl_name": "thompson_rain_evaporation_with_density_history_and_presence_tl",
+    "ad_name": "thompson_rain_evaporation_with_density_history_and_presence_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 256,
+    "n_grad_arrays": 7,
+    "size_arg_idx": 10,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qr",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "nr",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "temperature",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "reference_density",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "graupel_melt_marker",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 7,
+        "name": "source_density",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 8,
+        "name": "condensation_marker",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 9,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_cloud_sediment_levels_64_with_density_and_masks": {
+    "func_name": "thompson_cloud_sediment_levels_64_with_density_and_masks",
+    "tl_name": "thompson_cloud_sediment_levels_64_with_density_and_masks_tl",
+    "ad_name": "thompson_cloud_sediment_levels_64_with_density_and_masks_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 8192,
+    "n_grad_arrays": 7,
+    "size_arg_idx": null,
+    "ny_arg_idx": 11,
+    "nx_arg_idx": 12,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "reference_density",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "rain_active_columns",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 6,
+        "name": "cloud_active_columns",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 7,
+        "name": "vertical_velocity",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 8,
+        "name": "dz",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 9,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "ny",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "nx",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_ice_sediment_levels_64_with_density": {
+    "func_name": "thompson_ice_sediment_levels_64_with_density",
+    "tl_name": "thompson_ice_sediment_levels_64_with_density_tl",
+    "ad_name": "thompson_ice_sediment_levels_64_with_density_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 16384,
+    "n_grad_arrays": 11,
+    "size_arg_idx": null,
+    "ny_arg_idx": 13,
+    "nx_arg_idx": 14,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qi",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "ni",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "reference_density",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "dz",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "rainnc",
+        "role": "inout_2d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "rainncv",
+        "role": "inout_2d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 9,
+        "name": "snownc",
+        "role": "inout_2d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 10,
+        "name": "snowncv",
+        "role": "inout_2d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 11,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "ny",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 14,
+        "name": "nx",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_snow_sediment_levels_64_with_rain_profile_and_presence": {
+    "func_name": "thompson_snow_sediment_levels_64_with_rain_profile_and_presence",
+    "tl_name": "thompson_snow_sediment_levels_64_with_rain_profile_and_presence_tl",
+    "ad_name": "thompson_snow_sediment_levels_64_with_rain_profile_and_presence_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 16384,
+    "n_grad_arrays": 15,
+    "size_arg_idx": null,
+    "ny_arg_idx": 19,
+    "nx_arg_idx": 20,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qs",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "snow_melt_marker",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 2,
+        "name": "melt_rain_qr",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 3,
+        "name": "melt_rain_nr",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 4,
+        "name": "melt_rain_density",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 5,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 6,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 7,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 8,
+        "name": "reference_density",
+        "role": "in_3d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 9,
+        "name": "reference_temperature",
+        "role": "in_3d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 10,
+        "name": "velocity_boost",
+        "role": "in_3d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 11,
+        "name": "dz",
+        "role": "in_3d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 12,
+        "name": "rainnc",
+        "role": "inout_2d",
+        "arr_id": 11
+      },
+      {
+        "orig_idx": 13,
+        "name": "rainncv",
+        "role": "inout_2d",
+        "arr_id": 12
+      },
+      {
+        "orig_idx": 14,
+        "name": "snownc",
+        "role": "inout_2d",
+        "arr_id": 13
+      },
+      {
+        "orig_idx": 15,
+        "name": "snowncv",
+        "role": "inout_2d",
+        "arr_id": 14
+      },
+      {
+        "orig_idx": 16,
+        "name": "accumulate_surface",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 17,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 18,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 19,
+        "name": "ny",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 20,
+        "name": "nx",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow": {
+    "func_name": "thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow",
+    "tl_name": "thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow_tl",
+    "ad_name": "thompson_graupel_sediment_levels_64_with_density_and_column_mask_and_shadow_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 16384,
+    "n_grad_arrays": 11,
+    "size_arg_idx": null,
+    "ny_arg_idx": 15,
+    "nx_arg_idx": 16,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qg",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "reference_density",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "dz",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "rainnc",
+        "role": "inout_2d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "rainncv",
+        "role": "inout_2d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "graupelnc",
+        "role": "inout_2d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 9,
+        "name": "graupelncv",
+        "role": "inout_2d",
+        "arr_id": 9
+      },
+      {
+        "orig_idx": 10,
+        "name": "active_columns",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "graupel_number_shadow",
+        "role": "inout_3d",
+        "arr_id": 10
+      },
+      {
+        "orig_idx": 12,
+        "name": "accumulate_surface",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 14,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 15,
+        "name": "ny",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 16,
+        "name": "nx",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_rain_sediment_levels_64_with_presence": {
+    "func_name": "thompson_rain_sediment_levels_64_with_presence",
+    "tl_name": "thompson_rain_sediment_levels_64_with_presence_tl",
+    "ad_name": "thompson_rain_sediment_levels_64_with_presence_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 16384,
+    "n_grad_arrays": 9,
+    "size_arg_idx": null,
+    "ny_arg_idx": 12,
+    "nx_arg_idx": 13,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qr",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "nr",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "reference_density",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "dz",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "rainnc",
+        "role": "inout_2d",
+        "arr_id": 7
+      },
+      {
+        "orig_idx": 8,
+        "name": "rainncv",
+        "role": "inout_2d",
+        "arr_id": 8
+      },
+      {
+        "orig_idx": 9,
+        "name": "accumulate_surface",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "ny",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "nx",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_final_phase_cleanup_with_columns": {
+    "func_name": "thompson_final_phase_cleanup_with_columns",
+    "tl_name": "thompson_final_phase_cleanup_with_columns_tl",
+    "ad_name": "thompson_final_phase_cleanup_with_columns_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 128,
+    "n_grad_arrays": 6,
+    "size_arg_idx": 8,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qc",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "qi",
+        "role": "inout_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "ni",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "temperature",
+        "role": "inout_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "micro_columns",
+        "role": "passive_in",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 7,
+        "name": "ncol",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 8,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_classic_graupel_number_finalize": {
+    "func_name": "thompson_classic_graupel_number_finalize",
+    "tl_name": "thompson_classic_graupel_number_finalize_tl",
+    "ad_name": "thompson_classic_graupel_number_finalize_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 128,
+    "n_grad_arrays": 5,
+    "size_arg_idx": 5,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qg",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "graupel_number_per_kg",
+        "role": "inout_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_effective_radius": {
+    "func_name": "thompson_effective_radius",
+    "tl_name": "thompson_effective_radius_tl",
+    "ad_name": "thompson_effective_radius_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 256,
+    "n_grad_arrays": 7,
+    "size_arg_idx": 10,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "pressure",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "qv",
+        "role": "in_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 3,
+        "name": "qc",
+        "role": "in_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 4,
+        "name": "qi",
+        "role": "in_3d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 5,
+        "name": "ni",
+        "role": "in_3d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 6,
+        "name": "qs",
+        "role": "in_3d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 7,
+        "name": "effc",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 8,
+        "name": "effi",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 9,
+        "name": "effs",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "n",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_negative_vapour_fill": {
+    "func_name": "thompson_negative_vapour_fill",
+    "tl_name": "thompson_negative_vapour_fill_tl",
+    "ad_name": "thompson_negative_vapour_fill_ad",
+    "mode": "col",
+    "shared_reads": false,
+    "default_max_nodes": 512,
+    "n_grad_arrays": 1,
+    "size_arg_idx": null,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": 2,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "qv",
+        "role": "inout_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "nz",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 2,
+        "name": "ncol",
+        "role": "scalar_i64",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_adapter_finish": {
+    "func_name": "thompson_adapter_finish",
+    "tl_name": "thompson_adapter_finish_tl",
+    "ad_name": "thompson_adapter_finish_ad",
+    "mode": "point",
+    "shared_reads": false,
+    "default_max_nodes": 64,
+    "n_grad_arrays": 7,
+    "size_arg_idx": 12,
+    "ny_arg_idx": null,
+    "nx_arg_idx": null,
+    "ncol_arg_idx": null,
+    "args": [
+      {
+        "orig_idx": 0,
+        "name": "temperature",
+        "role": "in_3d",
+        "arr_id": 0
+      },
+      {
+        "orig_idx": 1,
+        "name": "pii",
+        "role": "in_3d",
+        "arr_id": 1
+      },
+      {
+        "orig_idx": 2,
+        "name": "th",
+        "role": "out_3d",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 3,
+        "name": "thp",
+        "role": "inout_3d",
+        "arr_id": 2
+      },
+      {
+        "orig_idx": 4,
+        "name": "h_diabatic",
+        "role": "inout_3d",
+        "arr_id": 3
+      },
+      {
+        "orig_idx": 5,
+        "name": "rainncv",
+        "role": "in_2d",
+        "arr_id": 4
+      },
+      {
+        "orig_idx": 6,
+        "name": "snowncv",
+        "role": "in_2d",
+        "arr_id": 5
+      },
+      {
+        "orig_idx": 7,
+        "name": "graupelncv",
+        "role": "in_2d",
+        "arr_id": 6
+      },
+      {
+        "orig_idx": 8,
+        "name": "sr",
+        "role": "out_2d_sub",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 9,
+        "name": "limit",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 10,
+        "name": "dt",
+        "role": "scalar_f32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 11,
+        "name": "no_mp_heating",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 12,
+        "name": "size",
+        "role": "scalar_i32",
+        "arr_id": null
+      },
+      {
+        "orig_idx": 13,
+        "name": "columns",
+        "role": "scalar_i32",
+        "arr_id": null
+      }
+    ]
+  },
+  "thompson_adapter_masks": {
+    "func_name": "thompson_adapter_masks",
+    "mode": "noop_mask",
+    "args": []
+  },
+  "thompson_hydrometeor_column_mask": {
+    "func_name": "thompson_hydrometeor_column_mask",
+    "mode": "noop_mask",
+    "args": []
+  }
+}

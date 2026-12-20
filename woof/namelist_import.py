@@ -404,19 +404,29 @@ def fine_input_stream_decision(streams) -> FineInputStreamDecision:
         return FineInputStreamDecision(
             streams=column, undefined=(), delayed_domains=delayed,
             refusal=None,
-            divergence=(
-                f"fine_input_stream={list(column)}: domains {list(delayed)} "
-                "take the delayed-nest-start route. Both prepared routes "
-                "satisfy it -- the stock export writes wrfinput_d0N for "
-                "every domain at that domain's configured start time, and "
-                "the woof runtime initializes a delayed child from its "
-                "own analysis at activation. The one difference from stock "
-                "WRF: the masked surface state comes from the child's "
-                "own-grid analysis rather than from a real.exe wrfinput."),
+            divergence=fine_input_stream_divergence(column, delayed),
             way_out=FINE_INPUT_STREAM_DELAYED_WAY_OUT)
     return FineInputStreamDecision(
         streams=column, undefined=(), delayed_domains=(), refusal=None,
         divergence=None, way_out=FINE_INPUT_STREAM_WAY_OUT)
+
+
+def fine_input_stream_divergence(column, domains) -> str:
+    """The declared stream-2 divergence, naming only ``domains``.
+
+    One sentence for :func:`fine_input_stream_decision` (every stream-2
+    domain) and for the met_em door's mixed column, where a nest that
+    starts later than d01 is booked as honoured on its own and this
+    sentence names only the stream-2 domains that start with d01.
+    """
+    return (f"fine_input_stream={list(column)}: domains {list(domains)} "
+            "take the delayed-nest-start route. Both prepared routes "
+            "satisfy it -- the stock export writes wrfinput_d0N for "
+            "every domain at that domain's configured start time, and "
+            "the woof runtime initializes a delayed child from its "
+            "own analysis at activation. The one difference from stock "
+            "WRF: the masked surface state comes from the child's "
+            "own-grid analysis rather than from a real.exe wrfinput.")
 
 
 @dataclass(frozen=True)
@@ -1240,9 +1250,13 @@ REAL_INIT_VERTICAL_CONTROLS: dict[str, tuple[object, str]] = {
     "interp_type": (2, "vertical interpolation in log pressure"),
     "lagrange_order": (2, "quadratic Lagrange vertical interpolation"),
     "force_sfc_in_vinterp": (1, "the surface value used for the lowest "
-                                "model level"),
+                                "model level on an isobaric source and in "
+                                "exact mode (a source on model levels keeps "
+                                "every level above the surface)"),
     "zap_close_levels": (500.0, "source levels within 500 Pa of the "
-                                "surface removed"),
+                                "surface removed on an isobaric source and "
+                                "in exact mode (a source on model levels "
+                                "keeps every level above the surface)"),
     "lowest_lev_from_sfc": (False, "the lowest level interpolated, not "
                                    "copied from the surface"),
     "adjust_heights": (False, "pressure-level heights used as analysed"),
@@ -2891,9 +2905,19 @@ def import_namelists(wps_path: str | Path, input_path: str | Path,
                      preserve_wrf_mixing: bool = False,
                      observation_input_root: str | Path | None = None,
                      tslist_path: str | Path | None = None,
-                     wind_input_directory: str | Path | None = None
+                     wind_input_directory: str | Path | None = None,
+                     delayed_nest_parent_birth: bool = False,
+                     domain_sound_steps: bool = False
                      ) -> tuple[str, SubstitutionReport]:
     """Translate namelist.wps + namelist.input into (TOML text, report).
+
+    ``delayed_nest_parent_birth`` is set by a door whose runtime HONOURS
+    ``fine_input_stream = 2`` on a nest that starts later than the root
+    (``woof run --met-em``: the nest is born from the live parent's
+    state at its start, with its static and masked land-surface fields
+    from its own met_em at that time, as WRF's med_nest_initial does).
+    Such a nest is booked as honoured rather than as the declared
+    divergence below; every other column is booked exactly as before.
 
     ``wrf_version`` names the WRF line the namelist was written for ("3"
     or "4", the CLI ``--wrf-version`` flag) and selects only the Registry
@@ -2908,6 +2932,9 @@ def import_namelists(wps_path: str | Path, input_path: str | Path,
     request-default table even when its output filename is arbitrary.
     The ordinary file and parsed imports leave it unset, retaining their
     historical defaults. Supplied stock keys and generation selectors win.
+
+    ``domain_sound_steps`` enables experimental per-grid fixed-step acoustic
+    counts. By default every domain keeps the root's imported count.
 
     ``preserve_wrf_mixing`` keeps WRF's declared/default mixing logicals
     for the native wrfinput door. Its real-data base-profile check establishes
@@ -3014,7 +3041,10 @@ def import_namelists(wps_path: str | Path, input_path: str | Path,
         request_source=request_source, preserve_wrf_mixing=preserve_wrf_mixing,
         observation_input_root=observation_input_root,
         tslist_path=tslist_path,
-        wind_input_directory=wind_input_directory)
+        wind_input_directory=wind_input_directory,
+        domain_sound_steps=domain_sound_steps,
+        **({"delayed_nest_parent_birth": True}
+           if delayed_nest_parent_birth else {}))
 
 
 #: A refused physics selector the importer cannot simply drop (the key is
@@ -3282,18 +3312,28 @@ def largest_mass_map_factor(projection: Mapping, map_proj: str, *,
     latitude extremes lie on its boundary ring (latitude is monotone in
     projected distance from the pole point), so the ring is exact.
     """
-    import numpy as np
+    return _grid_max_map_factor(_sound_grid(
+        projection, map_proj, dx, dy, e_we, e_sn))
+
+
+def _sound_grid(projection, map_proj, dx, dy, e_we, e_sn):
+    """Build the same projected root for the root and nest acoustic rules."""
 
     from woof.static.projection import projection_class
 
-    grid = projection_class(map_proj)(
+    return projection_class(map_proj)(
         ref_lat=float(projection["ref_lat"]),
         ref_lon=float(projection["ref_lon"]),
         truelat1=float(projection["truelat1"]),
         truelat2=float(projection["truelat2"]),
         stand_lon=float(projection["stand_lon"]),
         dx=float(dx), dy=float(dy), e_we=int(e_we), e_sn=int(e_sn))
-    nx, ny = int(e_we) - 1, int(e_sn) - 1
+
+
+def _grid_max_map_factor(grid):
+    import numpy as np
+
+    nx, ny = grid.e_we - 1, grid.e_sn - 1
     i = np.arange(1, nx + 1, dtype=np.float64)
     j = np.arange(1, ny + 1, dtype=np.float64)
     ring_x = np.concatenate((i, i, np.full(j.size, 1.0),
@@ -3303,8 +3343,30 @@ def largest_mass_map_factor(projection: Mapping, map_proj: str, *,
     latitude, _longitude = grid.ij_to_latlon(ring_x, ring_y)
     factor = np.asarray(grid.map_factor(latitude), dtype=np.float64)
     if not np.isfinite(factor).all():
-        raise ValueError("the root grid's map factor is not finite")
+        raise ValueError("the grid's map factor is not finite")
     return float(factor.max())
+
+
+def _fixed_sound_column(counts, *, projection, map_proj, steps, spacing,
+                        parent_id, i_start, j_start, ratio, e_we, e_sn):
+    """Resolve automatic nest counts on the placed grids, including deeper nests."""
+    from woof.core.adaptive_clock import wrf_num_sound_steps
+
+    if all(counts[1:]):
+        return counts
+    grids = [_sound_grid(projection, map_proj, spacing[0], spacing[0],
+                         e_we[0], e_sn[0])]
+    resolved = list(counts)
+    for n in range(1, len(counts)):
+        dx = float(spacing[n])
+        grid = grids[parent_id[n] - 1].nest(
+            i_start[n], j_start[n], ratio[n], e_we[n], e_sn[n],
+            resolved_dx=dx, resolved_dy=dx)
+        grids.append(grid)
+        if counts[n] == 0:
+            resolved[n] = wrf_num_sound_steps(
+                float(steps[n]), dx, dx, _grid_max_map_factor(grid))
+    return resolved
 
 
 def _fixed_step_through_adaptive_clock(
@@ -3396,7 +3458,9 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                          preserve_wrf_mixing: bool = False,
                          observation_input_root: str | Path | None = None,
                          tslist_path: str | Path | None = None,
-                     wind_input_directory: str | Path | None = None
+                         wind_input_directory: str | Path | None = None,
+                         delayed_nest_parent_birth: bool = False,
+                         domain_sound_steps: bool = False
                          ) -> tuple[str, SubstitutionReport]:
     """The translation itself; stops at its first refusal."""
     requested_aerosol = inp.get("physics", {}).get("aer_opt", ())
@@ -3420,6 +3484,13 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     release_generations = {
         key: value for key, value in wrf_release_generations(wrf_version).items()
         if key not in source_defaults}
+    operational_ruc_requested = bool(operational_fork_ruc_defaults(inp))
+    surface = inp.get("physics", {}).get("sf_surface_physics", ())
+    # Stock 4.6.1 SOILPROP uses total porosity. Keep operational forks
+    # and explicit table or comment selectors on their own lineage.
+    if (surface and surface[0] == 3 and wrf_release_of(wrf_version) == (4, 6, 1)
+            and not operational_ruc_requested and "ruc_soilprop" not in source_defaults):
+        release_generations["ruc_soilprop"] = "wrf_461"
     source_defaults.update(release_generations)
     if rrtmg_variant is not _AUTO_RRTMG_VARIANT:
         # Coupled modern imports omit this key and read the RunConfig
@@ -3430,7 +3501,6 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         # An explicit modern mapping has no legacy cloud wrapper. Retain
         # an explicit comment for validation, but omit the source default.
         source_defaults.pop("rrtmg_cloud_optics_form", None)
-    operational_ruc_requested = bool(operational_fork_ruc_defaults(inp))
     prescribed_surface_supplied = {
         key for key in ("rdlai2d", "usemonalb")
         if key in inp.get("physics", {})}
@@ -3954,7 +4024,38 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             raise ValueError(
                 f"&time_control of {input_path}: "
                 f"{stream_decision.refusal} {stream_decision.way_out}")
-        if stream_decision.delayed_domains:
+        # Stream 2 on a nest that starts AFTER the root, on a door whose
+        # runtime honours it (delayed_nest_parent_birth): WRF's own
+        # delayed-nest birth, booked as honoured.  The root's entry means
+        # nothing to WRF (d01 has no parent to interpolate from).  A
+        # stream-2 child that starts WITH the root keeps the declared
+        # divergence below, and a column that holds both books the two
+        # groups apart, so no nest is recorded with two opposite sources.
+        if delayed_nest_parent_birth and stream_decision.delayed_domains:
+            honoured_births = tuple(
+                gid for gid in stream_decision.delayed_domains
+                if gid > 1 and start_times[gid - 1] != start_time)
+            same_start = tuple(gid for gid in stream_decision.delayed_domains
+                               if gid not in honoured_births)
+            if honoured_births:
+                fix("time_control", "fine_input_stream",
+                    list(stream_decision.streams),
+                    FINE_INPUT_STREAM_DELAYED_NEST,
+                    f"honoured for d{', d'.join(f'{g:02d}' for g in honoured_births)}: "
+                    "each starts later than d01 and is born at its own "
+                    "start from its parent's state at that time (3-D "
+                    "atmosphere interpolated from the parent), with its "
+                    "terrain, land use and masked land-surface fields from "
+                    "its own input at that time, as WRF's med_nest_initial "
+                    "does under stream 2 (share/mediation_integrate.F)")
+                stream_decision = (
+                    _dataclass_replace(stream_decision, delayed_domains=same_start,
+                            divergence=fine_input_stream_divergence(
+                                stream_decision.streams, same_start))
+                    if any(gid > 1 for gid in same_start) else None)
+        if stream_decision is None:
+            pass
+        elif stream_decision.delayed_domains:
             # A SUBSTITUTION, NOT A REFUSAL AND NOT A DROP: the delayed
             # child starts at its declared start time either way, and
             # the divergence (where its masked surface state comes from)
@@ -4268,16 +4369,40 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                  "coordinate places nothing; WPS's value "
                  f"{wps_col[0]} stands")
             inp_col[0] = wps_col[0]
-    for key, wps_col, inp_col in (
-            ("parent_id", geo_parent_id[1:], parent_id[1:]),
-            ("parent_grid_ratio", geo_ratio[1:], ratio[1:]),
-            ("i_parent_start", geo_i[1:], i_start[1:]),
-            ("j_parent_start", geo_j[1:], j_start[1:]),
-            ("e_we", geo_e_we, e_we), ("e_sn", geo_e_sn, e_sn)):
+    # Every disagreeing key is named in one refusal, with namelist.input's
+    # line that would match namelist.wps: an uploaded pair whose nest
+    # starts and d01 size all differed (WOOF, 15 Dec 2026) was refused for
+    # i_parent_start alone, so each fix would have met the next refusal.
+    # WRF's real.exe stops on the same pair (share/input_wrf.F: "Nest start
+    # locations do not match" and "SIZE MISMATCH" against the met_em files
+    # geogrid made).
+    mismatched = []
+    for key, wps_col, inp_col, input_line in (
+            ("parent_id", geo_parent_id[1:], parent_id[1:],
+             [0] + geo_parent_id[1:]),
+            ("parent_grid_ratio", geo_ratio[1:], ratio[1:],
+             [1] + geo_ratio[1:]),
+            ("i_parent_start", geo_i[1:], i_start[1:], geo_i),
+            ("j_parent_start", geo_j[1:], j_start[1:], geo_j),
+            ("e_we", geo_e_we, e_we, geo_e_we),
+            ("e_sn", geo_e_sn, e_sn, geo_e_sn)):
         if wps_col != inp_col:
-            raise ValueError(
-                f"nest layout mismatch for {key}: {wps_path} says "
-                f"{wps_col} but {input_path} says {inp_col}.")
+            mismatched.append((key, wps_col, inp_col, input_line))
+    if mismatched:
+        wps_name = Path(str(wps_path)).name
+        input_name = Path(str(input_path)).name
+        lines = [f"nest layout mismatch for {key}: {wps_path} says "
+                 f"{wps_col} but {input_path} says {inp_col}."
+                 for key, wps_col, inp_col, _ in mismatched]
+        lines.append(
+            f"What to do: {wps_name} and {input_name} must describe the "
+            "same grids, and WRF's real.exe stops on this pair too. To keep "
+            f"{wps_name}'s grids, set in &domains of {input_name}: "
+            + "; ".join(f"{key} = " + ", ".join(str(v) for v in line)
+                        for key, _, _, line in mismatched)
+            + f". Or give {wps_name} {input_name}'s values and run geogrid "
+            "again.")
+        raise ValueError("\n".join(lines))
 
     wps_dx = float(geo.required("dx"))
     wps_dy = float(geo.scalar("dy", wps_dx))
@@ -6012,15 +6137,33 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                 f"the only implemented value in the {adapter_label} "
                 f"adapter ({why})")
 
-    if any_rrtmg or any_cam or any_gsfc:
+    # RRTMLongwaveRadiation and RRTMDudhiaRadiation both read this key.
+    # Preserve the existing RRTM default for files without the selector.
+    explicit_rrtm_lw = ("ghg_input" in ph.entries and
+                        any(lw == 1 for lw, _ in radiation_pairs))
+    if any_rrtmg or any_cam or any_gsfc or explicit_rrtm_lw:
+        from woof.hrrr_route_inputs import native_pair_fixed_gases
+
         raw_ghg = ph.take("ghg_input")
         if raw_ghg is not None:
-            ghg_input = int(_uniform("physics", "ghg_input",
-                                     raw_ghg if isinstance(raw_ghg, list) else [raw_ghg]))
+            values = raw_ghg if isinstance(raw_ghg, list) else [raw_ghg]
+            if explicit_rrtm_lw and any(type(v) is not int for v in values):
+                raise _err("physics", "ghg_input", raw_ghg,
+                           "WRF defines ghg_input as an integer, 0 or 1.")
+            ghg_input = int(_uniform("physics", "ghg_input", values))
             if ghg_input not in (0, 1):
                 raise _err("physics", "ghg_input", raw_ghg,
                            "WRF defines ghg_input 0 (fixed gases) and 1 "
                            "(CAMtr time-varying gases).")
+        elif (any_rrtmg and not any_modern_rrtmg and not any_cam
+              and wrf_version_source is not None and wrf_line_of(wrf_version) == "4"
+              and native_pair_fixed_gases(source_text or "")):
+            # A WRF v4 file TITLE identifies the writer. The paired native
+            # namelist already specifies the radiation convention by omission.
+            defaults_applied.append(AppliedDefault(
+                key="ghg_input", value=0,
+                reason="the generated HRRR native pair uses fixed gases "
+                       "as specified by ghg_input=0 in its stock counterpart"))
         elif (any_cam or (wrf_version_source is not None and wrf_line_of(wrf_version) == "4"
               and not any_modern_rrtmg)):
             # Only for a namelist NAMED as V4 (the WRF files' TITLE through
@@ -6040,7 +6183,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
                        "CAMtr_volume_mixing_ratio, SSP245 as WRF ships it)"))
         if ghg_input == 0:
             ghg_input = None  # the engine default: write nothing
-    if not (any_rrtmg or any_cam) and any(5 in pair for pair in radiation_pairs):
+    elif any(5 in pair for pair in radiation_pairs):
         drop('physics', 'ghg_input', ph.take('ghg_input'),
              'New Goddard uses its fixed module gas concentrations; ghg_input belongs to RRTMG')
     if not any_rrtmg:
@@ -7613,7 +7756,29 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
     if scalar_adv_opt == 1:
         fix("dynamics", "scalar_adv_opt", scalar_adv, 1,
             "validated equal to the supported positive-definite path")
-    time_step_sound = int(dyn.scalar("time_step_sound", 0))
+    sound_column = None
+    if domain_sound_steps and not use_adaptive_time_step:
+        sound_column = dyn.registry_col("time_step_sound", max_dom, 0)
+        for n, count in enumerate(sound_column):
+            if type(count) is not int or count < 0 or count % 2:
+                raise _err("dynamics", "time_step_sound", count,
+                           f"d{n + 1:02d} needs zero for automatic selection "
+                           "or a positive even count for the RK half step")
+        time_step_sound = sound_column[0]
+    else:
+        time_step_sound = int(dyn.scalar("time_step_sound", 0))
+        if domain_sound_steps:
+            notices.append("The adaptive clock derives time_step_sound from "
+                           "each live step and grid as usual.")
+        elif not use_adaptive_time_step:
+            # Breakage: "time_step_sound = 4, 6" ran the nest on d01's 4
+            # substeps with nothing said; the key was listed as carried.
+            named = list(inp.get("dynamics", {}).get("time_step_sound") or ())[:max_dom]
+            if any(count != named[0] for count in named[1:]):
+                notices.append(
+                    f"time_step_sound = {named}: every domain takes d01's count. "
+                    "`woof import-namelist --domain-sound-steps` (experimental) "
+                    "gives each domain its own")
     if time_step_sound == 0 and not use_adaptive_time_step:
         # WRF Registry default 0 on a fixed step: solve_em.F derives the
         # count itself, max(2 * (INT(300 * dt / (min(dx, dy) / max_msft)
@@ -7647,6 +7812,18 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             reason="WRF Registry default 0 means automatic selection; "
                    "4 is WRF's choice at conventional dt/dx and woof "
                    "requires an explicit even value"))
+    if sound_column is not None:
+        sound_column[0] = time_step_sound
+        sound_column = _fixed_sound_column(
+            sound_column, projection=projection, map_proj=map_proj,
+            steps=_wrf_domain_steps(
+                Fraction(time_step) + Fraction(fract_num, fract_den),
+                parent_id, tratio),
+            spacing=dx_exact, parent_id=parent_id, i_start=i_start,
+            j_start=j_start, ratio=ratio, e_we=e_we, e_sn=e_sn)
+        notices.append("Imported experimental fixed-clock time_step_sound "
+                       "by domain, " + ", ".join(
+                           f"d{n:02d} = {v}" for n, v in enumerate(sound_column, 1)))
     # ---- WRF's fixed step through the adaptive clock ---------------------
     # A single-domain namelist that sets use_adaptive_time_step with
     # starting = max = min (HRRR v4: 20/20/20) names a FIXED step, and
@@ -8463,6 +8640,8 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
             f"nx = {e_we[n] - 1}",
             f"ny = {e_sn[n] - 1}",
         ]
+        if sound_column is not None and sound_column[n] != time_step_sound:
+            lines.append(f"time_step_sound = {sound_column[n]}")
         if grav_column[n] != grav_column[0]:
             lines.append(f"grav_settling = {grav_column[n]}")
         if observation_columns is not None:
@@ -8802,10 +8981,16 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         for key, value in source_defaults.items())
 
     # Validate the emitted TOML through the schema loader: every
-    # section-A rule binds at import time.
+    # section-A rule binds at import time.  Inside a process that runs a
+    # [physics_params] set (a route reading back the namelists it wrote
+    # for its run) the check reads the TOML with that set, which a namelist
+    # cannot spell; without it the check declared no set beside the bound
+    # one and refused the run (woof.physics_params.with_bound_set).  The
+    # emitted text is unchanged.
+    from woof.physics_params import with_bound_set
     if static_landcover is None:
         build_experiment(
-            tomllib.loads(text),
+            with_bound_set(tomllib.loads(text)),
             source=f"import of {wps_path.name} + {input_path.name}")
     else:
         # The [static] table is the one-file case schema's, validated by
@@ -8813,7 +8998,7 @@ def _translate_namelists_read(wps: dict, inp: dict, *, wps_path: Path,
         # on the way past, exactly as every config file door does.
         from woof.experiment import build_experiment_from_config_tables
         build_experiment_from_config_tables(
-            tomllib.loads(text),
+            with_bound_set(tomllib.loads(text)),
             source=f"import of {wps_path.name} + {input_path.name}",
             base_dir=Path(wps_path).parent)
     # Every consumed key lands in exactly one report section: keys

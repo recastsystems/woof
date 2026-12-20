@@ -13,7 +13,7 @@ import threading
 import time
 
 from woof.explain import explain_enabled, split
-from woof.command_output import AdapterOutputError, DiagnosticLog, text_chunks
+from woof.command_output import AdapterOutputError, AdvisoryLines, DiagnosticLog, text_chunks
 from woof.thread_output import current_stream, redirect_output
 # From the render layout, which the standalone preparation wheel stages,
 # and at import rather than inside forecast_command: that call runs while
@@ -210,6 +210,7 @@ def _run_preparation(args, launch):
         def __init__(self, destination, channel, log):
             self.destination, self.channel, self.log = destination, channel, log
             self.pending = ""
+            self.advisories = AdvisoryLines()
 
         def write(self, text):
             steps = []
@@ -233,8 +234,10 @@ def _run_preparation(args, launch):
                         message = None if record is None else progress.event(record)
                         if message is not None:
                             print(f"prep: {message}", file=terminal, flush=True)
-                        elif record is None and line.lstrip().lower().startswith(("warning:", "note:")):
-                            print(split(line.strip())[0], file=errors, flush=True)
+                        elif record is None:
+                            said = self.advisories.shown(line)
+                            if said is not None:
+                                print(split(said)[0], file=errors, flush=True)
                     self.pending = self.pending[-TAIL_SIZE:]
             # The preparer is its own program, so its steps reached no
             # listener in this process: a run that hosts this preparation

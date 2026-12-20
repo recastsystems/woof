@@ -28,6 +28,7 @@ why that file is deliberately on the list.  Shard 2 ran 765 passed in 31 s.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 from _dycore_oracle_routes import (
@@ -305,7 +306,7 @@ def _declares_requires_gpu(path) -> bool:
     """Whether a module decorates a test, or its module, with conftest's requires_gpu."""
     import ast
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    imported = any(isinstance(node, ast.ImportFrom) and node.module in ("conftest", "tests.conftest")
+    imported = any(isinstance(node, ast.ImportFrom)
                    and any(alias.name == "requires_gpu" for alias in node.names)
                    for node in tree.body)
     if not imported:
@@ -324,6 +325,208 @@ def _declares_requires_gpu(path) -> bool:
                 return True
     return False
 
+
+def test_extra_gpu_selection(tmp_path):
+    """The additional device gate must catch unlisted cases without repeating listed ones."""
+    import runpy
+    import subprocess
+    import sys
+
+    battery = REPOSITORY_ROOT / "tools" / "battery"
+    selection = runpy.run_path(str(battery / "extra_gpu.py"))["selection"]
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_listed.py", "test_mixed.py"):
+        (tests / name).write_text(
+            "import pytest\n"
+            "def test_host(): pass\n"
+            "@pytest.mark.gpu\ndef test_device(): pass\n"
+            "@pytest.mark.gpu\n@pytest.mark.network\ndef test_separate(): pass\n",
+            encoding="utf-8")
+    manifest = tmp_path / "files.txt"
+    manifest.write_text("# excluded here because it already has a route\ntests/test_listed.py\n",
+                        encoding="utf-8")
+    found = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "--disable-warnings",
+         *selection(manifest)], cwd=tmp_path, text=True, capture_output=True, check=True)
+    assert [line for line in found.stdout.splitlines() if "::" in line] == [
+        "tests/test_mixed.py::test_device"]
+
+
+def test_requires_gpu_has_a_device_shard() -> None:
+    """A CPU list entry cannot exercise a requires_gpu case on its own."""
+    listed = set(_entries())
+    # Every case in these files needs live inputs. The normal release
+    # expression deselects the whole file, which fails no_silent_deselection.
+    live = {
+        "tests/test_ensemble_go_door_gpu.py",
+        "tests/test_ensemble_member_inputs_gpu.py",
+        "tests/test_ensemble_packing_launch_gpu.py",
+        "tests/test_ensemble_recipe_door_gpu.py",
+        "tests/test_icechunk_door_gpu.py",
+    }
+    manual = REPOSITORY_ROOT / "tools/battery/must_run_gates.txt"
+    declared = {line.split()[0] for line in manual.read_text(encoding="utf-8").splitlines()
+                if line.strip() and not line.startswith("#")}
+    assert live <= declared
+    assert not live & listed
+    listed.update(live)
+    missing = []
+    for path in (REPOSITORY_ROOT / "tests").rglob("test_*.py"):
+        entry = path.relative_to(REPOSITORY_ROOT).as_posix()
+        if entry not in listed and b"requires_gpu" in path.read_bytes() and _declares_requires_gpu(path):
+            missing.append(entry)
+    assert not missing, f"requires_gpu without a device shard: {sorted(missing)}"
+
+
+
+#: Files whose every device case is marked slow: the release device leg's
+#: expression (gpu and not slow and not network) selects none of them, so a
+#: listed entry would contribute nothing and fail no_silent_deselection.
+#: python -m tools.battery.extra_gpu --run takes them with the other slow cases.
+SLOW_DEVICE_FILES = frozenset({
+    "tests/test_branch_from_checkpoint.py",
+    "tests/test_multigpu_forced_gpu.py",
+})
+
+
+def _marks_gpu(path) -> bool:
+    """Whether a module names ``pytest.mark.gpu`` on a test, class, module or param."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return any(isinstance(node, ast.Attribute) and node.attr == "gpu"
+               and isinstance(node.value, ast.Attribute) and node.value.attr == "mark"
+               for node in ast.walk(tree))
+
+
+def _device_rules(path) -> list[str]:
+    """Which of conftest's gpu rules give this module device cases.
+
+    The three ways a collected case ends up marked ``gpu`` (conftest's
+    pytest_collection_modifyitems): a cupy import in its scope, an explicit
+    ``pytest.mark.gpu``, or ``requires_gpu``.
+    """
+    from conftest import _imports_cupy
+    rules = []
+    if _imports_cupy(str(path)):
+        rules.append("cupy")
+    if _marks_gpu(path):
+        rules.append("mark.gpu")
+    if b"requires_gpu" in path.read_bytes() and _declares_requires_gpu(path):
+        rules.append("requires_gpu")
+    if b"skipif" in path.read_bytes() and _skips_without_cuda(path):
+        rules.append("cuda-skipif")
+    return rules
+
+
+#: A ``skipif`` that names the device: its condition mentions CuPy or CUDA (``cp is None``,
+#: ``not cuda_available()``) or its reason does (``reason="needs a CUDA GPU"``). ``cp`` counts in the
+#: condition only: a reason's shell text (``cp -al``) is not the CuPy alias.
+_CUDA_CONDITION = re.compile(r"cupy|\bcp\b|\bcuda\b|\bgpu\b", re.IGNORECASE)
+_CUDA_REASON = re.compile(r"cupy|\bcuda\b|\bgpu\b", re.IGNORECASE)
+#: The guard walks both pytest trees. tilestream/ holds pytest suites beside its ``python -m`` script gates
+#: (tools/battery/tiles_gates.txt); a module there that defines no test is a script gate and is not counted.
+_DEVICE_TREES = ("tests", "tilestream")
+
+
+def _skips_without_cuda(path) -> bool:
+    """Whether a module carries a ``skipif`` whose condition or reason names CuPy or CUDA."""
+    import ast
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "skipif":
+            condition = [*node.args, *(k.value for k in node.keywords if k.arg == "condition")]
+            reason = [k.value for k in node.keywords if k.arg == "reason"]
+            if (any(_CUDA_CONDITION.search(ast.unparse(part)) for part in condition)
+                    or any(_CUDA_REASON.search(ast.unparse(part)) for part in reason)):
+                return True
+    return False
+
+
+def _defines_a_test(path) -> bool:
+    import ast
+    return any((isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"))
+               or (isinstance(node, ast.ClassDef) and node.name.startswith("Test"))
+               for node in ast.parse(path.read_text(encoding="utf-8")).body)
+
+
+def _skip_only_device_files(root) -> list[str]:
+    """Test modules whose only device signal is a CUDA skipif (no cupy scope, gpu mark or requires_gpu)."""
+    found = []
+    for tree in _DEVICE_TREES:
+        for path in sorted((root / tree).rglob("test_*.py")):
+            if tree == "tilestream" and not _defines_a_test(path):
+                continue
+            if b"skipif" in path.read_bytes() and _device_rules(path) == ["cuda-skipif"]:
+                found.append(path.relative_to(root).as_posix())
+    return found
+
+
+def _unsharded_device_files(root, listed) -> dict[str, list[str]]:
+    found = {}
+    for tree in _DEVICE_TREES:
+        for path in sorted((root / tree).rglob("test_*.py")):
+            entry = path.relative_to(root).as_posix()
+            if entry in listed or (tree == "tilestream" and not _defines_a_test(path)):
+                continue
+            rules = _device_rules(path)
+            if rules:
+                found[entry] = rules
+    return found
+
+
+def test_every_device_case_file_has_a_device_shard() -> None:
+    """No test file with a device case can sit outside every gate.
+
+    Breakage it prevents: the batched member nest edge dropped the coupler's
+    non-prognostic feedback (map factors among them) from 4 Nov, and 31 GPU
+    cases said so on any card; the 3.0.13 and 3.0.14 gates passed because
+    their files were on no device shard, and stage 1 deselects gpu cases.  At
+    1d4033b112 conftest's rules still gave 285 unlisted files device cases.
+    A file is accounted for by a shard entry, by must_run_gates.txt (live
+    inputs), or by SLOW_DEVICE_FILES.
+    """
+    listed = set(_entries())
+    manual = REPOSITORY_ROOT / "tools/battery/must_run_gates.txt"
+    listed.update(line.split()[0] for line in manual.read_text(encoding="utf-8").splitlines()
+                  if line.strip() and not line.startswith("#"))
+    for entry in SLOW_DEVICE_FILES:
+        text = (REPOSITORY_ROOT / entry).read_text(encoding="utf-8")
+        assert "mark.slow" in text, f"{entry} no longer marks its device cases slow"
+        assert entry not in _entries(), f"{entry} is on a shard; drop it from SLOW_DEVICE_FILES"
+    listed.update(SLOW_DEVICE_FILES)
+    unmarked = _skip_only_device_files(REPOSITORY_ROOT)
+    assert not unmarked, ("test files that skip without CUDA but carry no gpu mark: the device shard's -m gpu "
+                          "never selects them and every CPU leg skips them, so no gate runs them "
+                          "(mark each case pytest.mark.gpu): " + ", ".join(unmarked))
+    missing = _unsharded_device_files(REPOSITORY_ROOT, listed)
+    assert not missing, ("test files with device cases on no device shard "
+                         "(add each to tools/battery/gpu_shard_files.txt): "
+                         + ", ".join(f"{k} [{'+'.join(v)}]" for k, v in missing.items()))
+
+
+def test_the_device_shard_guard_sees_each_gpu_rule(tmp_path) -> None:
+    """Each of conftest's three gpu rules alone flags an unlisted file; host files pass."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    bodies = {
+        "test_cupy_module.py": "import cupy\ndef test_a(): pass\n",
+        "test_cupy_in_test.py": "def test_a():\n    import cupy\n",
+        "test_mark_gpu.py": "import pytest\n@pytest.mark.gpu\ndef test_a(): pass\n",
+        "test_module_mark.py": "import pytest\npytestmark = [pytest.mark.gpu]\ndef test_a(): pass\n",
+        "test_requires.py": "from conftest import requires_gpu\n@requires_gpu\ndef test_a(): pass\n",
+        "test_host.py": "import numpy\ndef test_a(): pass\n",
+        "test_listed.py": "import cupy\ndef test_a(): pass\n",
+    }
+    for name, body in bodies.items():
+        (tests / name).write_text(body, encoding="utf-8")
+    found = _unsharded_device_files(tmp_path, {"tests/test_listed.py"})
+    assert found == {
+        "tests/test_cupy_in_test.py": ["cupy"],
+        "tests/test_cupy_module.py": ["cupy"],
+        "tests/test_mark_gpu.py": ["mark.gpu"],
+        "tests/test_module_mark.py": ["mark.gpu"],
+        "tests/test_requires.py": ["requires_gpu"],
+    }
 
 @pytest.mark.parametrize("entry", _entries())
 def test_every_entry_is_actually_gpu_bound(entry: str) -> None:
@@ -661,6 +864,10 @@ def test_every_entry_is_actually_gpu_bound(entry: str) -> None:
         assert runner_whole or runner_functions, (
             "the prepared forecast runner no longer opens CUDA")
         return
+    if _marks_gpu(REPOSITORY_ROOT / entry):
+        # An explicit pytest.mark.gpu: every CPU leg selects "not gpu", so this
+        # shard is the only leg that selects those cases.
+        return
     assert whole or functions, (
         f"{entry} opens no CUDA device by conftest's own detector, so it is "
         "already covered by a CPU leg and does not belong on the GPU shard.  "
@@ -857,3 +1064,39 @@ def test_sfire_device_controls_remain_on_per_cut_shard() -> None:
     }
     missing = sorted(required - set(_entries("shard1")))
     assert not missing, (f"{missing} have no required SFIRE battery leg")
+
+
+def test_the_device_shard_guard_walks_tilestream_and_cuda_skips(tmp_path) -> None:
+    """Seeded: a tilestream suite with a device case and a CUDA skipif are flagged; a tilestream script gate
+    (no test function), a host-only skipif and a shell ``cp`` in a reason are not."""
+    planted = {
+        "tilestream/test_planted_suite.py": "import pytest\n@pytest.mark.gpu\ndef test_device(): pass\n",
+        "tests/test_planted_skipif.py":
+            "import pytest\ntry:\n    import numpy as cp\nexcept ImportError:\n    cp = None\n"
+            "@pytest.mark.skipif(cp is None, reason='CuPy is not installed')\ndef test_device(): pass\n",
+        "tilestream/test_planted_reason.py":
+            "import pytest, shutil\n@pytest.mark.skipif(shutil.which('nvidia-smi') is None, reason='needs a CUDA GPU')\n"
+            "def test_device(): pass\n",
+    }
+    quiet = {
+        "tilestream/test_planted_gate.py": "import pytest\nGATE = pytest.mark.gpu\nif __name__ == '__main__':\n    pass\n",
+        "tests/test_planted_host.py":
+            "import pytest, sys\n@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX paths')\ndef test_host(): pass\n",
+        "tests/test_planted_shell.py":
+            "import os, pytest\n@pytest.mark.skipif(os.name != 'posix', reason='clones use cp -al')\ndef test_host(): pass\n",
+    }
+    for name, text in {**planted, **quiet}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    found = _unsharded_device_files(tmp_path, set())
+    assert set(found) == set(planted), found
+    assert found["tilestream/test_planted_suite.py"] == ["mark.gpu"]
+    assert found["tests/test_planted_skipif.py"] == ["cuda-skipif"]
+    assert found["tilestream/test_planted_reason.py"] == ["cuda-skipif"]
+    assert _unsharded_device_files(tmp_path, set(planted)) == {}
+    # a CUDA skip with no gpu mark is refused even when listed: -m gpu would never select it
+    assert _skip_only_device_files(tmp_path) == ["tests/test_planted_skipif.py", "tilestream/test_planted_reason.py"]
+    marked = tmp_path / "tests/test_planted_skipif.py"
+    marked.write_text(marked.read_text(encoding="utf-8").replace("@pytest.mark.skipif", "@pytest.mark.gpu\n@pytest.mark.skipif"),
+                      encoding="utf-8")
+    assert _skip_only_device_files(tmp_path) == ["tilestream/test_planted_reason.py"]

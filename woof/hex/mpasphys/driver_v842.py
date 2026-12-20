@@ -145,6 +145,9 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                                   "(wsm6_conservative_surface)"},
             "breakage": "WSM6 books the below-ground part of the falling cell at the flat mean while the remap "
                         "moves it with a sloped profile, so column plus surface water is not conserved"},
+    "WB1": {"slots": {"microphysics": ("mp_thompson", "mp_thompson_aerosols")},
+            "owners": {"microphysics": "hex Thompson cloud sedimentation"},
+            "breakage": "cloud droplets fall through the lowest face without a separate surface record"},
     "WB3": {"slots": {"microphysics": None},
             "owners": {"microphysics": {"mp_wsm6": _MP_WSM6,
                                         "mp_thompson": "hex Thompson microphysics port (mp_thompson)",
@@ -513,6 +516,8 @@ def _active_corrections(selectors: Mapping[str, str], options: Mapping[str, Any]
         active.add("RP6")
     if on("microphysics"):
         active.add("WB3")
+        if selectors["microphysics"] in ("mp_thompson", "mp_thompson_aerosols"):
+            active.add("WB1")
     if on("microphysics") and selectors["microphysics"] == "mp_wsm6":
         active.add("WB5")
     return frozenset(active - skip)

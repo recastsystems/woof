@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 G = 9.80616
 RD = 287.0
@@ -175,7 +176,7 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
     started = time.monotonic()
     views = outs = None
     try:
-        with Dataset(path, "r+") as ds:
+        with NETCDF, Dataset(path, "r+") as ds:
             ds.set_auto_maskandscale(False)
             species = [n for n in CONDENSATE if n in ds.variables]
             receipt["species"] = species

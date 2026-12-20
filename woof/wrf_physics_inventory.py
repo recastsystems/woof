@@ -28,9 +28,10 @@ from dataclasses import asdict, dataclass
 
 SCHEMA = "rw-wps.stock-wrf-physics-inventory.v1"
 
-#: The thermodynamic representation every stock-WRF export declares and
-#: holds: dry potential temperature, WRF's ``use_theta_m = 0``.  The engine
-#: integrates dry theta, so the prepared cache the exporter reads holds dry
+#: The thermodynamic representation a stock-WRF export declares and holds
+#: unless its run selects ``use_theta_m = 1`` (the export then holds and
+#: declares moist theta, woof/wrf_direct.py): dry potential temperature,
+#: WRF's ``use_theta_m = 0``.  The engine then integrates dry theta, so the prepared cache the exporter reads holds dry
 #: theta in its state and mass-coupled dry theta in its lateral-boundary
 #: tables (woof/ingest/lateral_bc.py, ``_coupled_device_fields``).  The
 #: export (woof/wrf_direct.py) writes exactly that: ``USE_THETA_M = 0`` on
@@ -48,9 +49,9 @@ SCHEMA = "rw-wps.stock-wrf-physics-inventory.v1"
 #: to 4e-5 K; the same pair written dry holds the boundary to 3e-5 K).
 #:
 #: It lives here, beside the other facts a stock wrfinput must satisfy,
-#: because this module imports nothing: every stock-WRF namelist the tree
-#: renders for an export reads its ``use_theta_m`` from this name, and the
-#: routes refuse a stock namelist that says otherwise.  WRF's input gate
+#: because this module imports nothing.  The HRRR route's pair states the
+#: run's own value; the other stock-WRF namelists the tree renders read this
+#: name.  The routes refuse a stock namelist that disagrees with its export.  WRF's input gate
 #: (share/input_wrf.F) stops with "use_theta_m values must be consistent"
 #: when the namelist and the file disagree.
 EXPORT_USE_THETA_M = 0

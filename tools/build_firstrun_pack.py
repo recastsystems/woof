@@ -19,7 +19,9 @@ context here; the recordings need a card), e.g.::
 
 A wheel file holds a trimmed share (``--max-bytes``, from the whole pack with ``--from-pack``): the default doors'
 requests first (``--first`` their recordings; ``--door-manifest`` lists them for the test that the share serves a
-cold default run alone), then the rest by build compile seconds per byte.
+cold default run alone), then the rest by build compile seconds per byte.  ``--grouped`` writes the images in
+groups (``woof.kernel_pack``, v2: about half the bytes), the default doors' first; ``--max-file-bytes`` then cuts the
+share to the file's own size.  Build whole packs without ``--grouped`` and group the finished one with ``--regroup``.
 
 Without ``--output`` it writes ``firstrun-<compiler digest>.json.xz`` beside
 the other unit packs in the gpuwm-kernels companion.
@@ -73,23 +75,35 @@ def unbindable(row, snapshots):
     return False
 
 
+def share_shipped_images(rows, packs):
+    """Rows whose image a shipped pack of this compiler already holds name it by digest alone
+    (woof.kernel_pack.SHARED_IMAGE); the loader reads those bytes from that pack, loaded beside this one.
+
+    THE ROOM THIS SAVES (3.0.18): CuPy 14.3 asks for woof's own kernels with its header folders in another order,
+    so its requests are rows of their own, but NVRTC makes the same image for most of them as for CuPy 14.2's; held
+    again they would not fit the companion wheels beside 14.2's.  Only the shipped packs a run always loads with the
+    first-run pack (the compiler or family pack and the other unit packs) are named: the first-run pack itself may be
+    the wheel's share or the whole release asset."""
+    from woof.kernel_pack import SHARED_IMAGE, holds_image
+    held = {row.get("cubin_sha256") for pack in packs for row in pack.rows if holds_image(row)}
+    out, shared = [], 0
+    for row in rows:
+        if holds_image(row) and row.get("cubin_sha256") in held:
+            row = {key: value for key, value in row.items()
+                   if key not in ("cubin_group", "cubin_xz_base64", "cubin_base64")}
+            row[SHARED_IMAGE] = True
+            shared += 1
+        out.append(row)
+    return out, shared
+
+
 def request_key(row):
     return (row["module_key"], tuple(row["options"]), json.dumps(row.get("compile_request"), sort_keys=True))
 
 
-def trimmed(rows, max_bytes, first=frozenset()):
-    """The rows of the requests that save the most first-run compile seconds per shipped byte, within ``max_bytes``.
-
-    A request's images for every architecture, and a CuPy-route row and the raw row that share its image, are kept
-    or dropped together; a dropped request compiles at first use, as before.  Seconds are the build's own compile
-    seconds (``compile_seconds``), bytes the compressed images (the pack file is about their sum).
-
-    ``first``: request keys (:func:`request_key`) of the default doors, kept before any other whatever their seconds
-    per byte.  Ranked by seconds per byte alone, the default ``woof run --wrfinput`` start's Noah soil
-    initialisation image (5.9 MB, low seconds per byte) fell out of the wheel share once the adjoint, LES, TEMPO and
-    HRRR doors were recorded, and a fresh install without the whole pack compiled it at its first default run for
-    about 33 s (3.0.8).  Refused when the default doors alone do not fit.
-    """
+def scored_groups(rows, first):
+    """``(holds a default door's request, compile seconds per byte, image bytes, rows)`` of every set of rows that
+    stands or falls together, the default doors' first, then by what a shipped byte saves."""
     parent = list(range(len(rows)))
 
     def find(i):
@@ -112,11 +126,28 @@ def trimmed(rows, max_bytes, first=frozenset()):
     scored = []
     for members in groups.values():
         images = {row["cubin_sha256"]: row for row in members}
-        size = sum(len(row["cubin_xz_base64"]) * 3 // 4 for row in images.values())
+        size = sum(len(row.get("cubin_xz_base64", "")) * 3 // 4 for row in images.values())
         seconds = sum(float(row.get("compile_seconds") or 0.0) for row in images.values())
         door = any(request_key(row) in first for row in members)
         scored.append((door, seconds / max(size, 1), size, members))
     scored.sort(key=lambda item: (not item[0], -item[1]))
+    return scored
+
+
+def trimmed(rows, max_bytes, first=frozenset()):
+    """The rows of the requests that save the most first-run compile seconds per shipped byte, within ``max_bytes``.
+
+    A request's images for every architecture, and a CuPy-route row and the raw row that share its image, are kept
+    or dropped together; a dropped request compiles at first use, as before.  Seconds are the build's own compile
+    seconds (``compile_seconds``), bytes the compressed images (the pack file is about their sum).
+
+    ``first``: request keys (:func:`request_key`) of the default doors, kept before any other whatever their seconds
+    per byte.  Ranked by seconds per byte alone, the default ``woof run --wrfinput`` start's Noah soil
+    initialisation image (5.9 MB, low seconds per byte) fell out of the wheel share once the adjoint, LES, TEMPO and
+    HRRR doors were recorded, and a fresh install without the whole pack compiled it at its first default run for
+    about 33 s (3.0.8).  Refused when the default doors alone do not fit.
+    """
+    scored = scored_groups(rows, first)
     doors = sum(size for door, _rate, size, _members in scored if door)
     if doors > max_bytes:
         raise SystemExit(f"the default doors' images alone are {doors:,} B, over --max-bytes {max_bytes:,}")
@@ -126,6 +157,41 @@ def trimmed(rows, max_bytes, first=frozenset()):
             kept.extend(members)
             total += size
     return kept
+
+
+def fitted(rows, limit, first, output, identity):
+    """Write the share of ``rows`` whose grouped file is at most ``limit`` bytes, the default doors' requests first.
+
+    The grouped size of a cut is known only once it is written, so the image budget is corrected by the ratio measured
+    on the last cut until the file is within 1.5 % under the limit.  Refused when the default doors alone are over it.
+    """
+    from woof.kernel_pack import write
+    scored = scored_groups(rows, first)
+    everything = sum(size for _door, _rate, size, _members in scored)
+    doors = sum(size for door, _rate, size, _members in scored if door)
+    budget, best, kept = min(everything, max(doors, 2 * limit)), None, None
+
+    def cut(image_bytes):
+        nonlocal kept
+        kept = trimmed(rows, image_bytes, first)
+        write(output, identity, kept, grouped=True, first=lambda row: request_key(row) in first)
+        return output.stat().st_size
+
+    for _attempt in range(6):
+        size = cut(budget)
+        if size <= limit and (best is None or len(kept) > len(best)):
+            best = kept
+        if budget <= doors or (size <= limit and (budget >= everything or size >= 0.985 * limit)):
+            break
+        budget = min(everything, max(doors, int(budget * limit / size * 0.995)))
+    if best is None:
+        size = cut(doors)
+        if size > limit:
+            raise SystemExit(f"the default doors' images alone make a {size:,} B file, over --max-file-bytes {limit:,}")
+        best = kept
+    if best is not kept:
+        write(output, identity, best, grouped=True, first=lambda row: request_key(row) in first)
+    return best
 
 
 def unit_sources():
@@ -168,12 +234,32 @@ def door_requests(recordings, identity):
     return [requests[key] for key in sorted(requests)]
 
 
-def write_door_manifest(path, identity, requests, doors):
-    """Put this compiler's default-door requests into the manifest (tests/test_kernel_images.py reads it)."""
-    from woof.kernel_pack import digest
+def all_door_requests(first, identity, listed=()):
+    """The default doors' requests: read from ``first`` in this environment, and those another environment listed
+    (``--write-door-requests``).  A CuPy 14.2 and a 14.3 install of one NVRTC share a pack but not their requests or
+    header trees, so each release's requests are read where its headers are, then listed together."""
+    requests = {request_key(request): request for request in door_requests(first, identity)}
+    for path in listed:
+        for request in json.loads(Path(path).read_text(encoding="utf-8")):
+            requests.setdefault(request_key(request), request)
+    return [requests[key] for key in sorted(requests)]
+
+
+def write_door_manifest(path, identity, requests, doors, *, merge=False):
+    """Put this compiler's default-door requests into the manifest (tests/test_kernel_images.py reads it), under its
+    binding (woof.kernel_pack.binding).  ``merge`` adds them to the entry already there: the requests a CuPy 14.2
+    and a CuPy 14.3 install of one NVRTC make are recorded and built in their own environments, then listed together."""
+    from woof.kernel_pack import binding, binding_digest
     document = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {
         "schema": DOOR_MANIFEST_SCHEMA, "compilers": {}}
-    document["compilers"][digest(identity)] = {"compiler": identity, "doors": list(doors), "requests": requests}
+    key = binding_digest(identity)
+    before = document["compilers"].get(key) if merge else None
+    if before is not None:
+        listed = {request_key(request): request for request in before["requests"]}
+        listed.update({request_key(request): request for request in requests})
+        requests = [listed[name] for name in sorted(listed)]
+        doors = [*before["doors"], *(door for door in doors if door not in before["doors"])]
+    document["compilers"][key] = {"compiler": binding(identity), "doors": list(doors), "requests": requests}
     document["compilers"] = dict(sorted(document["compilers"].items()))
     path.write_text(json.dumps(document, indent=1, sort_keys=True) + chr(10), encoding="utf-8")
 
@@ -185,7 +271,7 @@ DOOR_MANIFEST = Path(__file__).resolve().parent / "firstrun_doors.json"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--recordings", type=Path, nargs="+", required=True,
+    parser.add_argument("--recordings", type=Path, nargs="+", default=[],
                         help="WOOF_AOT_RECORD catalogs written in this environment")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--workers", type=int)
@@ -200,14 +286,49 @@ def main():
                              "kept before the rest within --max-bytes")
     parser.add_argument("--door-manifest", type=Path, nargs="?", const=DOOR_MANIFEST,
                         help="write the --first requests into the door manifest (default tools/firstrun_doors.json)")
+    parser.add_argument("--merge-doors", action="store_true",
+                        help="add the --first requests to this compiler's entry in the door manifest instead of replacing "
+                             "it (the other CuPy release's requests of the same NVRTC)")
+    parser.add_argument("--door-requests", type=Path, nargs="*", default=[],
+                        help="door requests another environment listed (--write-door-requests): kept and listed "
+                             "with the --first ones")
+    parser.add_argument("--write-door-requests", type=Path,
+                        help="write the --first recordings' door requests as this environment reads them, and build "
+                             "nothing")
     parser.add_argument("--doors", nargs="*", default=[],
                         help="the commands the --first recordings ran, as the manifest names them")
+    parser.add_argument("--grouped", action="store_true",
+                        help="write the images in groups (gpuwm.kernel-pack/v2), the --first requests' groups first")
+    parser.add_argument("--max-file-bytes", type=int,
+                        help="with --grouped: cut the share so that the pack file is at most this many bytes")
+    parser.add_argument("--regroup", type=Path,
+                        help="write every row of this finished pack to --output in groups, and build nothing")
     args = parser.parse_args()
+    if not args.recordings and not args.regroup and not args.write_door_requests:
+        parser.error("--recordings is required")
+    if args.max_file_bytes and not args.grouped:
+        parser.error("--max-file-bytes needs --grouped")
+    if args.regroup and not args.output:
+        parser.error("--regroup needs --output")
     args.recordings = [*args.recordings, *(path for path in args.first if path not in args.recordings)]
     from woof import kernel_aot as aot
     from woof.kernel_aot_build import build
-    from woof.kernel_pack import read, write
-    identity = aot.compiler_identity()
+    from woof.kernel_pack import alone, binding, read, write
+    # Packs are bound to the NVRTC build, not the CuPy release (woof.kernel_pack.binding).
+    identity = binding(aot.compiler_identity())
+    if args.write_door_requests:
+        listed = door_requests(args.first, identity)
+        args.write_door_requests.write_text(json.dumps(listed, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps({"door_requests": len(listed), "output": str(args.write_door_requests)}))
+        return
+    every_door = all_door_requests(args.first, identity, args.door_requests)
+    if args.regroup:
+        rows = read(args.regroup, identity)
+        doors = {request_key(request) for request in every_door}
+        write(args.output, identity, rows, grouped=True, first=lambda row: request_key(row) in doors)
+        print(json.dumps({"entries": len(rows), "output": str(args.output), "bytes": args.output.stat().st_size,
+                          "from_bytes": args.regroup.stat().st_size, "compiler": identity}, sort_keys=True))
+        return
     packs = shipped_without_firstrun(identity)
     entries, skipped, snapshots = {}, {"served": 0, "unsupported_route": 0, "unbound_headers": 0}, {}
     for catalog in args.recordings:
@@ -229,7 +350,8 @@ def main():
     output = args.output or aot.unit_pack_path("firstrun", identity)
     if args.from_pack:
         wanted = {request_key(aot.recipe(entry)) for entry in entries.values()}
-        rows = [row for row in read(args.from_pack, identity) if request_key(row) in wanted]
+        wanted |= {request_key(request) for request in every_door}
+        rows = [alone(row) for row in read(args.from_pack, identity) if request_key(row) in wanted]
         result = {"modules": len(wanted), "reused_from": str(args.from_pack), "entries": len(rows)}
     else:
         with tempfile.TemporaryDirectory() as work:
@@ -237,19 +359,28 @@ def main():
             write(catalog, identity, list(entries.values()))
             result = build(output, [catalog], workers=args.workers, base_pack=args.base_pack)
         rows = read(output, identity)
-    first = {request_key(request) for request in door_requests(args.first, identity)}
+    rows, shared = share_shipped_images(rows, packs)
+    result["shared_images"] = shared
+    first = {request_key(request) for request in every_door}
     if args.max_bytes:
         built = len(rows)
         rows = trimmed(rows, args.max_bytes, first)
         result.update(trimmed_from=built, entries=len(rows),
                       door_rows=sum(request_key(row) in first for row in rows))
     if args.door_manifest:
-        write_door_manifest(args.door_manifest, identity, door_requests(args.first, identity), args.doors)
+        write_door_manifest(args.door_manifest, identity, every_door, args.doors, merge=args.merge_doors)
     # Image inputs already carry portable options; the diagnostic copy must not
     # carry the build host's install path either.
     for row in rows:
-        row["effective_compile"]["options"] = aot.portable_options(row["effective_compile"]["options"])
-    write(output, identity, rows)
+        if "effective_compile" in row:
+            row["effective_compile"]["options"] = aot.portable_options(row["effective_compile"]["options"])
+    if args.max_file_bytes:
+        built = len(rows)
+        rows = fitted(rows, args.max_file_bytes, first, output, identity)
+        result.update(trimmed_from=built, entries=len(rows), file_bytes=output.stat().st_size,
+                      door_rows=sum(request_key(row) in first for row in rows))
+    else:
+        write(output, identity, rows, grouped=args.grouped, first=lambda row: request_key(row) in first)
     print(json.dumps(dict(result, output=str(output), skipped=skipped, compiler=identity), sort_keys=True))
 
 

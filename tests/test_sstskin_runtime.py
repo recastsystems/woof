@@ -62,7 +62,7 @@ def test_skin_keeps_the_bound_lake_water_temperature(monkeypatch, given):
     lake = cp.float32(float(temperature[0, 0]) - 8.)
     def bind(fields, cfg, **kw):
         fields["sst"][0, 0] = fields["tsk"][0, 0] = lake
-        return None, dict(schema='gpuwm.lake-init.v1', status='bound')
+        return None, dict(schema='gpuwm.lake-init.v1', status='bound'), None
     monkeypatch.setattr(lake_state, "initialize_surface", bind)
     bulk = temperature.copy() if given == "separate" else None
     driver = initialize_physics(state, cfg, landmask=0., tsk=temperature.copy(), sst=bulk, glw=400., swdown=1000.)
@@ -95,7 +95,7 @@ def test_open_water_component_starts_from_the_bound_lake(monkeypatch, given):
     water = (0, cfg.nx - 1)
     def bind(fields, cfg, **kw):
         fields["sst"][water] = fields["tsk"][water] = cp.float32(280.)
-        return None, dict(schema='gpuwm.lake-init.v1', status='bound')
+        return None, dict(schema='gpuwm.lake-init.v1', status='bound'), None
     monkeypatch.setattr(lake_state, "initialize_surface", bind)
     landmask = np.ones((cfg.ny, cfg.nx)); landmask[:, -1] = 0.
     tsk = np.where(landmask > 0, 299., 296.)

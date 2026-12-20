@@ -391,7 +391,7 @@ def _ordered_bracket_rounding(exact, measure, mask, target, bound):
     residual changes sign, closes such budgets with the small quanta. The cast
     error is never larger than the quanta in its own direction, so a solution
     within one float per value exists whenever the quanta are fine enough.
-    Breakage it prevents: storm-following run_0bd003fbf0fc2910 (2026-10-26,
+    Breakage it prevents: a storm-following run (2026-10-26,
     hex 0.4.6, MPAS physics) refused its first move with a residual of twice
     the tolerance and 1061 eligible cells.
     """

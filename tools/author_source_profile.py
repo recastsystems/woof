@@ -43,6 +43,8 @@ Steps:
 ``append_variants``  append, to every list of objects at ``path``, a copy
                  of each of its elements with ``overlay`` laid over it --
                  a ranked second form of every selector, stated once
+``to_end``       move the keys ``path`` reaches to the end of their object, in
+                 the order listed, so added rows can stand before them
 ``require``      assert ``path`` exists (a guard for parent documents)
 
 Path elements are object keys or list indices.  ``"*"`` means every key
@@ -305,6 +307,10 @@ class Author:
             for container, key in self._targets(document, step["path"]):
                 del container[key]
             return document
+        if op == "to_end":
+            for container, key in self._targets(document, step["path"]):
+                container[key] = container.pop(key)
+            return document
         if op == "keep_where":
             key = step["key"]
             for container, index in self._targets(document, step["path"]):
@@ -356,7 +362,8 @@ class Author:
             return document
         raise SpecError(
             f"unknown step op {op!r}; this tool executes "
-            "set, delete, keep_where, append_variants and require, and "
+            "set, delete, to_end, keep_where, append_variants and require, "
+            "and "
             "refuses anything else rather than skipping it")
 
     # -- documents ---------------------------------------------------------

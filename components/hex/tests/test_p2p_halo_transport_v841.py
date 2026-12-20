@@ -1055,10 +1055,13 @@ def test_event_interleavings():
         # Alternating global generation numbers (simulating interleaved schemas / empty rounds)
         gens = [g * 3 + 1 for g in range(rounds)]
         mismatches: list[tuple[int, bytes, bytes]] = []
+        # Without the ready notice the sender writes only after the receiver's first read has run, so the stale read is
+        # shown on every run. A 10 ms sleep stood here and missed under a loaded host (0.7.10 fold, HX4).
+        first_read = threading.Event()
 
         def sender():
             if skip_ready_notice:
-                time.sleep(0.01)
+                assert first_read.wait(10.0)
             for k, g in enumerate(gens):
                 s = k & 1
                 if slot_gen[s]:
@@ -1094,6 +1097,7 @@ def test_event_interleavings():
                     got = bytes(fabric.mem[dst_buf][:stride])
                     if got != exp:
                         mismatches.append((gen, got[:16], exp[:16]))
+                    first_read.set()
 
                 recv.enqueue(_check)
                 ad_b.event_record(cons_b[s], recv)

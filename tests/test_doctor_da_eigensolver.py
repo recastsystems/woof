@@ -19,7 +19,7 @@ import pytest
 from woof import doctor
 
 
-def _check(monkeypatch, payload, *, box_major=12):
+def _check(monkeypatch, payload, *, box_major=12, absent=doctor._CUSOLVER_PACKAGES):
     """The check with both of its inputs forced.
 
     ``box_major`` is forced because the remedy's install line is derived
@@ -28,7 +28,40 @@ def _check(monkeypatch, payload, *, box_major=12):
     """
     monkeypatch.setattr(doctor, "_eigensolver_probe", lambda: payload)
     monkeypatch.setattr(doctor, "_driver_cuda_major", lambda: box_major)
+    monkeypatch.setattr(doctor, "_absent_cusolver_packages", lambda: list(absent))
     return doctor._matrix_eigensolver_check()
+
+
+@pytest.mark.parametrize("payload", [
+    {"jacobi": "ok", "library": "ImportError: libcusolver.so.12: cannot open shared object file"},
+    {"jacobi": "boom", "library": "bang"},
+    {"probe": "did not run: timeout"},
+])
+def test_packages_that_are_installed_are_not_offered_again(monkeypatch, payload):
+    """`recast-woof[gpu]` brings these libraries; doctor told its reader to install them."""
+    check = _check(monkeypatch, payload, absent=())
+    assert "pip install" not in f"{check.remedy} {check.action}"
+
+
+def test_with_no_card_visible_the_line_declines_to_judge(monkeypatch):
+    """A fresh install checked with no card in sight: the cupy line names that gap, this one names none."""
+    error = "CUDARuntimeError: cudaErrorNoDevice: no CUDA-capable device is detected"
+    for absent in ((), doctor._CUSOLVER_PACKAGES):
+        check = _check(monkeypatch, {"jacobi": error, "library": error}, absent=absent)
+        assert check.status == "info" and not check.blocking
+        assert check.remedy is None and check.action is None
+        assert "no CUDA device is visible" in check.detail
+
+
+def test_the_package_list_is_read_from_this_environment(monkeypatch):
+    have = {"nvidia-cusolver": "12.1", "nvidia-cublas": "13.0"}
+
+    def version(name):
+        if name not in have:
+            raise doctor.importlib.metadata.PackageNotFoundError(name)
+        return have[name]
+    monkeypatch.setattr(doctor.importlib.metadata, "version", version)
+    assert doctor._absent_cusolver_packages() == ["nvidia-cusparse"]
 
 
 def test_the_probe_runs_the_operation_rather_than_testing_for_a_name():

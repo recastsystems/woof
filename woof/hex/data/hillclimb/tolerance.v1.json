@@ -1,0 +1,381 @@
+{
+ "about": "Cross-card tolerance for hillclimb verify in scores mode: per case, per term and variable (and the per-case composite), the largest |difference| measured between an RTX 5090 (32 GB) and an NVIDIA L40S (48 GB, AWS g6e.2xlarge) running the default recipe on the same frozen cases with byte-identical engine and gpuwm trees, times 3. Measured on 3 dev cases (c-2024120412, c-2024121200, c-2025010600), 18 Dec 2026; rows has every difference.",
+ "card_a": {
+  "class": "NVIDIA GeForce RTX 5090",
+  "compute_capability": "12.0",
+  "count_visible": 1,
+  "driver": "610.43.02",
+  "memory": "32607 MiB"
+ },
+ "card_b": {
+  "class": "NVIDIA L40S",
+  "compute_capability": "8.9",
+  "count_visible": 1,
+  "driver": "620.70.10",
+  "memory": "46068 MiB"
+ },
+ "cases": [
+  "c-2024120412",
+  "c-2024121200",
+  "c-2025010600"
+ ],
+ "factor": 3.0,
+ "max_abs_diff": {
+  "aircraft_rmse": {
+   "t": 0.01111,
+   "wind": 0.069694
+  },
+  "composite": {
+   "value": 0.007422
+  },
+  "mslp_rmse": {
+   "value": 0.921521
+  },
+  "rain_ets": {
+   "value": 0.000766
+  },
+  "raob_rmse": {
+   "t": 0.014082,
+   "wind": 0.099487
+  },
+  "surface_rmse": {
+   "t": 0.008195,
+   "wind": 0.030675
+  },
+  "t850_rmse": {
+   "value": 0.005925
+  },
+  "z500_acc_d3": {
+   "value": 8.5e-05
+  },
+  "z500_acc_d5": {
+   "value": 0.002782
+  }
+ },
+ "measured_on": "2026-12-18",
+ "receipt_a": "31e18ff0af7272dce17145694bca01c045b290e20dd25734a662925c5ada50d2",
+ "receipt_b": "0bd1099f2b1cb7b1134d00a3f7615d71188ff7c8e33fe09366a01433bd32088c",
+ "rows": [
+  {
+   "a": 2.094185,
+   "abs_diff": 0.003552,
+   "b": 2.090633,
+   "case": "c-2024120412",
+   "term": "aircraft_rmse",
+   "var": "t"
+  },
+  {
+   "a": 9.463395,
+   "abs_diff": 0.035663,
+   "b": 9.427732,
+   "case": "c-2024120412",
+   "term": "aircraft_rmse",
+   "var": "wind"
+  },
+  {
+   "a": -0.268013,
+   "abs_diff": 0.001078,
+   "b": -0.266935,
+   "case": "c-2024120412",
+   "term": "composite",
+   "var": "value"
+  },
+  {
+   "a": 286.257712,
+   "abs_diff": 0.074848,
+   "b": 286.182864,
+   "case": "c-2024120412",
+   "term": "mslp_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.237001,
+   "abs_diff": 0.000286,
+   "b": 0.236715,
+   "case": "c-2024120412",
+   "term": "rain_ets",
+   "var": "value"
+  },
+  {
+   "a": 2.158048,
+   "abs_diff": 0.00243,
+   "b": 2.155618,
+   "case": "c-2024120412",
+   "term": "raob_rmse",
+   "var": "t"
+  },
+  {
+   "a": 8.676203,
+   "abs_diff": 0.013733,
+   "b": 8.66247,
+   "case": "c-2024120412",
+   "term": "raob_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 2.277694,
+   "abs_diff": 0.000836,
+   "b": 2.276858,
+   "case": "c-2024120412",
+   "term": "surface_rmse",
+   "var": "t"
+  },
+  {
+   "a": 5.293232,
+   "abs_diff": 0.030675,
+   "b": 5.323907,
+   "case": "c-2024120412",
+   "term": "surface_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 1.715534,
+   "abs_diff": 0.004212,
+   "b": 1.711322,
+   "case": "c-2024120412",
+   "term": "t850_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.962617,
+   "abs_diff": 5.3e-05,
+   "b": 0.962564,
+   "case": "c-2024120412",
+   "term": "z500_acc_d3",
+   "var": "value"
+  },
+  {
+   "a": 0.849834,
+   "abs_diff": 0.000744,
+   "b": 0.850578,
+   "case": "c-2024120412",
+   "term": "z500_acc_d5",
+   "var": "value"
+  },
+  {
+   "a": 2.057513,
+   "abs_diff": 0.001279,
+   "b": 2.056234,
+   "case": "c-2024121200",
+   "term": "aircraft_rmse",
+   "var": "t"
+  },
+  {
+   "a": 8.014273,
+   "abs_diff": 0.033135,
+   "b": 8.047408,
+   "case": "c-2024121200",
+   "term": "aircraft_rmse",
+   "var": "wind"
+  },
+  {
+   "a": -0.12454,
+   "abs_diff": 0.003596,
+   "b": -0.120944,
+   "case": "c-2024121200",
+   "term": "composite",
+   "var": "value"
+  },
+  {
+   "a": 252.111763,
+   "abs_diff": 0.905851,
+   "b": 251.205912,
+   "case": "c-2024121200",
+   "term": "mslp_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.235886,
+   "abs_diff": 0.000766,
+   "b": 0.23512,
+   "case": "c-2024121200",
+   "term": "rain_ets",
+   "var": "value"
+  },
+  {
+   "a": 2.01682,
+   "abs_diff": 0.005894,
+   "b": 2.022714,
+   "case": "c-2024121200",
+   "term": "raob_rmse",
+   "var": "t"
+  },
+  {
+   "a": 7.445466,
+   "abs_diff": 0.023227,
+   "b": 7.468693,
+   "case": "c-2024121200",
+   "term": "raob_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 1.860321,
+   "abs_diff": 0.008195,
+   "b": 1.868516,
+   "case": "c-2024121200",
+   "term": "surface_rmse",
+   "var": "t"
+  },
+  {
+   "a": 4.805578,
+   "abs_diff": 0.011744,
+   "b": 4.793834,
+   "case": "c-2024121200",
+   "term": "surface_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 1.616119,
+   "abs_diff": 0.001294,
+   "b": 1.617413,
+   "case": "c-2024121200",
+   "term": "t850_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.972042,
+   "abs_diff": 8.5e-05,
+   "b": 0.972127,
+   "case": "c-2024121200",
+   "term": "z500_acc_d3",
+   "var": "value"
+  },
+  {
+   "a": 0.85926,
+   "abs_diff": 0.002711,
+   "b": 0.861971,
+   "case": "c-2024121200",
+   "term": "z500_acc_d5",
+   "var": "value"
+  },
+  {
+   "a": 2.425177,
+   "abs_diff": 0.01111,
+   "b": 2.414067,
+   "case": "c-2025010600",
+   "term": "aircraft_rmse",
+   "var": "t"
+  },
+  {
+   "a": 9.016058,
+   "abs_diff": 0.069694,
+   "b": 8.946364,
+   "case": "c-2025010600",
+   "term": "aircraft_rmse",
+   "var": "wind"
+  },
+  {
+   "a": -0.158063,
+   "abs_diff": 0.007422,
+   "b": -0.150641,
+   "case": "c-2025010600",
+   "term": "composite",
+   "var": "value"
+  },
+  {
+   "a": 270.505796,
+   "abs_diff": 0.921521,
+   "b": 269.584275,
+   "case": "c-2025010600",
+   "term": "mslp_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.256899,
+   "abs_diff": 0.000288,
+   "b": 0.256611,
+   "case": "c-2025010600",
+   "term": "rain_ets",
+   "var": "value"
+  },
+  {
+   "a": 2.220187,
+   "abs_diff": 0.014082,
+   "b": 2.206105,
+   "case": "c-2025010600",
+   "term": "raob_rmse",
+   "var": "t"
+  },
+  {
+   "a": 8.135417,
+   "abs_diff": 0.099487,
+   "b": 8.03593,
+   "case": "c-2025010600",
+   "term": "raob_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 2.200862,
+   "abs_diff": 0.007903,
+   "b": 2.192959,
+   "case": "c-2025010600",
+   "term": "surface_rmse",
+   "var": "t"
+  },
+  {
+   "a": 5.208857,
+   "abs_diff": 0.012165,
+   "b": 5.221022,
+   "case": "c-2025010600",
+   "term": "surface_rmse",
+   "var": "wind"
+  },
+  {
+   "a": 1.674125,
+   "abs_diff": 0.005925,
+   "b": 1.6682,
+   "case": "c-2025010600",
+   "term": "t850_rmse",
+   "var": "value"
+  },
+  {
+   "a": 0.971376,
+   "abs_diff": 4.4e-05,
+   "b": 0.97142,
+   "case": "c-2025010600",
+   "term": "z500_acc_d3",
+   "var": "value"
+  },
+  {
+   "a": 0.883984,
+   "abs_diff": 0.002782,
+   "b": 0.886766,
+   "case": "c-2025010600",
+   "term": "z500_acc_d5",
+   "var": "value"
+  }
+ ],
+ "schema": "gpuwm-hex.hillclimb-tolerance/1",
+ "terms": {
+  "aircraft_rmse": {
+   "t": 0.034,
+   "wind": 0.21
+  },
+  "composite": {
+   "value": 0.023
+  },
+  "mslp_rmse": {
+   "value": 2.8
+  },
+  "rain_ets": {
+   "value": 0.0023
+  },
+  "raob_rmse": {
+   "t": 0.043,
+   "wind": 0.3
+  },
+  "surface_rmse": {
+   "t": 0.025,
+   "wind": 0.093
+  },
+  "t850_rmse": {
+   "value": 0.018
+  },
+  "z500_acc_d3": {
+   "value": 0.00026
+  },
+  "z500_acc_d5": {
+   "value": 0.0084
+  }
+ }
+}

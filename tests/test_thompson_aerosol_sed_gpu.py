@@ -1013,9 +1013,10 @@ def test_sedimentation_rejects_out_of_range_column_depth():
     with pytest.raises(ValueError):
         launch_aa_cloud_sedimentation(
             dt=10.0, **_minimal_sediment_arguments(nz=1))
+    # 1024 since 3.0.18 (woof.core.thompson_deep): 257 is admitted now.
     with pytest.raises(ValueError):
         launch_aa_cloud_sedimentation(
-            dt=10.0, **_minimal_sediment_arguments(nz=257))
+            dt=10.0, **_minimal_sediment_arguments(nz=1025))
 
 
 def test_cloud_mask_requires_the_rain_mask():

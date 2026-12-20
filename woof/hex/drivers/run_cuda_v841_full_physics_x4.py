@@ -43,6 +43,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import numpy as np
+from woof.hex.netcdf_lock import NETCDF
 
 
 #: This module ships inside the package (``woof/hex/drivers/``) so the forecast
@@ -259,14 +260,21 @@ NONCLAIMS = (
 # wrote their history and checkpoints byte for byte as those of 0.7.5).
 # Re-derived 2026-12-09 with tools/repin_source_tables.py (0.7.6, morrison hour-0 reflectivity): cuda_arwen_physics_v841.py
 # gives the allocated default at hour 0 when the between-steps reflectivity is non-finite; diagnostic only.
+# Re-derived 2026-12-15 with tools/repin_source_tables.py (0.7.8): cuda_arwen_physics_v841.py names the
+# radiation chunk width its seam runs in its own receipt (radiation_chunk); receipt only, no value moves.
+# Re-derived 2026-12-15 with tools/repin_source_tables.py (0.7.9): convection_admission.py reads the microphysics and
+# whether the run is limited-area (P3 and ISHMAEL under 4 km); this proof binds WSM6 on a global mesh, so its
+# convection decision, steps and history are unmoved.
+# Re-derived 2026-12-15 with tools/repin_source_tables.py (0.7.8): history_writer.py reads
+# WOOF_HEX_HISTORY_WRITER_NICE, off by default (the writer runs as before); no value moves.
 EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/diagnostic_export.py": "c63ee455e737c6800300e61368010fd4b77810b2811838773cdf5f5faf84c54a",
     "src/hexcore/snapshot_transfer.py": "cb79242d9dc9eaaee41f9b60e6f0880ec84092dd0a17b6de290b77d7afb39e76",
     "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
-    "src/hexcore/history_writer.py": "3ae3be6e97ad956c9f705423b24bb816dcce95c7f4c52c6627feb808f5663fbd",
+    "src/hexcore/history_writer.py": "7a54e6691dae1c81c7f9f290122062d526a3d16c3676ca4dfcec8a4b4be50981",
     "src/hexcore/cuda_arwen_helper_scope_v2.py": "0e04c7dcf67228e72a9ad95d3f5a29f69f973a4763f080e19941fd76670049b8",
     "src/hexcore/radiation_source_sets.json": "4fdb41a8102a0c4891771ed476d2eb7cf870e89a66c1a2dd4a92b8cd42dac802",
-    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "85179e9b01f2e01f997e474e332dcc73d1ec33d9a228bc94d8a61c4f791ac979",
+    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "4fd7f1baa1fb051d7b07b300645fe70c5e9fd10193b07b9051970746b15933fe",
     # Native upper damping: Rust and CUDA match compiled source blocks.
     "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
     "src/hexcore/upper_damping_v841.py": "947f477d5f56b41d95fb5a0b92adb21d68be95b5fac19ba524181cb373710860",
@@ -320,8 +328,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # compile-platform binding alone (compile_contract.kernel_cache_platform) instead of a full
     # manifest JSON round trip at every coupling launch.  No kernel, launch or operand changed;
     # 2 h the storm LTS forecast 0 of 1,167,818,735 words differ (HEX-HOST-BOUND-2026-10-27).
+    # Re-frozen 2026-12-15 (the WSM6-family snow ratio bound is 1.001 in default numerics; strict keeps its envelope):
+    # only the validation threshold moves; no field is written differently. No card run of this proof.
     "src/hexcore/cuda_physics_v841.py": (
-        "680534ac58071daad9fe7e0e231e8b681058e9157a28621adeff2bffe0bcd918"
+        "4d0478bdb0c8b1e5452cd03bfe5fc4f2bea97ae5aa4a0d00335d886179292652"
     ),
     # Re-frozen during the 12 GiB capacity work: the dynamics subcycle stopped
     # copying a scalar block nothing writes, stopped taking a private image of
@@ -473,8 +483,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # 0.4.0 release scrub of one comment line (a decision in place of a
     # person).  No code line differs from the copy the H1 identities above
     # ran on.  No card run for this merge.
+    # Re-frozen 2026-12-15 (any positive dynamics split count runs; receipts name the selected schemes): this proof
+    # runs the count of three, so its subcycle and its fields are unmoved. No card run of this proof.
     "src/hexcore/cuda_driver.py": (
-        "e52639c9692256a9b433b95833b51f854cfbc1b889b9a712100c0439dd0ff3da"
+        "3169e94c686f72aed553e86789592bff1ea5527ec0f7c76afab075f6dbdf4aa9"
     ),
     # THE BREAKAGE THIS PREVENTS: cuda_driver.py now executes host
     # preparation through woof.hex.prep_cache.  Unpinned, an edit to the key
@@ -497,7 +509,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # functions of the code object and package, so every key is the same; no
     # array computation moved.  Re-ran: tests/test_prep_cache.py.
     "src/hexcore/prep_cache.py": (
-        "9fdd9d60f8d64887e62e1c3226630f4cda83456422f8fe71d18cac62cda2fe55"
+        "06712468d95bb17e0cd2d56a7f43eec4599b74bc724ba0ed8a42bdae6d7bd1f2"
     ),
     # THE BREAKAGE THIS PREVENTS: the same lane that re-froze cuda_driver.py
     # also changed ``recover_state`` -- it gained ``include_pressure`` and
@@ -633,7 +645,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # selected scheme is unchanged for every request; the x4 proof's cu_grell_freitas
     # request ("gf") keeps source "explicit" and its note.
     "src/hexcore/convection_admission.py": (
-        "60477f568086c4d2429f7161d0c5af163f6c4664cc953244057f3644e62b03b6"
+        "fd510b90bc9e064a84e016efe243fd6d3c6ffc1eb32d5816334f1c415b7e56e9"
     ),
     # THE BREAKAGE THIS PREVENTS: config_v841.validate() now ADMITS the
     # model timestep from this module, so the pinned config's meaning
@@ -706,7 +718,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # and one comment only, measured inert by AST; no number, branch or name
     # moved.
     "src/hexcore/dt_admission.py": (
-        "89fe8a0603858fd4a9935621c01e501bcfdee5789e095de91fa7721a85c58b0d"
+        "dc7fb67e10ed5ef73e32e9522a0fa7ccb40e1a0c24e1f014180c0111eaf80996"
     ),
     # New pin (surface/PBL cadence, 2026-08-26): this module decides
     # config_bldt_seconds, a knob the frozen timestep registry keys on, so
@@ -850,8 +862,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Re-frozen 2026-12-09 (gfs_v17 frame rule moved to one module-level function that both the frozen and the
     # column-suite diagnostic_snapshot call): on this ArWen-suite proof the rule returns at once, so its snapshots,
     # steps and history are unmoved.
+    # Re-frozen 2026-12-15 (a radiation interval the timestep does not divide runs at WRF's nearest whole step): this
+    # proof's interval divides its timestep, so its steps are unmoved. No card run of this proof.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "1dd3d67d9c6f0a2b4bda1a301a904a18f55c1c6d892d4d5c9fd5beed99ec9009"
+        "e10e9b322aabdcb8a57223f9e59d9c4802adb75ee129e312bd64eb6835f4d96b"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum
@@ -936,7 +950,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # host wait; the hoisted FCT kernels settle on regional meshes) in one file.  Device requalification
     # of the regional routes is the release's proving runs.
     "src/hexcore/cuda_transport_v841.py": (
-        "ce6ad0a5b3353ff563c724024fa9b238ad3c4fcf889339055f70f07cac521209"
+        "d59485c78830d813b72b124b2214b15b2898ee423add98b40b87c098730d799d"
     ),
     # THE BREAKAGE THESE TWO PREVENT, found by the NVRTC reciprocal-rewrite
     # lane (the NVRTC reciprocal-rewrite defect): a pinned translation unit does not compile its own file.
@@ -1935,7 +1949,7 @@ def load_f000_initialized_surface_diagnostics(
     from netCDF4 import Dataset
 
     arrays: dict[str, np.ndarray] = {}
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         for target, pin in F000_INITIALIZED_SURFACE_DIAGNOSTIC_PINS.items():
             source = str(pin["source"])
             value = _read_exact_variable(
@@ -2052,7 +2066,7 @@ def overlay_exact_init_reconstruction_coefficients(
             "reconstruction placeholder did not come from the sealed static file"
         )
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         coefficients = _read_exact_variable(
             dataset,
             "coeffs_reconstruct",
@@ -2271,7 +2285,7 @@ def overlay_exact_init_edge_normal_vectors(
     cells_pin = carrier_pin["cellsOnEdge"]
     normal_presence_pin = carrier_pin["edgeNormalVectors"]
     for role, path in role_paths.items():
-        with Dataset(path, "r") as dataset:
+        with NETCDF, Dataset(path, "r") as dataset:
             raw_cells = _read_exact_variable(
                 dataset,
                 "cellsOnEdge",
@@ -2604,7 +2618,7 @@ def build_arwen_constructor_values(
 
     from netCDF4 import Dataset
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         missing_species = sorted(
             name for name in COLD_ZERO_SCALAR_NAMES if name in dataset.variables
         )
@@ -2906,7 +2920,7 @@ def build_arwen_constructor_values(
     for name in ("var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3", "ol4"):
         # These exact initialized statics are not necessarily retained on the
         # precision-preserving grid/static overlay, so read them from init.
-        with Dataset(init_path, "r") as dataset:
+        with NETCDF, Dataset(init_path, "r") as dataset:
             static_for_gwdo[name] = _read_exact_variable(
                 dataset, name, dtype=np.float32, dimensions=("nCells",)
             )
@@ -3816,7 +3830,7 @@ def compare_snapshot_to_native(snapshot: Mapping[str, Any], native_path: Path) -
     from netCDF4 import Dataset
 
     results: dict[str, Any] = {}
-    with Dataset(native_path, "r") as dataset:
+    with NETCDF, Dataset(native_path, "r") as dataset:
         for cuda_name, (native_name, layout) in NATIVE_FIELD_MAP.items():
             if cuda_name not in snapshot["arrays"]:
                 raise RuntimeError(f"CUDA snapshot lacks comparable field {cuda_name!r}")
@@ -4181,6 +4195,27 @@ def species_attributes(names: Sequence[str]) -> dict[str, tuple[str, str]]:
     return out
 
 
+#: The frame's fields on cell edges (every other field is on cells).
+HISTORY_EDGE_FIELDS = ("normal_u",)
+
+
+def without_native_edge_pad(array: np.ndarray) -> np.ndarray:
+    """An edge field without the garbage edge a limited-area atmosphere carries past the domain's own edges.
+
+    Native allocates nEdges+1 and maps every absent neighbour to the last element; a limited-area snapshot hands its
+    edge wind over that way on one card, on several and under local time steps (their arrays are compared with that
+    element in place, so it goes here, where all three are written).  A global field has no such element and is
+    returned as it is.
+
+    THE BREAKAGE THIS PREVENTS (0.4.15 to 0.7.7): the element was stripped from cell fields only, so a limited-area
+    ``normal_u`` matched no shape of the file and was left out without a word, and no region could be cut from a
+    limited-area run of this route: it stopped with "u=None is refused"."""
+
+    if array.ndim and array.shape[-1] == N_EDGES + 1:
+        return np.ascontiguousarray(array[..., :N_EDGES])
+    return array
+
+
 def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mapping[str, Any],
                           *, _hash_file: bool = True) -> dict[str, Any]:
     """Write one truthful native-grid CUDA history capsule for Rust rendering.
@@ -4218,7 +4253,14 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         # Public forecasts carry their schedule clock through both writer
         # paths. Keep capsules without a schedule clock backward compatible.
         valid_time = datetime.strptime(valid_time, "%Y-%m-%d_%H:%M:%S").strftime("%Y-%m-%d_%H:%M:%S")
-    with Dataset(path, "w", format="NETCDF4_CLASSIC") as dataset:
+    # The run's start, as an MPAS history names it (config_start_time), where the caller gives it. THE BREAKAGE THIS
+    # PREVENTS (woof hex 0.7.8, 17 Dec 2026, a 60 km gfs_v17 global run from 12Z): the frame carried only its own
+    # valid time, so `woof hex render --history cuda-history.2026-12-16_13.00.00.nc` titled it
+    # "Init 12/16 13Z | F000 | Valid 12/16 13Z". A capsule without a start is written as before.
+    start_time = snapshot.get("start_time")
+    if start_time is not None:
+        start_time = datetime.strptime(start_time, "%Y-%m-%d_%H:%M:%S").strftime("%Y-%m-%d_%H:%M:%S")
+    with NETCDF, Dataset(path, "w", format="NETCDF4_CLASSIC") as dataset:
         dataset.createDimension("Time", 1)
         if valid_time is not None:
             dataset.createDimension("StrLen", 64)
@@ -4239,6 +4281,8 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         dataset.setncattr("schema", SNAPSHOT_SCHEMA)
         dataset.setncattr("source", "MPAS-A v8.4.2 full-physics CUDA port")
         dataset.setncattr("arwen_commit", ARWEN_COMMIT)
+        if start_time is not None:
+            dataset.setncattr("config_start_time", start_time)
         dataset.setncattr("gf_native_parity_claim", "false")
         dataset.setncattr(
             "gf_declared_divergence",
@@ -4368,6 +4412,8 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             else:
                 value = arrays[name]
             array = np.asarray(value, dtype=np.float32)
+            if name in HISTORY_EDGE_FIELDS:
+                array = without_native_edge_pad(array)
             if name == "sst" and name not in water and sst_land is not None and array.shape == sst_land.shape:
                 array = np.where(sst_land, np.float32(0.0), array).astype(np.float32)
             if name == "refl10cm" and derive_max:
@@ -4979,7 +5025,7 @@ def _history_water_fields(host: Mapping[str, Any], solve_cells: int) -> dict[str
               "sst_land": land}
     from netCDF4 import Dataset
 
-    with Dataset(init_path, "r") as dataset:
+    with NETCDF, Dataset(init_path, "r") as dataset:
         if "sst" in dataset.variables:
             sst = np.asarray(dataset.variables["sst"][:], dtype=np.float32).reshape(-1)[:solve_cells]
             fields["sst"] = np.ascontiguousarray(np.where(land, np.float32(0.0), sst), dtype=np.float32)

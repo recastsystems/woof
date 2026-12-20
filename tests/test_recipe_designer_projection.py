@@ -215,3 +215,46 @@ def test_every_caller_in_the_engine_and_its_tools_passes_the_render_choice():
     assert {name for name in ("woof/runplan.py", "tools/wiki_seed/design_recipes.py")
             if not left_out(name)} <= callers
     assert missing == []
+
+
+def test_event_recipe_note_uses_the_local_run_catalog(design):
+    from _woof_snapshot import engine_note
+
+    note = engine_note("3.0.15")
+    if note is None:
+        pytest.skip("Recast WOOF's CHANGELOG links to the engine's notes, which hold the event recipes' entry")
+    note = note.split("The event recipes", 1)[1].split("\n- ", 1)[0]
+    # A particular history file can add its own generic two-dimensional rows.
+    # The designer asks for the local run products before any such file exists.
+    assert "local run" in note
+    assert not re.search(r"\d+-map catalog", note)
+    assert f"of {len(list(_shipped_rows()))} " in note
+    # The catalog half needs a usable rw_wrfbatch. Where none is built (the public Windows cpu job), the two
+    # pricing tests above already refuse by name (stage1_windows_known.txt lists them); this one checks the note
+    # and stops there. THE BREAKAGE THIS PREVENTS: the 3.0.15 cut's emulated Windows cpu partition went red here.
+    try:
+        design.require_renderer_catalog()
+    except SystemExit as refusal:
+        pytest.skip(f"the note is checked; the catalog half needs the rw_wrfbatch renderer: {refusal}")
+    catalog = runplan.render_catalog()
+    assert catalog["local_run"]["products"]
+
+
+def test_saved_domain_intents_write_at_the_intervals_used_for_disk():
+    """Repricing a layout must change the plan as well as the storage estimate."""
+    rows = [(name, row) for name, row in _shipped_rows() if row["door"] == "domain"]
+    if not rows:
+        from _woof_snapshot import left_out
+        if left_out("woof/gui/seed/recipes"):
+            pytest.skip("Recast WOOF leaves the event recipes out; this case runs in the engine's tree")
+    assert rows
+    differences = []
+    for name, row in rows:
+        intent = row["intent"]
+        expected = {"history_interval_s": row["output"]["history_interval_s"]}
+        if intent.get("chain"):
+            expected["nest_history_interval_s"] = row["output"]["nest_history_interval_s"]
+        requested = {k: intent[k] for k in ("history_interval_s", "nest_history_interval_s") if k in intent}
+        if requested != expected:
+            differences.append((name, row["card_gb"], requested, expected))
+    assert not differences, differences

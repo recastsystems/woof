@@ -745,7 +745,7 @@ _BETWEEN_CACHE: dict = {}
 #: fixed domain and is in every full frame).  A quick-look frame keeps either
 #: one only when its own variable list names it.
 #:
-#: Breakage it prevents (WOOF run_0e9d51235e54e762, 2026-10-28): 22
+#: Breakage it prevents (a recorded run, 2026-10-28): 22
 #: quick-look frames of 200 x 150 x 49 for eight chosen fields were 26.4 MB
 #: each, and T and PHB -- written whatever the user chose -- were about 45 %
 #: of every frame.

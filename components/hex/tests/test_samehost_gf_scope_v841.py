@@ -47,7 +47,12 @@ def test_two_resident_members_on_one_card_get_their_own_column_counter(monkeypat
     pytest.importorskip("cupy")  # the scope imports every engine physics group, and some import CuPy at load
     modules = _group_modules()          # the engine modules import the real CuPy; only the call below sees the stand-in
     assert "gf_lanes" in modules
-    fake = SimpleNamespace(zeros=lambda *a, **k: _Counter(), uint64="uint64", cuda=SimpleNamespace(Device=_Device))
+    # gpuwm 3.0.14 keys the counter by (card, queue) (gfl_873b414._stream_key reads the current stream), so the
+    # stand-in carries one stream; hex 0.7.7 device run on the installed pair, 12 Dec 2026, found the old stand-in
+    # without it.
+    stream = SimpleNamespace(ptr=0)
+    fake = SimpleNamespace(zeros=lambda *a, **k: _Counter(), uint64="uint64",
+                           cuda=SimpleNamespace(Device=_Device, get_current_stream=lambda: stream))
     monkeypatch.setitem(sys.modules, "cupy", fake)
     monkeypatch.setattr(gfl, "_NEXT", {})
     with scoped_physics_resources(modules=modules) as scope:
@@ -60,4 +65,5 @@ def test_two_resident_members_on_one_card_get_their_own_column_counter(monkeypat
     assert first is not second         # another member on the same card gets another
     assert gfl._NEXT == {}             # the process-wide cache is untouched inside the scope
     # Outside any rank scope the engine's own cache is used, as before.
-    assert gfl._next_column(0) is gfl._NEXT[0]
+    key = gfl._stream_key(0) if hasattr(gfl, "_stream_key") else 0
+    assert gfl._next_column(0) is gfl._NEXT[key]

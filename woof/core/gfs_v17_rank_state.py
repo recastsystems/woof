@@ -66,6 +66,7 @@ CLOCK_SCALARS = (
     "flag_for_first_timestep",
     "forecast_utc_hour",
     "forecast_julian_day",
+    "number_of_days_in_current_year",
     "equation_of_time",
     "sine_of_solar_declination_angle",
     "cosine_of_solar_declination_angle",

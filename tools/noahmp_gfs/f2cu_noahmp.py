@@ -15,7 +15,9 @@ Rules (gfortran -O2 -fdefault-real-8 -fdefault-double-8 on x86-64, the way UFS b
 * MIN/MAX are left folds with gfortran's NaN handling; NINT rounds half away from zero;
 * module option variables (opt_*) and the driver's iopt_* words become compile-time macros
   NMP_OPT_* fed from the suite's option table, so the compiler removes the branches GFS does not take;
-* module tables (noahmp_tables) live in one device struct reached through the state argument.
+* module tables (noahmp_tables) live in one device struct reached through the state argument;
+* the engine's land heat correction (LAND_HEAT below) is an edit of the Fortran text made before it is parsed,
+  under the option word NMP_OPT_HEAT: 1 takes it, 0 is the pinned source as written.
 """
 from __future__ import annotations
 
@@ -592,11 +594,63 @@ def try_decl(text: str, scope: dict, modname: str | None):
 
 
 def read_source(path: str, fixed: bool = False):
-    text = open(path, encoding="latin-1").read()
+    text = land_heat(open(path, encoding="latin-1").read())
     lines = preprocess(text)
     if fixed:
         lines = fixed_to_free(lines)
     return list(logical_lines_free(lines))
+
+
+# ------------------------------------------------------------------------------------------------
+# the engine's land heat correction, option word opt_heat (NMP_OPT_HEAT)
+# ------------------------------------------------------------------------------------------------
+# THE DEFECT: with GFS v17's words (opt_crs 2, opt_trs 2) short vegetation in full sun heats to 65-85 C and stops
+# transpiring.  NOAA's own compiled source does the same on the same column (tests/fixtures/noahmp_gfs, column 40:
+# skin 341.6 K, canopy resistance 5.7e7 s/m).  The correction takes the form NOAA's source already uses for the same
+# quantity elsewhere:
+#   canres     is Noah's Jarvis form (sflx.f canres, "sfc temperature at 1st level above ground"; this routine's
+#              own header names the canopy air temperature) and was handed the leaf temperature tv.  It now takes the
+#              lowest-level air temperature sfctmp, as sflx.f does.  Its temperature factor is 0 at 323 K, so a leaf at
+#              50 C closed the canopy for good.
+# thermalz0 stays as NOAA wrote it.  It leaves out the vegetation damping (1 - fraction)**2 that sfc_diff.f applies to
+# the same formula; with the damping the skin runs cooler but the 2 m temperature is further from the stations (60 km,
+# GFS 8 Dec 2026 12Z, docs/gfs-v17.md).
+#: name, the Fortran lines of module_sf_noahmplsm.F90 as written, the same lines with the correction
+LAND_HEAT = (
+    ("the option word",
+     "  integer :: opt_trs  !< options for thermal roughness scheme\n",
+     "  integer :: opt_trs  !< options for thermal roughness scheme\n"
+     "  integer :: opt_heat !< land heat correction (1 on, 0 the source as written)\n"),
+    ("canres: the temperature it is handed",
+     "  real (kind=kind_phys) :: hcv          !canopy heat capacity j/m2/k, C.He added \n",
+     "  real (kind=kind_phys) :: hcv          !canopy heat capacity j/m2/k, C.He added \n"
+     "  real (kind=kind_phys) :: tcrs         !temperature handed to canres (k)\n"),
+    ("canres: sunlit and shaded",
+     "        if (opt_crs == 2) then  ! jarvis\n"
+     "         call  canres (parameters,ep_2, epsm1,parsun,tv    ,btran ,eah    ,sfcprs, & !in\n"
+     "                       rssun ,psnsun,iloc  ,jloc   )          !out\n"
+     "\n"
+     "         call  canres (parameters,ep_2, epsm1,parsha,tv    ,btran ,eah    ,sfcprs, & !in\n",
+     "        if (opt_crs == 2) then  ! jarvis\n"
+     "         tcrs = tv\n"
+     "         if (opt_heat == 1) tcrs = sfctmp\n"
+     "         call  canres (parameters,ep_2, epsm1,parsun,tcrs  ,btran ,eah    ,sfcprs, & !in\n"
+     "                       rssun ,psnsun,iloc  ,jloc   )          !out\n"
+     "\n"
+     "         call  canres (parameters,ep_2, epsm1,parsha,tcrs  ,btran ,eah    ,sfcprs, & !in\n"),
+)
+
+
+def land_heat(text: str) -> str:
+    """module_sf_noahmplsm.F90 with :data:`LAND_HEAT`; any other source as it is.  Every edit must match once."""
+    if "module module_sf_noahmplsm" not in text.lower():
+        return text
+    for what, old, new in LAND_HEAT:
+        if text.count(old) != 1:
+            raise SystemExit(f"f2cu_noahmp: land heat correction '{what}': its Fortran stands {text.count(old)} "
+                             "times in this source, 1 expected")
+        text = text.replace(old, new)
+    return text
 
 
 HDR_RE = re.compile(

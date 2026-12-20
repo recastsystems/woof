@@ -117,8 +117,9 @@ def test_empty_and_active_columns_match_base_bits(monkeypatch, nz, species, held
         return [cp.asnumpy(a).view(np.uint32) for a in (mass, num, *accum)]
 
     actual = run()
-    def reference_kernel(name, symbol):
-        assert name == unit, (name, unit)
+    def reference_kernel(name, symbol, deep=()):
+        # deep: thompson_deep.capacity_defines, empty at these depths
+        assert name == unit and deep == (), (name, unit, deep)
         if "_levels_" in symbol:
             # The column kernel the level-parallel one replaces, one column
             # per thread.

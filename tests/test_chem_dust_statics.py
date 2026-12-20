@@ -30,7 +30,6 @@ def test_dust_pins_and_default_scope():
     assert len(GEOG_DATASETS) == 9
     assert set(geog.parse_datasets("default")) == (
         wrf_pins | {"soilgrids", "lake_depth",
-                              "bnu_soiltype_top", "bnu_soiltype_bot",
                               # the mesh door's native static land use (2.9.0)
                               "modis_landuse_20class_30s", "landuse_30s",
                               # the packaged HRRR recipe's gwd_opt 3 terrain drag,

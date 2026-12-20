@@ -21,7 +21,9 @@ pub fn grid_latlon(grid: &GridDefinition) -> crate::Result<(Vec<f64>, Vec<f64>)>
 
     match grid.template {
         0 => Ok(latlon_grid(grid, nx, ny, n)),
-        1 => Ok(rotated_latlon_grid(grid, nx, ny, n)),
+        // 3.32769 (NCEP rotated lat/lon) is restated in 3.1's vocabulary by
+        // the Section 3 parser, so one placement serves both.
+        1 | 32769 => Ok(rotated_latlon_grid(grid, nx, ny, n)),
         10 => Ok(mercator_grid(grid, nx, ny, n)),
         20 => Ok(polar_stereo_grid(grid, nx, ny, n)),
         30 => Ok(lambert_grid(grid, nx, ny, n)),
@@ -502,6 +504,38 @@ pub fn rotated_to_geographic(
     }
 
     (lat_geo * rad2deg, lon_deg)
+}
+
+/// Transform a single point from geographic to rotated coordinates, for a
+/// rotated frame with zero angle of rotation: the inverse of
+/// [`rotated_to_geographic`].
+///
+/// `south_pole_lat` and `south_pole_lon` are in degrees.
+/// Returns (rot_lat, rot_lon) in degrees, rot_lon in (-180, 180].
+pub fn geographic_to_rotated(
+    geo_lat: f64,
+    geo_lon: f64,
+    south_pole_lat: f64,
+    south_pole_lon: f64,
+) -> (f64, f64) {
+    let alpha = (-south_pole_lat).to_radians();
+    let (sin_alpha, cos_alpha) = alpha.sin_cos();
+    let lat = geo_lat.to_radians();
+    let lon = (geo_lon - south_pole_lon).to_radians();
+    let (sin_lat, cos_lat) = lat.sin_cos();
+    let (sin_lon, cos_lon) = lon.sin_cos();
+    // Geographic unit vector in the frame whose x axis lies on meridian
+    // `south_pole_lon`, carried through the transpose of the forward
+    // rotation.
+    let q = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
+    let r = [
+        sin_alpha * q[0] + cos_alpha * q[2],
+        q[1],
+        -cos_alpha * q[0] + sin_alpha * q[2],
+    ];
+    let rot_lat = r[2].clamp(-1.0, 1.0).asin().to_degrees();
+    let rot_lon = r[1].atan2(r[0]).to_degrees();
+    (rot_lat, rot_lon)
 }
 
 /// Template 3.90: Space View Perspective (satellite imagery).

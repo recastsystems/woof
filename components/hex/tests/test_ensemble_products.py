@@ -223,6 +223,39 @@ class TestOffMeshRain:
         assert ep.masked_rain_options(SimpleNamespace(HeadlineDiagnosticCollector=takes)) == {}
         assert ep.masked_rain_options(SimpleNamespace(MASKED_RAIN_COUNTERS=True, HeadlineDiagnosticCollector=older)) == {}
 
+    def test_member_gust_is_off_by_default_and_asked_only_of_an_engine_that_makes_it(self):
+        from types import SimpleNamespace
+
+        def takes(root, *, gust=False):
+            return None
+
+        def older(root):
+            return None
+
+        assert _parser().parse_args(["--ensemble", "RUN"]).ensemble_gust is False
+        assert _parser().parse_args(["--ensemble", "RUN", "--ensemble-gust"]).ensemble_gust is True
+        assert ep.gust_options(SimpleNamespace(HeadlineDiagnosticCollector=older), False) == {}
+        assert ep.gust_options(SimpleNamespace(HeadlineDiagnosticCollector=takes), True) == {"gust": True}
+        # The remedy is a newer woof; it said to reinstall the woof hex wheel, which changes nothing.
+        with pytest.raises(ep.EnsembleProductsError, match=r"--ensemble-gust needs woof 3\.0\.16 or later.*pip install -U recast-woof"):
+            ep.gust_options(SimpleNamespace(HeadlineDiagnosticCollector=older), True)
+        # the frame rows the engine's gust reads (woof.ensemble.gust.INPUTS), U10 and V10 already among the defaults
+        assert set(ep.GUST_FRAME_FIELDS) | {"U10", "V10"} == {"U", "V", "PH", "PHB", "HGT", "PBLH", "U10", "V10"}
+        assert not set(ep.GUST_FRAME_FIELDS) & set(ep.FRAME_FIELDS)
+
+    def test_the_door_hands_the_gust_switch_to_the_stage(self, monkeypatch):
+        seen = {}
+
+        def stage(run, **kwargs):
+            seen.update(kwargs)
+            return {"frames": [], "label": "x", "maps": 0, "members": [], "missing": [], "manifest": "m"}
+
+        monkeypatch.setattr(ep, "run_ensemble_products", stage)
+        ep.run_from_args(_parser().parse_args(["--ensemble", "/runs/x"]))
+        assert seen["gust"] is False
+        ep.run_from_args(_parser().parse_args(["--ensemble", "/runs/x", "--ensemble-gust"]))
+        assert seen["gust"] is True
+
     def test_frame_time_reads_converter_names(self):
         assert ep.frame_time(Path("wrfout_d01_2026-12-07_01_00_00")) == "2026-12-07_01:00:00"
         assert ep.frame_time(Path("frame_d01_2026-12-07_06_00_00.nc")) == "2026-12-07_06:00:00"
@@ -250,6 +283,86 @@ class TestNeighbourhoodProducts:
         assert out[0] == "attached" and seen["dx"] == 3000.98
         with pytest.raises(ep.EnsembleProductsError, match="grid spacing"):
             ep.neighbourhood_requests(ep.RENDER_PRODUCTS + ("lpmm",), None)
+
+
+class TestPercentileSwitch:
+    """--ensemble-percentiles (experimental, off by default): the percentile row is drawn only when asked and only
+    when the installed rw_ensbatch advertises it; the doors forward the switch to ``products --ensemble``."""
+
+    @staticmethod
+    def _renderer(tmp_path, tokens):
+        exe = tmp_path / "rw_ensbatch"
+        exe.write_text("#!/bin/sh\nprintf 'gpuwm-ensemble-products.v1\\t" + "\\t".join(tokens) + "\\n'\n")
+        exe.chmod(0o755)
+        return exe
+
+    def test_not_asked_draws_no_percentile_even_when_the_renderer_has_it(self, tmp_path):
+        exe = self._renderer(tmp_path, ["nmep", "lpmm", "percentile"])
+        assert ep._optional_render_products(exe) == ("nmep", "lpmm")
+
+    def test_asked_draws_it_when_the_renderer_has_it(self, tmp_path):
+        exe = self._renderer(tmp_path, ["nmep", "percentile"])
+        assert ep._optional_render_products(exe, ("percentile",)) == ("nmep", "percentile")
+
+    def test_asked_but_absent_from_the_renderer_draws_the_rest(self, tmp_path):
+        exe = self._renderer(tmp_path, ["nmep", "lpmm"])
+        assert ep._optional_render_products(exe, ("percentile",)) == ("nmep", "lpmm")
+
+    def test_requests_carry_levels_only_with_the_row(self, monkeypatch):
+        from woof.ensemble import batch_products
+        if not hasattr(batch_products, "PERCENTILE_LEVELS"):
+            pytest.skip("the installed woof draws no ensemble percentiles (woof 3.0.16 and later do)")
+        seen = {}
+
+        def attach(requests, levels=None):
+            seen["n"] = len(requests)
+            return tuple(reversed(requests))
+        monkeypatch.setattr(batch_products, "with_percentiles", attach, raising=False)
+        plain = ep.product_requests(ep.RENDER_PRODUCTS, 3000.0)
+        assert "n" not in seen
+        asked = ep.product_requests(ep.RENDER_PRODUCTS + ("percentile",), 3000.0)
+        assert seen["n"] == len(plain) and [r.field for r in asked] == [r.field for r in reversed(plain)]
+
+    def test_products_door_takes_the_switch_off_by_default(self):
+        assert _parser().parse_args(["--ensemble", "RUN"]).ensemble_percentiles is False
+        assert _parser().parse_args(["--ensemble", "RUN", "--ensemble-percentiles"]).ensemble_percentiles is True
+
+    def test_the_hosts_switch_is_the_engines(self, monkeypatch):
+        from woof.ensemble import production
+        monkeypatch.setattr(production, "products_percentile", lambda render_products=None: True, raising=False)
+        assert ep._engine_percentiles_asked() is True
+        monkeypatch.setattr(production, "products_percentile", lambda render_products=None: False, raising=False)
+        assert ep._engine_percentiles_asked() is False
+
+    def test_an_engine_without_percentiles_is_not_asked(self, monkeypatch):
+        from woof.ensemble import production
+        monkeypatch.delattr(production, "products_percentile", raising=False)
+        assert ep._engine_percentiles_asked() is False
+
+    def test_percentiles_only_keeps_the_fields_with_levels(self):
+        from woof.ensemble import batch_products
+        if not hasattr(batch_products, "PERCENTILE_LEVELS"):
+            pytest.skip("the installed woof draws no ensemble percentiles (woof 3.0.16 and later do)")
+        requests = batch_products.with_percentiles(ep.product_requests(ep.RENDER_PRODUCTS, 3000.0))
+        kept = ep.percentile_only_requests(requests)
+        assert kept and all(r.percentiles for r in kept)
+        assert {r.field for r in kept} <= set(batch_products.PERCENTILE_FIELDS)
+        assert ep.percentile_only_requests(ep.product_requests(ep.RENDER_PRODUCTS, 3000.0)) == ()
+
+    def test_products_door_takes_percentiles_only(self):
+        args = _parser().parse_args(["--ensemble", "RUN", "--ensemble-percentiles-only"])
+        assert args.ensemble_percentiles_only is True
+        assert _parser().parse_args(["--ensemble", "RUN"]).ensemble_percentiles_only is False
+
+    def test_doors_forward_the_switch(self):
+        import argparse as _argparse
+        from woof.hex import global_ensemble
+        parser = _argparse.ArgumentParser()
+        global_ensemble.add_ensemble_arguments(parser)
+        assert global_ensemble.percentile_argv(parser.parse_args([])) == []
+        assert global_ensemble.percentile_argv(parser.parse_args(["--ensemble-percentiles"])) == [
+            "--ensemble-percentiles"]
+        assert ("--ensemble-percentiles", "ensemble_percentiles", False) in global_ensemble._ZOOM_SHAPING
 
 
 class TestCardRefusal:
@@ -408,3 +521,40 @@ class TestPostageStamps:
                        "renderer_exe_sha256": hashlib.sha256(b"wrf").hexdigest()}
         import inspect
         assert "**renderer_record(ensbatch)" in inspect.getsource(ep)
+
+
+def test_missing_percentiles_name_the_half_that_lacks_them():
+    """An older woof is told to upgrade; a renderer without percentiles is never blamed on the woof beside it."""
+
+    older = ep._percentiles_absent()
+    assert "need woof 3.0.16 or later" in older and "pip install -U recast-woof" in older
+    renderer = ep._percentiles_absent(engine_has_levels=True)
+    assert "renderer" in renderer and "woof hex wheel" in renderer and "or later" not in renderer
+
+
+def test_too_few_members_for_percentiles_is_said_by_number(monkeypatch):
+    """woof makes percentiles from five members up; with four the receipt said they were drawn and none were."""
+    from woof.ensemble import batch_products
+
+    monkeypatch.setattr(batch_products, "PERCENTILE_MIN_MEMBERS", 5, raising=False)
+    assert ep._too_few_for_percentiles(5) is None and ep._too_few_for_percentiles(31) is None
+    assert ep._too_few_for_percentiles(4) == ("percentile maps need at least 5 members, and this ensemble has 4")
+
+
+def test_percentile_requests_take_the_hosts_level_list(monkeypatch):
+    """WOOF_ENSEMBLE_PERCENTILES=10,50,90 (the engine's production.percentile_levels) gives the percentile fields
+    those levels only; on gives every level of the engine's table."""
+    production = pytest.importorskip("woof.ensemble.production")
+    if not hasattr(production, "percentile_levels"):
+        pytest.skip("engine without percentile level lists")
+    from woof.ensemble import batch_products
+    from woof.hex import ensemble_products as ep
+
+    monkeypatch.setenv("WOOF_ENSEMBLE_PERCENTILES", "10,50,90")
+    got = {r.field: tuple(r.percentiles) for r in ep.product_requests(ep.RENDER_PRODUCTS + ("percentile",), None)
+           if r.percentiles}
+    assert got and set(got.values()) == {(10.0, 50.0, 90.0)}
+    monkeypatch.setenv("WOOF_ENSEMBLE_PERCENTILES", "on")
+    got = {r.field: tuple(r.percentiles) for r in ep.product_requests(ep.RENDER_PRODUCTS + ("percentile",), None)
+           if r.percentiles}
+    assert set(got.values()) == {tuple(batch_products.PERCENTILE_LEVELS)}

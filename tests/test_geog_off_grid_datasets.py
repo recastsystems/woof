@@ -10,7 +10,10 @@ from woof.geog_assets import archive_for, geography_for_run
 from woof.go_cli import geography_refusal
 
 
-RECIPE_DATASETS = {"lai_modis_30s", "bnu_soiltype_top", "bnu_soiltype_bot"}
+RECIPE_DATASETS = {"lai_modis_30s"}
+#: HRRR's own soil texture: no one states its licence, so it is read where a
+#: tree holds it and never staged or required.
+HELD_DATASETS = {"bnu_soiltype_top", "bnu_soiltype_bot"}
 
 
 @pytest.fixture
@@ -45,7 +48,8 @@ def test_fetch_config_includes_native_sources_off_grid_child_datasets(
     plan = json.loads(capsys.readouterr().out)
     assert RECIPE_DATASETS <= set(plan["datasets"])
     assert "lai_modis_10m" not in plan["datasets"]
-    assert "soilgrids" not in plan["datasets"]
+    assert "soilgrids" in plan["datasets"]
+    assert not HELD_DATASETS & set(plan["datasets"])
     assert plan["static_sources"] == ["hrrr-conus-v4"]
 
 
@@ -86,3 +90,12 @@ def test_go_names_missing_off_grid_child_datasets(
         index.parent.mkdir(parents=True, exist_ok=True)
         index.write_text("", encoding="utf-8")
     assert geography_refusal(geog, config=native_root_and_child) is None
+    said = capsys.readouterr().err
+    assert all(name in said for name in HELD_DATASETS) and "default ones" in said
+    # A tree that holds the pair is read on it, and needs no default texture.
+    for name in HELD_DATASETS:
+        (geog / name).mkdir()
+        (geog / name / "index").write_text("", encoding="utf-8")
+    plan = geography_for_run(native_root_and_child, geog_root=geog)
+    assert HELD_DATASETS <= set(plan["datasets"]) and not plan["unstaged_recipe"]
+    assert "soilgrids" not in plan["datasets"]

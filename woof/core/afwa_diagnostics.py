@@ -151,7 +151,11 @@ def restore_theta_ring(state,cfg,slices):
     """
     if getattr(cfg,'afwa_diag_opt',0) and bad_check_due(state,cfg):
         theta=state.existing_scratch('afwa_theta')
+        dry=state.total_theta() if getattr(state,'use_theta_m',0) else None
         for part in slices:
+            if dry is not None:
+                theta[part]=dry[part]
+                continue
             thb=state.thb[part] if state.thb.ndim==3 else state.thb[:,None,None]
             theta[part]=state.thp[part]+thb
 

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from woof import forecast_gpu
+from conftest import requires_cupy
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +67,10 @@ def test_success_is_silent_and_does_not_reprobe_per_step(monkeypatch):
         forecast_gpu.require_forecast_gpu()
 
 
+# Without cupy the dycore import is the guarded stand-in, which refuses every step with the
+# install remedy before it can see the NumPy setup state this case names; it opens no card.
+# Red in the emulated Windows CPU job, which installs no cupy (15 Dec 2026).
+@requires_cupy
 def test_numpy_setup_allocation_survives_but_forecast_allocation_refuses(monkeypatch):
     from woof.config import RunConfig
     from woof.core.state import DomainState

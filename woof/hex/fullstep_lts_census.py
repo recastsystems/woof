@@ -26,7 +26,8 @@ def read_mesh_edges(path: str | os.PathLike | None) -> tuple[np.ndarray, np.ndar
         return None
     try:
         from netCDF4 import Dataset
-        with Dataset(str(path)) as dataset:
+        from .netcdf_lock import NETCDF
+        with NETCDF, Dataset(str(path)) as dataset:
             if not {"dcEdge", "cellsOnEdge"} <= set(dataset.variables) or "nCells" not in dataset.dimensions:
                 return None
             dc = np.asarray(dataset["dcEdge"][:], dtype=np.float64)

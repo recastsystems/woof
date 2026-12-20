@@ -385,6 +385,14 @@ def _solved_edges_reference_dummy(native, n_cells_solve, n_edges_solve) -> bool:
     return bool(np.any((cells < 1) | (cells > int(n_cells_solve))))
 
 
+
+def _pbl_on(assembler):
+    """Whether the coupling reads the boundary-layer rates (config_pbl_scheme not 'off'); None when the
+    assembler names no selectors."""
+    selectors = getattr(assembler, 'selectors', None)
+    return None if selectors is None else selectors.get('config_pbl_scheme') != 'off'
+
+
 class ResidentPhysicsGlue:
     """GPU field authority and native-order driver glue for the admitted suite."""
 
@@ -499,9 +507,14 @@ class ResidentPhysicsGlue:
     def exchange_group(self, group):
         """exchange_halo_group(domain, group) on a same-host rank, todynamics.F:380-412."""
         fields = []
+        overrides = getattr(self, '_external_rate_overrides', None)
         for name in self.session.native._groups[group][0]:
-            local = self.local_rates[name]
-            local[:, :self.ncells] = self.provider.field('tend_physics', name)
+            if overrides and name in overrides:
+                local = self._external_local_rates[name]
+                local[:, :self.ncells] = overrides[name]
+            else:
+                local = self.local_rates[name]
+                local[:, :self.ncells] = self.provider.field('tend_physics', name)
             fields.append((f'physics/{name}', local, 'cell'))
         self.halo.exchange(group, fields)
 
@@ -616,11 +629,23 @@ class ResidentPhysicsGlue:
                  for row in self.session.layout.fields if row['pool'] == 'tend_physics'
                  and (row['pool_name'].endswith('ten')
                       or row['pool_name'] in ('rthratenlw', 'rthratensw'))}
-        rates.update(getattr(self, 'local_rates', {}))
         from ..ad import external_tendency
         rates = external_tendency.rates_for(self, rates, cp=self.cp, cache=self.cache, mass=mass, provider=p,
                                             qv_index=list(self.names).index('qv'), dt=getattr(call, 'dt', None),
-                                            time_seconds=getattr(call, 'time_seconds', None))
+                                            time_seconds=getattr(call, 'time_seconds', None),
+                                            pbl_on=_pbl_on(self.assembler))
+        local_rates = getattr(self, 'local_rates', {})
+        if getattr(self, 'halo', None) is not None and getattr(self, '_external_tendency_slot', None) is not None:
+            ext_local = getattr(self, '_external_local_rates', None)
+            if ext_local is None:
+                ext_local = self._external_local_rates = {
+                    n: self.cp.zeros_like(local_rates[n]) for n in ('rublten', 'rvblten') if n in local_rates}
+            self._external_rate_overrides = {n: rates[n] for n in ext_local}
+            for n, buf in local_rates.items():
+                rates[n] = ext_local[n] if n in ext_local else buf
+        else:
+            self._external_rate_overrides = None
+            rates.update(local_rates)
         out = self.assembler.get_tend(mass=mass, mass_edge=p.field('diag', 'rho_edge'),
             theta_m=p.field('state', 'theta_m'), scalars=p.field('state', 'scalars'),
             tendencies=rates, n_cells_solve=self.ncells,

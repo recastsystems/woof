@@ -22,7 +22,9 @@ REPO = Path(__file__).resolve().parents[1]
 WORKER = REPO / "woof" / "remote_worker.py"
 
 
-def wait_for(predicate, *, seconds=15):
+def wait_for(predicate, *, seconds=60):
+    # A poll, so a generous bound costs nothing when the host is fast: a
+    # 15 s bound expired at load 125 on 20 cores while a job was finishing.
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         value = predicate()
@@ -55,13 +57,17 @@ def case(tmp_path):
                "config": str(source), "outdir": str(tmp_path / "new output"), "products": "none"}
     directory = None
 
-    def launch(script):
+    def launch(script, worker=WORKER):
         nonlocal directory
         result = rw._launch(request, tmp_path,
             command_factory=lambda _review, _snapshot: [sys.executable, "-u", str(script)],
-            worker_command=[sys.executable, "-u", str(WORKER)])
+            worker_command=[sys.executable, "-u", str(worker)])
         directory = tmp_path / ".arwen-jobs" / result["job"]["id"]
-        assert result["job"]["state"] in {"running", "completed", "failed"}
+        # The launch waits 10 s for the wrapper to say it started; a loaded
+        # host can take longer to start its interpreter, and the job is then
+        # still starting, which is not a failure.
+        wait_for(lambda: rw._status(directory)["state"] != "starting", seconds=60)
+        assert rw._status(directory)["state"] in {"running", "completed", "failed"}
         return directory
 
     yield tmp_path, request, launch
@@ -70,7 +76,9 @@ def case(tmp_path):
     for current in directories:
         if not current or not (current / "job.json").exists():
             continue
-        if rw._status(current)["state"] == "running":
+        # A stop whose cleanup failed is stopped again: that re-runs the ladder
+        # over exactly the processes it recorded.
+        if rw._status(current)["state"] in ("running", "cleanup_failed"):
             rw._stop(current)
         record = rw._record(current)
         owner = rw._json(current / "started.json")["identity"]
@@ -217,6 +225,79 @@ def test_stop_reaps_owned_descendants_and_spares_unrelated_process(case, descend
     finally:
         unrelated.terminate()
         unrelated.wait(timeout=5)
+
+
+def ignoring_descendant(root):
+    """A job whose child leaves its session and ignores SIGINT and SIGTERM."""
+    child = write_script(root / "descendant.py", """
+        from pathlib import Path
+        import os, signal, time
+        root = Path(__file__).resolve().parent
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        (root / 'descendant-ready').write_text(str(os.getpid()))
+        while True:
+            time.sleep(.03)
+    """)
+    return write_script(root / "parent.py", f"""
+        import subprocess, sys, time
+        subprocess.Popen([sys.executable, '-u', {str(child)!r}], start_new_session=True)
+        while True:
+            time.sleep(.03)
+    """)
+
+
+def patched_worker(root, *patch):
+    """The real wrapper, with the ``patch`` lines run against its module first."""
+    lines = "\n".join(patch)
+    return write_script(root / "patched worker.py", "import sys, time\n"
+                        f"sys.path.insert(0, {str(REPO)!r})\n"
+                        "from woof import remote_worker as rw\n"
+                        f"{lines}\n"
+                        "sys.exit(rw.main(sys.argv[1:]))\n")
+
+
+def test_stop_waits_out_a_ladder_slowed_by_a_loaded_node(case):
+    """A user stopping a remote job on a busy node is told it stopped.
+
+    The ladder's rungs are 9 s, and every pass of each rung walks /proc for
+    the job's processes.  On a loaded node one walk took seconds, and the stop
+    door, which waited a fixed 16 s, answered "stop has not confirmed
+    termination" while the wrapper was still finishing the ladder.  Here each
+    walk in the wrapper takes 2 s, so the ladder for a child that ignores
+    SIGINT and SIGTERM takes over 18 s however fast the host is.
+    """
+    root, _request, launch = case
+    worker = patched_worker(
+        root, "walk = rw._owned_processes",
+        "rw._owned_processes = lambda token, **kw: time.sleep(2) or walk(token, **kw)")
+    directory = launch(ignoring_descendant(root), worker=worker)
+    pid = int(wait_for(lambda: (root / "descendant-ready").exists()
+                       and (root / "descendant-ready").read_text().strip(), seconds=60))
+    record = rw._record(directory)
+    owner = rw._json(directory / "started.json")["identity"]
+    assert rw._stop(directory)["job"]["state"] == "stopped"
+    assert rw._process(pid) is None
+    assert not rw._owned_processes(record["token"], owner_pid=owner["pid"])
+
+
+def test_a_cleanup_that_failed_is_answered_with_its_reason_and_a_second_stop_reaps(case):
+    """When the wrapper records that processes survived its ladder, the door
+    says so at once, with the record's way out, instead of waiting out its
+    bound and reporting an unconfirmed stop; the second stop it names reaps."""
+    root, _request, launch = case
+    # The wrapper's ladder signals nothing, so its cleanup records survivors.
+    worker = patched_worker(
+        root, "rw._reap_owned = lambda token, child=None: rw._owned_processes(token)")
+    directory = launch(ignoring_descendant(root), worker=worker)
+    pid = int(wait_for(lambda: (root / "descendant-ready").exists()
+                       and (root / "descendant-ready").read_text().strip(), seconds=60))
+    with pytest.raises(ValueError, match="stop signalled this job, but .*Stop this job again"):
+        rw._stop(directory)
+    assert rw._status(directory)["state"] == "cleanup_failed"
+    assert rw._process(pid) is not None
+    assert rw._stop(directory)["job"]["state"] == "stopped"
+    assert rw._process(pid) is None
 
 
 def test_wrong_owner_refuses_without_signalling_real_job_or_unrelated_process(case):

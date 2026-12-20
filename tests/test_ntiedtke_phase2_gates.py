@@ -555,8 +555,9 @@ def test_the_prepared_cache_identity_needs_no_scheme_entry():
     assert new_scheme["run"] == {**{k: v for k, v in expected_run.items()
                                     if k != "cu_gf_version"},
                                  "cu_physics": 16, **wb4}
-    assert compare(cached, new_scheme) == (
-        [], ["run.cu_physics"] + (["run.ntiedtke_dry_mass_coupling"] if wb4 else []))
+    # The WB4 key is bound in the identity but preparation-inert since 3.0.17
+    # (prepared_cache.PREPARATION_INERT_RUN_FIELDS): the comparison drops it.
+    assert compare(cached, new_scheme) == ([], ["run.cu_physics"])
     # A selected-field or per-scheme serializer cannot drop unrelated
     # trajectory controls or the newly serialized delayed-domain date.
     changed = identity(replace(domain, run=replace(run, dt=10.),

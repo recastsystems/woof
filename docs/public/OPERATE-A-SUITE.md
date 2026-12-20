@@ -111,6 +111,15 @@ Old event cursors receive `events_expired`. Snapshot and control documents
 occupy receipt space. If they alone exceed the cap, increase the cap or reduce
 the suite's retained configuration/state before resuming.
 
+A runner may publish each history file while the forecast runs, by copy or by
+hard link (`os.link`, `cp -l`, rsync with hard links). The forecast records
+each history's length and SHA-256 in its receipt and checks the file it wrote
+by its file id, length, last write time and bytes; a hard link or chmod moves
+only the file's change time, and the forecast then reads the bytes again and
+goes on when they match. A history file rewritten, truncated, appended to or
+replaced while the forecast holds it stops the run with OutputChangedError
+naming the file: publish by link or copy, never by writing into it.
+
 ## Shown working
 
 ![First suite cycle, 3 km radar](img/whats-new-2.9.0/03-suite-cycle-12z-reflectivity.png)

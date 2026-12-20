@@ -10,6 +10,7 @@ THE SURFACE
     # ids = [0, 1]         # the card each rank runs on; default 0 .. count-1
     # transport = "auto"   # how halos cross between cards
     # domains = [1, 2]     # a nested tree: which grids are split; default all
+    # hosts = "a:0-7,b:0-7" # EXPERIMENTAL: the ranks on several machines
 
 ``domains`` (a nested tree only) names the grids that run split, each with
 the same ``count``/``grid``/``ids``; a grid left out runs resident on the
@@ -46,6 +47,17 @@ shared clock, the joined output) except the physical link between two cards.
                  device, in two copies.
     Two slabs on the SAME card always use a plain device-to-device copy.
 
+``hosts`` (EXPERIMENTAL, off unless given)
+    ``"hostA:0-7,hostB:0-7"``: the ranks run on several machines, one
+    process per host, ranks dealt to hosts in rank order and to each host's
+    listed cards in order (``count`` must equal the cards listed; ``ids``
+    is not given).  The first host is the one the command runs on; the
+    others are started over ``ssh`` with the same command (``local<N>``
+    names a virtual host on the same machine).  Halos between hosts move
+    over NCCL; every host holds the same host store.  One domain only (no
+    nested tree), no fire or chemistry, threads step mode.  See
+    :mod:`woof.core.multihost`.
+
 WHAT IT CONTRIBUTES TO THE RESTART IDENTITY: NOTHING
 ----------------------------------------------------
 Same law as ``[tiles]`` (:func:`woof.core.streaming.identity_payload_entry`):
@@ -56,42 +68,16 @@ split nest from a checkpoint.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any
 
 
 #: The keys a ``[devices]`` table may carry.
-DEVICE_KEYS = frozenset({"count", "grid", "ids", "transport", "domains", "shares"})
+DEVICE_KEYS = frozenset({"count", "grid", "ids", "transport", "domains", "shares",
+                         "hosts"})
 
 #: The transports ``transport`` may name; see the module docstring.
 DEVICE_TRANSPORTS = ("auto", "peer", "staged", "host")
-
-
-#: Opt-in for the split nest birth, which is refused by default in 3.0.11.
-SPLIT_BIRTH_ENV = "WOOF_EXPERIMENTAL_SPLIT_BIRTH"
-
-
-def split_birth_refusal(grid_ids) -> str:
-    """Why a nest born after the start may not be split over cards (3.0.11).
-
-    THE BREAKAGE THIS PREVENTS: a nest born mid-run on a split domain does
-    not match the same nest on one card.  Measured on a 16 GB sm_120 card (ERA5 12/3/1 km
-    tree, d03 born at 300 s, strict numerics, one arm on one card and one
-    split over two slabs of the same card): the born state matched in every
-    history field, and from the first minute after the birth every interior
-    cell differed (dry mass 0.07 Pa, temperature 6e-4 K), growing to 0.1 K
-    in temperature ten minutes later; the multi-card record measured 0.30 K
-    on the south boundary row.  A nest split from the start matches one card.
-    """
-    names = ", ".join(f"d{int(gid):02d}" for gid in grid_ids)
-    return (
-        f"[devices] splits {names}, a nest born after the start (spawn): refused "
-        "in this release. A nest born on a split domain differs from the same nest "
-        "on one card (up to 0.30 K measured), so the split birth is not offered. "
-        f"Leave {names} out of [devices] domains (it is then born on one card), or "
-        "start it with the run (no spawn) to split it. "
-        f"{SPLIT_BIRTH_ENV}=1 runs the experimental split birth anyway.")
 
 
 def parse_grid(value) -> tuple[int, int] | None:
@@ -134,10 +120,14 @@ class DeviceOptions:
     domains: tuple[int, ...] | None = None
     #: EXPERIMENTAL, opt-in: relative widths of the slabs along the one split
     #: axis, in rank order (``[2, 3]`` gives the first card two fifths of the
-    #: columns).  Absent, the axis is cut as evenly as the division allows.
-    #: For a tree whose resident grids live on the first card, a smaller first
-    #: share moves split columns off the card that also carries the parents.
+    #: columns).  Absent, the axis is cut as evenly as the division allows,
+    #: except in a tree whose even cut does not fit beside the resident grids
+    #: on the first card: that split is cut by the memory left on each card
+    #: (:func:`fit_split_cut`).
     shares: tuple[float, ...] | None = None
+    #: EXPERIMENTAL, opt-in: ``((host, (card, ...)), ...)``, the ranks on
+    #: several machines (woof.core.multihost).  Absent: one machine.
+    hosts: tuple | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.count, bool) or not isinstance(self.count, int):
@@ -184,6 +174,28 @@ class DeviceOptions:
                     f"[devices] shares = {self.shares!r} must list one positive "
                     "finite width per slab along the split axis")
             object.__setattr__(self, "shares", tuple(float(v) for v in self.shares))
+        if self.hosts is not None:
+            from woof.core.multihost import parse_hosts
+            if (isinstance(self.hosts, tuple) and self.hosts
+                    and all(isinstance(h, tuple) and len(h) == 2 for h in self.hosts)):
+                parsed = tuple((str(n), tuple(int(c) for c in cards)) for n, cards in self.hosts)
+            else:
+                parsed = tuple((h.name, h.cards) for h in parse_hosts(self.hosts))
+            if len(parsed) < 2:
+                raise ValueError(
+                    f"[devices] hosts = {self.hosts!r} names one host; ranks on one "
+                    "machine are ids, not hosts")
+            total = sum(len(cards) for _name, cards in parsed)
+            if self.count != total:
+                raise ValueError(
+                    f"[devices] hosts lists {total} cards but count = {self.count}; "
+                    "one rank per listed card")
+            if self.ids is not None:
+                raise ValueError("[devices] hosts names each host's cards; leave ids out")
+            if self.domains is not None:
+                raise ValueError("[devices] hosts runs one domain; a split tree on "
+                                 "several hosts is not built")
+            object.__setattr__(self, "hosts", parsed)
         if self.count == 1:
             # A SURFACE THAT IS OFF MUST BE EMPTY, the [tiles] and
             # [relocation] discipline.  The breakage it prevents: a table
@@ -224,8 +236,32 @@ class DeviceOptions:
         return self.count > 1
 
     def device_ids(self) -> tuple[int, ...]:
-        """The card each rank runs on, rank order (row-major over the grid)."""
+        """The card each rank runs on, rank order (row-major over the grid).
+
+        With ``hosts``, each card number is on that rank's own host."""
+        if self.hosts is not None:
+            return tuple(card for _name, cards in self.hosts for card in cards)
         return self.ids if self.ids is not None else tuple(range(self.count))
+
+    def host_of_rank(self) -> tuple[int, ...]:
+        """The host each rank runs on (all 0 without ``hosts``)."""
+        if self.hosts is None:
+            return (0,) * len(self.device_ids())
+        return tuple(index for index, (_name, cards) in enumerate(self.hosts)
+                     for _card in cards)
+
+    def local_ranks(self) -> tuple[int, ...]:
+        """The ranks of the host this process runs on."""
+        if self.hosts is None:
+            return tuple(range(len(self.device_ids())))
+        from woof.core.multihost import host_index
+        here = host_index()
+        return tuple(rank for rank, host in enumerate(self.host_of_rank()) if host == here)
+
+    def local_device_ids(self) -> tuple[int, ...]:
+        """The cards of this host's ranks, rank order."""
+        ids = self.device_ids()
+        return tuple(ids[rank] for rank in self.local_ranks())
 
     def split_grid_ids(self, grid_ids) -> tuple[int, ...]:
         """Which of a tree's ``grid_ids`` run split, in the tree's order.
@@ -302,7 +338,15 @@ class DeviceOptions:
             out["domains"] = list(self.domains)
         if self.shares is not None:
             out["shares"] = list(self.shares)
+        if self.hosts is not None:
+            out["hosts"] = self.hosts_text()
         return out
+
+    def hosts_text(self) -> str | None:
+        if self.hosts is None:
+            return None
+        return ",".join(f"{name}:{'+'.join(str(c) for c in cards)}"
+                        for name, cards in self.hosts)
 
     def to_json(self) -> dict[str, object]:
         """The receipt form."""
@@ -315,12 +359,106 @@ class DeviceOptions:
             out["domains"] = list(self.domains)
         if self.shares is not None:
             out["shares"] = list(self.shares)
+        if self.hosts is not None:
+            out["hosts"] = self.hosts_text()
+            out["experimental"] = "hosts"
         return out
 
 
 #: The one-card contract, as one shared object.  An experiment that never
 #: mentions ``[devices]`` carries THIS.
 DEVICES_OFF = DeviceOptions()
+
+
+def fit_split_cut(options: "DeviceOptions", *, need_bytes, free_bytes, grid,
+                  start=None, price=None) -> "DeviceOptions":
+    """The cut a split nest takes when ``[devices]`` names no ``shares``.
+
+    The one cut function: ``woof check``, the ``woof go`` gate and a tree
+    run's own admission reach it through
+    :func:`woof.core.devices_memory.fit_tree_cut`, and the birth through
+    :func:`woof.ingest.ranked_spawn.fit_birth_cut`.
+
+    ``need_bytes`` and ``free_bytes`` are ``{card: bytes}``: what the split
+    needs on each card at the cut ``start`` (shares an earlier call returned;
+    ``None``, the even cut) and what each card has left for it after the
+    resident parent domains.  ``grid`` is the ``(gy, gx)`` the split resolves
+    to.  ``price(options)`` gives ``need_bytes`` at another cut and raises
+    :class:`DevicesRefused` for a slab narrower than its halo.
+
+    The cut in hand is kept, byte for byte, whenever it fits every card, when
+    ``options`` carries ``shares`` (the user's), for a two-dimensional split
+    (``shares`` cut one axis) and for a multi-host split.  Otherwise each
+    rank's share of the one split axis is weighted by the memory left on its
+    card (a card carrying several ranks divides it among them), in hundredths.
+    A slab also has a cost that does not shrink with its width (halo, context,
+    kernel backing), so beside parents that fill most of a card the weighted
+    cut can still be over there while another card has room: the two prices in
+    hand then give each card's fixed and per-column cost, and the cut that
+    leaves every card the same fraction over is taken if its own price fits.
+
+    BREAKAGE PREVENTED: the resident parents of a split nest live on the first
+    card, so the even cut asked that card for the parents plus an equal slab.
+    ``woof run`` of the 200 m Kentucky tree (d01-d03 resident, d04 1505 x
+    1135 x 118 split on two 96 GB cards, 3.0.17, 18 Dec 2026) ran 12Z-16Z and
+    was refused at the d04 birth: "d04 spawn on card 0 needs 80.24 GiB and
+    only 76.55 GiB is free" (fast numerics; strict 79.09 / 78.48) while card 1
+    had about 94 GiB free.
+    """
+    if options.shares is not None or options.count < 2 or options.hosts is not None:
+        return options
+    if min(int(grid[0]), int(grid[1])) > 1:
+        return options
+
+    def fits(need):
+        return all(int(free_bytes[card]) >= int(size) for card, size in need.items())
+
+    from dataclasses import replace as _replace
+    ids = tuple(options.device_ids())
+
+    def cut(left):
+        """Shares in hundredths from what each card can take, split among its ranks."""
+        each = [max(0.0, float(left[card])) / ids.count(card) for card in ids]
+        total = sum(each)
+        if total <= 0:
+            return None
+        return tuple(float(max(1, int(round(100.0 * value / total)))) for value in each)
+
+    held = options if start is None else _replace(options, shares=tuple(start))
+    if fits(need_bytes):
+        return held
+    weighted = cut(free_bytes)
+    if weighted is None or (len(set(weighted)) == 1 and start is None):
+        return held
+    fitted = _replace(options, shares=weighted)
+    if price is None:
+        return fitted
+    try:
+        need = price(fitted)
+        if fits(need):
+            return fitted
+        before = start or (1.0,) * len(ids)
+        share = {card: [sum(w for w, at in zip(shares, ids) if at == card) / sum(shares)
+                        for shares in (before, weighted)] for card in need}
+        room = {}
+        for card, (was, now) in share.items():
+            if was == now:
+                return fitted
+            each = (int(need_bytes[card]) - int(need[card])) / (was - now)
+            if each <= 0:
+                return fitted
+            room[card] = (int(free_bytes[card]) - (int(need[card]) - each * now)) / each
+        solved = cut(room)
+        if solved is not None and solved != weighted:
+            solved = _replace(options, shares=solved)
+            if fits(price(solved)):
+                return solved
+    except DevicesRefused:
+        # A card with next to nothing left asks for a slab narrower than its
+        # halo: no cut helps, and the caller refuses the one in hand by its
+        # own figures.
+        return held
+    return fitted
 
 
 def identity_payload_entry(options: "DeviceOptions | None") -> dict:
@@ -362,6 +500,17 @@ def validate_ranked_physics(cfg):
             "radiation-time state that resident slabs do not carry. "
             "Run this grid resident (leave it out of [devices] domains), "
             "or set slope_rad = 0.")
+    for key, reads in (
+            ("cloud_shadow_3d", "the ray to the sun crosses up to a hundred "
+             "kilometres of neighbouring columns at a low sun"),
+            ("pbl3d_opt", "the turbulence terms read the neighbouring columns' "
+             "QKE, which no halo exchange carries")):
+        if int(getattr(cfg, key, 0) or 0) == 1:
+            raise DevicesRefused(
+                f"[devices] grid_id = {grid} sets {key} = 1: {reads}, and a "
+                "slab holds only its own columns and a narrow halo. Run this "
+                "grid resident (leave it out of [devices] domains), or set "
+                f"{key} = 0.")
     # sf_surface_mosaic = 1 is accepted: the rank factory
     # (woof.core.streaming.prepared_tile_state_factory) builds each slab's
     # land-use tiles with the initialization door's builder, and the slab
@@ -435,8 +584,6 @@ def validate_tree_devices(exp):
             "they would keep stepping the old position")
     spawned = {int(dc.grid_id): dc for dc in domains
                if int(dc.grid_id) in split and getattr(dc, "spawn", None) is not None}
-    if spawned and os.environ.get(SPLIT_BIRTH_ENV) != "1":
-        raise DevicesRefused(split_birth_refusal(sorted(spawned)))
     for gid, dc in spawned.items():
         prefix = f"[devices] experimental spawn for d{gid:02d}"
         parent = next(candidate for candidate in domains
@@ -527,11 +674,34 @@ def refuse_unrouted_devices(exp, route):
 
 
 def validate_device_count(options, visible_count):
-    ids = options.device_ids()
+    # On several hosts each host checks the cards of its own ranks.
+    ids = (options.local_device_ids() if getattr(options, "hosts", None)
+           else options.device_ids())
     if options.enabled and any(dev >= visible_count for dev in ids):
         raise DevicesRefused(
             f"[devices] ids = {list(ids)} but visible card count = {visible_count}; "
             "refused before allocation on a nonexistent card")
+
+
+def override_hosts(options, hosts, *, log=print):
+    """``--hosts`` (EXPERIMENTAL): the split's ranks on the machines named.
+
+    ``count`` becomes the cards listed and ``ids`` gives way to the hosts; a
+    ``grid`` that no longer multiplies to the count is refused by the table's
+    own check."""
+    if hosts is None:
+        return options
+    from dataclasses import replace
+    from woof.core.multihost import parse_hosts
+    try:
+        parsed = parse_hosts(hosts)
+        updated = replace(options, count=sum(len(h.cards) for h in parsed), ids=None,
+                          hosts=tuple((h.name, h.cards) for h in parsed))
+    except ValueError as error:
+        raise DevicesRefused(f"--hosts {hosts} refused: {error}") from error
+    log(f"--hosts {updated.hosts_text()} (experimental): {updated.count} ranks on "
+        f"{len(updated.hosts)} hosts replace [devices] {options.to_mapping()}")
+    return updated
 
 
 def override_device_count(options, count, *, log=print):
@@ -583,6 +753,7 @@ def probe_devices():
             + completed.stderr.strip())
     return json.loads(completed.stdout)
 
+__all__ += ["fit_split_cut"]
 __all__ += ["DevicesRefused", "validate_device_road", "refuse_unrouted_devices",
-            "validate_device_count", "override_device_count", "probe_devices",
+            "validate_device_count", "override_device_count", "override_hosts", "probe_devices",
             "validate_tree_devices"]

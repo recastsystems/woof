@@ -128,6 +128,11 @@ extern "C" __global__ void nssl2_nucond_default(
     const float* __restrict__ qni,
     const float* __restrict__ qns,
     float* __restrict__ qnn,
+#ifdef NSSL2_GRAUPEL_INTERCEPT
+    const float* __restrict__ qg,
+    float* __restrict__ qng,
+    const float* __restrict__ qvolg,
+#endif
     float dt,
     int concentration_space,
     int n,
@@ -193,6 +198,21 @@ extern "C" __global__ void nssl2_nucond_default(
         concentration_space ? background_ccn : 408163264.0f;
 #endif
 
+#ifdef NSSL2_GRAUPEL_INTERCEPT
+    // This bound is independent of warm processes and must also run
+    // in dry air at background CCN, before the early return below.
+    // For exponential graupel, N0^3 = pi * N^4 / V, with N per m^3
+    // and V the particle volume fraction. Use the same density bounds
+    // and 0.01 m^-4 intercept as the strict tail before radar and scatter.
+    if (qg[idx] > 1.e-12f && qng[idx] > 0.0f) {
+        const float mass = rho * qg[idx];
+        const float volume = qvolg[idx];
+        const float density = volume > 0.0f
+            ? fminf(900.0f, fmaxf(170.0f, mass / volume)) : 500.0f;
+        const float minimum = sqrtf(sqrtf((1.e-6f / 3.14159f) * (mass / density)));
+        if (qng[idx] < minimum) qng[idx] = minimum;
+    }
+#endif
     float temperature = theta * exner_local;
     float saturation = nssl2_qvs(temperature, pressure);
     float saturation_ratio = vapor / saturation;

@@ -56,9 +56,11 @@ pub(crate) fn note_extrema(contour: usize, highs: Vec<(usize, usize, f64, f64)>,
 /// Around the drawing of a PNG the sink accepted: start recording, draw, hand the sink what was drawn.
 pub(crate) fn around_png<R>(request: &MapRenderRequest, output_path: &Path, draw: impl FnOnce() -> R) -> R {
     let Some(sink) = SINK.get().filter(|_| !BYPASS.with(|b| b.get())) else { return draw() };
-    DRAWN.with(|d| *d.borrow_mut() = Some(Vec::new()));
+    // A render worker waiting inside `draw` can pick up another product and draw it whole on this thread: each keeps
+    // its own list, and the one waiting finds its own again.
+    let waiting = DRAWN.with(|d| d.borrow_mut().replace(Vec::new()));
     let out = draw();
-    let drawn = DRAWN.with(|d| d.borrow_mut().take()).unwrap_or_default();
+    let drawn = DRAWN.with(|d| std::mem::replace(&mut *d.borrow_mut(), waiting)).unwrap_or_default();
     sink.drawn(request, output_path, &drawn);
     out
 }

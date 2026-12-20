@@ -177,3 +177,47 @@ def test_ranks_may_share_a_card_but_one_class_never_repeats_a_rank():
         ranks = [bplan.blocks[g].rank for g in members]
         assert len(set(ranks)) == len(ranks)
         assert all(bplan.blocks[g].device == (0, 0, 1)[bplan.blocks[g].rank] for g in members)
+
+
+@pytest.mark.parametrize("ranks", [2, 3, 4])
+def test_open_boundaries_have_no_peer_at_the_last_cell(ranks):
+    # Cut the ring. At one end the missing side is left, at the other right.
+    # The two ends are deliberately in different rate classes.
+    n = 200
+    coc, counts, coe, _, xyz = ring(n)
+    coc[0, 0] = coc[-1, 1] = -1
+    coe = np.vstack([coe[:-1], [-1, 0], [n - 1, -1]])
+    cov = np.column_stack([coe, np.full(n + 1, -1)])
+    rates = np.where(np.arange(n) < n//2, 1, 2)
+    geometry = dict(cells_on_cell=coc, n_edges_on_cell=counts, cells_on_edge=coe,
+                    cells_on_vertex=cov, area_cell=np.ones(n))
+    donor = n - 1
+    plan = build_class_plan(rates=rates, **geometry, dc_edge_m=np.ones(n + 1),
+                            base_dt=1, signal_speed=1, zone_factor=1.5, min_zone_rings=1,
+                            replicated_cells=[donor])
+    blocks = build_block_plan(plan, devices=tuple(range(ranks)), n_blocks=[ranks]*2,
+                              **geometry, cell_xyz=xyz)
+    for block in blocks.blocks:
+        layout = block.layout
+        assert donor in layout.cell_l2g
+        for name in ("edge", "vertex"):
+            owned = getattr(layout, name + "_l2g")[:getattr(layout, "n_owned_" + ("edges" if name == "edge" else "vertices"))]
+            for boundary, cell in [(n-1, 0), (n, n-1)]:
+                assert (boundary in owned) == (cell in layout.cell_l2g[:layout.n_owned_cells])
+        assert not np.isin(layout.edge_l2g[block.reflux_edge_local], [n-1, n]).any()
+
+
+def test_boundary_peer_round_keeps_class_transport_clock():
+    from types import SimpleNamespace
+    from woof.hex.cuda_fullstep_lts_multi import _BlockExchanger
+    seen = []
+    regional = SimpleNamespace(bdy_adjust_scalars=lambda values, stage: seen.append((stage, values.copy())))
+    transport = SimpleNamespace(exchange=lambda block, key, fields: fields[0][1].fill(77))
+    block = SimpleNamespace(transport=transport, tables=SimpleNamespace(block=0, n_xlocal_cells=2),
+                            driver=SimpleNamespace(regional_v841=regional))
+    hook = _BlockExchanger(SimpleNamespace(), block)
+    hook._transport = 2
+    values = np.array([0, 0, 11])
+    regional.bdy_adjust_scalars(values, 2)
+    assert seen[0][1].tolist() == [77, 77, 11]
+    assert hook._transport == 2 and hook.rounds["D"] == 1

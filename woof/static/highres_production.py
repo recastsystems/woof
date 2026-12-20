@@ -332,7 +332,7 @@ HIGHRES_DEFAULT_BY_DX: tuple[HighresDefaultRow, ...] = (
 #: 250 m soil, terrain-only where the land cover reaches no part of the
 #: footprint), as a downscaled child this fine already does
 #: (:data:`woof.offline_child_geography.CHILD_LAND_COVER_MAX_DX_M`).
-#: Breakage it prevents (WOOF run_16ac1140cf20cde6, 2026-11-11, a 1 km ->
+#: Breakage it prevents (a recorded run, 2026-11-11, a 1 km ->
 #: 333 m -> 111 m HRRR domain tree): the 111 m grid's LU_INDEX was 7 x 8-9
 #: cell blocks of 30-arc-second land use, and its 2 m temperature at +1 h
 #: showed those blocks as sharp-edged warm rectangles 1-2 km across.
@@ -505,7 +505,8 @@ def parse_static_table(raw, *, source: str, base_dir
     if not isinstance(raw, dict):
         raise ValueError(
             f"[static] of {source} must be a table, got {raw!r}.")
-    known_keys = ("highres", "source", "source_fields", "geog_root")
+    known_keys = ("highres", "source", "source_fields", "geog_data_res",
+                  "geog_root")
     unknown = sorted(set(raw) - set(known_keys))
     if unknown:
         named = ", ".join(
@@ -513,7 +514,7 @@ def parse_static_table(raw, *, source: str, base_dir
         raise ValueError(
             f"[static] of {source} does not have a key or table {named}; "
             "known: the sub-table [static.highres] and the keys source, "
-            "source_fields and geog_root.")
+            "source_fields, geog_data_res and geog_root.")
     if "geog_root" in raw:
         from woof.geog_assets import geog_root_from_tables
         geog_root_from_tables({"static": raw}, base_dir=Path(base_dir))
@@ -1280,15 +1281,23 @@ def _scoped_plan_line(config: HighresStaticConfig, grid,
             tiles = ()
         if tiles:
             cache = Path(config.cache_root) / "copernicus_dem_glo30"
-            cached = sum(
-                (cache / f"Copernicus_DSM_COG_10_{tile}_DEM.tif").is_file()
-                for tile in tiles)
+            from .highres_fetch import absent_marker
+            paths = [cache / f"Copernicus_DSM_COG_10_{tile}_DEM.tif"
+                     for tile in tiles]
+            cached = sum(path.is_file() for path in paths)
+            # Tiles an earlier fetch was told are not published (all sea)
+            unpublished = sum(not path.is_file()
+                              and absent_marker(path).is_file()
+                              for path in paths)
             megabytes = next(
                 (row.tile_megabytes for row in HIGHRES_DEFAULT_BY_DX
                  if row.terrain_source == config.terrain_source), 40)
-            missing = len(tiles) - cached
+            missing = len(tiles) - cached - unpublished
             line += (f"; {len(tiles)} one-degree tile(s), {cached} already "
-                     f"cached, {missing} to download (about "
+                     f"cached, "
+                     + (f"{unpublished} known not to be published, "
+                        if unpublished else "")
+                     + f"{missing} to download (about "
                      f"{missing * megabytes} MB; all-sea tiles are not "
                      "published and download nothing)")
     line += f"; cache {config.cache_root}"

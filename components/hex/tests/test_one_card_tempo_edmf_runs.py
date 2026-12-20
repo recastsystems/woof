@@ -97,6 +97,8 @@ def test_suites_without_runs_keep_the_footprint_row():
 
 
 def test_every_arwen_row_is_a_tempo_edmf_one_card_run():
-    # gfs_v17 has rows of its own beside these (tests/test_gfs_v17_admission.py).
-    assert {peak.suite for peak in da.ARWEN_ROUTE_RUN_PEAKS} == {"tempo_edmf", "gfs_v17", "gfs_v17:binary32"}
+    # gfs_v17 (tests/test_gfs_v17_admission.py), rrfs_v2_dev (tests/test_zoom_rrfs_v2_dev_price.py) and
+    # rrfs_v2_tempo_candidate (tests/test_rrfs_v2_tempo_candidate_price.py) have rows of their own beside these.
+    assert {peak.suite for peak in da.ARWEN_ROUTE_RUN_PEAKS} == {"tempo_edmf", "gfs_v17", "gfs_v17:binary32",
+                                                                "rrfs_v2_dev", "rrfs_v2_tempo_candidate"}
     assert all(peak.route == "arwen" and peak.receipt for peak in da.ARWEN_ROUTE_RUN_PEAKS)

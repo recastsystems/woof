@@ -5,7 +5,7 @@ the part of a collection that drains the limited species and not the parts it fe
 freezing the rain-snow collection is three parts that sum to zero (prr_rcs, prs_rcs, prg_rcs):
 the rain limiter shrank only the rain part, the snow limiter only the snow part, and the
 production clipped each part on its own, so one call created water.  On a T127 ``tempo_edmf``
-call (woof global 0.5.0 gates, 26 Nov 2026) one column gained 36.8 kg m-2 and the run drained a
+call (gpuwm-global 0.5.0 gates, 26 Nov 2026) one column gained 36.8 kg m-2 and the run drained a
 land column for days.  Rain-ice collection feeds graupel ``prg_rci = pri_rci + prr_rci`` and the
 ice and rain limiters each shrank one addend.
 

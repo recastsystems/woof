@@ -2227,7 +2227,7 @@ def test_every_declared_bridge_is_one_row_and_nothing_is_written_per_bridge():
         assert bridge.workspace in BRIDGE_WORKSPACES
         assert bridge.option.startswith("--")
         assert bridge.dest == bridge.option[2:].replace("-", "_")
-        assert bridge.env_var.startswith("WOOF_")
+        assert bridge.env_var.startswith(("WOOF_", "GPUWM_"))
         assert bridge.usage_marker == f"usage: {bridge.name}"
         assert _BRIDGE_USAGE_MARKERS[bridge.name] == bridge.usage_marker
         assert bridge.consumer.strip() == bridge.consumer and bridge.consumer
@@ -2405,3 +2405,17 @@ def test_runtime_identity_keeps_a_git_status_timeout_unverified(monkeypatch):
     assert not provenance.worktree_is_clean(identity)
     receipt = provenance.Provenance(str(ROOT / "woof"), str(ROOT), "source", git=identity)
     assert "worktree unverified" in receipt.banner()
+
+
+def test_standalone_gpu_extra_is_the_parent_gpu_cu12_extra():
+    """The standalone RW-WPS wheel stages the parent's kernel loader, so its
+    ``gpu`` extra takes the CuPy the parent's ``gpu-cu12`` extra takes.  3.0.18
+    lifted the parent's ``<14.3`` cap and left this wheel's in place, which
+    would have held an RW-WPS install on CuPy 14.2 for no reason it has."""
+    import tomllib
+    from tools import build_rw_wps_release as release
+
+    parent = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    standalone = tomllib.loads(release._STANDALONE_PYPROJECT)
+    assert (standalone["project"]["optional-dependencies"]["gpu"]
+            == parent["project"]["optional-dependencies"]["gpu-cu12"])

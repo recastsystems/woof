@@ -14,6 +14,9 @@ The exporter is new in 2.8.7 and is Apache-2.0 throughout. Every product is
 computed by the WOOF post-processor (`tools/rustwx/crates/rw-post`), written
 from published science; the packing is the vendored wx-core GRIB2 writer.
 
+For simulated dual-polarisation volumes, hail size and precipitation type in
+GRIB2 and CF NetCDF for AWIPS II, see [the radar-display export](awips-export.md).
+
 ## Output
 
 Per domain and valid time:

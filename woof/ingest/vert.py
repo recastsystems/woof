@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from woof.core.kernels import get_kernel, get_kernel_int_defines
+from woof.core.kernels import (
+    VINTERP_GROUND_FLOOR_DEFINE, get_kernel, get_kernel_int_defines)
 
 _THREADS = 256
 _WRF_THREADS = 192
@@ -113,9 +114,30 @@ def wrf_vertical_route(source_levels: int) -> dict[str, object]:
     }
 
 
-def _wrf_vert_kernel(tier: int):
+#: The kernel define of ``RunConfig.vinterp_ground_floor`` (experimental,
+#: opt-in): its own module, whose text the kernel loader edits in memory
+#: (woof.core.kernels.VINTERP_GROUND_FLOOR_EDITS), so vert_interp.cu and
+#: every module a run without the key launches are unchanged.
+_WRF_VI_GROUND_FLOOR_DEFINE = VINTERP_GROUND_FLOOR_DEFINE
+
+#: Why the CPU routes refuse ``vinterp_ground_floor``: the packaged Rust
+#: bridge (tools/grib1_bridge vertical_plan.rs) carries real.exe's stencil
+#: alone, and a run must not get a different initial state from the backend
+#: that happened to prepare it.
+GROUND_FLOOR_CPU_REFUSAL = (
+    "vinterp_ground_floor = true is built on the CUDA vertical operator "
+    "only: the CPU preprocessing bridge (and the CPU route a column deeper "
+    "than the top CUDA tier takes) carries real.exe's stencil alone.  Run "
+    "the preparation on a card, or set vinterp_ground_floor = false.")
+
+
+def _wrf_vert_kernel(tier: int, ground_floor: bool = False):
     """The WRF-real vertical kernel compiled for one column tier."""
 
+    if ground_floor:
+        return get_kernel_int_defines(
+            "vert_interp", "wrf_real_vertical_interpolate",
+            ((_WRF_VI_DEFINE, int(tier)), (_WRF_VI_GROUND_FLOOR_DEFINE, 1)))
     if tier == WRF_VERT_INTERP_LEVEL_TIERS[0]:
         # The source's own #ifndef default: the module every shallow
         # source has always launched, shared with vertical_interpolate_logp.
@@ -223,8 +245,12 @@ def _wrf_vert_interp_gpu_prepared(
         field, surface_value, plan: _WrfVertGeometryPlan, *,
         interp_in_logp=True, extrap="constant", force_sfc_in_vinterp=1,
         zap_close_levels=500.0, vboundb=4,
-        values_are_finite=False):
-    """Apply values to a pressure geometry validated exactly once."""
+        values_are_finite=False, ground_floor=False):
+    """Apply values to a pressure geometry validated exactly once.
+
+    ``ground_floor`` is ``RunConfig.vinterp_ground_floor`` (experimental):
+    :func:`woof.verify.npref.np_wrf_real_vert_interp` says what it does.
+    """
     cp = _cupy()
     if not isinstance(plan, _WrfVertGeometryPlan):
         raise TypeError("plan must be a prepared WRF vertical geometry")
@@ -248,6 +274,8 @@ def _wrf_vert_interp_gpu_prepared(
     values = cp.ascontiguousarray(values)
     sfc_value = cp.ascontiguousarray(sfc_value)
     if plan.kernel_level_tier is None:
+        if ground_floor:
+            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
         return _bridge_vertical(
             plan.cpu_bridge, values, sfc_value, plan.source,
             plan.surface_pressure, plan.target,
@@ -258,7 +286,7 @@ def _wrf_vert_interp_gpu_prepared(
     nsource, ny, nx = plan.source_shape
     ntarget = int(plan.target.shape[0])
     ncolumn = ny * nx
-    kernel = _wrf_vert_kernel(plan.kernel_level_tier)
+    kernel = _wrf_vert_kernel(plan.kernel_level_tier, bool(ground_floor))
     kernel(((ncolumn + _WRF_THREADS - 1) // _WRF_THREADS,), (_WRF_THREADS,),
            (values, sfc_value, plan.source, plan.surface_pressure,
             plan.target, output, np.int32(nsource), np.int32(ntarget),
@@ -339,7 +367,7 @@ def wrf_vert_interp_gpu(field, surface_value, source_pressure,
                         surface_pressure, target_pressure, *,
                         interp_in_logp=True, extrap="constant",
                         force_sfc_in_vinterp=1, zap_close_levels=500.0,
-                        vboundb=4):
+                        vboundb=4, ground_floor=False):
     """WRF real's default vertical interpolation on GPU columns.
 
     Device FP32 transcription of ``module_initialize_real.F:vert_interp`` at
@@ -415,6 +443,8 @@ def wrf_vert_interp_gpu(field, surface_value, source_pressure,
     sfc_pressure = cp.ascontiguousarray(sfc_pressure)
     target = cp.ascontiguousarray(target)
     if tier is None:
+        if ground_floor:
+            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
         return _bridge_vertical(
             bridge, values, sfc_value, source, sfc_pressure, target,
             interp_in_logp=interp_in_logp, extrap=extrap,
@@ -424,7 +454,7 @@ def wrf_vert_interp_gpu(field, surface_value, source_pressure,
     nsource, ny, nx = values.shape
     ntarget = target.shape[0]
     ncolumn = ny * nx
-    kernel = _wrf_vert_kernel(tier)
+    kernel = _wrf_vert_kernel(tier, bool(ground_floor))
     kernel(((ncolumn + _WRF_THREADS - 1) // _WRF_THREADS,), (_WRF_THREADS,),
            (values, sfc_value, source, sfc_pressure, target, output,
             np.int32(nsource), np.int32(ntarget), np.int32(ncolumn),

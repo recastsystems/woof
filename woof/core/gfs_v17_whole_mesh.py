@@ -1,7 +1,8 @@
 """Whole-mesh columns for a gfs_v17 forecast split over ranks.
 
-Two pieces of the gfs_v17 host's set-up reduce over every column of the mesh: the drag's vertical coordinate (the
-first step's mean interface pressures over the mean surface pressure, ``GfsV17Host.phase_one`` at kdt 1) and the
+Two pieces of the gfs_v17 host's set-up reduce over every column of the mesh: the drag's vertical coordinate
+(:func:`drag_sigma`, ``GfsV17Host.phase_one`` at kdt 1: from a registered static coordinate's or the whole mesh's
+interface pressure, else from the static interface heights; never from the step's own pressures) and the
 GFS resolution row of the GSL drag (the mean cell area, ``GfsV17Bindings._drag_from_pool``). On one card the host's
 columns are the mesh's columns. A rank's host holds only its own columns, so each rank formed its own coordinate
 and its own row, and a multi-rank forecast was not the one-card forecast. THE BREAKAGE THIS PREVENTS: on two ranks
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["register", "clear", "interface_pressure", "cell_area"]
+__all__ = ["register", "clear", "interface_pressure", "cell_area", "drag_sigma"]
 
 _WHOLE = {"interface_pressure": None, "cell_area": None}
 
@@ -61,6 +62,53 @@ def interface_pressure(own, *, nmesh):
         import cupy as cp
         return cp.ascontiguousarray(cp.asarray(whole, dtype=own.dtype))
     return np.ascontiguousarray(whole, dtype=own.dtype)
+
+
+#: The scale height the drag inverts its coordinate with (gfs_v17_bind ``_drag_from_pool``: ``zu = -7000 ln(pmb /
+#: pref)``), so a coordinate ``exp(-z / 7000)`` hands the drag the heights ``z`` themselves.
+DRAG_SCALE_HEIGHT_M = 7000.0
+
+
+def drag_sigma(own_pressure, own_z_interface, *, nmesh):
+    """The drag's vertical coordinate ``b`` (levels + 1) that the host's kdt-1 set-up writes into
+    ``sigma_pressure_hybrid_coordinate_b_coefficient`` (``a`` is 0); the drag reads ``zu = -7000 ln(b)``.
+
+    With an interface pressure registered (a static coordinate, as woof hex registers the nominal zeta levels,
+    or a rank driver's whole mesh): ``b = mean over columns / mean surface``, the expression the host always used.
+    With nothing registered: from the host's own interface heights, which are static on MPAS's height coordinate:
+    ``b = exp(-zbar / 7000)``, where ``zbar`` is the mean height above the surface, so the drag's ``zu`` is
+    ``zbar``.
+
+    THE BREAKAGE THIS PREVENTS: the host formed ``b`` from the first step's interface pressures averaged over
+    every column of the mesh. A change in one column of the start (an edited start, a finite-difference check's
+    perturbation) then moved the NGW tables of every column of the globe at once. GFS's own ak/bk are constants
+    of its vertical grid, and depend on no state. A host of fewer columns than the mesh (a rank) with nothing
+    registered is refused by name, as before."""
+    whole = _WHOLE["interface_pressure"]
+    if isinstance(whole, np.ndarray) and whole.ndim == 2 and whole.strides[1] == 0:
+        # one column broadcast over the mesh (woof hex registers its static coordinate so): the column itself.
+        # interface_pressure would make it a contiguous (levels + 1, mesh) device array, one interface field (about
+        # 1.2 GB in binary64 on a 15 km global mesh), to take a mean of identical columns.
+        if whole.shape != (int(own_pressure.shape[0]), int(nmesh)):
+            raise ValueError(f"whole-mesh interface pressure {whole.shape} does not match the host's "
+                             f"({int(own_pressure.shape[0])}, {int(nmesh)} mesh cells)")
+        column = np.asarray(whole[:, 0], dtype=np.float64)
+        b = column / column[0]
+        if type(own_pressure).__module__.split(".")[0] == "cupy":
+            import cupy as cp
+            return cp.asarray(b)
+        return b
+    if whole is not None:
+        pi = interface_pressure(own_pressure, nmesh=nmesh)
+        return pi.mean(axis=1) / pi[0].mean()
+    _refuse_a_rank(int(own_z_interface.shape[1]), nmesh, "interface heights (the drag's vertical coordinate)")
+    z = own_z_interface
+    zbar = (z - z[0]).mean(axis=1)
+    if type(z).__module__.split(".")[0] == "cupy":
+        import cupy as xp
+    else:
+        xp = np
+    return xp.exp(-zbar / DRAG_SCALE_HEIGHT_M)
 
 
 def cell_area(own, *, nmesh=None):

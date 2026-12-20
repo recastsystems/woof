@@ -531,6 +531,20 @@ def _stage_geog_as_fetch_geog_does(root, consumer):
     return root
 
 
+def test_doctor_asks_for_no_dataset_whose_licence_is_held_out(tmp_path):
+    """Breakage it prevents: doctor told every tree staged by `--datasets
+    wrf` to fetch the BNU soil pair, whose licence no one states."""
+
+    from woof import geog_assets
+
+    geog = _stage_geog_as_fetch_geog_does(tmp_path / "WPS_GEOG",
+                                          geog_assets.GEOG_CONSUMER_WRF)
+    checks = doctor._geog_tree_checks(geog)
+    assert {check.name: check for check in checks}["WPS_GEOG"].status == "verified"
+    assert not any("bnu_soiltype" in str(text) for check in checks
+                   for text in (check.detail, check.action))
+
+
 def test_the_mesh_row_goes_quiet_on_the_tree_fetch_geog_actually_stages(
         tmp_path, monkeypatch):
     """Doctor's own remedy has to clear doctor's own row.
@@ -942,6 +956,9 @@ def test_a_bridge_that_predates_the_contract_is_missing_not_ok(
                      # resolves through WOOF_ENSEMBLE_RENDERER, so it is
                      # off BRIDGE_ENV for the MPAS binaries' reason.
                      "rw_ensbatch",
+                     # The NBM snow ratio step (3.0.14 site rows) builds in the same
+                     # crate and resolves through the ensemble products, likewise.
+                     "rw_nbm_slr",
                      # The global globe packer (2.8.9) builds in tools/rustwx
                      # and resolves through WOOF_RW_GLOBE_PACK, likewise.
                      "rw_globe_pack",
@@ -2685,7 +2702,8 @@ def test_the_probe_does_not_wait_on_a_bridge_that_reads_stdin(tmp_path, monkeypa
     ok, evidence = doctor._exec_probe(fake)
     elapsed = time.perf_counter() - started
     assert ok, evidence
-    assert elapsed < 5.0, f"the probe took {elapsed:.1f} s"
+    # Half the probe's own timeout: a launch on a loaded host can take seconds, the wait on stdin takes them all.
+    assert elapsed < doctor._PROBE_TIMEOUT_S / 2, f"the probe took {elapsed:.1f} s"
     assert launches and all(call.get("stdin") == subprocess.DEVNULL for call in launches), launches
 
 
@@ -2776,9 +2794,13 @@ def test_quiet_loader_errors_restores_what_it_found():
 
     from woof import bridges as bridges_module
 
-    if os.name != "nt":
+    # No platform may turn a failed probe into a successful one.
+    failure = OSError("probe failed")
+    with pytest.raises(OSError) as raised:
         with bridges_module.quiet_loader_errors():
-            pass
+            raise failure
+    assert raised.value is failure
+    if os.name != "nt":
         return
     import ctypes
 

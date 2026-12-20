@@ -141,7 +141,10 @@ def test_the_gfs_recipe_on_small_cards_is_priced_from_its_runs():
         fit = price(cells, card=card)
         assert fit["required_free_mib"] < old * under
         assert fit["required_free_mib"] == pytest.approx(fit["forecast_admission_mib"], abs=0.5)
-        assert fit["fixed_step_runs"]["curve_price"]["required_free_mib"] == pytest.approx(old, abs=0.1)
+        # The curve price the fixed-step runs replace, kept in the receipt: 23,720 MiB on 0.7.0's rows; the plain
+        # suite's measured AR + core runs on a 96 GB card (ask E8, 301,378 cells) move the profile's measured excess
+        # over it by about 1 %.
+        assert fit["fixed_step_runs"]["curve_price"]["required_free_mib"] == pytest.approx(old, rel=0.02)
         assert fit["fits"]
 
 

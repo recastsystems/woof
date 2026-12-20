@@ -87,3 +87,45 @@ def test_the_tree_writer_keeps_one_set_after_a_nest_retires(tmp_path, monkeypatc
     assert len(sets) == 1, [(item.valid_time.isoformat(), sorted(item.members))
                             for item in sets]
     assert sorted(sets[0].members) == [1]
+
+
+def test_a_prepared_runner_started_alone_keeps_the_newest_set(monkeypatch):
+    """``woof sim`` and the two runners: one set unless a number was asked for or inherited."""
+    import os
+
+    from woof import prepared_domain_tree_forecast as tree
+    from woof import prepared_single_domain_forecast as single
+    from woof.resume import (KEEP_CHECKPOINTS_ENV, apply_retention_argument, checkpoint_retention,
+                              newest_set_by_default)
+
+    assert tree.main.__wrapped__ and single.main.__wrapped__
+
+    @newest_set_by_default
+    def main(argv):
+        apply_retention_argument(tree.build_parser().parse_args(
+            ["--prepared-root", "p", "--experiment-config", "e", "--experiment-config-sha256", "0" * 64,
+             "--outdir", "o", *argv]))
+        return checkpoint_retention()
+
+    monkeypatch.delenv(KEEP_CHECKPOINTS_ENV, raising=False)
+    assert main([]) == 1
+    assert main(["--keep-checkpoints", "4"]) == 4
+    assert main(["--keep-checkpoints", "0"]) is None
+    assert KEEP_CHECKPOINTS_ENV not in os.environ
+    monkeypatch.setenv(KEEP_CHECKPOINTS_ENV, "0")
+    assert main([]) is None
+    assert main(["--keep-checkpoints", "2"]) == 2
+    assert os.environ[KEEP_CHECKPOINTS_ENV] == "0"
+
+
+def test_named_checkpoints_all_stay_unless_a_number_was_asked_for(monkeypatch):
+    """``--checkpoint-at A,end`` writes two sets; the newest-one default removed A when ``end`` was whole."""
+    from woof.resume import KEEP_CHECKPOINTS_ENV, checkpoint_retention, retention_scope
+
+    monkeypatch.delenv(KEEP_CHECKPOINTS_ENV, raising=False)
+    with retention_scope(None, named="2024-05-25_19:00:00,end"):
+        assert checkpoint_retention() is None
+    with retention_scope(1, named="2024-05-25_19:00:00,end"):
+        assert checkpoint_retention() == 1
+    with retention_scope(None, named=None):
+        assert checkpoint_retention() == 1

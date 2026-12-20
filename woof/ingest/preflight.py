@@ -9,13 +9,13 @@ a model state, so ``woof check`` fails before GPU setup.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from fractions import Fraction
 import hashlib
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Mapping, Sequence
 
@@ -88,6 +88,14 @@ class CatalogFile:
     size: int
     product_id: str = ""
     provenance: str = ""
+    #: Where an installed or staged file was read from, when ``path`` names
+    #: it by its portable spelling (``woof/data/...``, ``WPS_GEOG/...``)
+    #: instead.  Never part of :meth:`as_dict`, so never part of an
+    #: identity: the folder woof or its static data is installed in says
+    #: nothing about the bytes a run read.  Kept only so
+    #: :meth:`InputCatalog.install_bound_run_provenance` can rebuild the
+    #: record a build before 3.0.17 wrote (see that method).
+    location: Path | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -98,6 +106,14 @@ class CatalogFile:
             "product_id": self.product_id,
             "provenance": self.provenance,
         }
+
+    def install_bound_dict(self) -> dict[str, object]:
+        """:meth:`as_dict` as builds before 3.0.17 spelled it: an installed
+        file under the absolute path it was read from on this machine."""
+        record = self.as_dict()
+        if self.location is not None:
+            record["path"] = str(self.location)
+        return record
 
 
 @dataclass(frozen=True)
@@ -239,11 +255,37 @@ class InputCatalog:
 
     @property
     def fingerprint(self) -> str:
-        payload = [item.as_dict() for item in sorted(
-            self.files, key=lambda item: (item.role, str(item.path))
-        )]
+        return self._fingerprint_of(self.files, CatalogFile.as_dict)
+
+    @staticmethod
+    def _fingerprint_of(files, spell) -> str:
+        records = [spell(item) for item in files]
+        payload = sorted(records, key=lambda record: (
+            record["role"], record["path"]))
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def install_bound_run_provenance(self) -> Mapping[str, object] | None:
+        """:attr:`run_provenance` as a build before 3.0.17 recorded it.
+
+        Those builds named each packaged table and GEOG index by the
+        absolute path it was read from, so the experiment fingerprint every
+        checkpoint carries bound the folder woof (and its static data) was
+        installed in, and a run could not resume under any other install.
+        They are named by their portable spelling now; this rebuilds the old
+        record for THIS install only, so a checkpoint an earlier build wrote
+        here still resumes after an upgrade in the same folder.  ``None``
+        when no file was renamed.
+        """
+
+        if not any(item.location is not None for item in self.files):
+            return None
+        return MappingProxyType({
+            **self.run_provenance,
+            "input_catalog_sha256": self._fingerprint_of(
+                self.files, CatalogFile.install_bound_dict),
+            "files": tuple(item.install_bound_dict() for item in self.files),
+        })
 
     @property
     def file_hashes(self) -> Mapping[str, str]:
@@ -437,8 +479,17 @@ class PreflightReport:
 
 def _catalog_file(role: str, path: Path, *, product_id: str = "",
                   provenance: str = "",
-                  identity_path: Path | None = None) -> CatalogFile:
+                  identity_path: Path | None = None,
+                  portable_name: str | None = None) -> CatalogFile:
+    """One hashed input.  ``portable_name`` names a file woof installs or
+    stages (a packaged table, a GEOG dataset) by its place inside that set
+    -- ``woof/data/...``, ``WPS_GEOG/...`` -- the same on every install, and
+    the absolute path it was read from is kept off the identity."""
     resolved = path.resolve()
+    if portable_name is not None:
+        return CatalogFile(role, PurePosixPath(portable_name),
+                           _sha256(resolved), resolved.stat().st_size,
+                           product_id, provenance, location=resolved)
     identity = (resolved if identity_path is None
                 else Path(identity_path).resolve())
     return CatalogFile(role, identity, _sha256(resolved),
@@ -579,7 +630,7 @@ def _build_input_catalog(case_data) -> tuple[InputCatalog,
     forcing_hashes: dict[Path, str] = {}
 
     def add_file(role: str, raw_path, *, provenance: str = "",
-                 identity_path=None) -> None:
+                 identity_path=None, portable_name=None) -> None:
         path = Path(raw_path)
         identity = Path(path if identity_path is None else identity_path)
         if not path.is_file():
@@ -592,6 +643,7 @@ def _build_input_catalog(case_data) -> tuple[InputCatalog,
             record = _catalog_file(
                 role, path, product_id=product_id if role == "forcing" else "",
                 provenance=provenance, identity_path=identity,
+                portable_name=portable_name,
             )
             files.append(record)
             if role == "forcing":
@@ -657,9 +709,13 @@ def _build_input_catalog(case_data) -> tuple[InputCatalog,
     # Catalog the packaged runtime tables and GEOG schemas.  Preflight adds
     # the exact footprint-intersecting tile hashes once the experiment grid is
     # available; hashing the entire 14+ GiB WPS tree is neither selection-aware
-    # nor useful.
-    for path in _table_files(case_data):
-        add_file("bundled_table", path)
+    # nor useful.  Each table is named by its package spelling and its
+    # bytes, never by the folder it was read from: this list is hashed into
+    # the experiment fingerprint every checkpoint carries, and an absolute
+    # path there refused every resume under another install (a second venv,
+    # another machine, a box) of the very same run.
+    for relative, path in _table_asset_map(case_data).items():
+        add_file("bundled_table", path, portable_name=f"woof/data/{relative}")
     geog_root = Path(case_data.geog_root)
     for name in getattr(case_data, "geog_datasets", _REQUIRED_GEOG):
         dataset_name = str(name)
@@ -667,7 +723,10 @@ def _build_input_catalog(case_data) -> tuple[InputCatalog,
             dataset_name = str(name)
         index = geog_root / dataset_name / "index"
         if index.is_file():
-            add_file("geog_index", index, provenance=f"dataset={dataset_name}")
+            # The GEOG tree sits wherever this machine staged it (the data
+            # home by default): named inside the tree, bound by its bytes.
+            add_file("geog_index", index, provenance=f"dataset={dataset_name}",
+                     portable_name=f"WPS_GEOG/{dataset_name}/index")
 
     entries = ()
     units: Mapping[str, str] = {}
@@ -1575,6 +1634,7 @@ def _check_geog(case_data, grid) -> tuple[list[PreflightIssue], list[str],
                     records.append(_catalog_file(
                         "geog_tile", tile,
                         provenance=f"dataset={name};window={window}",
+                        portable_name=f"WPS_GEOG/{name}/{tile.name}",
                     ))
                 except Exception as exc:
                     issues.append(PreflightIssue(
@@ -1728,7 +1788,8 @@ def _check_tables(case_data, exp=None) -> tuple[list[PreflightIssue], list[str]]
             if path is None or not present.get(path):
                 continue
             try:
-                with netCDF4.Dataset(path) as dataset:
+                from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+                with netcdf4_session(), netCDF4.Dataset(path) as dataset:
                     for dim, size in dimensions.items():
                         actual = (len(dataset.dimensions[dim])
                                   if dim in dataset.dimensions else None)

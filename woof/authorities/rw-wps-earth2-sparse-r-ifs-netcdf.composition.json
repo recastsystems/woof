@@ -7,7 +7,7 @@
     "physical_analysis_surface": {
       "source_id": "earth2-ifs-physical-analysis-donor",
       "mapping_role": "physical_analysis_surface_mapping",
-      "mapping_sha256": "ac39bd4c9a59a5bc2e7fded1863d70c8bcb4e163367c6b187f62ca8bbc5cbb04",
+      "mapping_sha256": "4ab9f09a7197013518f485bc613fd8cd49a826647b91de98f2bfd1e1289fcee3",
       "data_role": "physical_analysis_surface_data",
       "provenance_role": "physical_analysis_surface_provenance",
       "fields": [
@@ -19,7 +19,6 @@
         "soil_temperature",
         "volumetric_soil_moisture",
         "sea_surface_temperature",
-        "sea_ice_fraction",
         "snow_water_equivalent",
         "air_temperature",
         "eastward_wind",
@@ -61,6 +60,18 @@
           }
         }
       }
+    },
+    "seaice": {
+      "source_id": "earth2-gfs-physical-analysis-donor",
+      "mapping_role": "seaice_mapping",
+      "mapping_sha256": "e24542b3a9747c37614451d29eb4047b5f17f6068e3e63c299a2cc5367d8d8a1",
+      "data_role": "seaice_data",
+      "provenance_role": "seaice_provenance",
+      "fields": [
+        "sea_ice_fraction"
+      ],
+      "grid_alignment": "nearest_coordinate",
+      "time_alignment": "source_cycle_analysis_broadcast"
     }
   },
   "soil_layers": {

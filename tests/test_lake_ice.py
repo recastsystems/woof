@@ -207,7 +207,7 @@ def test_the_gfs_policy_defaults_to_observed_and_keeps_wps(tmp_path):
 def test_the_decision_receipt_carries_no_wall_time(monkeypatch, tmp_path):
     """The receipt is bound into the prepared cache's source identity.
 
-    THE BREAKAGE (run_515470d250a1060a, 2026-10-26): it carried the
+    THE BREAKAGE (the recorded run, 2026-10-26): it carried the
     sampling wall time, so two preparations of the same inputs differed
     (0.082 vs 0.08 s) and a checkpoint resume's forcing continuation
     refused with "continuation changes its immutable prepared head cache".

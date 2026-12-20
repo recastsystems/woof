@@ -1048,7 +1048,8 @@ def test_an_impossible_vertical_grid_is_refused_for_28():
 
     with pytest.raises(PhysicsVerticalPreflightError,
                        match="Thompson aerosol-aware microphysics"):
-        validate_resolved_physics_vertical_levels(_cfg(nz=400))
+        # 1024 levels since 3.0.18 (woof.core.thompson_deep).
+        validate_resolved_physics_vertical_levels(_cfg(nz=1100))
 
 
 def test_the_direct_hierarchy_path_knows_28():

@@ -506,6 +506,8 @@ def _transient_edge_launch(cp, f, tend, mut, c1, c2, factor, dt, opt,
 
 
 def _fork_edge_states(cp, slopeopt):
+    from dataclasses import replace
+
     from woof.core.moist import SPECIES
     from woof.verify.npref import random_acoustic_state
 
@@ -523,12 +525,9 @@ def _fork_edge_states(cp, slopeopt):
             field[...] = cp.float32(index) * cp.float32(1.0e-9) * values
             getattr(state, name + "0")[...] = field
         states.append(state)
-    cfg = RunConfig(**{**cfg0.__dict__, "diff_6th_opt": 2,
-                       "diff_6th_factor": 0.12,
-                       "diff_6th_form": "noaa_wrf39",
-                       "diff_6th_factor2": 0.04, "specified": True,
-                       "diff_6th_slopeopt": slopeopt,
-                       "diff_6th_thresh": 0.05})
+    cfg = replace(cfg0, diff_6th_opt=2, diff_6th_factor=0.12,
+                  diff_6th_form="noaa_wrf39", diff_6th_factor2=0.04,
+                  specified=True, diff_6th_slopeopt=slopeopt, diff_6th_thresh=0.05)
     assert states[0].phb.ndim == 3
     return states, cfg
 

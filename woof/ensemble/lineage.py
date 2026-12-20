@@ -4,6 +4,7 @@ from collections import Counter
 from copy import deepcopy
 import json
 import math
+import re
 from pathlib import Path
 
 SCHEMA = "gpuwm-member-provenance.v2"
@@ -118,6 +119,12 @@ def _receipt_member(receipt, source_member):
     selected = [index for index, member in enumerate(members) if str(member) == str(source_member)]
     if not selected and source_member is None and len(members) == 1:
         selected = [0]
+    if not selected and re.fullmatch(r"n[0-9]{4,10}", str(source_member)):
+        # An Earth-2 member named by its noise id: the fetch member drawn from that seed.
+        seed = int(str(source_member)[1:])
+        selected = sorted({index for index, member in enumerate(members)
+                           for frame in (receipt.get("runner") or {}).get("files", ())
+                           if str(frame["member"]) == str(member) and frame.get("seed") == seed})
     if len(selected) != 1:
         raise ValueError("parent fetch receipt must identify exactly one source member")
     index = selected[0]

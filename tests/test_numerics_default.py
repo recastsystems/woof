@@ -12,7 +12,9 @@ def _fresh(monkeypatch, **env):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     import woof.numerics as numerics
-    numerics._mode = None
+    # Preserve any policy bound by the caller, even if an assertion fails.
+    monkeypatch.setattr(numerics, "_mode", None)
+    monkeypatch.setattr(numerics, "_STATE", numerics._STATE.copy())
     return numerics
 
 
@@ -22,7 +24,6 @@ def test_default_is_fast_and_drops_only_the_no_contraction_request(monkeypatch):
     assert numerics.effective_options(("-std=c++17", "--fmad=false", "--ftz=false")) == \
         ("-std=c++17", "--ftz=false")
     assert numerics.effective_options(("-fmad=false",)) == ()
-    numerics._mode = None
 
 
 def test_strict_preserves_options_and_wrf_exact_normalizes_before_lookup(monkeypatch):
@@ -37,7 +38,6 @@ def test_strict_preserves_options_and_wrf_exact_normalizes_before_lookup(monkeyp
     assert numerics.effective_options(tuple_) == wrf_exact.effective_options(tuple_)
     assert numerics.effective_options(numerics.effective_options(tuple_)) == \
         numerics.effective_options(tuple_)
-    numerics._mode = None
 
 
 def test_strict_preserves_unit_controls_and_wrf_exact_normalizes_before_lookup(monkeypatch):
@@ -53,10 +53,12 @@ def test_strict_preserves_unit_controls_and_wrf_exact_normalizes_before_lookup(m
     assert numerics.effective_options(tuple_) == wrf_exact.effective_options(tuple_)
     assert numerics.effective_options(numerics.effective_options(tuple_)) == \
         numerics.effective_options(tuple_)
-    numerics._mode = None
 
 
 def test_compile_boundary_hook(monkeypatch):
+    # The synthetic compiler has no engine image pack. The first engine
+    # compile and its image bridge are tested separately.
+    monkeypatch.delitem(sys.modules, "woof.core.state", raising=False)
     numerics = _fresh(monkeypatch)
     seen = []
 
@@ -72,7 +74,6 @@ def test_compile_boundary_hook(monkeypatch):
     compiler._compile_with_cache_cuda("src", ("-std=c++17", "--fmad=false"))
     Program().compile(("--fmad=false", "--ftz=false"))
     assert seen == [("cache", ("-std=c++17",)), ("program", ("--ftz=false",))]
-    numerics._mode = None
 
 
 def test_an_engine_process_sends_its_first_cupy_compile_through_the_image_bridge(monkeypatch):
@@ -110,7 +111,6 @@ def test_an_engine_process_sends_its_first_cupy_compile_through_the_image_bridge
     compiler._compile_with_cache_cuda("missing", ())
     assert seen == [("compiled", "before an engine state"), ("served", "held"), ("served", "held"),
                     ("compiled", "missing")]
-    numerics._mode = None
 
 
 def test_import_gpuwm_does_not_import_cupy():
@@ -127,10 +127,12 @@ def test_preparation_identity_keeps_contraction_disabled_in_fast_mode(monkeypatc
     assert numerics.mode() == "fast"
     assert numerics.effective_options(options) == options
     assert numerics.effective_options(numerics.effective_options(options)) == options
-    numerics._mode = None
 
 
 def test_strict_preserves_final_compiler_options_on_hip(monkeypatch):
+    # The synthetic compiler has no engine image pack. The first engine
+    # compile and its image bridge are tested separately.
+    monkeypatch.delitem(sys.modules, "woof.core.state", raising=False)
     monkeypatch.setenv("WOOF_BACKEND", "amd")
     numerics = _fresh(monkeypatch, GPUWM_NUMERICS="strict")
     seen=[]
@@ -141,7 +143,6 @@ def test_strict_preserves_final_compiler_options_on_hip(monkeypatch):
     numerics.install(compiler)
     Program().compile(("--fmad=true","--ftz=true","--prec-div=false","--prec-sqrt=false"))
     assert seen==[("--fmad=true","--ftz=true","--prec-div=false","--prec-sqrt=false")]
-    numerics._mode=None
 
 
 def test_hip_rawmodule_matches_cupy_ftz_append_but_direct_compile_does_not(monkeypatch):

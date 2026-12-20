@@ -262,8 +262,49 @@ def binary64_dycore_mode():
                 setattr(mod, "require_resident_array", orig_req)
 
 
-def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
-    """Deep-clone a dycore/geometry object graph promoting every float32 array & dtype to float64."""
+class _OnHost:
+    """A card array of the window as built, kept on the host until :class:`F64ComparisonShadow` is made from it."""
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+
+def hold_window(window) -> dict[str, Any]:
+    """The window's dynamics and geometry as built, with every card array copied to the host: what
+    :class:`F64ComparisonShadow` is made from when its forwards are wanted only after the reverse.
+    THE BREAKAGES THIS PREVENTS: cloned after the recorded forward the binary64 forward steps to NaN (120 km, 2 Dec 2026),
+    and cloned before it the clone sits on the card through the whole reverse, where the window's price has no room for it."""
+    memo: dict[int, Any] = {}
+    return {name: promote_tree_f64(getattr(window, name), memo, hold=True) for name in ("dycore", "phys_geom", "prep_geom")}
+
+
+def held_bytes(obj: Any, seen: set | None = None) -> int:
+    """The host memory of a :func:`hold_window` graph (bytes), each array once."""
+    seen = set() if seen is None else seen
+    if id(obj) in seen:
+        return 0
+    seen.add(id(obj))
+    if isinstance(obj, _OnHost):
+        return int(obj.value.nbytes)
+    if isinstance(obj, np.ndarray):
+        return int(obj.nbytes)
+    if isinstance(obj, Mapping):
+        return sum(held_bytes(v, seen) for v in obj.values())
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        return sum(held_bytes(v, seen) for v in obj)
+    if callable(obj) or isinstance(obj, (type, types.ModuleType)) or hasattr(obj, "raw_kernel"):
+        return 0
+    inside = list(getattr(obj, "__dict__", {}).values())
+    for cls in type(obj).__mro__:
+        slots = getattr(cls, "__slots__", ())
+        inside += [getattr(obj, n) for n in ((slots,) if isinstance(slots, str) else slots) if hasattr(obj, n)]
+    return sum(held_bytes(v, seen) for v in inside)
+
+
+def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None, *, hold: bool = False) -> Any:
+    """Deep-clone a dycore/geometry object graph promoting every float32 array & dtype to float64.  ``hold``: clone it as it
+    is, each card array as a host copy (:class:`_OnHost`), which a later promotion puts on the card in float64."""
     cp = _cp()
     if memo is None:
         memo = {}
@@ -271,6 +312,18 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
     if oid in memo:
         return memo[oid]
 
+    if isinstance(obj, _OnHost):
+        res = cp.asarray(obj.value, dtype=cp.float64 if obj.value.dtype == _REAL_F32 else obj.value.dtype)
+        memo[oid] = res
+        return res
+    if hold and isinstance(obj, cp.ndarray):
+        res = memo[oid] = _OnHost(np.ascontiguousarray(cp.asnumpy(obj)))
+        return res
+    if hold and isinstance(obj, np.ndarray):
+        res = memo[oid] = obj.copy()
+        return res
+    if hold and isinstance(obj, (_REAL_F32_TYPE, np.dtype, cp.dtype)):
+        return obj
     if isinstance(obj, cp.ndarray):
         res = cp.ascontiguousarray(obj.astype(cp.float64)) if obj.dtype == _REAL_F32 else obj.copy()
         memo[oid] = res
@@ -286,11 +339,11 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
     if isinstance(obj, (int, float, str, bytes, bool, type(None))):
         return obj
     if isinstance(obj, tuple):
-        res = tuple(promote_tree_f64(x, memo) for x in obj)
+        res = tuple(promote_tree_f64(x, memo, hold=hold) for x in obj)
         memo[oid] = res
         return res
     if isinstance(obj, list):
-        res = [promote_tree_f64(x, memo) for x in obj]
+        res = [promote_tree_f64(x, memo, hold=hold) for x in obj]
         memo[oid] = res
         return res
     if isinstance(obj, dict):
@@ -301,14 +354,14 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
         for k, v in obj.items():
             if isinstance(v, (cp.RawKernel, _F64WrappedKernel)) or hasattr(k, "raw_kernel"):
                 continue
-            res[k] = promote_tree_f64(v, memo)
+            res[k] = promote_tree_f64(v, memo, hold=hold)
         return res
     if isinstance(obj, (set, frozenset)):
-        res = type(obj)(promote_tree_f64(x, memo) for x in obj)
+        res = type(obj)(promote_tree_f64(x, memo, hold=hold) for x in obj)
         memo[oid] = res
         return res
     if isinstance(obj, types.MappingProxyType):
-        res = types.MappingProxyType({k: promote_tree_f64(v, memo) for k, v in obj.items()})
+        res = types.MappingProxyType({k: promote_tree_f64(v, memo, hold=hold) for k, v in obj.items()})
         memo[oid] = res
         return res
     if callable(obj) or isinstance(obj, (type, types.ModuleType)) or hasattr(obj, "raw_kernel"):
@@ -319,7 +372,7 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
         inst = object.__new__(cls)
         memo[oid] = inst
         for f in dataclasses.fields(obj):
-            object.__setattr__(inst, f.name, promote_tree_f64(getattr(obj, f.name), memo))
+            object.__setattr__(inst, f.name, promote_tree_f64(getattr(obj, f.name), memo, hold=hold))
         return inst
     if hasattr(obj, "__dict__"):
         cls = type(obj)
@@ -330,7 +383,7 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
             return obj
         memo[oid] = inst
         for k, v in obj.__dict__.items():
-            object.__setattr__(inst, k, promote_tree_f64(v, memo))
+            object.__setattr__(inst, k, promote_tree_f64(v, memo, hold=hold))
         return inst
     if hasattr(obj, "__slots__"):
         cls = type(obj)
@@ -346,7 +399,7 @@ def promote_tree_f64(obj: Any, memo: dict[int, Any] | None = None) -> Any:
                 slots = (slots,)
             for sl in slots:
                 if hasattr(obj, sl):
-                    object.__setattr__(inst, sl, promote_tree_f64(getattr(obj, sl), memo))
+                    object.__setattr__(inst, sl, promote_tree_f64(getattr(obj, sl), memo, hold=hold))
         return inst
     return obj
 
@@ -379,6 +432,10 @@ class TempoPhase2F64:
         self.g = float(c.G)
         self.rcp = float(c.RCP)
         self.p0 = float(c.P0)
+        self.call = 0                  # how many times this forward run has called it (the run sets it to 0)
+
+    #: the switches every call takes, where a check holds them (:class:`HeldSwitches`); None: each run takes its own
+    switches: HeldSwitches | None = None
 
     def release(self) -> None:
         cp = _cp()
@@ -407,7 +464,8 @@ class TempoPhase2F64:
         th = th0.copy()
         sfc = {k: cp.zeros(ncol, dtype=cp.float64) for k in P2.SURFACE}
         logs = [] if log_branches else None
-        for _ in range(self.n_sub):
+        held = None if log_branches else self.switches
+        for sub in range(self.n_sub):
             f = {"t": th * pii64, "p": p64, "w": w64, "dz": dz64}
             for k in P2.SPECIES:
                 f[k] = q64[k]
@@ -425,6 +483,8 @@ class TempoPhase2F64:
                         "bcap": rec.get("bcap", 0), "icap": rec.get("icap", 0),
                         "counts": rec.get("counts"),
                     })
+                elif held is not None:
+                    rec = held.record(self.tw, fields, self.ctx, c0, c1, (self.call, sub))
                 else:
                     rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), keep=False)
                 y = rec["yout"]
@@ -441,6 +501,7 @@ class TempoPhase2F64:
             for k in P2.SURFACE[:4]:
                 sfc[k] += osfc[k]
             sfc["frozen_fraction"] = osfc["frozen_fraction"]
+        self.call += 1
         lim = float(self.mp_tend_lim * self.dt)
         mpten = cp.maximum(-lim, cp.minimum(lim, th - th0))
         theta_out = th0 + mpten
@@ -482,13 +543,149 @@ def _record_radii_f64(op, k: int, atm_c: Mapping[str, Any], scal_c: Mapping[str,
     op._radii_rec = (rec, th, pii, p, ex, nz, n)
 
 
+class _NoLog:
+    """Stands for a log the twin is not to replay: it runs free and writes its own."""
+    class data:
+        ptr = 0
+
+
+class HeldSwitches:
+    """The microphysics' switches and table indices as the first run inside :meth:`kept` took them, taken by every later one.
+    The tangent and the reverse hold them, so this is the forward they are the derivative of.
+
+    THE BREAKAGE THIS PREVENTS (240 km, 19 Dec 2026): a 1e-9 K change of the start switched 3,195 of 10,242 columns in TEMPO
+    and took the lowest levels' rain in one of them from nothing to 2.6e-5 kg/kg, so J moved by 1e-4 Pa however small the
+    change, and no size could say whether the derivative was right. The largest part is the fall speeds' test for rain: the
+    sedimentation leaves a level with none on its floor, 1e-12 kg m-3 exactly, and the last digit decides whether it is above.
+    Moved off the floor, that test alone takes the columns whose rain jumps from 138 to 52; the rest is other tests of the
+    scheme, not traced. With every switch held the same change moves no field by more than 3e-8 of its largest value.
+
+    A column whose state has left the switches' own (its cloud gone where the first run had one) can be asked for what is not a
+    number. It takes its own switches for that call and is counted in ``own``. THE BREAKAGE THIS PREVENTS (120 km, 15 steps,
+    19 Dec 2026): 2 of 40,962 columns stopped every forward of the check, at 1e-5 K down to 1e-8 K, and nothing was read.
+
+    Kept on the host, each column only as many words as it has switches (79 MiB for 2 steps of 10,242 columns;
+    the door's host price counts it, gfs_v17_door.HOST held_mib_per_cell_step)."""
+
+    def __init__(self):
+        self.logs: dict[tuple, dict[str, Any]] = {}
+        self.own = 0                                   # column calls that could not follow the held switches
+
+    @contextlib.contextmanager
+    def kept(self):
+        before = TempoPhase2F64.switches
+        TempoPhase2F64.switches = self
+        try:
+            yield self
+        finally:
+            TempoPhase2F64.switches = before
+
+    def record(self, tw, fields: Mapping[str, Any], ctx, c0: int, c1: int, at: tuple) -> dict:
+        cp, cols = _cp(), np.arange(c0, c1, dtype=np.int32)
+        log = self.logs.get((at, c0, c1))
+        if log is None:
+            # one run that counts them and one that writes them down: the twin's own log also builds its whole tape
+            first = tw.record(fields, ctx, cols, keep=False, log_branches=True)
+            rec = tw.record(fields, ctx, cols, keep=False, log_branches=True,
+                            replay={"bcap": first["bcap"], "icap": first["icap"], "br": _NoLog, "il": _NoLog})
+            self.logs[(at, c0, c1)] = {
+                "bcap": int(first["bcap"]), "icap": int(first["icap"]),
+                "br": _pack_columns(rec["br"], (np.asarray(rec["counts"])[:, 1] + 31) // 32),
+                "il": _pack_columns(rec["il"], np.asarray(rec["counts"])[:, 2])}
+            return rec
+        rec = tw.record(fields, ctx, cols, keep=False, log_branches=True, replay={
+            "bcap": log["bcap"], "icap": log["icap"],
+            "br": cp.asarray(_unpack_columns(log["br"], (log["bcap"] + 31) // 32 + 1)),
+            "il": cp.asarray(_unpack_columns(log["il"], log["icap"] + 1))})
+        good = cp.isfinite(rec["yout"]).all(axis=0)
+        lost = np.flatnonzero(~(good if isinstance(good, np.ndarray) else cp.asnumpy(good)))
+        if lost.size:
+            rec["yout"][:, cp.asarray(lost)] = tw.record(fields, ctx, cols[lost], keep=False)["yout"]
+            self.own += int(lost.size)
+        return rec
+
+
+def _pack_columns(a, words: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(words, columns) as the words each column uses, column after column."""
+    a = np.asarray(a if isinstance(a, np.ndarray) else _cp().asnumpy(a))
+    return a.T[np.arange(a.shape[0]) < words[:, None]], words.astype(np.int32)
+
+
+def _unpack_columns(packed: tuple[np.ndarray, np.ndarray], rows: int) -> np.ndarray:
+    data, words = packed
+    out = np.zeros((words.size, rows), data.dtype)
+    out[np.arange(rows) < words[:, None]] = data
+    return np.ascontiguousarray(out.T)
+
+
+class HeldCloudDraw:
+    """The radiation's random cloud sub-columns as the first run inside :meth:`kept` took them, handed to every later one.
+
+    A sub-column is cloudy where a fixed random number is under the cloud fraction, so a forward that draws again is a
+    staircase in everything that moves the cloud fraction. The tangent and the reverse hold the sub-columns, and this is
+    the forward they are the derivative of (woof.ad.gfs_v17.radiation.step.HeldSampling says the same of the one step).
+    Kept on the host by mesh cell: a later run may work in chunks of another width.
+
+    What it changes, measured (240 km, 2 steps, 19 Dec 2026): at 1e-3 K the forward gives 0.984 of the gradient's prediction
+    with them held and 0.975 drawn again; from 1e-9 to 1e-4 K the two read the same."""
+
+    def __init__(self):
+        self.masks: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+    @contextlib.contextmanager
+    def kept(self):
+        from woof.ad.gfs_v17.radiation import step as RSM
+        draw = RSM.run_forward
+
+        def run_forward(f, *, ctx, radii, **kw):
+            if kw.get("sampling") is None:
+                kw["sampling"] = _CloudDrawOfAChunk(self, ctx, int(f[RSM.TRC].shape[2]))
+            return draw(f, ctx=ctx, radii=radii, **kw)
+        RSM.run_forward = run_forward
+        try:
+            yield self
+        finally:
+            RSM.run_forward = draw
+
+
+class _CloudDrawOfAChunk:
+    """One chunk's radiation step of a :class:`HeldCloudDraw`, with the three calls the engine makes of a HeldSampling."""
+
+    def __init__(self, held: HeldCloudDraw, ctx: Mapping[str, Any], ncol: int):
+        cells = ctx.get("cells")
+        self.cells = np.arange(ncol) if cells is None else np.asarray(cells, np.int64)
+        self.mesh, self.valid, self.held, self.at = int(ctx.get("nmesh") or ncol), str(ctx["valid"]), held, 0
+
+    def _begin(self) -> None:
+        self.at = 0
+
+    def _end(self) -> None:
+        pass
+
+    def _launch(self, fn, grid, block, args) -> None:
+        out, key = args[-1], (self.valid, self.at)
+        self.at += 1
+        words = int(out.size) // self.cells.size
+        masks, have = self.held.masks.setdefault(
+            key, (np.zeros((self.mesh, words), out.dtype), np.zeros(self.mesh, bool)))
+        if have[self.cells].all():
+            kept = masks[self.cells].reshape(out.shape)
+            out[...] = kept if isinstance(out, np.ndarray) else _cp().asarray(kept)
+            return
+        fn(grid, block, args)
+        masks[self.cells] = (out if isinstance(out, np.ndarray) else _cp().asnumpy(out)).reshape(-1, words)
+        have[self.cells] = True
+
+
 class F64ComparisonShadow:
     """Lazy binary64 shadow of a :class:`woof.hex.ad.gfs_v17_window.Window` for comparison forwards."""
 
-    def __init__(self, window):
+    def __init__(self, window, built: Mapping[str, Any] | None = None):
+        """``built``: the window as :func:`hold_window` kept it, when a forward has been recorded since."""
         cp = _cp()
         self.window = window
-        dyc = window.dycore
+        made = built or {name: getattr(window, name) for name in ("dycore", "phys_geom", "prep_geom")}
+        dyc = made["dycore"]
         bc = getattr(dyc, "cache", None)
         f64_cache = F64ShadowKernelCache(
             getattr(bc, "base_options", ("-std=c++17", "--fmad=false")),
@@ -552,8 +749,8 @@ class F64ComparisonShadow:
                 return factors
             horiz64._w_mixing_geometry_v841 = _w_mixing_geometry_f64
 
-        self.phys_geom64 = promote_tree_f64(window.phys_geom, memo)
-        self.prep_geom64 = promote_tree_f64(window.prep_geom, memo)
+        self.phys_geom64 = promote_tree_f64(made["phys_geom"], memo)
+        self.prep_geom64 = promote_tree_f64(made["prep_geom"], memo)
         if hasattr(self.prep_geom64, "sealed_device_bytes"):
             sbytes = sum(
                 int(getattr(self.prep_geom64, f"_sealed_{nm}").nbytes)
@@ -566,6 +763,7 @@ class F64ComparisonShadow:
 
         self.phase2_64 = TempoPhase2F64(window.phase2) if window.phase2 is not None else None
         self._step0_cache: dict[str, dict[str, Any]] = {}
+        self.forward_columns_found: int | None = None    # a physics chunk the card had room for, once one did not fit
 
     @staticmethod
     def _state_fingerprint(snap: Mapping[str, Any]) -> str:
@@ -600,7 +798,24 @@ class F64ComparisonShadow:
         cache_step0_phase1: bool = False,
         branch_record=None,
     ) -> dict[str, np.ndarray]:
-        """Run ``nsteps`` coupled gfs_v17 steps end-to-end in pure binary64."""
+        """Run ``nsteps`` coupled gfs_v17 steps end-to-end in pure binary64, the physics in chunks as wide as the card
+        has room for.  A branch record and the kept first step are by chunk, so those runs keep the window's own."""
+        run = lambda: self._forward_from(x_start, nsteps, tendency_transform=tendency_transform,
+                                         cache_step0_phase1=cache_step0_phase1, branch_record=branch_record)
+        if branch_record is not None or cache_step0_phase1:
+            return run()
+        from .gfs_v17_window import in_wide_chunks
+        return in_wide_chunks(self.window.physics_op, int(self.dycore64.atmosphere.state.rho.shape[1]), self, run)
+
+    def _forward_from(
+        self,
+        x_start: Mapping[str, Any],
+        nsteps: int,
+        *,
+        tendency_transform: Callable[[dict], dict] | None = None,
+        cache_step0_phase1: bool = False,
+        branch_record=None,
+    ) -> dict[str, np.ndarray]:
         cp = _cp()
         from ..cuda_physics_v841 import (
             CudaPhaseOneExecutionProvenanceV841,
@@ -618,6 +833,8 @@ class F64ComparisonShadow:
         dt = float(win.dt)
         nlev, ncells = tuple(self.dycore64.atmosphere.state.rho.shape)
         _MISSING = object()
+        if self.phase2_64 is not None:
+            self.phase2_64.call = 0
         kept = (
             op.keep, op.ck_atm, op.ck_scal, op.ck_pool,
             dict(op.carried), op.sigma, op._record_radii,
@@ -629,7 +846,10 @@ class F64ComparisonShadow:
         )
         op.keep = False
         op._branch_recorder = branch_record
-        op._record_radii = lambda k, ac, sc, dt_: _record_radii_f64(op, k, ac, sc, dt_)
+        # THE BREAKAGE THIS PREVENTS (releases 0.7.6 to 0.7.12): the window calls its radii with keep_record, this
+        # stand-in did not take it, and every --check-precision f64 run over land radii stopped with a TypeError at its
+        # first comparison forward.  It keeps no tape either way.
+        op._record_radii = lambda k, ac, sc, dt_, *, keep_record=False: _record_radii_f64(op, k, ac, sc, dt_)
         lagged64 = None
         s0_key = self._state_fingerprint(x_start) if cache_step0_phase1 else None
         try:
@@ -767,7 +987,9 @@ class F64ComparisonShadow:
                         )
                         branch_record.record_tempo_step(int(k), rec2, ncells, int(self.phase2_64.tile))
                     else:
-                        rec2 = self.phase2_64.forward(prep2.th_p, prep2.pres_p, prep2.z_p, prep2.w_p, sp_in)
+                        rec2 = C.in_wide_tiles(
+                            self.phase2_64, getattr(win, "phase2_forward_tile", 0) or self.phase2_64.tile,
+                            lambda: self.phase2_64.forward(prep2.th_p, prep2.pres_p, prep2.z_p, prep2.w_p, sp_in))
                     with binary64_dycore_mode():
                         prep2.th_p[...] = rec2["theta"]
                         for kk in T_SPECIES:

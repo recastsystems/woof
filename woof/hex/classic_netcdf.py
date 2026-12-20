@@ -23,7 +23,7 @@ metadata and every variable this reader does not handle, as before.
 from __future__ import annotations
 
 import os
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 import struct
@@ -251,6 +251,13 @@ def read_variables(path: str | Path, names: Iterable[str], table: Mapping[str, E
 _ROW_BLOCK = 1 << 16
 
 
+def _take_rows(holder: list[np.ndarray], indexes: np.ndarray, out: np.ndarray) -> None:
+    """``out[:] = holder[0][indexes]`` (rows clipped as ``np.take(mode="clip")``); the words are reached through
+    ``holder`` so that no task argument keeps the mmap-backed array alive (``read_rows``)."""
+
+    np.take(holder[0], indexes, 0, out, "clip")
+
+
 def read_rows(path: str | Path, names: Iterable[str], table: Mapping[str, Extent],
               rows: Mapping[str, np.ndarray], *, workers: int) -> dict[str, np.ndarray]:
     """Only the rows ``rows[name]`` (axis 0, after a one-record file's record axis) of each named variable.
@@ -290,18 +297,31 @@ def read_rows(path: str | Path, names: Iterable[str], table: Mapping[str, Extent
             result = np.empty((indexes.size,) + shape[1:], dtype=stored)
             if indexes.size and count:
                 mapping = mmap.mmap(fd, length, offset=start, access=mmap.ACCESS_READ)
+                # THE BREAKAGE THIS PREVENTS (2 March 2012 Kentucky 1 km nest, two rank processes, woof hex 0.7.11 on
+                # CPython 3.14t, 18 Dec 2026): ``pool.submit(np.take, words, ...)`` put the mmap-backed array in each
+                # task's argument tuple.  The tuple is made on this thread and freed on the worker thread after the
+                # future is already resolved, so ``words`` could still be alive when ``mapping.close()`` ran, which
+                # stopped rank 0 at its first boundary read with "BufferError: cannot close exported pointers exist".
+                # On a free-threaded build the worker's release of a reference this thread owns is queued back to this
+                # thread (biased reference counting), so the array outlived the close on nearly every read.  The
+                # tasks now carry a holder that this thread empties, so the only reference to the words is this
+                # thread's own and the close always finds no export.
+                holder: list[np.ndarray] = []
+                futures: list[Future[Any]] = []
                 try:
                     if hasattr(mapping, "madvise") and hasattr(mmap, "MADV_WILLNEED"):
                         mapping.madvise(mmap.MADV_WILLNEED)
-                    words = np.frombuffer(mapping, dtype=stored, count=count,
-                                          offset=extent.begin - start).reshape(shape)
-                    futures = [pool.submit(np.take, words, indexes[block:block + _ROW_BLOCK], 0,
-                                           result[block:block + _ROW_BLOCK], "clip")
+                    holder.append(np.frombuffer(mapping, dtype=stored, count=count,
+                                                offset=extent.begin - start).reshape(shape))
+                    futures = [pool.submit(_take_rows, holder, indexes[block:block + _ROW_BLOCK],
+                                           result[block:block + _ROW_BLOCK])
                                for block in range(0, indexes.size, _ROW_BLOCK)]
                     for future in futures:
                         future.result()
-                    del futures, words
                 finally:
+                    wait(futures)       # every task has returned (a failed one included) before the words are dropped
+                    holder.clear()
+                    del futures
                     mapping.close()
             if native != stored:
                 result.byteswap(inplace=True)

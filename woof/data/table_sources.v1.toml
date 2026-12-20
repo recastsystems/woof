@@ -14,13 +14,8 @@ bytes = 35288
 sha256 = "f2b8d3916560f9046f89f8ac5f32c5292a1800498fd75301e422f147c82a3dbd"
 url = "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/CCN_ACTIVATE.BIN"
 
-[[source]]
-filename = "qr_acr_qsV2.dat"
-version = "classic-wrf-4.6.1"
-bytes = 43764288
-sha256 = "47350be20bd59c9f31378dd5805ce7d35fd14bebcfafb4ade56626f6eed818d7"
-url = "https://github.com/recastsystems/arwen/releases/download/v1.0.0/qr_acr_qsV2.dat"
-
+# qr_acr_qsV2.dat was never attached to the v1.0.0 GitHub release (404 on 2026-12-18); the package
+# and the mirror serve it.
 [[source]]
 filename = "qr_acr_qsV2.dat"
 version = "classic-wrf-4.6.1"
@@ -35,13 +30,8 @@ bytes = 43764288
 sha256 = "47350be20bd59c9f31378dd5805ce7d35fd14bebcfafb4ade56626f6eed818d7"
 url = "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/qr_acr_qsV2.dat"
 
-[[source]]
-filename = "thompson_aux_tables.dat"
-version = "classic-wrf-4.6.1"
-bytes = 6164536
-sha256 = "a1bda803cdb53aedce8a2970c04c355fad19e3744398e1c9b13a876f09730547"
-url = "https://github.com/recastsystems/arwen/releases/download/v1.0.0/thompson_aux_tables.dat"
-
+# thompson_aux_tables.dat was never attached to the v1.0.0 GitHub release (404 on 2026-12-18); the package
+# and the mirror serve it.
 [[source]]
 filename = "thompson_aux_tables.dat"
 version = "classic-wrf-4.6.1"

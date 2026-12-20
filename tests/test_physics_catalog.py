@@ -98,7 +98,7 @@ def test_a_pbl_choice_brings_the_surface_layer_it_needs():
 
 
 @pytest.mark.parametrize("suite, family, choice, follows", [
-    # U-E4 (customer run_5f83d3dcf5f1cec3): each of these was refused at
+    # U-E4 (a recorded run): each of these was refused at
     # every source and spacing because the choice left behind a part of the
     # suite that belonged to the scheme it replaced.
     ("thompson-mp8-ysu-mm5-noah-rrtmg-legacy-v1", "pbl", "myj", {"sf_sfclay_physics": 2}),
@@ -392,8 +392,24 @@ def test_a_mix_written_under_a_new_name_takes_its_companion_namelist(tmp_path):
     assert not (tmp_path / "taken.toml").exists()
     assert (tmp_path / "taken.namelist.wps").read_text() == "someone else's\n"
     (tmp_path / "exp.namelist.input").write_text("&physics\n/\n")
-    with pytest.raises(pc.CatalogError, match="states its physics as well"):
-        pc.write_experiment(tmp_path / "exp.toml", tmp_path / "other.toml", {"choices": {"microphysics": "p3-mp50"}})
+    # AIFS reads the TOML. Its companions are copied with the new stem.
+    # The HRRR route instead regenerates the pair and checks its round trip.
+    from woof.experiment import load_experiment
+
+    selection = {"choices": {"microphysics": "p3-mp50"}}
+    written = pc.write_experiment(tmp_path / "exp.toml", tmp_path / "other.toml", selection)
+    assert {p.name for p in written} == {"other.toml", "other.namelist.wps", "other.namelist.input"}
+    assert load_experiment(tmp_path / "other.toml").root.run.mp_physics == 50
+    for suffix in ("namelist.input", "namelist.wps"):
+        assert (tmp_path / f"other.{suffix}").read_bytes() == (tmp_path / f"exp.{suffix}").read_bytes()
+
+    occupied = tmp_path / "busy.namelist.input"
+    occupied.write_bytes(b"keep")
+    with pytest.raises(pc.CatalogError, match=r"busy\.namelist\.input already exists"):
+        pc.write_experiment(tmp_path / "exp.toml", tmp_path / "busy.toml", selection)
+    assert occupied.read_bytes() == b"keep"
+    assert not (tmp_path / "busy.toml").exists()
+    assert not (tmp_path / "busy.namelist.wps").exists()
 
 
 def test_the_check_runs_the_cumulus_the_emitter_writes_at_that_spacing():

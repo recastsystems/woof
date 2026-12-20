@@ -127,8 +127,12 @@ def test_every_selftest_kernel_names_the_architectures_it_was_proven_on():
     from woof.ad.kernels import GENERATED_DIR, manifest_proven_on
     manifest = json.loads((GENERATED_DIR / "MANIFEST.json").read_text(encoding="utf-8"))
     for e in manifest["entries"]:
+        # The opt-in physics options' kernels (woof.ad.physics_options) ran
+        # on the two architectures at hand; the self-test's two also on sm_90.
+        wanted = (PROVEN_ARCHS if e["stem"] in ("pbl3d", "cloud_shadow3d", "p3_wet_ice")
+                  else SELFTEST_PROVEN_ARCHS)
         for k in e["kernels"]:
-            assert set(manifest_proven_on(e["stem"], k)) == SELFTEST_PROVEN_ARCHS, e
+            assert set(manifest_proven_on(e["stem"], k)) == wanted, e
 
 
 def test_an_unmeasured_architecture_runs_with_one_line(monkeypatch, capsys):

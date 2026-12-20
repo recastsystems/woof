@@ -297,7 +297,7 @@ def test_the_door_with_no_card_stops_in_one_line(tmp_path):
     run, _ = ensemble_run(tmp_path, count=2)
     a = state(tmp_path / "a.nc", offset=1.0)
     env = {**os.environ, "GPUWM_NO_LOCAL_GPU": "1"}
-    done = subprocess.run([sys.executable, "-m", "hexcore", "recentre", "--analysis", str(a), "--ensemble", str(run)],
+    done = subprocess.run([sys.executable, "-m", "woof.hex", "recentre", "--analysis", str(a), "--ensemble", str(run)],
                           capture_output=True, text=True, env=env)
     assert done.returncode == 2
     assert done.stdout.strip().splitlines()[-1].startswith("woof hex recentre: recentre runs on the GPU")

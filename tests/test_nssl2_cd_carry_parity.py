@@ -9,6 +9,8 @@ from conftest import requires_gpu
 
 T = Path(__file__).resolve().parents[1] / 'tools/nssl2_wrf461_variant_oracle'
 sys.path.insert(0, str(T))
+from _oracle_cases import borrow as _borrow_cases, give_back as _give_back_cases
+_cases_before = _borrow_cases(Path(__file__).resolve().parents[1] / "tools/nssl2_wrf461_variant_oracle")
 import cases
 from replay_native_capture import read_capture
 from run_gpu import admit, run_mode
@@ -71,3 +73,15 @@ def test_distinct_native_cd_recurrences(g, h, hail):
             assert np.array_equal(a.view(np.uint32), native.view(np.uint32)), n
             count += a.size
         assert count == 10614
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/nssl2_wrf461_variant_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import isolated
+    with isolated(_Path(__file__).resolve().parents[1] / "tools/nssl2_wrf461_variant_oracle"):
+        yield
+
+
+_give_back_cases(_cases_before)

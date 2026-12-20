@@ -539,6 +539,14 @@ def _read_events(stdout: str, stderr: str, subject: str
     return written, failures, skipped
 
 
+def _size_arguments(width: int | None, height: int | None) -> list[str]:
+    """``--width``/``--height`` for the sizes named, and none for neither:
+    the engine then plans each canvas from the grid it draws."""
+
+    return [part for flag, value in (("--width", width), ("--height", height))
+            if value is not None for part in (flag, str(value))]
+
+
 def run_ensemble_renderer(
         engine: Path, manifest: Path, *, store_root: Path, out_dir: Path,
         field: str = "refl", products: str = "mean,spread,prob,pmm,paintball,max",
@@ -546,11 +554,11 @@ def run_ensemble_renderer(
         frames: int | None = None, nan_policy: str = "mask",
         pmm_tie_rule: str = "flat-index",
         accept_status: str | None = None,
-        width: int = 1200, height: int = 900,
+        width: int | None = None, height: int | None = None,
         source_label: str | None = None,
         overlays: Path | None = None, annotate: Path | None = None,
         members: dict[int, Path] | None = None,
-        domain: str | None = None,
+        domain: str | None = None, layout_scale: float | None = None,
         ) -> tuple[list[Path], list[str], list[tuple[str, str]], dict]:
     """One ensemble batch; ``(written, failures, skipped, report)``.
 
@@ -559,6 +567,9 @@ def run_ensemble_renderer(
     counts, the PMM tie statistics, and the paintball member->colour
     map.  It is read off the engine's own stdout rather than recomputed,
     so a caption and a record cannot disagree.
+
+    With no ``width``/``height`` each canvas is planned from the members'
+    grid; ``layout_scale`` draws that planned canvas larger or smaller.
 
     ``members`` values may be one wrfout or the member DIRECTORY holding
     its frames; a member written with ``frames_per_outfile = 1`` is a
@@ -575,9 +586,10 @@ def run_ensemble_renderer(
         "--products", products,
         "--nan-policy", nan_policy,
         "--pmm-tie-rule", pmm_tie_rule,
-        "--width", str(width),
-        "--height", str(height),
+        *_size_arguments(width, height),
     ]
+    if layout_scale is not None:
+        command.extend(("--layout-scale", repr(float(layout_scale))))
     if threshold is not None:
         command.extend(("--threshold", repr(float(threshold))))
     if neighborhood_km:
@@ -657,7 +669,7 @@ def run_obsgrid_renderer(
         engine: Path, obs: Path, *, out_dir: Path,
         products: str = "all", radar: int | None = None,
         rings_km: str | None = None, sites: bool = False,
-        width: int = 1200, height: int = 900,
+        width: int | None = None, height: int | None = None,
         source_label: str | None = None,
         overlays: Path | None = None, annotate: Path | None = None,
         ) -> tuple[list[Path], list[str], list[tuple[str, str]], list[dict]]:
@@ -673,8 +685,7 @@ def run_obsgrid_renderer(
         "--obs", str(obs),
         "--out-dir", str(out_dir),
         "--products", products,
-        "--width", str(width),
-        "--height", str(height),
+        *_size_arguments(width, height),
     ]
     if radar is not None:
         command.extend(("--radar", str(radar)))

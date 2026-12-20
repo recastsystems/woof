@@ -48,7 +48,7 @@ WOOF_TAG_LINK = re.compile(r"github\.com/recastsystems/woof/blob/(v[0-9][^/\s]*)
 RELATIVE_LINK = re.compile(r"\]\((?!https?://|#|mailto:)([^)#\s]+)")
 #: A page path written right after another package's name is that package's page (woof.ad.torch's table names
 #: woof hex's own guide), not this sdist's.
-OTHER_PACKAGE = re.compile(r"(?:woof hex|hex|woof global|woof-nam)'s $")
+OTHER_PACKAGE = re.compile(r"(?:woof hex|hex|woof global|gpuwm-global|woof-nam)'s $")
 #: The words the packet's attribution scan refuses in a built asset.  Assembled from pieces, so this file, which
 #: the public tree carries, does not itself spell them.
 ATTRIBUTION = re.compile("|".join(("cl" "aude", "anth" "ropic", "cop" "ilot", "chat" "gpt", "open" "ai")),
@@ -181,13 +181,14 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
 
 
 #: Recast WOOF folds gpuwm-hex's package as woof/hex and its docs/ folder as components/hex/docs, so a page the
-#: folded hex code names as ``docs/<page>.md`` is hex's page at components/hex/docs/<page>.md when that page exists.
+#: folded hex code or one of hex's own pages names as ``docs/<page>.md`` is hex's page at
+#: components/hex/docs/<page>.md when that page exists.
 HEX_PACKAGE = "woof/hex/"
 HEX_DOCS = "components/hex/docs/"
 
 
 def _page_for(citer: str, path: str) -> str:
-    if citer.startswith(HEX_PACKAGE):
+    if citer.startswith((HEX_PACKAGE, HEX_DOCS)):
         folded = HEX_DOCS + path[len("docs/"):]
         if (REPO_ROOT / folded).is_file():
             return folded
@@ -238,7 +239,7 @@ def _page_refs(listed: set[str], named: set[str]) -> list[tuple[str, str]]:
             for match in DOC_PATH.finditer(line):
                 if OTHER_PACKAGE.search(line[:match.start()]):
                     continue
-                path = match.group(1)
+                path = _page_for(page, match.group(1))
                 refs.append((path, f"{page}:{number}"))
                 if path in listed and path not in seen:
                     todo.append(path)

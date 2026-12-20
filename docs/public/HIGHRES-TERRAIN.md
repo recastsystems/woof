@@ -510,7 +510,13 @@ It reads the 30-arc-second baseline from `$WPS_GEOG`, or from
   cells under it keep the baseline terrain, whether the baseline calls
   them sea or land. The absent tile ids are listed in the receipt. A
   footprint where *every* tile is absent runs on the baseline terrain and
-  says so.
+  says so. Copernicus and SRTM are closed releases, so a tile their host
+  answers as not found (HTTP 404) is remembered in the cache
+  (`<tile>.tif.absent.json`, with the address and the answer) and is not
+  asked for again: once a domain's tiles are fetched (for example with
+  `woof fetch --prefetch CONFIG`), preparing it again needs no internet,
+  coast or not. Delete the marker to ask again. 3DEP stages new tiles over
+  time, so its absent tiles are asked for at every preparation.
 - **Antimeridian.** A domain straddling 180 degrees is a domain, not an
   error. Its footprint is reported as a CONTINUED longitude range (for
   example 179.25 to 180.75 rather than -180 to 180), the one-degree tile

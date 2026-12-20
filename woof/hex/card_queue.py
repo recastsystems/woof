@@ -10,6 +10,9 @@ A host card queue (a scheduler that leases whole or shared cards to commands) te
 ``CARD_QUEUE_SHARE``      the share's label, recorded in receipts
 ``CARD_QUEUE_GPU_DONE``   a file the leased command appends its pid to once it will not touch the card again
 ``CARD_QUEUE_LEASE_PID``  the queue's own pid (only the lease's own command may declare its GPU work done)
+``CARD_QUEUE_PHASE``      a request file the leased command writes ``{"seq", "phase": "cpu", "keep_mib"}`` to when its
+                          card work is over: the queue lowers the lease's card budget to what its tree still holds and
+                          answers in ``FILE.ack`` with the same seq (``woof.hex.card_lease``)
 
 Outside such a queue none is set and hex runs on what ``CUDA_VISIBLE_DEVICES`` shows.
 
@@ -36,7 +39,8 @@ VRAM_MIB = "VRAM_MIB"
 SHARE = "SHARE"
 GPU_DONE = "GPU_DONE"
 LEASE_PID = "LEASE_PID"
-SUFFIXES = (CARDS, RELEASE, MODE, VRAM_MIB, SHARE, GPU_DONE, LEASE_PID)
+PHASE = "PHASE"
+SUFFIXES = (CARDS, RELEASE, MODE, VRAM_MIB, SHARE, GPU_DONE, LEASE_PID, PHASE)
 PREFIX_ENV = "WOOF_CARD_QUEUE_PREFIX"
 _VALID_PREFIX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -118,5 +122,5 @@ def all_names(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
     return tuple(key for suffix in SUFFIXES for key in names(suffix, environ))
 
 
-__all__ = ["CARDS", "GPU_DONE", "LEASE_PID", "MODE", "PREFIX", "PREFIX_ENV", "RELEASE", "SHARE", "SUFFIXES",
+__all__ = ["CARDS", "GPU_DONE", "LEASE_PID", "MODE", "PHASE", "PREFIX", "PREFIX_ENV", "RELEASE", "SHARE", "SUFFIXES",
            "VRAM_MIB", "all_names", "drop", "get", "granted", "name", "names", "put"]

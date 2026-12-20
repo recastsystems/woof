@@ -81,6 +81,7 @@ def test_single_checkpoint_releases_borrowed_store_before_publication_failure(
     from types import SimpleNamespace
 
     from woof import prepared_single_domain_forecast as single
+    from woof.ingest.lateral_bc import hydrometeor_ring_checkpoint
     from woof.io import restart
 
     guards = []
@@ -117,7 +118,8 @@ def test_single_checkpoint_releases_borrowed_store_before_publication_failure(
         runtime=SimpleNamespace(
             _writing_progress=lambda *a, **k: contextlib.nullcontext(),
             _checkpoint_work_bytes=lambda tree: 1),
-        checkpoints=[], checkpoint_ticks={}, step_log=None, Path=Path)
+        checkpoints=[], checkpoint_ticks={}, step_log=None, Path=Path,
+        hydrometeor_ring_checkpoint=hydrometeor_ring_checkpoint)
     exec(compile(ast.Module(body=[hook], type_ignores=[]), str(source_path), "exec"), env)
     try:
         with pytest.raises((OSError, RuntimeError), match="injected .* failure"):
@@ -152,6 +154,7 @@ def test_the_writer_never_retires_the_set_the_heartbeat_is_reading(
     from types import SimpleNamespace
 
     from woof import prepared_single_domain_forecast as single
+    from woof.ingest.lateral_bc import hydrometeor_ring_checkpoint
     from woof.resume import KEEP_CHECKPOINTS_ENV, discover_checkpoint_sets
     from woof.supervisor import RuntimeHeartbeat
 
@@ -183,7 +186,8 @@ def test_the_writer_never_retires_the_set_the_heartbeat_is_reading(
             _writing_progress=lambda *a, **k: contextlib.nullcontext(),
             _checkpoint_work_bytes=lambda tree: 1),
         checkpoints=[], checkpoint_ticks={},
-        step_log=SimpleNamespace(restart_written=lambda **_: None), Path=Path)
+        step_log=SimpleNamespace(restart_written=lambda **_: None), Path=Path,
+        hydrometeor_ring_checkpoint=hydrometeor_ring_checkpoint)
     exec(compile(ast.Module(body=[hook], type_ignores=[]), str(source_path),
                  "exec"), env)
     handler = env["restart_handler"]
@@ -421,7 +425,10 @@ def test_a_frame_is_timed_from_its_own_hand_off(tmp_path):
     frame1 = tmp_path / "wrfout_d01_1"
     frame0.write_bytes(b"x")
     frame1.write_bytes(b"x")
-    time.sleep(0.5)                       # preflight, cache restore, ...
+    # Preflight, cache restore, ...: 2 s, so frame 0 timed from the log's
+    # creation reads at least 2 s while its own hand-off reads about none,
+    # with a second of room either side for a loaded host.
+    time.sleep(2.0)
     log.frame_submitted(domain=1, valid_time=valid0)
     log.output_committed(domain=1, valid_time=valid0, path=frame0)
     log.domain_step(grid_id=1, step_count=1, model_seconds=3600.0,
@@ -437,5 +444,5 @@ def test_a_frame_is_timed_from_its_own_hand_off(tmp_path):
             (tmp_path / "p.jsonl").read_text().splitlines()]
     latencies = [r["durable_after_seconds"] for r in rows
                  if r["event"] == "output_written"]
-    assert latencies[0] < 0.4, "frame 0 was timed from the log's creation"
+    assert latencies[0] < 1.0, "frame 0 was timed from the log's creation"
     assert latencies[1] >= 0.3, "frame 1 was timed from a later step"

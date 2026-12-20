@@ -54,43 +54,7 @@
            : __fmul_rn(path, __fmaf_rn(
                  path, __fmaf_rn(path, 0.125f, -1.0f / 3.0f), 0.5f));
        const float omtr = __fsub_rn(1.0f, tr);
-@@ -664,7 +671,7 @@
-     const float gamma2 = 3.0f * ws * (1.0f - gs) * 0.25f;
-     const float kval = sqrtf(fmaxf((gamma1 - gamma2)
-                                    * (gamma1 + gamma2), min_k));
--    const float ex = expf(-ts * kval);
-+    const float ex = RTE_EXPF(-ts * kval);
-     const float ex2 = ex * ex;
-     float rt = 1.0f / (kval * (1.0f + ex2) + gamma1 * (1.0f - ex2));
-     const float rdif_value = rt * gamma2 * (1.0f - ex2);
-@@ -679,7 +686,7 @@
-     const float alpha1 = gamma1 * gamma4 + gamma2 * gamma3;
-     const float alpha2 = gamma1 * gamma3 + gamma2 * gamma4;
-     const float kg3 = kval * gamma3, kg4 = kval * gamma4;
--    const float tnoscat = expf(-ts / mu);
-+    const float tnoscat = RTE_EXPF(-ts / mu);
-     float rdir = rt * (
-         (1.0f - kmu) * (alpha2 + kg3)
-       - (1.0f + kmu) * (alpha2 - kg3) * ex2
-@@ -849,7 +856,7 @@
-   const float gamma2 = 3.0f * ws * (1.0f - gs) * 0.25f;
-   const float kval = sqrtf(fmaxf((gamma1 - gamma2)
-                                  * (gamma1 + gamma2), min_k));
--  const float ex = expf(-ts * kval);
-+  const float ex = RTE_EXPF(-ts * kval);
-   const float ex2 = ex * ex;
-   float rt = 1.0f / (kval * (1.0f + ex2) + gamma1 * (1.0f - ex2));
-   rdif_value = rt * gamma2 * (1.0f - ex2);
-@@ -864,7 +871,7 @@
-   const float alpha1 = gamma1 * gamma4 + gamma2 * gamma3;
-   const float alpha2 = gamma1 * gamma3 + gamma2 * gamma4;
-   const float kg3 = kval * gamma3, kg4 = kval * gamma4;
--  tnoscat = expf(-ts / mu);
-+  tnoscat = RTE_EXPF(-ts / mu);
-   rdir = rt * (
-       (1.0f - kmu) * (alpha2 + kg3)
-     - (1.0f + kmu) * (alpha2 - kg3) * ex2
-@@ -899,6 +906,139 @@
+@@ -871,6 +878,139 @@
    const int top_lay = nlay - 1;
    const int sfc = 0;
    const int sfc_lay = 0;
@@ -230,7 +194,7 @@
    RTE_FLOAT4 optics[RRTMGP_MAX_LAYERS];
    float direct[RRTMGP_MAX_LAYERS + 1];
    RTE_FLOAT2 adding[RRTMGP_MAX_LAYERS + 1];
-@@ -1019,6 +1159,7 @@
+@@ -991,6 +1131,7 @@
      }
    }
  }
@@ -238,7 +202,7 @@
  
  // Fold one g-point tile into the running SW fluxes, ascending g-point order.
  extern "C" __global__ void rrtmgp_sw_flux_reduce(
-@@ -1043,3 +1184,803 @@
+@@ -1015,3 +1156,803 @@
    flux_dn[o] = sd;
    flux_dir[o] = sr;
  }

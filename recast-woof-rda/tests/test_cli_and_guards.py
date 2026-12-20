@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest import mock
 
@@ -162,6 +163,36 @@ def test_cli_doctor_json_passes_locked_configs():
         "4dvar_hrrr_2026-12-07.yaml",
         "4dvar_rrfs_2026-12-07.yaml",
     }
+
+
+def test_doctor_reports_every_requirement_this_distribution_declares():
+    """eccodes was declared in 1.2.3 and never checked: without it the HRRR wind background is skipped."""
+    project = tomllib.loads((SRC_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+    def names(requirements):
+        return {re.match(r"[A-Za-z0-9_.-]+", text).group(0) for text in requirements}
+
+    extras = project["optional-dependencies"]
+    assert set(doctor.DEPENDENCIES) == names(project["dependencies"]) | names(extras["gpu"])
+    assert set(doctor.TORCH_EXTRA) == names(extras["torch"])
+    assert set(extras) == {"gpu", "dev", "torch"}, "teach woof_rda.doctor the new extra"
+
+    report = doctor.run_doctor()
+    assert set(report["dependencies"]) == {*doctor.DEPENDENCIES.values(), "woof.hex"}
+    assert set(report["torch_extra"]) == names(extras["torch"])
+
+
+def test_doctor_says_what_a_missing_eccodes_costs():
+    real = doctor._check_module
+
+    def without_eccodes(name):
+        return {"available": False, "error": "ModuleNotFoundError"} if name == "eccodes" else real(name)
+
+    with mock.patch.object(doctor, "_check_module", side_effect=without_eccodes):
+        report = doctor.run_doctor()
+    assert any("eccodes" in line and "HRRR wind background" in line for line in report["warnings"])
+    text = doctor.format_doctor_report(report)
+    assert "- eccodes: MISSING" in text and "[torch] extra" in text
 
 
 def test_doctor_strict_vram_refusal_rc5():

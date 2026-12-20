@@ -6008,6 +6008,17 @@ def _consumer_rows(registry: dict) -> None:
     def selector(option: dict, key: str):
         return option.get("selectors", {}).get(key)
 
+    #: Column ceilings raised since a release, by contract constant: the
+    #: earlier (minimum, maximum) pairs.  3.0.18 (refusal audit rows 25/26):
+    #: Thompson, Thompson aerosol-aware (and its hail form), UDM and RCON
+    #: went from 256 to 1,024 levels.
+    _WIDENED_VERTICAL_BOUNDS = {
+        "THOMPSON_VERTICAL_LEVEL_BOUNDS": [[2, 256]],
+        "THOMPSON_AEROSOL_VERTICAL_LEVEL_BOUNDS": [[2, 256]],
+        "UDM_VERTICAL_LEVEL_BOUNDS": [[2, 256]],
+        "RCON_VERTICAL_LEVEL_BOUNDS": [[2, 256]],
+    }
+
     def bounds_row(component_id: str, option_id: str):
         source = _VERTICAL_BOUND_SOURCES.get(component_id, {}).get(option_id)
         if source is None:
@@ -6030,6 +6041,13 @@ def _consumer_rows(registry: dict) -> None:
         rows["restart_algorithm_identity"] = (
             ci.MICROPHYSICS_ALGORITHM_IDENTITIES[mp])
         rows["vertical_level_bounds"] = bounds_row("microphysics", option_id)
+        widened = _WIDENED_VERTICAL_BOUNDS.get(
+            (rows["vertical_level_bounds"] or {}).get("contract_constant"))
+        if widened:
+            # A raised column ceiling: the bound an earlier release prepared
+            # under, so its preparations still resolve (physics_compat.
+            # physics_selection_differences, vertical_bounds_were_widened).
+            option["compatible_previous_vertical_level_bounds"] = widened
         if mp in transition.PORTED_MP_PHYSICS:
             rows["nest_transition"] = {
                 "mixed_edge_ported": True,
@@ -8446,6 +8464,13 @@ def build(registry: dict) -> dict:
             registry["parameters"][name]["enum"] = list(values)
     mynn["constraints"]["required_settings"].pop("tke_budget", None)
     mynn["constraints"].setdefault("admitted_setting_values", {})["tke_budget"] = [0,1]
+    # TKE advection runs on every MYNN generation (QKE_ADV through the
+    # scalar RK transport, copied into and out of each MYNN call), so a
+    # single-value pin here named no breakage: it marked a run that
+    # advects TKE, as RRFS v1's suites do, as an unresolved registry
+    # selection, and refused it behind a named template.
+    mynn["constraints"]["required_settings"].pop("bl_mynn_tkeadvect", None)
+    mynn["constraints"]["admitted_setting_values"]["bl_mynn_tkeadvect"] = [False, True]
     mynn["constraints"]["required_settings_reasons"] = {
         name: "Existing MYNN scheme constraint"
         for name in mynn["constraints"]["required_settings"]}

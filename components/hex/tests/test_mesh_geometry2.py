@@ -766,6 +766,33 @@ def test_plan_only_through_the_door_prints_the_geometry_2_price(tmp_path, capsys
     assert planned["generator"]["words"] == WORDS and planned["background"]["built_km"] == 60.0
 
 
+def test_plan_only_prices_the_suite_that_was_named(monkeypatch, capsys) -> None:
+    """THE BREAKAGE (0.7.8 release check, 16 Dec 2026): `mesh-plan --global-mesh --plan-only --physics-suite
+    rrfs_v2_dev` priced hrrrv5 and convection_permitting, and said nothing of the suite that was asked."""
+    from woof.hex.cli import main
+
+    _fake_dry_run(monkeypatch, [])
+    words = ["mesh-plan", "--point=38,-92", "--fine-dx-m", "3000", "--radius-km", "300", "--background-km", "60",
+             "--global-mesh", "--plan-only", "--geometry", "2", "--card", "rtx-5090"]
+    assert main([*words, "--physics-suite", "rrfs_v2_dev"]) == 0
+    text = capsys.readouterr().out
+    assert "memory rtx-5090/rrfs_v2_dev" in text and "/hrrrv5" not in text and "/convection_permitting" not in text
+    assert main(words) == 0
+    text = capsys.readouterr().out
+    assert "memory rtx-5090/hrrrv5" in text and "memory rtx-5090/convection_permitting" in text
+
+
+def test_the_printed_minutes_name_the_run_they_stand_on() -> None:
+    from woof.hex.mesh_plan_door import _rate_words
+
+    def fit(asked, timed, note=None):
+        return {"physics": {"suite": asked}, "runtime": {"reference": {"suite": timed, "startup_note": note}}}
+    assert _rate_words(fit("gfs_v17", "gfs_v17", "a first run adds about 6 minutes")) == (
+        "extrapolated from a measured run of gfs_v17 on this card and card count; a first run adds about 6 minutes")
+    other = _rate_words(fit("gfs_v17", "arwen_mpas_column"))
+    assert "gfs_v17 was not timed" in other and "arwen_mpas_column's" in other
+
+
 def test_a_regional_point_plan_says_the_row_step_the_regional_forecast_runs(monkeypatch) -> None:
     """THE BREAKAGE (0.7.6 walk, a 3 km Montana region, 8 Dec 2026): `woof hex regional` passes --dt row, so the
     forecast logged "MPAS suite timestep 18 s (row: ...)", while its plan said "step hrrrv5 ... the forecast runs

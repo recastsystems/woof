@@ -83,12 +83,20 @@ def test_bounded_frame_matches_resident_round_trip_without_mutating_store(ready)
 
 @requires_gpu
 @pytest.mark.gpu
+@pytest.mark.parametrize('exact', [False, True])
 @pytest.mark.parametrize('ready', [False, True])
 @pytest.mark.parametrize('coupled', [False, True])
-def test_bounded_heating_frame_matches_resident_and_preserves_carriers(ready, coupled):
+def test_bounded_heating_frame_matches_resident_and_preserves_carriers(ready, coupled, exact, monkeypatch):
+    # Both writers read the carried muts only under WRF-exact with ready carriers
+    # (woof.core.dycore._wrf_muts). The carrier below differs from MUB+MU by
+    # 8.125 Pa, so a writer that takes it under any other rule moves every word.
     import cupy as cp
+    import woof.core.dycore as dycore
+    import woof.wrf_exact as wrf_exact
     from woof.core.physics import PhysicsDriver
     from woof.core.nest_operands import NestWindowSource, radiation_canonical_frame
+    monkeypatch.setattr(dycore, 'WRF_EXACT', exact)
+    monkeypatch.setattr(wrf_exact, 'ENABLED', exact)
     state = _state()
     state._wrf_mass_carriers_ready = ready
     muts = state.mub2d + state.mup + cp.float32(8.125)

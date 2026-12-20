@@ -585,8 +585,10 @@ def test_no_module_in_this_package_publishes_a_name_it_does_not_have():
     for info in pkgutil.walk_packages(woof.__path__, prefix="woof."):
         try:
             module = importlib.import_module(info.name)
-        except Exception:      # optional deps (cupy, wrf-rust) may be absent
-            continue
+        except ImportError as error:
+            if _optional_dependency_missing(error):
+                continue
+            raise
         for name in getattr(module, "__all__", ()) or ():
             try:
                 getattr(module, name)

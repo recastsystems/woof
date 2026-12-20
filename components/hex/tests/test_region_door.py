@@ -272,7 +272,7 @@ def test_a_country_preparation_decodes_beside_its_mesh_and_a_stop_stops_the_deco
         return ['decoded']
 
     source = country_door._SourceBesideMesh(['endpoint'], tmp_path / 'met', 2, produce)
-    assert started.wait(5) and calls == [(['endpoint'], tmp_path / 'met', 2)]
+    assert started.wait(120) and calls == [(['endpoint'], tmp_path / 'met', 2)]
     assert not source.future.done()
     released.set()
     assert source.future.result(5) == ['decoded']

@@ -566,6 +566,66 @@
       "missing": {
         "kind": "reject"
       }
+    },
+    "snow_water_equivalent": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "kg m-2",
+        "target": "kg m-2"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
+    },
+    "snow_depth": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "m",
+        "target": "m"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
+    },
+    "sea_ice_fraction": {
+      "provider": "composition_bound",
+      "units": {
+        "source": "1",
+        "target": "1"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
     }
   },
   "derivations": [
@@ -763,9 +823,9 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "not_published_in_source_surface_set",
-      "snow_depth": "not_published_in_source_surface_set",
-      "sea_ice_fraction": "not_published_in_source_surface_set"
+      "snow_water_equivalent": "borrowed_from_companion_analysis",
+      "snow_depth": "published_depth_placed_by_height",
+      "sea_ice_fraction": "borrowed_from_companion_analysis"
     },
     "accept_boundary_interval_multiples": true
   }

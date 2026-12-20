@@ -36,7 +36,7 @@ def route_sources(config: Any, *, ported_framework: bool) -> list[str]:
     every MPAS-physics run.  THE BREAKAGE THE DYCORE ROWS FIX: until 2026-10-29 this
     returned ``refl10cm`` or nothing, so a ``wmax``, ``mucape`` or ``uh25`` test (the
     WOOF Hex form's Updraft and CAPE chips) was refused after its box was rented
-    (owner canary run_9948508bd7cfdee3).
+    (owner a trial run).
     """
 
     from ..nest_look_dycore import SOURCES as DYCORE_SOURCES

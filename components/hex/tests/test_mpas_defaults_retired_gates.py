@@ -238,10 +238,9 @@ def test_local_timestep_takes_its_own_schedule_when_none_is_named(tmp_path, no_p
     assert request.schedule_sources["order"] == "local-timestep"
 
 
-def test_an_unschedulable_radiation_interval_is_refused_at_the_door(tmp_path, no_pins):
-    with pytest.raises(door.ForecastDoorRefusal) as caught:
-        _request(tmp_path, "g15", "--dt", "90", "--radiation-seconds", "600")
-    assert "not a positive integer multiple" in str(caught.value)
+def test_a_radiation_interval_dt_does_not_divide_runs_at_the_nearest_step(tmp_path, no_pins):
+    # gpuwm 3.0.11: WRF's MAX(NINT(interval/dt), 1), with one line (it was refused at the door)
+    _request(tmp_path, "g15", "--dt", "90", "--radiation-seconds", "600")
 
 
 # ---------------------------------------------------------------------------
@@ -306,13 +305,11 @@ def test_the_old_rk3_six_substep_60_second_lane_still_runs():
 # ---------------------------------------------------------------------------
 # the refusals that name a breakage still fire
 # ---------------------------------------------------------------------------
-def test_a_cadence_the_timestep_cannot_schedule_is_refused():
-    with pytest.raises(ConfigurationRefusal) as caught:
-        V841MpasColumnPhysicsConfig(
-            config_dt=90.0, config_bldt_seconds=90.0, config_cudt_seconds=90.0,
-            config_radt_seconds=600.0,
-        ).validate()
-    assert "radiation_seconds=600 s is not a positive integer multiple of dt=90 s" in str(caught.value)
+def test_a_radiation_cadence_the_timestep_does_not_divide_runs():
+    V841MpasColumnPhysicsConfig(
+        config_dt=90.0, config_bldt_seconds=90.0, config_cudt_seconds=90.0,
+        config_radt_seconds=600.0,
+    ).validate()   # gpuwm 3.0.11: NINT, one line
 
 
 def test_a_timestep_whose_clock_does_not_close_runs():
@@ -406,15 +403,24 @@ def test_a_selector_no_seam_runs_is_refused_by_name():
     assert "no physics selection resolved this name" in str(caught.value)
 
 
-def test_three_dynamics_splits_stay_required_where_the_cuda_subcycle_is_written_for_three():
+def test_any_positive_dynamics_split_count_runs_with_one_line(capsys):
+    """0.7.3: the subcycle loops over the count; only a count under one is refused."""
     from woof.hex.cuda_driver import CudaDryDycoreDriver
 
     config = V841MpasColumnPhysicsConfig()
     CudaDryDycoreDriver._validate_config(config)
     from dataclasses import replace
-    with pytest.raises(ConfigurationRefusal) as caught:
-        CudaDryDycoreDriver._validate_config(replace(config, config_dynamics_split_steps=1))
-    assert "implemented for three subcycles" in str(caught.value)
+    for count in (1, 2, 4):
+        CudaDryDycoreDriver._validate_config(replace(config, config_dynamics_split_steps=count))
+        replace(config, config_dynamics_split_steps=count).validate()       # the driver calls this one first
+    assert "config_dynamics_split_steps=2" in capsys.readouterr().out
+    with pytest.raises(ConfigurationRefusal):
+        CudaDryDycoreDriver._validate_config(replace(config, config_dynamics_split_steps=0))
+    with pytest.raises(ConfigurationRefusal):
+        replace(config, config_dynamics_split_steps=0).validate()
+    from woof.hex.driver import DryDycoreConfig
+    with pytest.raises(ConfigurationRefusal, match="v8.2.3"):                # the frozen reference has no other count
+        DryDycoreConfig(config_dynamics_split_steps=2).validate()
 
 
 def test_positive_definite_and_scalar_advection_off_are_no_longer_refused():

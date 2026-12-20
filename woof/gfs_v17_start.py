@@ -877,13 +877,14 @@ def remap_tiles_categorical(files, var, lat, lon, is_land, dres=0.1, maxr=512):
     value (land) for every land cell.  Water cells get 0.  Returns (values (n,), cells that found none)."""
     import cupy as cp
     from netCDF4 import Dataset
+    from woof.io.netcdf_serialization import netcdf4_session
     n = lat.size
     land_idx = np.flatnonzero(is_land)
     if land_idx.size == 0:
         return np.zeros(n, dtype=np.float64), 0
     plat, plon, pval = [], [], []
     for path in sorted(files):
-        with Dataset(path) as d:
+        with netcdf4_session(), Dataset(path) as d:
             d.set_auto_mask(False)
             plat.append(np.asarray(d["geolat"][:], np.float32).ravel())
             plon.append(np.asarray(d["geolon"][:], np.float32).ravel())
@@ -948,13 +949,14 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
         raise ValueError(f"gfs_v17_start: month must be an integer in 1..12, got {month!r}")
     import cupy as cp
     from netCDF4 import Dataset
+    from woof.io.netcdf_serialization import netcdf4_session
     times = {}
     t0 = time.perf_counter()
     mod = _module("double")
     use_indexed = _indexed_remap_enabled()
     imod = _indexed_module() if use_indexed else None
     remap = imod.get_function("remap_gauss_masked_indexed") if use_indexed else mod.get_function("remap_gauss_masked")
-    with Dataset(init) as ds:
+    with netcdf4_session(), Dataset(init) as ds:
         lat = np.asarray(ds["latCell"][:], dtype=np.float64)
         lon = np.asarray(ds["lonCell"][:], dtype=np.float64)
         landmask = np.asarray(ds["landmask"][:]).astype(np.int32)
@@ -963,7 +965,7 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     times["read_mesh_s"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    with Dataset(sfcanl) as s:
+    with netcdf4_session(), Dataset(sfcanl) as s:
         slat = np.asarray(s["grid_yt"][:], dtype=np.float64)
         slon = np.asarray(s["grid_xt"][:], dtype=np.float64)
         if np.ndim(s["lat"]) == 2 and abs(slat[0]) < 2 and slat.size > 1 and np.all(np.diff(slat) == 1):
@@ -1165,7 +1167,7 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     pmod = cp.empty((slab_size, nlev), dtype=cp.float64)
     o3_slab = cp.empty((slab_size, nlev), dtype=cp.float64)
     o3_f32 = np.empty((1, n, nlev), dtype=np.float32)
-    with Dataset(init) as ds:
+    with netcdf4_session(), Dataset(init) as ds:
         v_rho, v_theta, v_qv = ds["rho"], ds["theta"], ds["qv"]
         for start_c in range(0, n, slab_size):
             end_c = min(n, start_c + slab_size)
@@ -1214,7 +1216,7 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     # the mesh's own statistics files (made from the 30 arc-second terrain on this mesh by the hex static step)
     oro_names = []
     for path in orography or ():
-        with Dataset(path) as od:
+        with netcdf4_session(), Dataset(path) as od:
             for src_name, gfs_name in OROGRAPHY_ROWS:
                 if src_name in od.variables and gfs_name not in {item[0] for item in new}:
                     data = np.asarray(od[src_name][:], dtype=np.float64)
@@ -1232,7 +1234,7 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     # THE BREAKAGE A MERGED COPY CAUSED: rewriting the whole classic-format init through netCDF took 236 s at 60 km
     # on the box's NVMe (171 s on a test host) and would take about an hour at 15 km (28 GB), all of it holding a card.
     tmp = Path(str(out) + f".{os.getpid()}.part")
-    with Dataset(init) as src, Dataset(tmp, "w", format="NETCDF4") as dst:
+    with netcdf4_session(), Dataset(init) as src, Dataset(tmp, "w", format="NETCDF4") as dst:
         dst.set_fill_off()
         dst.setncattr("gfs_v17_start", "woof gfs_v17_start: experimental")
         dst.setncattr("init", str(init))

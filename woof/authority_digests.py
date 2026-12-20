@@ -208,13 +208,26 @@ def known_digest(path: Path, status: os.stat_result) -> tuple[str, str] | None:
     return None
 
 
+def content_identity(status: os.stat_result) -> tuple[int, int, int, int]:
+    """What changes when a file's bytes or the file at its path change: device, inode, size and mtime.
+
+    ctime is left out: it also moves when another name is linked to the same inode. THE BREAKAGE THIS PREVENTS (the
+    first eight-card cycle, 11 Dec 2026): the box-wide fetch store (woof.fetch_store) links one copy of each object
+    into every run folder that asks for it, and a member streamed from its head re-reads its inputs beside the
+    forecast; eight card groups linking the same GFS and HRRR objects moved their ctime under those re-reads, and six
+    members that had stepped all 48 h were failed at their seal ("authority changed while it was re-read"). A rewrite
+    moves mtime, a rename or a new file at the path moves the inode, so the check still catches a changed authority.
+    """
+    return (int(status.st_dev), int(status.st_ino), int(status.st_size), int(status.st_mtime_ns))
+
+
 def _verify(path: Path, expected: tuple, sha256: str, why: str) -> None:
     before = os.stat(path)
-    if identity(before) != expected[1:]:
+    if content_identity(before) != tuple(expected[1:5]):
         raise ValueError(f"authority changed after validation: {path}")
     actual = hash_file(path)
     after = os.stat(path)
-    if identity(after) != expected[1:]:
+    if content_identity(after) != tuple(expected[1:5]):
         raise ValueError(f"authority changed while it was re-read: {path}")
     if actual != sha256:
         raise ValueError(

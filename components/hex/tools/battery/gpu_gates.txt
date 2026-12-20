@@ -19,6 +19,11 @@
 
 # --- pytest members ---------------------------------------------------------
 
+# On a reserved card use HEX_TEST_CUDA=1 and -m gpu. These two files
+# also keep CPU checks for the dispatch threshold and indexing strategy.
+tests/test_fct_hoist_identity.py
+tests/test_regional_density_check_no_host_wait.py
+
 # A 127-level, 45 km-top globe on the tempo_edmf route (RTE+RRTMGP) keeps its top level's area-weighted global-mean
 # temperature within 3 K of its start over 12 h: 120 km L127, the 20 km run's own spec, about 20 to 22 GB on one card.
 # Needs HEX_L127_TOP_PLAN (the global door's plan); skips by name on an engine without the closed-top fix
@@ -302,6 +307,8 @@ tests/test_tempo_mixed_refl_gpu.py
 # CuPy (no card); the file's other members are tier 1.
 tests/test_ad_compiled_reverse.py
 tests/test_ad_compiled_reverse_gpu.py
+# the compressed card tape (HEX_AD_TAPE_COMPRESSION, opt-in): the default tape bit for bit, codecs, lossless cases
+tests/test_ad_compressed_steptape.py
 # --compiled-model regional-moist (experimental, opt-in) on the card: the step tape, the forward unchanged by a reverse,
 # the reverse repeating, the held boundary zone, and the door finite-difference check on a real regional case
 # (WOOF_HEX_REGIONAL_GRID / _INIT / _CASE).
@@ -318,6 +325,8 @@ tests/test_ad_compiled_hoisted_gpu.py
 # The compiled TEMPO options on the card: zero-tape forward word for word, both reverses against the generated
 # tangent, the smoothed reverse against its own tangent (WOOF_HEX_COMPILED_INIT for every column of a real start).
 tests/test_ad_compiled_tempo_fast_gpu.py
+tests/test_ad_rank_tape_gpu.py
+tests/test_ad_sparse_halo_gpu.py
 # The experimental compiled options together on a real regional case (GPUWM_HEX_REGIONAL_*): hoisted against stock on the
 # regional step engine, and the door with every option on passing its finite-difference check.
 tests/test_ad_compiled_regional_options_gpu.py
@@ -360,6 +369,8 @@ tests/test_ad_mixing_w_pair.py
 tests/test_ad_mixing_fast_gather.py
 # The transpose cache finds a restored copy of the same connectivity (host offload of the adjoint inputs).
 tests/test_ad_transpose_cache_restored_copies.py
+# divergence_damping_f32: the taped reverse passes the gradient through on halo-only edges (rule dot test).
+tests/test_ad_divergence_damping_halo_edges.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
 # faster gfs_v17 adjoint (record and replay): imports CuPy through woof.hex.ad.compiled.tape
@@ -380,6 +391,7 @@ tests/test_ad_tangent_binary32_transport.py
 tests/test_scalar_substep.py
 tests/test_fast_parts_switches.py
 tests/test_ocean_coupled_gfs_v17.py
+tests/test_ocean_coupled_gfs_v17_driver_untouched.py
 
 # 0.7.6: the moving balance budget on the card (on under GPUWM_FWD_SPEED): words within binary64 rounding of the host
 # path, the same diagnostics. Needs HEX_TEST_CUDA=1 and a card.
@@ -404,6 +416,9 @@ tests/test_rrfs_first_radiation_cloud_gpu.py
 # column solve's words for step 1 and later steps, with and without the stage-3 w average.
 tests/test_acoustic_l59_split_gpu.py
 
-# 0.7.6: the coupled mEVP sea ice in brackish water on the fused tripolar step of woof global (the path
+# 0.7.6: the coupled mEVP sea ice in brackish water on the fused tripolar step of gpuwm-global (the path
 # --coupled-ocean-sea-ice mevp takes on a card): one step grows under 5 cm of ice at 5.57 and 2 psu.
 tests/test_ocean_coupled_mevp_fused_brackish.py
+
+# 0.7.8: the Wave-5 fast kernels (WOOF_HEX_FAST_WAVE5) word for word against the kernels they replace (CuPy, a card).
+tests/test_fast_wave5_gpu.py

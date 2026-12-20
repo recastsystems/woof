@@ -20,6 +20,7 @@ import threading
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -181,22 +182,29 @@ def test_a_resume_in_its_own_directory_restores_the_same_prepared_words():
     assert wp.content_sha256(other) != wp.content_sha256(resume)
 
     service = object.__new__(waves.HexWaveService)
-    service.options, service.start_epoch = {}, 0.
+    service.options, service.start_epoch = {"roughness_feedback": False}, 0.
     service.prepared = SimpleNamespace(sha256="raw-resume", content_sha256=wp.content_sha256(resume),
-                                       manifest={})
-    calls = []
-    service.solver = SimpleNamespace(restore_state=lambda payload: calls.append("restored"),
-                                     checkpoint_arrays=lambda: {})
-    state = dict(schema="gpuwm-hex.waves/v1", options={}, prepared_sha256="raw-straight",
+                                       manifest={"stations": []})
+    service.cp, service.watermarks = np, {}
+    names = ("u10", "v10", "psfc", "ustar", "tau_x", "tau_y", "rho_air")
+    service.buffers = {name: np.zeros(4, np.float32) for name in names}
+    calls, forcing = [], []
+    service.solver = SimpleNamespace(restore_state=calls.append, checkpoint_arrays=lambda: {},
+                                     set_forcing=forcing.append)
+    state = dict(schema="gpuwm-hex.waves/v1", options=dict(service.options), prepared_sha256="raw-straight",
                  prepared_content_sha256=wp.content_sha256(straight), start_epoch=0., station_mapping_sha256=None,
-                 solver=dict(metadata={}, arrays={}))
-    try:
-        service.restore(state)
-    except ValueError as error:   # old code refused here, before the solver was touched
-        assert "prepared inputs" not in str(error), error
-    except Exception:
-        pass   # the stand-in stops after the identity check; the check is what this test is about
-    assert calls == ["restored"]
+                 solver=dict(metadata={"step": 2}, arrays={}), clock=120.,
+                 forcing={name: np.full(4, i, np.float32) for i, name in enumerate(names, 1)})
+    service.restore(state)
+    assert calls == [state["solver"]]
+    assert len(forcing) == 1 and forcing[0].time_seconds == 120.
+    for name in names:
+        np.testing.assert_array_equal(getattr(forcing[0], name), state["forcing"][name])
+
+    with pytest.raises(ValueError, match="prepared inputs"):
+        service.restore(dict(state, prepared_content_sha256=wp.content_sha256(other)))
+    assert len(calls) == 1
+
 
 
 def test_wave_maps_render_under_a_symlinked_output_path(tmp_path):

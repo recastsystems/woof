@@ -325,12 +325,24 @@ def test_the_slab_refuses_an_inadmissible_column():
     with pytest.raises(ValueError, match="croptype must be 0"):
         _slab_answer(crop, N)
 
-    for name in ("irrfra", "iramtsi", "iramtmi", "iramtfi"):
+    for name in ("iramtsi", "iramtmi", "iramtfi"):
         wet = dict(fields)
         wet[name] = cp.zeros(N, dtype=cp.float32)
         wet[name][11] = np.float32(0.25)
         with pytest.raises(ValueError, match=f"{name} must be 0.0"):
             _slab_answer(wet, N)
+
+    # IRRFRA is geography (296a630292): with opt_irr=0 a nonzero fraction is
+    # accepted and reaches no word of the answer.
+    plain = _slab_answer(dict(fields), N)
+    irrigable = dict(fields)
+    irrigable["irrfra"] = cp.zeros(N, dtype=cp.float32)
+    irrigable["irrfra"][11] = np.float32(0.25)
+    placed = _slab_answer(irrigable, N)
+    assert set(placed) == set(plain)
+    for key in plain:
+        assert (cp.asnumpy(placed[key]).tobytes()
+                == cp.asnumpy(plain[key]).tobytes()), key
 
 
 @requires_gpu

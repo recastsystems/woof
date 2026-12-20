@@ -20,6 +20,23 @@ import pytest
 from woof.ensemble import batch_products, batch_product_output, family_products
 
 
+def _refusing_program(path: Path, line: str) -> Path:
+    """A stand-in renderer that prints ``line`` on stderr and exits 1.
+
+    A ``#!/bin/sh`` file is not a program on Windows: launching it raised OSError [WinError 193] on the hosted
+    windows-2025 runner (public ci 48251380541). There the stand-in is a ``.cmd`` file, which CreateProcess runs.
+    """
+    import os
+    import stat
+    if os.name == "nt":
+        fake = path.with_name(path.name + ".cmd")
+        fake.write_text(f"@echo off\r\n>&2 echo {line}\r\nexit /b 1\r\n", encoding="utf-8", newline="")
+        return fake
+    path.write_text(f"#!/bin/sh\necho '{line}' >&2\nexit 1\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
 # ---------------------------------------------------------------------------
 # GAP-1: Manifest-driven thresholds & products (defaults untouched)
 # ---------------------------------------------------------------------------
@@ -387,9 +404,7 @@ def test_gap5_a_mismatched_renderer_pair_is_refused_in_the_launchers_own_words(t
 
     line = ("rw_ensbatch: sibling rw_wrfbatch ABI/version mismatch (expected A, got B); "
             "rebuild or reinstall rw_ensbatch and rw_wrfbatch together")
-    fake = tmp_path / "rw_ensbatch"
-    fake.write_text(f"#!/bin/sh\necho '{line}' >&2\nexit 1\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    fake = _refusing_program(tmp_path / "rw_ensbatch", line)
     monkeypatch.setenv("WOOF_RW_ENSBATCH", str(fake))
     with pytest.raises(RuntimeError) as caught:
         rustwx.require_ensemble_diagnostic_reducer()
@@ -413,9 +428,7 @@ def test_gap5_ensemble_products_refuses_a_mismatched_renderer_pair_in_one_line(t
 
     line = ("rw_ensbatch: sibling rw_wrfbatch ABI/version mismatch (expected A, got B); "
             "rebuild or reinstall rw_ensbatch and rw_wrfbatch together")
-    fake = tmp_path / "rw_ensbatch"
-    fake.write_text(f"#!/bin/sh\necho '{line}' >&2\nexit 1\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    fake = _refusing_program(tmp_path / "rw_ensbatch", line)
     out = tmp_path / "products"
     rc = cli_main(["ensemble-products", str(tmp_path / "ensemble-manifest.json"), "--out", str(out),
                    "--renderer", str(fake), "--offline"])
@@ -432,9 +445,7 @@ def test_gap5_the_renderer_pair_refusal_reaches_every_front_door_as_a_refusal(tm
     import stat
     from woof import rustwx
 
-    fake = tmp_path / "rw_ensbatch"
-    fake.write_text("#!/bin/sh\necho 'rw_ensbatch: sibling rw_wrfbatch ABI/version mismatch' >&2\nexit 1\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    fake = _refusing_program(tmp_path / "rw_ensbatch", "rw_ensbatch: sibling rw_wrfbatch ABI/version mismatch")
     monkeypatch.setenv("WOOF_RW_ENSBATCH", str(fake))
     with pytest.raises(ValueError) as caught:
         rustwx.require_ensemble_diagnostic_reducer()
@@ -444,7 +455,8 @@ def test_gap5_the_renderer_pair_refusal_reaches_every_front_door_as_a_refusal(tm
 
 def test_gap2_a_gpuwm_ensemble_members_provenance_gives_readable_postage_titles(tmp_path):
     """A `woof ensemble` member's metadata row carries its provenance record, whose "label" is the record's
-    canonical JSON. The stamp title names the member and the subtitle its short recipe; the title was the JSON."""
+    canonical JSON. The stamp title is "Member N" (its number in the run's order) and the subtitle its start cycle where
+    cycles differ ("Init 12Z"); the title was the JSON."""
     from woof.ensemble.lineage import trajectory_records
     from woof.netcdf_bridge import open_dataset
 
@@ -468,16 +480,14 @@ def test_gap2_a_gpuwm_ensemble_members_provenance_gives_readable_postage_titles(
                                               latitude=lat, longitude=lon)
     with open_dataset(path) as ds:
         var = ds.variables["refl_members"]
-        assert json.loads(var.member_labels) == ["m00", "m01", "m02"]
-        assert json.loads(var.member_families) == ["gfs 12Z", "gfs 06Z", "gfs 12Z thompson-ysu wind 1.5 m/s"]
+        assert json.loads(var.member_labels) == ["Member 1", "Member 2", "Member 3"]
+        assert json.loads(var.member_families) == ["Init 12Z", "Init 06Z", "Init 12Z"]
 
 
-def test_gap2_postage_recipe_names_the_day_when_members_start_on_several_days_and_keeps_plain_labels():
+def test_gap2_postage_keeps_a_plain_label_and_never_draws_ai_or_physics():
     record = {"schema": "gpuwm-member-provenance.v2", "member": 4, "source": "rrfs-ens", "source_member": 3,
               "cycle": "2026-07-17 18:00:00", "physics_arm": "base"}
-    assert batch_products._provenance_stamp_words({"member_id": 4}, record, several_days=True) == (
-        "m04", "rrfs-ens 3 17/18Z")
-    # A plain label (the hex door's `m001 12Z`) is kept as it was, with its family.
+    # A plain label (the hex door's `m001 12Z`) is kept as it was; "physics" is a sort key, never a stamp line.
     products = SimpleNamespace(members=1, member_metadata=(
         {"member_id": 0, "label": "m001 12Z", "provenance": {**record, "parent_family": "physics"}},))
-    assert batch_products._member_stamp_metadata(products) == (["m001 12Z"], ["physics"])
+    assert batch_products._member_stamp_metadata(products) == (["m001 12Z"], None)

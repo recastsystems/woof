@@ -111,24 +111,34 @@ def _cupy_version() -> str:
 
 
 def manifest_path() -> Path | None:
+    from .cuda_backend import cupy_compat
+
     root = kernel_warm.cache_root()
     compiler = _compiler()
-    identity = json.dumps([SCHEMA, _cupy_version(), list(compiler._get_nvrtc_version()),
-                           str(compiler._get_cupy_cache_key())])
+    # The compiler key comes from cupy_compat: CuPy 14.3 has no _get_cupy_cache_key (the 0.7.11 breakage).
+    identity = json.dumps([SCHEMA, _cupy_version(), list(cupy_compat.nvrtc_version(compiler)),
+                           cupy_compat.cache_key(compiler)])
     configuration = kernel_plan._state.get("tag_text") or kernel_plan.default_tag_text()
     return (root / "kernels" / hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24] /
             (hashlib.sha256(configuration.encode("utf-8")).hexdigest() + ".json"))
 
 
 def _compiler_identity() -> dict[str, Any]:
+    from .cuda_backend import cupy_compat
+
     compiler = _compiler()
-    return {"cupy": _cupy_version(), "nvrtc": list(compiler._get_nvrtc_version()),
-            "cache_key": str(compiler._get_cupy_cache_key())}
+    return {"cupy": _cupy_version(), "nvrtc": list(cupy_compat.nvrtc_version(compiler)),
+            "cache_key": cupy_compat.cache_key(compiler)}
 
 
-def _entry(args: tuple, kwargs: dict) -> dict[str, Any] | None:
-    bound = dict(zip(_FIELDS, args))
-    bound.update(kwargs)
+def _entry(args: tuple, kwargs: dict, function: Any = None) -> dict[str, Any] | None:
+    from .cuda_backend import cupy_compat
+
+    # Named by the loaded CuPy's parameters: 14.3 dropped extra_source, so 14.2's order misnamed every later one.
+    bound = cupy_compat.bind_cached_compile(function, args, kwargs, _compiler()) if function is not None else None
+    if bound is None:
+        bound = dict(zip(_FIELDS, args))
+        bound.update(kwargs)
     if bound.get("log_stream") is not None or bound.get("cache_in_memory"):
         return None  # nothing reaches the disk cache to be found later
     source = bound.get("source")
@@ -145,6 +155,7 @@ def _entry(args: tuple, kwargs: dict) -> dict[str, Any] | None:
         "name_expressions": None if names is None else [str(name) for name in names],
         "jitify": bool(bound.get("jitify", False)),
         "to_ltoir": bool(bound.get("to_ltoir", False)),
+        **cupy_compat.set_flags(bound),
     }
     if not all(isinstance(entry[key], (str, type(None))) for key in ("arch", "extra_source", "backend")):
         return None
@@ -178,7 +189,7 @@ def install_recorder() -> None:
     def recording(*args: Any, **kwargs: Any) -> Any:
         future = None
         try:
-            entry = _entry(args, kwargs)
+            entry = _entry(args, kwargs, original)
             if entry is not None:
                 digest = _digest(entry)
                 with _lock:
@@ -194,7 +205,14 @@ def install_recorder() -> None:
             else:
                 waiting = not future.done()
                 try:
-                    loaded = future.result()
+                    if waiting:
+                        # The replay may need a lock this thread holds (the module's own, taken by an outer
+                        # wrapper): hold none while waiting for it (woof.hex.kernel_cache_lock.released).
+                        from .kernel_cache_lock import released
+                        with released():
+                            loaded = future.result()
+                    else:
+                        loaded = future.result()
                 except Exception:
                     loaded = None
                 if waiting:
@@ -402,16 +420,16 @@ def _start_manifest_replay(device_id: int | None, plan_pool: bool) -> dict[str, 
     device = int(device_id)
     compile_entry = _state.get("original") or _compiler()._compile_with_cache_cuda
     workers = kernel_plan._workers()
+    from .cuda_backend import cupy_compat
+
+    # The loaded CuPy's parameters, read through the recorder down to CuPy's own entry.
+    fields_of = _compiler()._compile_with_cache_cuda
 
     def replay(entry: dict[str, Any]):
         try:
             _use_device(device)
-            module = compile_entry(
-                entry["source"], tuple(entry["options"]), entry["arch"], entry["extra_source"],
-                entry["backend"], entry["enable_cooperative_groups"],
-                None if entry["name_expressions"] is None else list(entry["name_expressions"]),
-                None, False, entry["jitify"], entry["to_ltoir"],
-            )
+            args, flags = cupy_compat.cached_compile_call(entry, fields_of, _compiler())
+            module = compile_entry(*args, **flags)
             return module, _context_token()
         except Exception:
             return None

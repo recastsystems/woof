@@ -162,12 +162,28 @@ def launch_lake_columns(kernel, n: int, args: tuple, arena) -> None:
     ``args`` are the kernel's own arguments through ``errors``; the launch
     window and the arena are appended.  Columns are independent, so the
     windows change no column's arithmetic.
+
+    The part of the arena a window uses is zeroed before it launches, on the
+    launch's stream, so every column starts its step from the same working
+    storage.  The breakage this prevents: WRF's SnowCompaction reads
+    ``imelt`` of a snow layer that ShalLakeHydrology created after
+    PhaseChange_Lake had set ``imelt`` for the layers that existed
+    (module_sf_lake.F, an unset local in WRF itself), so the new layer took
+    whatever its arena slot held from an earlier launch: another column's
+    words, in a tiled run whose buffer another tile had used.  When that word
+    was 1 the layer compacted as if melting.  Two identical 6-tile runs of a
+    3 km HRRR case on an RTX 5090 parted at one snow-on-ice Lake Erie column
+    (snow depth and the new layer's thickness first, then the column's
+    fluxes, 17 Dec 2026).  Zero is "did not melt this step"; the other words
+    the transcription reads before writing (a snowless column's top
+    conductivity, the water-balance start) reach no output.
     """
     import numpy as np
 
     n = int(n)
     for col0 in range(0, n, LAKE_LAUNCH_COLUMNS):
         count = min(LAKE_LAUNCH_COLUMNS, n - col0)
+        arena[:count * LAKE_ARENA_SLOTS * 8].fill(0)
         kernel(((count + 31) // 32,), (32,),
                (*args, np.int32(col0), np.int32(count), arena))
 
@@ -195,6 +211,8 @@ class LakeModel:
     #: (0.5, or 0.02 under fractional_seaice = 1); lakeini and lake read
     #: the same value the land-surface seam runs.
     xice_threshold: float = 0.5
+    #: The land-use table's water category, which lakeini gives a frozen lake.
+    iswater: int = 17
 
     @property
     def column_count(self) -> int:
@@ -285,6 +303,16 @@ class LakeModel:
                     "its state and fluxes were not committed")
 
 
+def hand_frozen_lakes_to_water(fields, indices, frozen, iswater) -> None:
+    """lakeini:5040-5046: a frozen lake cell leaves the sea-ice branch for the lake columns."""
+    import cupy as cp
+
+    for name, value in (("ivgtyp", int(iswater)), ("xland", 2.0), ("xice", 0.0)):
+        if name in fields:
+            target = fields[name].reshape(-1)
+            target[indices] = cp.where(frozen, value, target[indices])
+
+
 def initialize_lake(
         fields, *, latitude, lake_depth=None, lake_depth_flag=None,
         use_lakedepth=LAKE_DEFAULT_USE_DEPTH,
@@ -367,7 +395,7 @@ def initialize_lake(
         fields["lake_static"] = cp.zeros((LAKE_STATIC_WORDS, *shape), cp.float32)
         fields["lake_latitude"] = lat
     owner = LakeModel(None, None, None, None, None, None, None,
-                      xice_threshold=threshold)
+                      xice_threshold=threshold, iswater=int(iswater))
     owner.refresh_columns(fields)
     if n and not all(present):
         seed = cp.empty((5, n), cp.float32)
@@ -423,9 +451,5 @@ def initialize_lake(
         # makes the same handover at :1452-1461, ``xice > xice_threshold``),
         # so under fractional_seaice = 1 a lake cell above 0.02 leaves the
         # sea-ice seam exactly as the lake kernel above saw it leave.
-        frozen = seed[4] > cp.float32(threshold)
-        for name, value in (("ivgtyp", int(iswater)), ("xland", 2.0), ("xice", 0.0)):
-            if name in fields:
-                target = fields[name].reshape(-1)
-                target[indices] = cp.where(frozen, value, target[indices])
+        hand_frozen_lakes_to_water(fields, indices, seed[4] > cp.float32(threshold), iswater)
     return owner

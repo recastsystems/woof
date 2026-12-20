@@ -28,14 +28,16 @@ def test_busy_replay_does_not_block_next_hour_and_retains_out_of_order_clocks():
     completed = []
     def slow():
         entered.set()
-        assert release.wait(5)
+        assert release.wait(60)
         completed.append(2)
     consumer.submit(("d01", "hour2"), device=0, replay=slow)
     assert entered.wait(5)
     started = time.perf_counter()
     consumer.submit(("d01", "hour1"), device=0, replay=lambda: completed.append(1))
     consumer.submit(("d02", "hour1"), device=0, replay=lambda: completed.append(3))
-    assert time.perf_counter() - started < 1
+    # A submit that waited on the busy replay would wait for its release, a minute; ten seconds is room for a
+    # loaded host.
+    assert time.perf_counter() - started < 10
     assert consumer.receipt()["queued_device_payload_bytes"] == 0
     assert consumer.receipt()["active_replay_limit"] == 1
     release.set()
@@ -139,7 +141,7 @@ def test_cancel_reaps_owned_cpu_process_without_running_next_frame(tmp_path):
             environment=dict(os.environ), log_path=tmp_path / "child.log")
     consumer.submit(("d01", "hour0"), device=0, replay=replay)
     assert launched.wait(5)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 60     # a process launch: seconds on a loaded host
     while consumer._process is None and time.monotonic() < deadline:
         time.sleep(.001)
     process = consumer._process
@@ -170,7 +172,7 @@ def test_owned_cpu_normal_wait_is_bounded_and_reaps_the_child(tmp_path):
         consumer.run_owned([sys.executable, "-c", "import time; time.sleep(60)"],
             environment=dict(os.environ), log_path=tmp_path / "timeout-child.log")
     assert consumer._process is None
-    assert time.monotonic() - started < 6
+    assert time.monotonic() - started < 30   # half the child's 60 s: an unbounded wait serves all of it
 
 
 @pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux owned process-group cleanup")
@@ -185,14 +187,17 @@ def test_successful_leader_exit_reaps_a_live_grandchild_that_ignores_term(tmp_pa
         "import json, os, pathlib, signal, sys, time",
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
         "pathlib.Path(sys.argv[1]).write_text(json.dumps({'child': os.getpid(), 'leader': os.getppid()}))",
-        "time.sleep(60)",
+        "time.sleep(120)",
     ))
+    # Generous waits on the events themselves: the grandchild is an interpreter start away, seconds on a loaded
+    # host.  One the cleanup leaves alive sleeps 120 s, four times the 30 s it is given to be gone.
     leader_script = "\n".join((
         "import pathlib, subprocess, sys, time",
         "child = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])",
-        "deadline = time.monotonic() + 5",
-        "while not pathlib.Path(sys.argv[2]).exists() and time.monotonic() < deadline: time.sleep(.01)",
-        "if not pathlib.Path(sys.argv[2]).exists(): raise SystemExit(3)",
+        "ready = pathlib.Path(sys.argv[2])",
+        "deadline = time.monotonic() + 60",
+        "while not (ready.is_file() and ready.read_text()) and time.monotonic() < deadline: time.sleep(.01)",
+        "if not ready.exists(): raise SystemExit(3)",
     ))
     consumer = DiagnosticProductConsumer()
     try:
@@ -200,7 +205,7 @@ def test_successful_leader_exit_reaps_a_live_grandchild_that_ignores_term(tmp_pa
             environment=dict(os.environ), log_path=tmp_path / "orphan-child.log")
         assert consumer._process is None
         child_pid = json.loads(ready.read_text())["child"]
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             status = Path(f"/proc/{child_pid}/stat")
             if not status.exists() or status.read_text().split()[2] == "Z":

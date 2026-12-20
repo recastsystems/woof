@@ -19,6 +19,10 @@ import warnings
 from woof.compiler_metadata import _atomic, _digest
 
 
+#: The longest wait for another run's index merge, which takes milliseconds.
+INDEX_WAIT_SECONDS = 60.0
+
+
 @contextmanager
 def _index_lock(path):
     """Exclusive process lock on ``path``: flock on POSIX, msvcrt on Windows.
@@ -26,25 +30,28 @@ def _index_lock(path):
     The index merge imported fcntl unconditionally, so on Windows every save
     failed with "No module named 'fcntl'" and no warm image was ever indexed
     (tests/test_kernel_warm_pack.py: six failures on a Windows host).
+
+    The POSIX wait ends (:mod:`woof.kernel_cache_lock`): a forecast merges its
+    index as it exits, and a lock kept by a stopped run, or by a helper of a
+    killed one, held that exit for ever.  The merge is a moment's work, so a
+    minute is enough; without the lock it still replaces the index whole.
     """
+    if os.name != "nt":
+        from woof.kernel_cache_lock import held
+        with held(path, "the index of the kernel images", limit=INDEX_WAIT_SECONDS):
+            yield
+        return
     with Path(path).open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-            handle.write(b"\0")
-            handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        import msvcrt
+        handle.write(b"\0")
+        handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
         try:
             yield
         finally:
-            if os.name == "nt":
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 SCHEMA = "gpuwm.warm-images/v2"

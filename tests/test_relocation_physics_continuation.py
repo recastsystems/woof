@@ -113,6 +113,33 @@ def _outgoing():
     return state, driver
 
 
+@pytest.mark.parametrize("slot,clock", [
+    ("prec_acc_epoch", np.array([3600, 0.0001], dtype=F32)),
+    ("bucket_epoch", np.array([7200, -0.0002], dtype=F32)),
+    ("tendency_epoch", np.array([900, 0.0001], dtype=F32)),
+    ("ltng_ltngacttime", np.array([1800], dtype=F32)),
+    ("ltng_calendar", np.array([2026, 12, 12, 6, 15, 30], dtype=np.int32)),
+])
+def test_relocation_preserves_domain_clock_and_shifts_precipitation(slot, clock):
+    from woof.core.physics_continuation import (
+        capture_continuation, restore_continuation, shift_continuation)
+
+    rain = np.arange(NY * NX, dtype=F32).reshape(NY, NX)
+    state = _ScratchState({slot: clock, "prec_acc_nc": rain})
+    driver = SimpleNamespace()
+    captured = capture_continuation(state, driver)
+    shifted = shift_continuation(captured, _plan(di=1, dj=0))
+    assert not np.shares_memory(shifted[slot], captured[slot])
+    rebuilt = _ScratchState()
+    restore_continuation(rebuilt, driver, shifted)
+    actual = rebuilt.existing_scratch(slot)
+    assert actual.dtype == clock.dtype
+    np.testing.assert_array_equal(actual, clock)
+    moved = rebuilt.existing_scratch("prec_acc_nc")
+    np.testing.assert_array_equal(moved[:, :-RATIO], rain[:, RATIO:])
+    np.testing.assert_array_equal(moved[:, -RATIO:], 0)
+
+
 def test_capture_shift_restore_moves_the_overlap_bitwise():
     from woof.core.physics_continuation import (
         capture_continuation, restore_continuation, shift_continuation)

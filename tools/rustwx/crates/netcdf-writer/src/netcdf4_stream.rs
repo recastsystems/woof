@@ -241,8 +241,9 @@ struct VarPlan {
 }
 
 /// A NetCDF-4 frame being written. `write_record`/`write_var` copy the data
-/// and return; compression runs on the pool; `finish` waits, indexes and
-/// writes the metadata.
+/// and return (`write_record_owned`/`write_var_owned` take the caller's
+/// storage instead of copying it); compression runs on the pool; `finish`
+/// waits, indexes and writes the metadata.
 pub struct Nc4Writer {
     path: PathBuf,
     schema: Schema,
@@ -259,14 +260,49 @@ pub struct Nc4Writer {
 /// Bytes counted against a writer's in-flight budget until the last job
 /// holding the slab is done with it.
 struct Slab {
-    bytes: Vec<u8>,
+    bytes: SlabBytes,
     shared: Arc<Shared>,
+}
+
+/// Storage a caller hands to the writer for one slab (a prepared buffer, a
+/// mapped file): kept until the slab's last chunk has been gathered.
+pub type OwnedSlab = Box<dyn AsRef<[u8]> + Send + Sync>;
+
+/// A slab's bytes: the writer's own copy of a borrowed payload, or storage
+/// the caller handed over.
+enum SlabBytes {
+    Copied(Vec<u8>),
+    Owned(OwnedSlab),
+}
+
+impl SlabBytes {
+    fn get(&self) -> &[u8] {
+        match self {
+            Self::Copied(bytes) => bytes,
+            Self::Owned(bytes) => (**bytes).as_ref(),
+        }
+    }
+}
+
+/// What `submit` is given: bytes to copy once there is room, or storage to keep.
+enum Payload<'a> {
+    Borrowed(&'a [u8]),
+    Owned(OwnedSlab),
+}
+
+impl Payload<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Borrowed(raw) => raw.len(),
+            Self::Owned(raw) => (**raw).as_ref().len(),
+        }
+    }
 }
 
 impl Drop for Slab {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
-        state.inflight = state.inflight.saturating_sub(self.bytes.len());
+        state.inflight = state.inflight.saturating_sub(self.bytes.get().len());
         drop(state);
         self.shared.done.notify_all();
     }
@@ -495,7 +531,39 @@ impl Nc4Writer {
                 plan.name
             )));
         }
-        self.submit(varid, None, raw)
+        self.submit(varid, None, Payload::Borrowed(raw))
+    }
+
+    /// `write_var` without the writer's copy of the payload: `raw` is kept
+    /// until its last chunk has been gathered, then dropped.
+    ///
+    /// THE COST THIS REMOVES (gpuwm-hex 24 km history frame, 192 cores,
+    /// 2026-11-26): the one thread that hands variables over copied each one
+    /// (`raw.to_vec()`) before any chunk could be gathered, 7.5 GB a frame,
+    /// so the pool's 192 threads waited on one memcpy: 7.0 s of an 11.6 s
+    /// encode. The chunks, their order and so the file's bytes are the ones
+    /// `write_var` gives.
+    pub fn write_var_owned(&mut self, varid: usize, nc_type: NcType, raw: OwnedSlab) -> Result<()> {
+        let plan = self.plan(varid, nc_type)?;
+        if plan.record {
+            return Err(NcWriteError::Usage(format!(
+                "variable '{}' is a record variable; write it with write_record",
+                plan.name
+            )));
+        }
+        self.submit(varid, None, Payload::Owned(raw))
+    }
+
+    /// `write_record` without the writer's copy of the payload (see `write_var_owned`).
+    pub fn write_record_owned(&mut self, recno: u64, varid: usize, nc_type: NcType, raw: OwnedSlab) -> Result<()> {
+        let plan = self.plan(varid, nc_type)?;
+        if !plan.record {
+            return Err(NcWriteError::Usage(format!(
+                "variable '{}' is not a record variable; write it with write_var",
+                plan.name
+            )));
+        }
+        self.submit(varid, Some(recno), Payload::Owned(raw))
     }
 
     /// Write record `recno` of a record variable.
@@ -507,7 +575,7 @@ impl Nc4Writer {
                 plan.name
             )));
         }
-        self.submit(varid, Some(recno), raw)
+        self.submit(varid, Some(recno), Payload::Borrowed(raw))
     }
 
     fn plan(&self, varid: usize, nc_type: NcType) -> Result<&VarPlan> {
@@ -525,7 +593,7 @@ impl Nc4Writer {
         Ok(plan)
     }
 
-    fn submit(&mut self, varid: usize, recno: Option<u64>, raw: &[u8]) -> Result<()> {
+    fn submit(&mut self, varid: usize, recno: Option<u64>, raw: Payload<'_>) -> Result<()> {
         if self.finished {
             return Err(NcWriteError::Usage("writer already finished".into()));
         }
@@ -560,7 +628,7 @@ impl Nc4Writer {
         if elems == 0 {
             return Ok(());
         }
-        // Wait for room, then take one copy of the caller's bytes.
+        // Wait for room, then take one copy of the caller's bytes (none of a slab handed over).
         {
             let mut state = self.shared.lock();
             while state.inflight > 0 && state.inflight + raw.len() > self.options.inflight_bytes {
@@ -575,7 +643,10 @@ impl Nc4Writer {
             state.inflight += raw.len();
         }
         let slab = Arc::new(Slab {
-            bytes: raw.to_vec(),
+            bytes: match raw {
+                Payload::Borrowed(raw) => SlabBytes::Copied(raw.to_vec()),
+                Payload::Owned(raw) => SlabBytes::Owned(raw),
+            },
             shared: self.shared.clone(),
         });
         let rank = inner.len();
@@ -600,7 +671,7 @@ impl Nc4Writer {
                 self.shared.lock().pending_jobs += 1;
             }
             self.pool.submit(Box::new(move || {
-                let raw_chunk = gather(&slab.bytes, &inner, &chunk, &origin, elem);
+                let raw_chunk = gather(slab.bytes.get(), &inner, &chunk, &origin, elem);
                 drop(slab);
                 let raw_len = raw_chunk.len() as u64;
                 let result = if filtered {
@@ -1365,5 +1436,43 @@ mod tests {
         for tag in 1..4 {
             assert!(write(tag) == first, "write {tag} differs from write 0");
         }
+    }
+
+    /// A slab handed over (`write_record_owned`, `write_var_owned`) is the file
+    /// the copied payload gives, byte for byte.
+    #[test]
+    fn a_slab_handed_over_is_the_same_bytes() {
+        let write = |owned: bool| -> Vec<u8> {
+            let mut schema = Schema::new(NcFormat::Cdf5);
+            let time = schema.def_dim("Time", 0, true).unwrap();
+            let cells = schema.def_dim("nCells", 9000, false).unwrap();
+            let lev = schema.def_dim("nVertLevels", 55, false).unwrap();
+            let theta = schema.def_var("theta", NcType::Float, &[time, cells, lev]).unwrap();
+            let ter = schema.def_var("ter", NcType::Float, &[cells]).unwrap();
+            let index = schema.def_var("indexToCellID", NcType::Int, &[cells]).unwrap();
+            let mut path = std::env::temp_dir();
+            path.push(format!("gpuwm-nc4-owned-{}-{owned}.nc", std::process::id()));
+            let mut writer = Nc4Writer::create(&path, schema, Nc4Options::default()).unwrap();
+            let field = |n: usize, scale: f32| -> Vec<u8> {
+                (0..n).flat_map(|i| (280.0 + ((i * 2_654_435_761) % 4001) as f32 * scale).to_ne_bytes()).collect()
+            };
+            let ids: Vec<u8> = (1..=9000i32).flat_map(|i| i.to_ne_bytes()).collect();
+            if owned {
+                writer.write_record_owned(0, theta, NcType::Float, Box::new(field(9000 * 55, 0.01))).unwrap();
+                writer.write_var_owned(ter, NcType::Float, Box::new(field(9000, 0.5))).unwrap();
+                writer.write_var_owned(index, NcType::Int, Box::new(ids)).unwrap();
+                assert!(writer.write_var_owned(theta, NcType::Float, Box::new(Vec::new())).is_err());
+                assert!(writer.write_record_owned(0, ter, NcType::Float, Box::new(Vec::new())).is_err());
+            } else {
+                writer.write_record(0, theta, NcType::Float, &field(9000 * 55, 0.01)).unwrap();
+                writer.write_var(ter, NcType::Float, &field(9000, 0.5)).unwrap();
+                writer.write_var(index, NcType::Int, &ids).unwrap();
+            }
+            writer.finish().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+            bytes
+        };
+        assert!(write(true) == write(false), "the handed-over slabs changed the file");
     }
 }

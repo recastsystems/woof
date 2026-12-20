@@ -14,6 +14,7 @@ import math
 
 from .engines import static_geog_argv
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 DATA = Path(__file__).with_name("data")
 TABLE = DATA / "countries.v1.json"
@@ -236,6 +237,61 @@ def _producer_init_argv(args, value):
     return argv
 
 
+#: The region's boundary hours, read and decoded around the region only (init_sources --remap-window): its cap, the
+#: cut's reach past it (7 background cells and 30 km, coverage_refusal's margin) and BOUNDARY_WINDOW_PAD_KM more, so
+#: every point the boundary interpolation reads lies inside with room. _check_boundary_window holds the cut to it.
+BOUNDARY_WINDOW_PAD_KM = 500.0
+#: A window whose edge would come nearer a pole than this, or would cross longitude 0 or 360 of the row's whole-
+#: sphere grid, is not cut: that hour is decoded whole, as before.
+BOUNDARY_WINDOW_POLE_DEG = 80.0
+_KM_PER_DEG = 111.195
+
+
+def boundary_window(center, radius_km, background_km):
+    """(S, W, N, E) degrees around a region for its boundary hours (BOUNDARY_WINDOW_PAD_KM), or None when the window
+    reaches a pole or crosses the grid's longitude seam (that hour is decoded whole)."""
+    import math
+    lat, lon = float(center[0]), float(center[1]) % 360.0
+    reach = float(radius_km) + 7.0 * float(background_km) + 30.0 + BOUNDARY_WINDOW_PAD_KM
+    half_lat = reach / _KM_PER_DEG
+    south, north = lat - half_lat, lat + half_lat
+    if south <= -BOUNDARY_WINDOW_POLE_DEG or north >= BOUNDARY_WINDOW_POLE_DEG:
+        return None
+    half_lon = reach / (_KM_PER_DEG * math.cos(math.radians(max(abs(south), abs(north)))))
+    west, east = lon - half_lon, lon + half_lon
+    if west < 0.0 or east >= 360.0:
+        return None
+    return (round(south, 4), round(west, 4), round(north, 4), round(east, 4))
+
+
+def _check_boundary_window(value, cut_grid):
+    """The cut's cells all lie at least one degree inside the boundary hours' window: else the region's boundaries
+    would be read from fill outside it. Refuses by name (the window is the plan's own rule, so this never trips for a
+    plan it made)."""
+    window = value.get("boundary_window")
+    if not window:
+        return None
+    import numpy as np
+    from netCDF4 import Dataset
+    with NETCDF, Dataset(str(cut_grid)) as data:
+        lat = np.degrees(np.asarray(data.variables["latCell"][:], dtype=float))
+        lon = np.degrees(np.asarray(data.variables["lonCell"][:], dtype=float)) % 360.0
+    south, west, north, east = window
+    inside = (lat > south + 1) & (lat < north - 1) & (lon > west + 1) & (lon < east - 1)
+    if not bool(inside.all()):
+        raise MpasPortError(f"the region's cut reaches {lat.min():.2f}..{lat.max():.2f} N, {lon.min():.2f}.."
+                            f"{lon.max():.2f} E, outside its boundary window {window} less one degree; its boundary "
+                            "hours would read no meteorology there")
+    return {"window": window, "cells": int(lat.size), "lat": [float(lat.min()), float(lat.max())],
+            "lon": [float(lon.min()), float(lon.max())]}
+
+
+def boundary_stream_on(asked=None) -> bool:
+    """Whether the region's boundaries stream (--boundary-stream, else $WOOF_HEX_BOUNDARY_STREAM; on by default)."""
+    text = str(asked if asked is not None else os.environ.get("WOOF_HEX_BOUNDARY_STREAM", "on")).strip().lower()
+    return text not in ("off", "0", "no", "false")
+
+
 def _measured_first_guess(met, declared):
     """The first guess the init or the boundaries read: the row's, with the level counts measured on the files.
 
@@ -360,15 +416,20 @@ class _SourceBesideMesh:
     is its own process, so a door that stops early stops them, and a failure reads as before at the stage that joins.
     """
 
-    def __init__(self, commands, met_dir, workers, produce):
+    def __init__(self, commands, met_dir, workers, produce, stream=False):
         from concurrent.futures import ThreadPoolExecutor
         import threading
         self.stopped = threading.Event()
         self.running = []
+        # One lock for starting and stopping: an endpoint started as stop() runs is either never started or signalled.
+        # THE BREAKAGE THIS PREVENTS (fold check of hex-region-stream-0706, 12 Dec 2026): a download that passed the
+        # stopped check but was not yet listed outlived stop(), in its own session, and held the door's exit.
+        self.lock = threading.Lock()
         self.ready = {item["valid_time"]: threading.Event() for item in commands if isinstance(item, dict)}
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="boundary-endpoints")
         self.future = pool.submit(produce, commands, met_dir, workers=workers, runner=self.run,
-                                  on_ready=lambda item, record: self.ready[item["valid_time"]].set())
+                                  on_ready=lambda item, record: self.ready[item["valid_time"]].set(),
+                                  **({"stream": True} if stream else {}))
         pool.shutdown(wait=False)
 
     def wait(self, valid_time):
@@ -385,15 +446,18 @@ class _SourceBesideMesh:
                 return
 
     def run(self, argv):
-        if self.stopped.is_set():
-            return 1
-        process = subprocess.Popen([sys.executable, "-m", "woof.hex.cli", *argv], start_new_session=True)
-        self.running.append(process)
+        with self.lock:
+            if self.stopped.is_set():
+                return 1
+            process = subprocess.Popen([sys.executable, "-m", "woof.hex.cli", *argv], start_new_session=True)
+            self.running.append(process)
         return process.wait()
 
     def stop(self):
-        self.stopped.set()
-        for process in self.running:
+        with self.lock:
+            self.stopped.set()
+            running = list(self.running)
+        for process in running:
             if process.poll() is None:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
@@ -429,19 +493,25 @@ def refuse_producer_geog_missing(args, value):
     refuse_missing_static_geog(found[1], root, word("--deep-soil-temperature"))
 
 
-def _prepare_region(args, value, status):
+def _prepare_region(args, value, status, state=None):
     from .lbc_producer import produce_source_endpoints
     refuse_producer_geog_missing(args, value)   # before the first source hour is fetched
     args.endpoint_workers = country_endpoint_workers(getattr(args, "endpoint_workers", None))
+    streamed = bool(value.get("boundary_stream")) and state is not None
     source = _SourceBesideMesh(value["boundary_endpoints"], args.work_dir.resolve() / "boundary-met",
-                               args.endpoint_workers, produce_source_endpoints)
+                               args.endpoint_workers, produce_source_endpoints, stream=streamed)
+    kept = False
     try:
-        return _prepare_region_stages(args, value, status, source)
+        result = _prepare_region_stages(args, value, status, source, state if streamed else None)
+        # A streamed region's later hours keep coming while its forecast runs (_end_boundary_stream stops them).
+        kept = streamed and result == 0 and "boundary_stream" in state
+        return result
     finally:
-        source.stop()
+        if not kept:
+            source.stop()
 
 
-def _prepare_region_stages(args, value, status, source):
+def _prepare_region_stages(args, value, status, source, state=None):
     from .lbc_producer import produce_source_endpoints
     from .cli import main
     from . import mesh_rows
@@ -540,6 +610,11 @@ def _prepare_region_stages(args, value, status, source):
         lbc_source=f"{row['init_source']} source table endpoints in {root / 'lbc'}", admission=cut_admission,
         dt_seconds=mesh["dt_seconds"])
     mesh_rows.write_rows(root / "mesh-rows.json", [registered, cut])
+    if value.get("boundary_window"):
+        timings["boundary_window"] = measured("boundary-window",
+                                              lambda: _check_boundary_window(value, root / "mesh.grid.nc"))
+    if state is not None:
+        return _start_boundary_stream(args, value, source, state, timings, measured)
     measured("boundary-endpoints", source.future.result)
     if value.get("start_endpoints"):
         measured("start-endpoint", lambda: produce_source_endpoints(
@@ -570,6 +645,160 @@ def _prepare_region_stages(args, value, status, source):
                                                          value["start_first_guess"]),
                    boundary_first_guess=guess)
     return measured("lbc", lambda: main(boundary))
+
+
+#: Boundary hours a streamed region has ready before its forecast starts: the start and the next hour, the two files
+#: the forecast's first step interpolates between (lbc_stream.initial_paths waits for the same two).
+STREAM_FIRST_HOURS = 2
+#: How long the preparation waits for those two boundary files once their intermediates are in (rw_mpas_lbc on the
+#: cut, seconds a file); a producer that writes neither in this time is refused by name.
+STREAM_FIRST_LBC_SECONDS = 900.0
+
+
+def _streamed_first_guess(value, items):
+    """_measured_first_guess for a streamed series, from the hours already decoded (``items``): every hour of one
+    row and cycle decodes the same levels, and a later hour with more is refused by rw_mpas_lbc by name."""
+    from .regional_door import _first_guess
+    root = Path(value["paths"]["spec"]).parent
+    guess = _first_guess({"source": {"first_guess": value["boundary_first_guess"]},
+                          "paths": {"met": str(root / "boundary-met")}})
+    for item in items:
+        argv = item["argv"]
+        receipt = Path(argv[argv.index("--out-dir") + 1]) / "init-source-receipt.json"
+        effective = (json.loads(receipt.read_text(encoding="utf-8")).get("effective_first_guess") or {}
+                     if receipt.is_file() else {})
+        if effective.get("nfglevels"):
+            guess["nfglevels"] = max(int(guess["nfglevels"]), int(effective["nfglevels"]))
+    return guess
+
+
+def _start_boundary_stream(args, value, source, state, timings, measured):
+    """The end of a streamed region's preparation: its first STREAM_FIRST_HOURS boundary files are written and the
+    rest follow while the forecast runs (`lbc --stream` over the hours the endpoints publish one by one; the forecast
+    reads each file as its clock reaches it, lbc_stream.wait_file).
+
+    THE BREAKAGE THIS PREVENTS (hex region from ICON, 100 km at 3 km, 24 h; a recorded gate run on a
+    cold box, 12 Dec 2026): the preparation waited for all 25 hourly boundary hours, 121 whole-globe DWD objects
+    each, before the first boundary file was written, so "Preparing the region" took 439 s and the first map 622 s
+    against the site's 300 s. A failed hour, or one later than the waits allow, refuses the forecast by name
+    (lbc-failed.json); it never runs on a frozen boundary."""
+    import shutil
+    import threading
+    from .cli import main
+    from .lbc_stream import atomic_json as ready_json, wait_file
+    root = args.work_dir.resolve()
+    first = value["boundary_endpoints"][:STREAM_FIRST_HOURS]
+    measured("first-boundary-hours", lambda: [source.wait(item["valid_time"]) for item in first])
+    for item in first:
+        if not source.ready[item["valid_time"]].is_set():
+            source.future.result()      # the endpoint's own failure, named where it happened
+            raise MpasPortError(f"boundary hour {item['valid_time']} was not published")
+    guess = _streamed_first_guess(value, first)
+    boundary = list(value["commands"]["lbc"])
+    boundary[boundary.index("--nfglevels") + 1] = str(guess["nfglevels"])
+    boundary.append("--stream")
+    every = int(value.get("boundary_stream_interval_hours") or 1)
+    if every != 1:
+        boundary += ["--stream-interval-hours", str(every)]
+    lbc_dir = Path(boundary[boundary.index("--out-dir") + 1])
+    if lbc_dir.exists():
+        shutil.rmtree(lbc_dir)          # an earlier attempt's files and failure marker are not this series'
+    lbc_dir.mkdir(parents=True)
+    outcome: dict = {}
+
+    def produce():
+        try:
+            outcome["returncode"] = main(boundary)
+        except BaseException as error:  # noqa: BLE001 - said in lbc-failed.json, which the forecast reads
+            outcome["error"] = str(error) or type(error).__name__
+        if outcome.get("returncode") or outcome.get("error"):
+            failed = lbc_dir / "lbc-failed.json"
+            if not failed.exists():
+                # A file of its own temporary name: the writer's own attempt may have left lbc-failed.json.partial
+                # behind (a full disk), and a second open of that name refused, so the forecast waited 1800 s
+                # (fold check of hex-region-stream-0706, 12 Dec 2026).
+                try:
+                    from .lbc_producer import atomic_json_replace
+                    atomic_json_replace(failed, {"error": outcome.get("error")
+                                                 or f"lbc --stream exited {outcome['returncode']}"})
+                except OSError as error:
+                    outcome["marker_error"] = str(error)
+    thread = threading.Thread(target=produce, name="boundary-stream", daemon=True)
+    thread.start()
+    measured("lbc-first-hours", lambda: [wait_file(lbc_dir, item["valid_time"], timeout=STREAM_FIRST_LBC_SECONDS,
+                                                   stage="prep.lbc.wait") for item in first])
+    timings.update(source=value["row"]["init_source"], cycle=args.cycle,
+                   boundary_source=value["boundary_source"], boundary_cycle=value["boundary_cycle"],
+                   start_first_guess=guess, boundary_first_guess=guess,
+                   boundary_stream={"hours": len(value["boundary_endpoints"]), "ready_before_forecast": len(first)})
+    atomic_json_receipt(root / "region-preparation-receipt.json", timings)
+    state["boundary_stream"] = {"source": source, "thread": thread, "outcome": outcome, "lbc_dir": lbc_dir,
+                                "met_dir": root / "boundary-met", "timings": timings,
+                                "receipt": root / "region-preparation-receipt.json"}
+    return 0
+
+
+def atomic_json_receipt(path, document):
+    """The preparation receipt, replaced whole (it is rewritten as the streamed hours finish)."""
+    path = Path(path)
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(document, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(partial, path)
+
+
+def _end_boundary_stream(state, forecast_ok):
+    """After a streamed region's forecast: its producers are stopped (they are done when the forecast read every
+    hour) and the preparation receipt names how the stream ended. A forecast that failed or stopped leaves no
+    download or boundary writer running behind it."""
+    stream = state.pop("boundary_stream", None)
+    if stream is None:
+        return None
+    source, thread = stream["source"], stream["thread"]
+    if forecast_ok:
+        thread.join(timeout=60)
+        try:
+            source.future.result(timeout=60)
+        except Exception:  # noqa: BLE001 - the forecast already read every hour it needed; said below
+            pass
+    source.stop()
+    ended = {"forecast_ok": bool(forecast_ok), "lbc": dict(stream["outcome"]) or {"running": thread.is_alive()},
+             "endpoints": ("done" if source.future.done() and source.future.exception() is None
+                           else f"{type(source.future.exception()).__name__}: {source.future.exception()}"
+                           if source.future.done() else "stopped")}
+    if not forecast_ok:
+        # Why the boundary series stopped, in the words the preparation used to stop with (stream_refusal).
+        from .lbc_producer import ENDPOINTS_FAILED
+        failed = Path(stream.get("met_dir") or "") / ENDPOINTS_FAILED
+        try:
+            words = json.loads(failed.read_text(encoding="utf-8")) if failed.is_file() else {}
+        except (OSError, ValueError):
+            words = {}
+        if words.get("message"):
+            ended["endpoint_failed"] = words["message"]
+    stream["timings"]["boundary_stream"] = {**stream["timings"].get("boundary_stream", {}), "ended": ended}
+    atomic_json_receipt(stream["receipt"], stream["timings"])
+    return ended
+
+
+def stream_refusal(ended) -> str | None:
+    """The sentence a streamed region stops with when its boundary series did: the failed endpoint's own exit
+    ("boundary source endpoint 2026-12-12_09:00:00 exited 2", exactly as the preparation refused before streaming), else
+    the boundary writer's own error. None when the forecast failed for another reason.
+
+    THE BREAKAGE THIS PREVENTS (fold check of hex-region-stream-0706, 12 Dec 2026): a boundary hour that failed mid-forecast
+    reached the run as the forecast's nested JSON ("boundary producer failed: {\\"error\\": ...}"), which the worker
+    neither read back to the endpoint's own sentence nor classed as transient, so a DWD 503 that the old order retried
+    (and recovered from) failed the run for good."""
+    if not ended or ended.get("forecast_ok"):
+        return None
+    if ended.get("endpoint_failed"):
+        return str(ended["endpoint_failed"])
+    lbc = ended.get("lbc") or {}
+    if lbc.get("error"):
+        return f"the boundary writer stopped: {lbc['error']}"
+    if lbc.get("returncode"):
+        return f"the boundary writer exited {lbc['returncode']}"
+    return None
 
 def country_endpoint_workers(requested=None, cpus=None) -> int:
     """Source hours a region downloads and decodes at once: ``--endpoint-workers`` when given, else half the CPUs this
@@ -611,6 +840,8 @@ def plan(args):
     source_table = load_table(getattr(args, "source_table", None))
     from .regional_door import resolve_regional_source
     _, source = resolve_regional_source(getattr(args, "source", None) or row["init_source"], source_table)
+    from .init_sources import require_engine_for
+    require_engine_for(source)
     row = copy.deepcopy(row)
     row["init_source"] = source["id"]
     if "geometry" in row and source.get("blend"):
@@ -654,6 +885,8 @@ def plan(args):
         initialization += ["--table", str(args.source_table)]
     if getattr(args, "member", None) is not None:
         initialization += ["--member", str(args.member)]
+    if getattr(args, "earth2_input", None) is not None:
+        initialization += ["--earth2-input", str(Path(args.earth2_input).expanduser().absolute())]
     # A named suite (--forecast-arg=--physics-suite=NAME) takes the step the forecast door gives that
     # suite, as the global door does (global_door.forecast_physics_arm): the mesh's own --dt is the
     # ArWen column's and is not passed beside it.
@@ -707,6 +940,7 @@ def plan(args):
     config["region"] = row["scorecard"]["region"]
     score = ["score", str(root / "forecast"), "--config", str(root / "observation-scorecard.config.json")]
     extra = {}
+    stream_plan = {}
     if "geometry" in row:
         from .lbc_producer import source_endpoint_commands
         from .regional_door import boundary_plan
@@ -740,11 +974,15 @@ def plan(args):
             if refusal:
                 raise MpasPortError(refusal)
         projected_boundary = _projected_row(boundary_source)
+        from .init_sources import windows
+        window = (boundary_window(center, radius, mesh["background_km"])
+                  if windows(boundary_source) and boundary_source.get("coverage") != "limited_area" else None)
         endpoints = [] if projected_boundary else source_endpoint_commands(
             source=boundary_source["id"], cycle=boundary_issued.strftime("%Y-%m-%dT%H"), hours=args.hours,
             out_dir=root / "boundary-source", staged=args.staged, member=getattr(args, "member", None),
             table=getattr(args, "source_table", None), lead_hours=boundary_lead,
-            boundary_interval_hours=getattr(args, "boundary_interval_hours", None))
+            boundary_interval_hours=getattr(args, "boundary_interval_hours", None), remap_window=window,
+            earth2_input=getattr(args, "earth2_input", None))
         parent = root / "parent"
         if endpoints and not split:
             # Endpoint 0 is the start time's decode, made beside the mesh into the init's own directory; the init
@@ -805,7 +1043,8 @@ def plan(args):
                     extra["start_endpoints"] = source_endpoint_commands(
                         source=source["id"], cycle=args.cycle, hours=1, out_dir=root / "start-source",
                         staged=args.staged, member=getattr(args, "member", None),
-                        table=getattr(args, "source_table", None), lead_hours=lead)[:1]
+                        table=getattr(args, "source_table", None), lead_hours=lead,
+                        earth2_input=getattr(args, "earth2_input", None))[:1]
             if projected_boundary:
                 extra["boundary_intermediate"] += ["--physics-suite", producer]
             producer_init = ["init", "--met", str(start_met / ("MET:" + start[:13])),
@@ -816,6 +1055,23 @@ def plan(args):
             if getattr(args, "deep_soil_temperature", None):
                 producer_init += ["--deep-soil-temperature", args.deep_soil_temperature]
             extra["producer_init"] = producer_init
+        times = [datetime.strptime(item["valid_time"], "%Y-%m-%d_%H:%M:%S") for item in endpoints]
+        # The boundary times' one step (1 h for ICON and GFS, 3 h for IFS or a 3-hourly ICON lead): a series of
+        # uneven steps keeps the old order.
+        steps = {int((b - a).total_seconds()) for a, b in zip(times, times[1:])}
+        step = steps.pop() if len(steps) == 1 else None
+        uniform = len(times) >= 2 and step is not None and step % 3600 == 0
+        # A series the old order fetches in one go (a byte-range row with no more boundary times than the endpoint
+        # workers) gains nothing from streaming: kept in the old order. THE BREAKAGE THIS PREVENTS (IFS 12 h, four
+        # boundary times 3 h apart, a home node, 12 Dec 2026): the streamed run's forecast took 124 s against 110 s and the
+        # whole run 155 s against 138 s, with every boundary file ready a second into the forecast. A DWD row (one
+        # object per stream) always streams: its start hour comes first.
+        from .lbc_producer import single_stream_row
+        worth = single_stream_row(endpoints) or len(endpoints) > int(args.endpoint_workers)
+        streamed = (uniform and worth and not split and not producer and not projected_boundary
+                    and boundary_stream_on(getattr(args, "boundary_stream", None)))
+        stream_plan = {"boundary_stream": streamed, "boundary_window": list(window) if window else None,
+                       **({"boundary_stream_interval_hours": step // 3600} if streamed else {})}
     # The case named, not read from the forecast's receipt afterwards: the first look draws into it while the
     # forecast runs, before that receipt exists (the same name the receipt gives, the mesh row and the cycle).
     from .products_door import case_token
@@ -835,14 +1091,19 @@ def plan(args):
                 "split_boundary": split,
                 "start_endpoints": extra.pop("start_endpoints", []),
                 "start_first_guess": dict(source["first_guess"]),
-                "boundary_first_guess": dict(boundary_source["first_guess"])} if "geometry" in row else {}),
+                "boundary_first_guess": dict(boundary_source["first_guess"]), **stream_plan} if "geometry" in row else {}),
             "scorecard": config}
 
 
-def _prepare(args, value, status):
+def _prepare(args, value, status, state=None):
     from .cli import main
+    from .prep_store import ENV_STORE
+    if not os.environ.get(ENV_STORE) and not Path(value["paths"]["static"]).is_file():
+        # A machine with no geography fetches it here, before the mesh and the source's first file.
+        from .door_geography import stage_door_geography
+        stage_door_geography(args.geog, say=status.note)
     if "geometry" in value["row"]:
-        return _prepare_region(args, value, status)
+        return _prepare_region(args, value, status, state)
     root = args.work_dir.resolve()
     rows = root / "mesh-rows.json"
     from . import mesh_rows
@@ -916,7 +1177,8 @@ def first_look(value, root):
 def _run_stage(name, args, value, status, stages=(), state=None):
     state = {} if state is None else state
     if name == "prepare":
-        return {"returncode": _prepare(args, value, status)}
+        # A streamed region (plan boundary_stream) hands its boundary producers to the forecast run in this process.
+        return {"returncode": _prepare(args, value, status, state if "forecast" in stages else None)}
     root = args.work_dir.resolve()
     if not (root / "mesh-rows.json").is_file():
         raise MpasPortError("country stages need 'country --stage prepare' first; the mesh has no registered byte identity")
@@ -938,6 +1200,16 @@ def _run_stage(name, args, value, status, stages=(), state=None):
             command += ["--orographic-statistics", str(made)]
     if name == "products" and state.get("live_receipt") is not None:
         command += ["--live-frames", str(state["live_receipt"])]  # the hours drawn live keep their maps
+    if name == "forecast" and "--out" in command:
+        out = Path(command[command.index("--out") + 1])
+        if out.is_dir() and any(out.glob("*.nc")):
+            # The step is run again from its start (a boundary hour that failed mid-forecast, a lost card): the forecast
+            # never overwrites a history file, so an earlier attempt's frames are taken away first. THE BREAKAGE THIS
+            # PREVENTS: the retry of a streamed region whose boundary hour failed at hour 9 stopped at its f000 frame
+            # on FileExistsError instead of running again.
+            import shutil
+            shutil.rmtree(out)
+            status.note(f"an earlier attempt's forecast output in {out} removed; the forecast runs again from its start")
     status.note("woof hex " + " ".join(command))
     look = first_look(value, root) if name == "forecast" and "products" in stages else None
     if look is not None:
@@ -958,6 +1230,13 @@ def _run_stage(name, args, value, status, stages=(), state=None):
 def run_country(args):
     from .run_status import StatusWriter, utc_now
     value = plan(args)
+    from .global_door import named_forecast_suite
+    from .init_sources import require_icon_ruc_engine
+    require_icon_ruc_engine(getattr(args, "source", None) or value["row"]["init_source"],
+                            named_forecast_suite(value.get("forecast_args") or getattr(args, "forecast_arg", None) or ()))
+    from .convective_ice import require_forecast_args
+    require_forecast_args(value.get("forecast_args") or getattr(args, "forecast_arg", None) or (),
+                          nominal_dx_m=((value.get("row") or {}).get("mesh") or {}).get("fine_dx_m"), limited_area=True)
     if args.stage == "plan":
         print(json.dumps(value, indent=2))
         return 0
@@ -984,17 +1263,33 @@ def run_country(args):
     saved = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
     state: dict = {}
+    terminate = None
+    if value.get("boundary_stream") and threading_main():
+        # A stop (SIGTERM from the host) unwinds through the finally below, so the streamed boundary hours'
+        # downloads, which run in their own sessions, end with the door instead of outliving it.
+        def stop_here(signum, frame):
+            raise SystemExit(128 + signum)
+        terminate = signal.signal(signal.SIGTERM, stop_here)
     try:
         for name in stages:
             started = time.monotonic()
             status.stage(name)
             timing = receipt["stages"][name] = {"started_utc": utc_now()}
+            result = None
             try:
                 result = _run_stage(name, args, value, status, stages, state)
             finally:
                 timing.update(seconds=time.monotonic() - started, finished_utc=utc_now())
+                if name == "forecast" and "boundary_stream" in state:
+                    timing["boundary_stream"] = _end_boundary_stream(
+                        state, forecast_ok=result is not None and result["returncode"] == 0)
             timing.update(result)
             if result["returncode"] != 0:
+                why = stream_refusal(timing.get("boundary_stream")) if name == "forecast" else None
+                if why:
+                    # Refused as the preparation refused before streaming: the run reads the endpoint's own sentence
+                    # (and its class: a provider's 503 or reset stays transient and is run again).
+                    raise MpasPortError(why)
                 status.failed(f"the {name} stage exited {result['returncode']}")
                 return result["returncode"]
             if name == "forecast":
@@ -1018,12 +1313,23 @@ def run_country(args):
         receipt["failed"] = f"{type(error).__name__}: {error}"
         raise
     finally:
+        if "boundary_stream" in state:
+            # A preparation or forecast that stopped early: the streamed hours' downloads and writer end with it.
+            receipt["boundary_stream"] = _end_boundary_stream(state, forecast_ok=False)
+        if terminate is not None:
+            signal.signal(signal.SIGTERM, terminate)
         for key, previous in saved.items():
             if previous is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = previous
         (root / "country-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+
+def threading_main() -> bool:
+    """Whether this is the main thread (only it may set a signal handler)."""
+    import threading
+    return threading.current_thread() is threading.main_thread()
 
 
 def add_country_parser(commands):
@@ -1054,6 +1360,10 @@ def add_country_parser(commands):
     parser.add_argument("--source", help="init-source row override, used for init and every boundary endpoint")
     parser.add_argument("--source-table", type=Path)
     parser.add_argument("--member", type=int)
+    parser.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                        help="a generated source (earth2-*): the sealed forecast folder (woof fetch --source "
+                             "earth2-<model>) the start and every boundary endpoint read, with no inference of their "
+                             "own. Without it a region makes one forecast through its last endpoint")
     parser.add_argument("--endpoint-workers", type=int, default=None,
                         help="source hours (the start and each boundary time) downloaded and decoded at once. "
                              "Default: half the CPUs this process may use, at least 2 and at most 8 "
@@ -1068,6 +1378,10 @@ def add_country_parser(commands):
     parser.add_argument("--boundary-interval-hours", type=int, default=None, metavar="H",
                         help="boundary step of a table source on a geometry row. Default: the finest step the "
                              "source posts over the run (GFS 1 h to 120 h, IFS and GEFS 3 h)")
+    parser.add_argument("--boundary-stream", choices=("on", "off"), default=None,
+                        help="on (default; $WOOF_HEX_BOUNDARY_STREAM): a region from hourly table endpoints starts "
+                             "its forecast once its first two boundary hours are written and writes the rest while "
+                             "it runs; off waits for every hour before the forecast, as before")
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--stage", choices=("plan", "all", *STAGES), default="all",
                         help="run all stages (default), one named stage, or print the plan")

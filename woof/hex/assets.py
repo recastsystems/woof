@@ -299,12 +299,49 @@ def compatible_pack(identity, pins=None):
     compatible = [(n, r) for n, r in candidates if same_compiler(r.get('compiler'), identity)]
     if not compatible:
         loaded = '.'.join(str(part) for part in version)
+        other = cupy_mismatch(identity, candidates)
+        if other is not None:
+            built = other[1]['compiler']
+            return None, None, (f'loaded NVRTC {loaded} is the one {other[0]} was built with, under CuPy '
+                                f'{built.get("cupy")}; CuPy {identity.get("cupy")} keys its kernels another way, so '
+                                f'no pinned pack applies; remedy: {pack_remedy(identity, pins)}')
         return None, None, (f'loaded NVRTC {loaded} (library sha256 '
                             f'{str(identity.get("nvrtc_library_sha256"))[:12]}) matches no NVRTC {major} pin '
                             f'[{", ".join(pinned_compilers(candidates))}]; no compatible pack is downloaded; '
                             f'remedy: {nvrtc_remedy(identity, pins)}')
     name, row = compatible[0]
     return name, row, None
+
+
+def cupy_mismatch(identity, candidates):
+    """``(name, row)`` of a pinned pack built with this exact NVRTC library under another CuPy, else None.
+
+    THE BREAKAGE (CuPy 14.3.0, 17 Dec 2026): on 14.3 the loaded NVRTC 12.9 was byte for byte the one the CUDA 12
+    pack was built with, and only CuPy differed; the reason said that NVRTC "matches no NVRTC 12 pin" and the
+    remedy was to install the NVRTC already installed.
+    """
+    version = list(identity.get('nvrtc') or ())
+    for name, row in candidates:
+        built = row.get('compiler') or {}
+        if (list(built.get('nvrtc') or ()) == version
+                and built.get('nvrtc_library_sha256') == identity.get('nvrtc_library_sha256')
+                and built.get('cupy') != identity.get('cupy')):
+            return name, row
+    return None
+
+
+def pack_remedy(identity, pins=None):
+    """The pip command that loads a compiler with a pinned pack: the pack's CuPy when only CuPy differs, else
+    :func:`nvrtc_remedy`."""
+    pins = load_pins() if pins is None else pins
+    version = identity.get('nvrtc') or ()
+    major = version[0] if version else None
+    candidates = [(n, r) for n, r in pins['assets'].items()
+                  if r.get('kind') == 'kernel-pack' and r.get('select', {}).get('nvrtc_major') == major]
+    other = cupy_mismatch(identity, candidates)
+    if other is not None and other[1]['compiler'].get('cupy_package'):
+        return f'pip install "{other[1]["compiler"]["cupy_package"]}"'
+    return nvrtc_remedy(identity, pins)
 
 
 def nvrtc_remedy(identity, pins=None):

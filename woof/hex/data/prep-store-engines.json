@@ -1,0 +1,10 @@
+{
+ "schema": "gpuwm-hex.prep-store-engines/v1",
+ "engines": {
+  "239bfbc109fa08f03fbc2a078aaec539ad1be7911c63de12ad10ca0172f87fb7": {
+   "class": "sha256:51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2",
+   "name": "rw_mpas_static engine-bridges-v0.7.8 (hex 0.7.8, engine-patches/rw-mpas-static-allcores.patch)",
+   "evidence": "byte-identical statics to the engine-bridges-v0.4.12 builder sha256 51ffc09d... with the door's argv (--native-init --native-gwd-static, --nominal-dx-m 3000 on the zoom meshes), 12 Dec 2026: 650 km zoom globe at -31,-64 (284,354 cells) sha256 23ac45bc013bf6d1c3a58a8fe62f2a912ddf4c72a134352565a301466f97b505; 400 km zoom globe at -34,-60 (163,522 cells) sha256 b9ae49988f2a45f2...; 60 km global mesh x1.163842 sha256 5f0d2cff9c9961cdd5d4ca9961cc0a39d60adbccb1745a447ef29a321b0a543a; the patch's gates (tools/build_static_bridge.sh) hold the passes to the unpatched readers' bytes"
+  }
+ }
+}

@@ -48,8 +48,9 @@ pub fn total_precip(planes: &[&[f64]], cells: usize) -> Option<Vec<f32>> {
 ///
 /// It is the single-level form of the NCEP post-processor's gust, NOT the form NCEP applies to RAP/HRRR (UPP diagnoses
 /// its own PBL depth and takes the maximum over the levels up to it); see rw-wrfbatch's `push_gust_10m` for the
-/// measured comparison. At a run's initial time PBLH is 0 until the PBL scheme has run (as in WRF), so the gust is
-/// the 10 m wind.
+/// measured comparison. At a run's initial time PBLH is 0 until the PBL scheme has run (as in WRF); the lowest mass
+/// level is then the boundary-layer top and the damping is 1, so the gust is the larger of the 10 m wind and the wind
+/// on the lowest mass level, not the 10 m wind alone.
 ///
 /// `height_agl` and `wspd` are [nz][cells] (mass levels, lowest first), `pblh` and `wspd10` [cells]. A point whose
 /// PBLH, 10 m wind or boundary-layer-top wind is not finite is NaN.

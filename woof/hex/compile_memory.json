@@ -1,0 +1,50 @@
+{
+ "schema": "gpuwm-hex.compile-memory/v1",
+ "what": "Peak resident host memory (MiB) of one process that compiles one kernel of the shipped inventory with NVRTC 12.9 for sm_120: a fresh process each, its own ru_maxrss. families: physics_family of an inventory row; files: program file name; kernels: a kernel the program defines; by_source_bytes: the largest measured for an unlisted source up to that many bytes (the last band: for any source); a longer one counts as the last. Sizes up to 1,024 MiB are left out of families, files and kernels; a worker counts 1,024 at least. bl_mynnedmf is a lower bound: one of its kernels peaked at 38,541 and another was ended at 40,960.",
+ "measured": {
+  "date": "2026-12-19",
+  "kernels": 728
+ },
+ "families": {
+  "bl_mynn": 8220,
+  "bl_mynnedmf": 40960,
+  "nssl_rrfs": 1526,
+  "rrfs_cu_gfl_bf6a4b0": 2945,
+  "rrfs_wsm6_radar": 1530,
+  "tempo_rrfs": 1172,
+  "tempo_rrfs_v325": 1264,
+  "wsm6": 1533,
+  "wsm6_workspace": 1535
+ },
+ "files": {
+  "cu_gfl_bf6a4b0.cu": 2945,
+  "gfl_873b414_lanes.cu": 4325,
+  "nssl.cu": 1526,
+  "rrfs_mynnedmf.cu": 40960,
+  "sfclay.cu": 1951
+ },
+ "kernels": {
+  "tempo_adapter_exner": 1688,
+  "wsm6_columns": 1535,
+  "wsm6_from_mpas": 1535
+ },
+ "by_source_bytes": [
+  [
+   110000,
+   471
+  ],
+  [
+   500000,
+   931
+  ],
+  [
+   550000,
+   931
+  ],
+  [
+   1000000,
+   8220
+  ]
+ ],
+ "largest_mib": 40960
+}

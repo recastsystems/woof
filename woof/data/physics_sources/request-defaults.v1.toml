@@ -52,7 +52,7 @@ bl_mynn_version = "gsd_41"
 # table and ran the v4.6.1 surface layer and Thompson.
 [[request]]
 source = "gsl_wrf39_rap"
-recipe_sources = ["rap", "rap-native"]
+recipe_sources = ["rap", "rap13", "rap-native", "rap-native-na"]
 
 [request.defaults]
 mynn_sfclay_variant = "gsl_wrf39"
@@ -92,3 +92,16 @@ ruc_qvg_cold_start = "air"
 ruc_2m_diagnostic = "log_profile"
 rdlai2d = true
 usemonalb = true
+
+# HRRR's snow scheme for the suite that is meant to be HRRR's, whatever the
+# start.  The row above gives it to an HRRR start alone.  WRF 4.6.1's scheme
+# holds the ground under melting snow at 0 C and averages that into the whole
+# cell on every step, so 8 % snow cover took the skin of one real column to
+# +0.2 C where bare ground had +1.0, and the shorter the step the colder
+# (12 s +0.18, 60 s +0.53, 300 s +1.00).  HRRR's gives +0.83 to +0.84 at each.
+[[request]]
+source = "hrrr_suite_land"
+physics_profiles = ["thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1"]
+
+[request.defaults]
+ruc_snow = "wrf_45"

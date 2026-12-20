@@ -154,8 +154,10 @@ def compare(trees: dict[str, Path], modules: list[str], archs, option_sets,
     for module in modules:
         row = {"file_sha256": {}, "assembled_source_sha256": {}}
         for label, tree in trees.items():
-            row["file_sha256"][label] = _sha256(
-                (tree / "woof" / "core" / "kernels" / f"{module}.cu").read_bytes())
+            # A unit assembled from another file's text (mynn_pbl_v61 from
+            # mynn_pbl.cu) has no file of its own: its source digest says it all.
+            unit = tree / "woof" / "core" / "kernels" / f"{module}.cu"
+            row["file_sha256"][label] = _sha256(unit.read_bytes()) if unit.exists() else None
             row["assembled_source_sha256"][label] = _sha256(sources[label][module])
         names: dict[str, list[str]] | None = None
         readings = {}

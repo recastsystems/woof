@@ -63,8 +63,10 @@ def test_hail_preserves_wrfs_cold_start_package():
     from types import SimpleNamespace
     assert 38 not in COLD_START_SEEDED_NUMBERS
     # WRF v4.7.1 module_initialize_real.F:4801 admits 8, 28 and 29,
-    # not THOMPSON_GH (38), to the real.exe number-seeding block.
-    assert cold_start_seeded_numbers(SimpleNamespace(mp_physics=38)) == {}
+    # not THOMPSON_GH (38), to the real.exe number-seeding block: exact mode
+    # seeds nothing (correct mode: tests/test_graupel_hail_start_numbers.py).
+    assert cold_start_seeded_numbers(SimpleNamespace(
+        mp_physics=38, hydrometeor_handover_numbers=False)) == {}
     assert {"ng", "qvolg"} <= set(scalar_array_boundary_fields(SimpleNamespace(mp_physics=38)))
     assert scalar_array_boundary_fields(SimpleNamespace(mp_physics=28)) == ("nwfa", "nifa", "nc", "nr", "ni", "qke_adv")
 
@@ -162,6 +164,7 @@ def test_shared_aerosol_fields_remain_bound_for_each_owner(selector):
     assert run['wif_climatology_path']==''
 
 
+@pytest.mark.network  # downloads the pinned Ubuntu runtime packages from Launchpad's librarian
 def test_fortran_table_reference_logarithm_retains_its_word(tmp_path):
     import shutil
     import subprocess

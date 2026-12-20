@@ -73,7 +73,7 @@ def test_completed_forecast_requires_every_fix_inside_fine_interior(offsets, pas
 @pytest.mark.parametrize('offsets,passed', [([None, None, None], True), ([9.9, None, 40], True),
                                             ([9.9, None, 86.5], False)])
 def test_setup_target_holds_its_region_on_frames_with_no_fix(offsets, passed):
-    """Owner canary run_6fe920b4414c6b7c: GFS 18Z f354 had no CAPE x shear area all 24 h; the run must finish."""
+    """Owner a trial run: GFS 18Z f354 had no CAPE x shear area all 24 h; the run must finish."""
     state = dict(t=86400, hours=24, wall_seconds=1500, moves=[], fixes_source='run-time tracker on model state',
                  frames=[dict(offset_km=o, fix=dict(ok=o is not None)) for o in offsets],
                  segments=[dict(rc=0, integration_seconds=1000, wall_seconds=1400)])
@@ -364,3 +364,100 @@ def test_segment_allocation_refuses_to_move_recorded_directory(tmp_path):
         controller.allocate_segment()
     assert recorded.is_dir()
     assert not (tmp_path / 'orphaned-segments').exists()
+
+
+def _first_frame_controller(tmp_path, ready=True):
+    """A controller at the run's first frame (0 s, a start segment, no carrier) that has decided a move."""
+    from woof.hex.storm_tracker import Fix, Decision, PlacementPolicy, PlacementConfig, MotionModel
+    controller = object.__new__(moving_run.Controller)
+    current, chosen = [53.0, -61.0], [53.75, -60.75]
+    fix = Fix(seconds=0, ok=True, lat=53.52, lon=-60.81)
+    decision = Decision(0, True, chosen, 1800, 30, 'current region safe for 0 min < one check; move 85 km')
+    controller.state = dict(current='start', t=0.0, boundary=None, frames=[], moves=[], segments=[dict(kind='start')],
+                            members={'start': dict(status='ready', center_deg=current),
+                                     'chosen': dict(status='ready' if ready else 'preparing', center_deg=chosen)})
+    controller.interior_km = 96
+    controller.duration = 21600
+    controller.session = SimpleNamespace(
+        policy=PlacementPolicy(PlacementConfig(interior_radius_km=96, core_margin_km=32)),
+        motion=MotionModel(), fixes=[fix], decisions=[decision], decide=lambda *args, **kwargs: decision)
+    controller.a = SimpleNamespace(hold_for_member_seconds=1800)
+    controller.prelaunched = None
+    controller.observe = lambda *args: (fix, 0.1)
+    controller.anticipate_chain = lambda *args: []
+    controller.prepare_chain = lambda *args: None
+    controller.pick_target = lambda *args: 'chosen'
+
+    def named(*args):
+        raise AssertionError('a move at the run start names no resident move')
+    controller.name_resident_move = named
+    controller.events = []
+    controller.event = lambda kind, **data: controller.events.append(dict(kind=kind, **data))
+    controller.save = lambda: None
+    controller.log = lambda message: None
+    return controller
+
+
+def test_a_move_decided_at_the_first_frame_starts_the_run_on_its_member(tmp_path):
+    """THE BREAKAGE THIS PREVENTS (E4 6 h moving case with a static zone, 17 Dec 2026): the model's own fix at
+    0 s was 59 km from the case's start point and 5 km from the safe edge; the move decided at 0 s was asked as a stop,
+    the forecast takes no verdict at its first frame, and the move landed at 0.5 h with the low 111 km from the
+    region's centre, past its 96 km interior ("incomplete")."""
+    controller = _first_frame_controller(tmp_path)
+    (tmp_path/'await-verdict.json').write_text('{}')
+    verdict = controller.on_frame(0.0, 'tracker-frame.00000000.nc', tmp_path)
+    assert verdict['stop'] is False and verdict['start_over'] == 'chosen'
+    assert controller.state['start_over']['target'] == 'chosen'
+    assert controller.state.get('pending_move') is None
+    assert not (tmp_path/'stop-request.json').exists()
+    # the same decision later in the run is a stop at that frame, as before
+    later = _first_frame_controller(tmp_path/'later')
+    later.state.update(t=7200.0, boundary='carrier.pkl', segments=[dict(kind='move')])
+    later.name_resident_move = lambda *args: None
+    (tmp_path/'later').mkdir()
+    assert later.on_frame(7200.0, 'tracker-frame.00007200.nc', tmp_path/'later')['stop'] is True
+    assert 'start_over' not in later.state
+
+
+def test_the_first_forecast_is_stopped_and_its_later_frames_are_not_decided(tmp_path):
+    control = tmp_path/'control'
+    control.mkdir()
+    (control/'progress.jsonl').write_text('{"model_seconds":0,"history":"f0.nc"}\n'
+                                          '{"model_seconds":1800,"history":"f1800.nc"}\n')
+    decided, stopped = [], []
+    state = {'frames': [], 'members': {'start': {'status': 'ready'}}, 'current': 'start'}
+
+    def on_frame(seconds, history, folder):
+        decided.append(seconds)
+        state['start_over'] = dict(target='chosen', decided_at_seconds=0.0, reason='due')
+    # started long ago: a monitor that does not stop at the start over stops it at its segment timeout instead
+    import time
+    proc = SimpleNamespace(poll=lambda: None if not stopped else -15, returncode=-15, hex_started=time.monotonic() - 600)
+    fake = SimpleNamespace(poll_background=lambda: None, ready_members=lambda: {}, state=state, on_frame=on_frame,
+                           a=SimpleNamespace(hold_for_member_seconds=10, verdict_timeout=1, await_within_minutes=5,
+                                             segment_timeout=60),
+                           stop_child=lambda p: stopped.append(p))
+    assert moving_run.Controller.monitor(fake, proc, tmp_path, control) == -15
+    assert decided == [0.0] and stopped == [proc]
+
+
+def test_the_start_over_moves_the_run_to_the_member_at_zero(tmp_path):
+    controller = _first_frame_controller(tmp_path)
+    controller.state['members']['other'] = dict(status='ready', center_deg=[55.0, -60.0])
+    controller.state['frames'] = [dict(model_seconds=0.0, segment=0, move_wanted=dict(name='chosen', centre=[53.75, -60.75]),
+                                       fix={'ok': True}, offset_km=59.3, decision={'move': True})]
+    controller.state['start_over'] = dict(target='chosen', decided_at_seconds=0.0, reason='due')
+    record = dict(index=0, kind='start', rc=-15)
+    moving_run.Controller.start_over(controller, record)
+    state = controller.state
+    assert state['current'] == 'chosen' and state['t'] == 0.0 and state['boundary'] is None
+    assert 'start_over' not in state and record['superseded']
+    assert state['moves'][0]['start_over'] and state['moves'][0]['at_seconds'] == 0.0
+    assert state['members']['other']['status'] == 'stale' and state['members']['chosen']['status'] == 'ready'
+    decided = moving_run.moves_decided(state)
+    assert decided[0]['executed'] and decided[0]['landed_at_seconds'] == 0.0
+    state.update(segments=[record, dict(index=1, kind='start', rc=0)], t=21600.0, hours=6, fixes_source='model',
+                 events=[], wall_seconds=60.0)
+    summary = moving_run.summarize(state, 96, mode='low')
+    assert summary['failed_segments'] == 0 and summary['moves'] == 1
+    assert not any('never made' in warning for warning in summary['warnings'])

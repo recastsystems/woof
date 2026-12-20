@@ -700,6 +700,10 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool |
             parts.append(read_table_header(path))
         else:
             header_text = path.read_text(encoding=_ENCODING)
+            if header == "thompson_aerosol_common.cuh":
+                from woof.core import micro_w30, thompson_closed
+                if micro_w30.enabled() or thompson_closed.enabled():
+                    header_text = thompson_closed.patched(header, header_text)
             if use_fast_libm and header == "noahmp_leaves.cu":
                 from woof.core import regional_speed
                 header_text = regional_speed.rewrite_noahmp_fast_libm(header_text)
@@ -753,10 +757,12 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool |
         text += "#define GPUWM_WIND480_FAST 1\n#define glibc_sinf sinf\n#define glibc_cosf cosf\n#define glibc_asinf asinf\n"
     if not ENABLED and name in ("wind_mav", "wind_legacy"):
         text += "#define GPUWM_WIND_FAST 1\n#define glibc_sinf sinf\n#define glibc_cosf cosf\n#define glibc_asinf asinf\n#define glibc_acosf acosf\n#define gfk_exp expf\n#define plm_exp exp\n#define uw_acos acos\n"
-    if not ENABLED and name == "kfcup":
+    if name == "kfcup" and not _sas_strict_numerics():
         # Default forecasts use REAL32 CUDA arithmetic, including constant
-        # divisor folding and contraction. Only strict native replay needs
-        # the explicitly rounded operators and software elementary functions.
+        # divisor folding and contraction. Strict native replay, under
+        # GPUWM_WRF_EXACT=1 or GPUWM_NUMERICS=strict, keeps the explicitly
+        # rounded operators and software elementary functions its column
+        # oracle grades word for word.
         text += ("#define gfk_exp expf\n#define gfk_log logf\n#define gfk_pow powf\n"
                  "#define __fadd_rn(a,b) ((a)+(b))\n#define __fsub_rn(a,b) ((a)-(b))\n"
                  "#define __fmul_rn(a,b) ((a)*(b))\n#define __fdiv_rn(a,b) ((a)/(b))\n")
@@ -861,11 +867,25 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool | None = 
         default_path = Path(kernel_dir) / f"{name}_default.cu"
         if default_path.is_file():
             unit_path = default_path
-    source = edit_kernel_source(
-        name, unit_path.read_text(encoding=_ENCODING))
+    unit = unit_path.read_text(encoding=_ENCODING)
+    from woof.core import micro_w30, thompson_closed
+    if unit_path.name in thompson_closed.DIFF_UNITS or unit_path.name in micro_w30.DIFF_UNITS:
+        # Thompson's closed limiter (default in fast numerics, woof.core.thompson_closed) and
+        # WOOF_MICRO_W30=1 (experimental, opt-in, built on the closed form), both applied in
+        # memory; the ordinary file is unchanged and is what strict numerics compiles.
+        w30 = micro_w30.enabled()
+        if w30 or thompson_closed.enabled():
+            unit = thompson_closed.patched(unit_path.name, unit)
+        if w30:
+            unit = micro_w30.patched(unit_path.name, unit)
+    source = edit_kernel_source(name, unit)
     if use_fast_libm and source_name == "mynn_pbl":
         from woof.core import regional_speed
         source = regional_speed.rewrite_mynn_pbl_fast_libm(source)
+    elif source_name == "mynn_pbl":
+        # WOOF_MYNN_W30=1 (experimental, opt-in): its own transport and plume kernels.
+        from woof.core import mynn_w30
+        source = mynn_w30.unit_source(source)
     elif use_fast_libm and source_name == "acoustic":
         from woof.core import regional_speed
         source = regional_speed.rewrite_acoustic_fast_libm(source)
@@ -875,6 +895,17 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool | None = 
     if name == "slab":
         from woof.numerics import is_strict
         source = f"#define GPUWM_SLAB_STRICT {int(is_strict())}\n" + source
+    if name == "ruc":
+        # The arm this process runs of each of the file's two guards; with
+        # neither on, the text compiled before they existed.
+        from woof.core.ruc_tier import resolve_ruc_guards
+        source = resolve_ruc_guards(source)
+    if name == "mynn_surface":
+        # gsl_wrf39's z/L search: solved where the fork gives up, in a fast
+        # run only (no text added otherwise, so every other image is as before).
+        from woof.core.mynn_surface import zolri_solve_enabled
+        if zolri_solve_enabled():
+            source = "#define MYNN_ZOLRI_SOLVE 1\n" + source
     if name == "ishmael":
         if ENABLED:
             from woof.wrf_exact import referee_glibc
@@ -1160,7 +1191,7 @@ def module_options(name: str) -> tuple[str, ...]:
         return (("-std=c++17", "--ftz=false", "--fmad=false") if ENABLED
                 else ("-std=c++17", "--ftz=false"))
     if name == "kfcup":
-        return (("-std=c++17", "--fmad=false", "--ftz=false") if ENABLED
+        return (("-std=c++17", "--fmad=false", "--ftz=false") if _sas_strict_numerics()
                 else ("-std=c++17", "--fmad=true", "--ftz=false"))
     if name in _NO_FTZ_MODULES:
         return ("-std=c++17", "--fmad=false", "--ftz=false")
@@ -1277,11 +1308,26 @@ class _DriverKernel:
 
 
 class _DriverModule:
+    """A direct CUDA module; one :class:`_DriverKernel` per function name.
+
+    THE BREAKAGE: :func:`get_kernel` promises one stable function per
+    symbol, and the CuPy route keeps it (RawModule caches its functions).
+    This route built a new wrapper, and asked the driver for the function
+    again, on every lookup, so every no-FTZ unit (MYNN surface, YSU 4.8,
+    the port IEEE-division units...) paid a cuModuleGetFunction per call
+    and no two lookups were the same object.
+    """
+
     def __init__(self, module):
         self._module = module
+        self._functions = {}
 
     def get_function(self, name):
-        return _watch(_DriverKernel(self._module.get_function(name)), "", name)
+        function = self._functions.get(name)
+        if function is None:
+            function = self._functions[name] = _DriverKernel(
+                self._module.get_function(name))
+        return _watch(function, "", name)
 
     def __getattr__(self, name):
         return getattr(self._module, name)
@@ -1767,6 +1813,8 @@ def module_source_int_defines(
     """
     if prefix is None:
         prefix = "\n".join(f"#define {key} {value}" for key, value in defines)
+    time_reversed_upwind_unit(name, defines)
+    vinterp_ground_floor_unit(name, defines)
     if name == "smag2d_wfaces":
         # Composed as in module_source: smag2d's tier source, then the route.
         return (module_source_int_defines("smag2d", defines, prefix=prefix,
@@ -1784,19 +1832,83 @@ def module_source_int_defines(
     use_fast_libm = _resolve_fast_libm(name, fast_libm)
     if name in ("thompson_column", "rcon", "udm"):
         # This tier sizes the generated header's arrays as well as the unit.
-        return (_preamble(kernel_dir) + prefix + "\n"
-                + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
+        text = (_extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
                 + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
+        from woof.core import column_workspace
+        given = dict(defines)
+        if given.get(column_workspace.WORKSPACE_DEFINE):
+            # Above 256 levels (3.0.18): the column arrays move to a device
+            # workspace; with no such define the string is the shipped one.
+            text = column_workspace.to_workspace(
+                text, name, int(given[column_workspace.UNITS[name]]))[0]
+        return _preamble(kernel_dir) + prefix + "\n" + text
     if name in _HEADERS_NEED_INT_DEFINES:
         return (_preamble(kernel_dir) + prefix + "\n"
                 + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
                 + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
     source = (_preamble(kernel_dir)
               + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
-              + prefix + "\n" + lift_in_file_limits(
-                  _unit_text(name, kernel_dir, fast_libm=use_fast_libm), defines))
+              + prefix + "\n" + vinterp_ground_floor_text(name, time_reversed_upwind(name, lift_in_file_limits(
+                  _unit_text(name, kernel_dir, fast_libm=use_fast_libm), defines), defines), defines))
     from woof.core.kernel_shape import specialize_source
     return specialize_source(name, source, tuple(defines))
+
+
+#: The integer tier of a backward integration (dt < 0).  WRF module_advect_em.F
+#: multiplies the upwind dissipation of every odd-order flux (flux3, flux5) and
+#: the WENO stencil side by ``sign(1,time_step)``, so the dissipation keeps
+#: damping in the direction the model integrates.  The digital filter's
+#: backward pass (dfi_opt 2 and 3, WRF DFI_BCK) is the only such integration.
+#: Without the sign the dissipation amplifies grid-scale noise at the rate it
+#: damps it forward: both backward passes tried on real 3 km starts went to
+#: not-a-number within 240 s.  The unit's text on disk, and so every forward
+#: compile, is unchanged; this tier edits its upwind expressions in memory.
+TIME_REVERSED_DEFINE = "GPUWM_ADV_TIME_REVERSED"
+
+#: Each unit's in-memory edits for that tier: (text, replacement, count).  The
+#: counts are exact: a unit whose upwind expressions moved stops the compile
+#: instead of building a tier with some dissipation left forward-signed.
+TIME_REVERSED_UPWIND_EDITS = {
+    "advection": (
+        # weno_momentum: WRF advect_weno_* test vel*sign(1,time_step) >= 0
+        # (horizontal faces) and -vel*sign(1,time_step) >= 0 (vertical).
+        ("bool positive = vertical ? -vel >= 0.0f : vel >= 0.0f;",
+         "bool positive = vertical ? vel >= 0.0f : -vel >= 0.0f;", 1),
+        # The exact-C flux5, flux3, flux5v, flux3h and the third-order
+        # tier's flux5: sign(1,time_step)*sign(1.,ua).
+        ("copysignf(1.0f,vel)", "(-copysignf(1.0f,vel))", 1),
+        ("copysignf(1.0f, vel)", "(-copysignf(1.0f, vel))", 4),
+        # The default build's flux5, flux3, flux5v, flux3h and the fast
+        # shuffle kernels' shfl_flux5 and shfl_flux3h: |vel| is
+        # sign(1.,vel)*vel, so the same sign multiplies it.
+        ("fabsf(vel)", "(-fabsf(vel))", 6),
+    ),
+}
+
+
+def time_reversed_upwind_unit(name: str, defines) -> None:
+    """Refuse the backward tier for a unit with no in-memory form of it."""
+    if (TIME_REVERSED_DEFINE in {str(key) for key, _ in defines}
+            and name not in TIME_REVERSED_UPWIND_EDITS):
+        raise ValueError(
+            f"{TIME_REVERSED_DEFINE}: kernel unit {name!r} has no backward "
+            "(negative time step) form of its upwind dissipation")
+
+
+def time_reversed_upwind(name: str, text: str, defines) -> str:
+    """``text`` with WRF's ``sign(1,time_step) = -1`` on its upwind
+    dissipation when ``defines`` asks for the backward tier, else ``text``."""
+    if TIME_REVERSED_DEFINE not in {str(key) for key, _ in defines}:
+        return text
+    time_reversed_upwind_unit(name, defines)
+    for old, new, count in TIME_REVERSED_UPWIND_EDITS[name]:
+        found = text.count(old)
+        if found != count:
+            raise ValueError(
+                f"{TIME_REVERSED_DEFINE}: expected {count} of {old!r} in kernel "
+                f"unit {name!r}, found {found}")
+        text = text.replace(old, new)
+    return text
 
 
 #: Level guards a unit defines without ``#ifndef``.  When the caller passes
@@ -1805,7 +1917,11 @@ def module_source_int_defines(
 #: value stands.  With no such define the source is byte-identical, so every
 #: run admitted before compiles exactly what it compiled (refusal audit,
 #: 3 Dec 2026).
-LIFTABLE_LIMIT_DEFINES = frozenset(("YSU_KMAX", "MSKF_KMAX"))
+LIFTABLE_LIMIT_DEFINES = frozenset(("YSU_KMAX", "MSKF_KMAX",
+                                    # Thompson fallout capacities above 256
+                                    # levels (woof.core.thompson_deep, 3.0.18).
+                                    "THOMPSON_KMAX_GENERIC",
+                                    "THOMPSON_AA_KMAX_GENERIC"))
 
 
 def lift_in_file_limits(text: str, defines) -> str:
@@ -1818,6 +1934,61 @@ def lift_in_file_limits(text: str, defines) -> str:
                               "/* " + key + ": set by the caller */", text)
         if count != 1:
             raise ValueError(f"expected one in-file #define {key}, found {count}")
+    return text
+
+
+#: ``RunConfig.vinterp_ground_floor`` (experimental, opt-in): the integer
+#: define that selects its tier of the WRF-real vertical operator.  The tier
+#: is the unit's text edited in memory, as the backward tier above is:
+#: vert_interp.cu on disk, and so every module a run without the key
+#: compiles, is real.exe's stencil byte for byte.  On an isobaric source a
+#: level the source places below the ground never enters the quadratic
+#: stencil of a target above the ground (the upper parabola alone, as
+#: real.exe does wherever the lower one does not fit);
+#: woof.verify.npref.np_wrf_real_vert_interp is its float64 mirror.
+VINTERP_GROUND_FLOOR_DEFINE = "WRF_VI_GROUND_FLOOR"
+
+#: The tier's edits of vert_interp.cu: (text, replacement, count).  The
+#: counts are exact, so a unit whose column assembly moved stops the compile
+#: instead of building a tier with half the rule.
+VINTERP_GROUND_FLOOR_EDITS = (
+    # The surface pseudo-level's index in the assembled column (0 when the
+    # surface is the column's lowest entry).
+    ("    int count = 0;\n    if (m_above > 0) {\n",
+     "    int count = 0;\n    int isfc = 0;\n    if (m_above > 0) {\n", 1),
+    ("        if (__fsub_rn(ox[count - 1], psfc) < zap_close_levels) --count;\n"
+     "        ox[count] = psfc;\n",
+     "        if (__fsub_rn(ox[count - 1], psfc) < zap_close_levels) --count;\n"
+     "        isfc = count;\n        ox[count] = psfc;\n", 1),
+    # A target above the ground never takes the parabola through a level the
+    # source placed below the ground.
+    ("            bool fits_lower = found - 1 >= 0;\n",
+     "            bool fits_lower = found - 1 >= (found >= isfc ? isfc : 0);\n", 1),
+)
+
+
+def vinterp_ground_floor_unit(name: str, defines) -> None:
+    """Refuse the ground-floor tier for a unit other than vert_interp."""
+    if (VINTERP_GROUND_FLOOR_DEFINE in {str(key) for key, _ in defines}
+            and name != "vert_interp"):
+        raise ValueError(
+            f"{VINTERP_GROUND_FLOOR_DEFINE}: kernel unit {name!r} has no "
+            "ground-floor form; only vert_interp places isobaric levels")
+
+
+def vinterp_ground_floor_text(name: str, text: str, defines) -> str:
+    """``text`` with the ground-floor stencil rule when ``defines`` asks for
+    its tier, else ``text`` unchanged."""
+    if VINTERP_GROUND_FLOOR_DEFINE not in {str(key) for key, _ in defines}:
+        return text
+    vinterp_ground_floor_unit(name, defines)
+    for old, new, count in VINTERP_GROUND_FLOOR_EDITS:
+        found = text.count(old)
+        if found != count:
+            raise ValueError(
+                f"{VINTERP_GROUND_FLOOR_DEFINE}: expected {count} of {old!r} in "
+                f"kernel unit {name!r}, found {found}")
+        text = text.replace(old, new)
     return text
 
 

@@ -405,8 +405,9 @@ def replay_driver(engine, path, receipt):
                      sfc_input={n:halo(surface[k]) for n,k in (("skintemp","tsk"),("snow","snow"),("xice","xice"),("xland","xland"))},
                      diag_physics=diag, tend_physics=dict(rthratensw=cp.full((nz,2), -987.25, cp.float32)),
                      atm_input=dict(pin=cp.asarray(inputs["pin"])))
+        # itimestep: the driver passes the step to the McICA seed rule (0.6.2); the MPAS rule (the default) ignores it.
         shortwave_slot(SimpleNamespace(pools=pools, options=dict(config_microp_scheme=scheme,
-                       config_microp_re=bool(inputs["config_microp_re"]))))
+                       config_microp_re=bool(inputs["config_microp_re"])), itimestep=1))
         targets = dict(diag) | pools["tend_physics"]
         for name in (*SCALAR_OUTPUTS, "rthratensw", *(["taod5502d", "taod5503d"] if scheme=="mp_thompson_aerosols" else [])):
             reference = expected[name]

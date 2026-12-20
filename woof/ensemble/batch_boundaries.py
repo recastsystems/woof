@@ -143,6 +143,14 @@ class MemberBoundaryTables:
     @classmethod
     def from_prepared(cls, boundaries, cfg, *, array_module, available_bytes,
                       reserved_bytes=0, allocation_quantum=512):
+        if getattr(cfg, "relax_theta_inflow_only", False):
+            # Named breakage: the batched members relax through the sealed
+            # ordinary kernel, which relaxes theta on every cell; the run
+            # would say inflow-only and do WRF's zone.
+            raise ValueError(
+                "relax_theta_inflow_only = true (experimental) has no batched "
+                "ensemble binding: batched members relax theta on every cell. "
+                "Run the members one by one, or set it false.")
         boundaries, fields, width, times, topology, plan = cls.allocation_declarations(
             boundaries, cfg, reserved_bytes=reserved_bytes, allocation_quantum=allocation_quantum)
         first = boundaries[0]

@@ -797,6 +797,7 @@ fn parse_section3(sec: &[u8]) -> Result<GridDefinition, String> {
     match template {
         0 => parse_grid_template_0(sec, &mut grid)?,
         1 => parse_grid_template_1(sec, &mut grid)?,
+        32769 => parse_grid_template_32769(sec, &mut grid)?,
         10 => parse_grid_template_10(sec, &mut grid)?,
         20 => parse_grid_template_20(sec, &mut grid)?,
         30 => parse_grid_template_30(sec, &mut grid)?,
@@ -1016,6 +1017,109 @@ fn parse_grid_template_1(sec: &[u8], grid: &mut GridDefinition) -> Result<(), St
     grid.south_pole_lat = read_signed_u32(sec, 72)? as f64 / 1_000_000.0;
     grid.south_pole_lon = read_signed_u32(sec, 76)? as f64 / 1_000_000.0;
     grid.rotation_angle = read_f32(sec, 80)? as f64;
+
+    Ok(())
+}
+
+/// Template 3.32769 (NCEP local): Rotated Latitude/Longitude, Arakawa
+/// non-E staggered grid.  NOAA publishes RAP's full North American domain
+/// (wrfprs, wrfnat: 953 x 834 points) under it.
+///
+/// Its octets differ from 3.1 in what they state: octets 47-54 hold the
+/// GEOGRAPHIC position of the first point, octets 56-63 the geographic
+/// position of the lattice's centre point (the rotated frame's origin),
+/// and octets 73-80 the geographic position of the last point.  There is
+/// no southern-pole entry.  This parser restates the lattice in 3.1's
+/// vocabulary so one placement and one wind rotation serve both
+/// templates: the southern pole of rotation sits at
+/// `(centre latitude - 90, centre longitude)`, the angle of rotation is
+/// zero, and `lat1`/`lon1`/`lat2`/`lon2` become ROTATED coordinates of the
+/// first and last points.
+///
+/// The increments are taken from the END POINTS, not from the Di/Dj
+/// octets, and that order was measured on RAP's own bytes (18Z
+/// 2026-11-17 wrfprs): the octets state 121813000 (0.121813 degrees in
+/// 1e-9 units, where every other angle of the section is in 1e-6), while
+/// the first and last points carried through the inverse rotation sit
+/// 0.1218330 degrees apart on both axes -- the model's own 13545.087 m on
+/// its 6370 km sphere.  Taking the octet at face value walks 0.0096
+/// degrees (about 1 km) off by the domain edge.  The end points are 1e-6
+/// degree octets, so the spacing they give is rounded to 1e-7 degrees
+/// and, where the two ends are mirror images about the centre (RAP's
+/// are, to 6e-5 degrees), the lattice is centred exactly on the origin.
+fn parse_grid_template_32769(sec: &[u8], grid: &mut GridDefinition) -> Result<(), String> {
+    if sec.len() < 80 {
+        return Err("Section 3 template 32769 (NCEP rotated lat/lon) too short".into());
+    }
+
+    grid.nx = read_u32(sec, 30)?;
+    grid.ny = read_u32(sec, 34)?;
+    if grid.nx < 2 || grid.ny < 2 {
+        return Err("Section 3 template 32769 states fewer than 2 points along an axis".into());
+    }
+
+    let basic_angle = read_u32(sec, 38)?;
+    let subdivisions = read_u32(sec, 42)?;
+    let divisor = if basic_angle == 0
+        || subdivisions == 0
+        || basic_angle == u32::MAX
+        || subdivisions == u32::MAX
+    {
+        1_000_000.0
+    } else {
+        subdivisions as f64 / basic_angle as f64
+    };
+
+    let first_lat = read_signed_u32(sec, 46)? as f64 / divisor;
+    let first_lon = read_signed_u32(sec, 50)? as f64 / divisor;
+    grid.resolution_flags = read_u8(sec, 54)?;
+    let centre_lat = read_signed_u32(sec, 55)? as f64 / divisor;
+    let centre_lon = read_signed_u32(sec, 59)? as f64 / divisor;
+    grid.scan_mode = read_u8(sec, 71)?;
+    let last_lat = read_signed_u32(sec, 72)? as f64 / divisor;
+    let last_lon = read_signed_u32(sec, 76)? as f64 / divisor;
+
+    grid.south_pole_lat = centre_lat - 90.0;
+    grid.south_pole_lon = centre_lon;
+    grid.rotation_angle = 0.0;
+
+    let (mut rlat1, mut rlon1) = super::grid::geographic_to_rotated(
+        first_lat,
+        first_lon,
+        grid.south_pole_lat,
+        grid.south_pole_lon,
+    );
+    let (mut rlat2, mut rlon2) = super::grid::geographic_to_rotated(
+        last_lat,
+        last_lon,
+        grid.south_pole_lat,
+        grid.south_pole_lon,
+    );
+    let round7 = |value: f64| (value * 1.0e7).round() / 1.0e7;
+    let dx = round7((rlon2 - rlon1).abs() / (grid.nx as f64 - 1.0));
+    let dy = round7((rlat2 - rlat1).abs() / (grid.ny as f64 - 1.0));
+    if !(dx > 0.0 && dy > 0.0) {
+        return Err(
+            "Section 3 template 32769: the first and last points do not span a lattice".into(),
+        );
+    }
+    grid.dx = dx;
+    grid.dy = dy;
+    if (rlat1 + rlat2).abs() < 1e-3 && (rlon1 + rlon2).abs() < 1e-3 {
+        // Mirror-image ends: the lattice is centred on the rotated origin.
+        let half_x = (grid.nx as f64 - 1.0) * dx / 2.0;
+        let half_y = (grid.ny as f64 - 1.0) * dy / 2.0;
+        rlon1 = half_x.copysign(rlon1);
+        rlon2 = half_x.copysign(rlon2);
+        rlat1 = half_y.copysign(rlat1);
+        rlat2 = half_y.copysign(rlat2);
+    }
+    // GRIB2 states longitudes in [0, 360).
+    let wrap = |lon: f64| lon.rem_euclid(360.0);
+    grid.lat1 = rlat1;
+    grid.lon1 = wrap(rlon1);
+    grid.lat2 = rlat2;
+    grid.lon2 = wrap(rlon2);
 
     Ok(())
 }
@@ -1651,6 +1755,66 @@ fn parse_section7(sec: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// Section 3 of NOAA's RAP wrfprs f00, 2026-11-17 18Z (noaa-rap-pds),
+    /// byte for byte: NCEP local grid template 3.32769, 953 x 834.
+    const RAP_WRFPRS_SECTION3: &str = "000000500300000c20b20000800106000000000000000000000000000000000003b9\
+        00000342000000000000000080a1998b0d2ae1ea380337f9800f23bb800742b8080742b8084002c6efe80159c791";
+
+    fn bytes_from_hex(text: &str) -> Vec<u8> {
+        let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+        digits
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn ncep_rotated_template_32769_is_restated_as_a_rotated_lattice() {
+        let section = bytes_from_hex(RAP_WRFPRS_SECTION3);
+        assert_eq!(section.len(), 80);
+        let grid = super::parse_section3(&section).unwrap();
+        assert_eq!(grid.template, 32769);
+        assert_eq!((grid.nx, grid.ny), (953, 834));
+        assert_eq!(grid.scan_mode, 0x40);
+        // Vector components are grid-relative (resolution flags bit 0x08).
+        assert_eq!(grid.resolution_flags & 0x08, 0x08);
+        // The centre point (54 N, 106 W) is the rotated origin.
+        assert!((grid.south_pole_lat + 36.0).abs() < 1e-9);
+        assert!((grid.south_pole_lon - 254.0).abs() < 1e-9);
+        assert_eq!(grid.rotation_angle, 0.0);
+        // The spacing is the end points', not the Di/Dj octets' 0.121813.
+        assert!((grid.dx - 0.121833).abs() < 1e-9, "dx {}", grid.dx);
+        assert!((grid.dy - 0.121833).abs() < 1e-9, "dy {}", grid.dy);
+        assert!((grid.lat1 + 50.7434445).abs() < 1e-9, "lat1 {}", grid.lat1);
+        assert!((grid.lon1 - 302.007492).abs() < 1e-9, "lon1 {}", grid.lon1);
+    }
+
+    #[test]
+    fn ncep_rotated_template_32769_places_known_grid_points() {
+        let section = bytes_from_hex(RAP_WRFPRS_SECTION3);
+        let grid = super::parse_section3(&section).unwrap();
+        let (lats, lons) = super::super::grid::grid_latlon(&grid).unwrap();
+        assert_eq!(lats.len(), 953 * 834);
+        let close = |index: usize, lat: f64, lon: f64, tolerance: f64| {
+            let dlon = (lons[index] - lon).rem_euclid(360.0);
+            let dlon = dlon.min(360.0 - dlon);
+            assert!(
+                (lats[index] - lat).abs() < tolerance && dlon < tolerance,
+                "point {index}: placed {} {}, expected {lat} {lon}",
+                lats[index],
+                lons[index]
+            );
+        };
+        // The first and last points are where the section itself states
+        // them (octets 47-54 and 73-80, 1e-6 degree octets).
+        close(0, -10.590603, 220.914154, 1e-4);
+        close(953 * 834 - 1, 46.591976, 22.661009, 1e-4);
+        // The centre column lies on 106 W; rows 416 and 417 straddle 54 N
+        // by half a spacing each.
+        close(416 * 953 + 476, 54.0 - 0.0609165, 254.0, 1e-6);
+        close(417 * 953 + 476, 54.0 + 0.0609165, 254.0, 1e-6);
+    }
+
     use super::*;
 
     #[test]

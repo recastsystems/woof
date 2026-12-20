@@ -10,7 +10,8 @@ The native Fortran program is a development referee only; no Fortran runtime
 or executable is part of this port.
 
 The parameters/ directory retains the three standard upstream parameter tables
-unchanged at the same Apache-2.0 revision.
+from the same Apache-2.0 revision, content unchanged; trailing whitespace and
+trailing blank lines are normalised, so the bytes differ from upstream.
 
 The generic log10.cu math helper derives from CORE-MATH revision bc385c2,
 Copyright (c) 2022-2023 Alexei Sibidanov, under the MIT licence retained in

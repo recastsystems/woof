@@ -11,7 +11,7 @@ import time
 import pytest
 
 from woof import fetch_routes
-from woof.filesystem_paths import io_path
+from woof.filesystem_paths import _REPLACE_BACKOFF_SECONDS, io_path
 
 
 @contextmanager
@@ -62,7 +62,7 @@ def test_fetch_json_survives_a_transient_actual_reader(tmp_path, monkeypatch, na
 
     with reader_without_delete_share(path) as release:
         def let_reader_finish():
-            if denied.wait(2):
+            if denied.wait(60):
                 time.sleep(.035)
                 release()
         reader = threading.Thread(target=let_reader_finish)
@@ -94,5 +94,8 @@ def test_persistent_reader_reports_failure_and_preserves_both_json_revisions(tmp
         assert failed.value.winerror in (5, 32)
         assert path.read_bytes() == old
     elapsed = time.monotonic() - started
-    assert .45 <= elapsed < 3, elapsed
+    # The writer serves its whole backoff (about 4 s since 91fd460954; this bound still said the old 0.5 s) and
+    # then reports, rather than giving up early or retrying on; the upper bound leaves a loaded host room.
+    backoff = sum(_REPLACE_BACKOFF_SECONDS)
+    assert 0.9 * backoff <= elapsed < backoff + 30, elapsed
     assert path.with_name(path.name + '.partial').read_bytes() == expected

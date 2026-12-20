@@ -22,6 +22,7 @@ What these tests prevent, one breakage each:
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import replace
 
@@ -205,8 +206,7 @@ def test_registry_defaults_are_the_literals_in_the_kernels():
         "mynn.czil", "mynn.prandtl", "mynn.cns", "mynn.alp1",
         "mynn.edmf_entrainment", "ruc.z0.tall", "ruc.z0.short", "ruc.rs",
         "boulac.ceps_b", "boulac.ck_b", "boulac.temin", "boulac.th0",
-        "boulac.third", "boulac.ep", "boulac.dthv_min", "boulac.exch_min",
-        "thompson.ice_entry_blend"}
+        "boulac.dthv_min", "boulac.exch_min", "thompson.ice_entry_blend"}
     for row in rows.values():
         if row.kind == "kernel-transform":     # structural, no literal to compare
             continue
@@ -223,10 +223,21 @@ def test_c_float_literal_parses_back_to_the_float32_value():
 
 def test_canonical_range_endpoints_roundtrip_without_broadening_the_range():
     for name, row in pp.registry().items():
-        for value in (row.lower, row.upper):
+        for value, excluded in ((row.lower, row.lower_open),
+                                (row.upper, row.upper_open)):
+            if math.isinf(value):       # null in the registry: no bound
+                continue
+            if excluded:
+                with pytest.raises(pp.PhysicsParamsError, match="range"):
+                    pp.make_set("endpoint", {name: value})
+                continue
             pset = pp.make_set("endpoint", {name: value})
             assert pp.make_set(pset.name, dict(pset.values)) == pset
-        for value in (row.lower - 0.001, row.upper + 0.001):
+        # Past the bound by more than one float32 step at its magnitude.
+        for value in (row.lower - max(0.001, abs(row.lower) * 1e-6),
+                      row.upper + max(0.001, abs(row.upper) * 1e-6)):
+            if math.isinf(value):
+                continue
             with pytest.raises(pp.PhysicsParamsError, match="range"):
                 pp.make_set("outside", {name: value})
 
@@ -312,6 +323,98 @@ def test_set_file_and_unknown_table_keys(tmp_path):
     with pytest.raises(pp.PhysicsParamsError, match="both"):
         pp.parse_table({"set": "wc.toml", "values": {"mynn.cns": 3.0}},
                        source="t", base_dir=tmp_path)
+
+
+# ------------------------------------------- physical limits: KIAPS SAS, BouLac
+# THE BREAKAGE: the 25 KIAPS SAS rows carried mechanical 0.5x-2x bands (the
+# freezing temperature sas.tf held to 116-466 K) and the BouLac rows admitted
+# only their default word, so every BouLac set and every SAS value past the
+# band was refused as "outside its registered range" with a reason about
+# Prandtl numbers and roughness. Each row now carries the constant's physical
+# limits, and its refusal names what breaks past them.
+
+#: Values the bands refused on e68afe8acd, each inside its physical limits.
+_INSIDE_PHYSICAL_LIMITS = {
+    "sas.tfac": 0.25, "sas.c1": 0.01, "sas.c0": 0.0, "sas.tf": 150.0,
+    "sas.evfacts": 1.0, "sas.dx5km": 30000.0, "sas.cinpcrmx": 600.0,
+    "sas.xlamdd": 0.0, "sas.aafac": 0.0, "sas.betas": 1.0,
+    "boulac.ck_b": 0.25, "boulac.ceps_b": 1.5, "boulac.th0": 280.0,
+    "boulac.temin": 0.0, "boulac.dthv_min": 0.5, "boulac.exch_min": 0.01,
+}
+
+
+@pytest.mark.parametrize("name,value", sorted(_INSIDE_PHYSICAL_LIMITS.items()))
+def test_sas_and_boulac_sets_run_inside_their_physical_limits(name, value):
+    pset = pp.make_set("limits", {name: value})
+    assert pset.changed() == (name,)
+    assert pset.value(name) == pp._float32(value)
+
+
+@pytest.mark.parametrize("name,value,breakage", [
+    ("sas.c0", 0.004, "2.0776379e-3"),       # the scheme's own min(), :1071
+    ("sas.c0", -1.0e-4, "negative rain"),
+    ("sas.tf", 0.0, "Kelvin above 0"),
+    ("sas.tcr", 274.0, "triple point"),
+    ("sas.betas", 0.0, "fraction"),
+    ("sas.betal", 1.5, "fraction"),
+    ("sas.edtmaxs", 1.2, "more mass than the updraft"),
+    ("sas.evfactl", 1.2, "past the layer's saturation"),
+    ("sas.dx5km", 40000.0, "34691 m"),
+    ("sas.f1", 0.0, "divides by zero"),
+    ("sas.tfac", 0.0, "floor"),
+    ("boulac.ck_b", 0.0, "exch_min floor"),
+    ("boulac.ceps_b", -0.5, "TKE source"),
+    ("boulac.temin", -1.0e-4, "NaN"),
+    ("boulac.th0", 0.0, "divides by zero"),
+    ("boulac.exch_min", 0.0, "divides by zero"),
+])
+def test_a_value_past_a_physical_limit_is_refused_naming_the_breakage(
+        name, value, breakage):
+    with pytest.raises(pp.PhysicsParamsError, match="outside") as refused:
+        pp.make_set("limits", {name: value})
+    assert breakage in str(refused.value)
+    assert "Prandtl" not in str(refused.value)
+
+
+def test_ordered_pairs_are_checked_with_the_set_and_the_defaults():
+    with pytest.raises(pp.PhysicsParamsError,
+                       match="sas.tf = 260.0 must stay below sas.tcr = 250.0"):
+        pp.make_set("o", {"sas.tf": 260.0, "sas.tcr": 250.0})
+    with pytest.raises(pp.PhysicsParamsError, match="divide by zero"):
+        pp.make_set("o", {"sas.tf": 250.0, "sas.tcr": 250.0})
+    # A constant the set leaves out keeps its default (tf 233.16 K).
+    with pytest.raises(pp.PhysicsParamsError, match="must stay below sas.tcr"):
+        pp.make_set("o", {"sas.tcr": 230.0})
+    with pytest.raises(pp.PhysicsParamsError, match="dx5km - dx1km"):
+        pp.make_set("o", {"sas.dx1km": 6000.0})
+    pset = pp.make_set("o", {"sas.dx1km": 6000.0, "sas.dx5km": 8000.0})
+    assert pset.changed() == ("sas.dx1km", "sas.dx5km")
+    # The scheme reads only the mean of the CIN pair: their order is free.
+    pp.make_set("o", {"sas.cinpcrmn": 300.0, "sas.cinpcrmx": 100.0})
+
+
+def test_boulac_rows_that_are_not_tunable_constants_are_not_rows():
+    # 1/3 is the exponent that makes w* a velocity; 0.61 is Rv/Rd - 1, the
+    # moisture term of every scheme's virtual temperature.
+    for name in ("boulac.third", "boulac.ep"):
+        with pytest.raises(pp.PhysicsParamsError, match="not a registered"):
+            pp.make_set("x", {name: 0.5})
+
+
+def test_a_sas_and_a_boulac_set_reach_the_source_nvrtc_compiles():
+    from woof.core.boulac import BOULAC_DOWN_SIGN_DEFINE
+    pp.declare(pp.make_set("reach", {"sas.tfac": 0.25, "sas.tf": 150.0,
+                                     "boulac.ck_b": 0.25}), source="t")
+    sas = kernel_loader.module_source("sas")
+    assert sas.count("#define KSAS_TFAC 0.25f\n") == 1
+    assert sas.count("#define KSAS_TF 150.0f\n") == 1
+    assert "#define KSAS_TFAC 1.0f" not in sas and "233.16f" not in sas
+    assert sas.count("#define KSAS_TCR 273.16f\n") == 1
+    for boulac in (kernel_loader.module_source("boulac"),
+                   kernel_loader.module_source_int_defines(
+                       "boulac", BOULAC_DOWN_SIGN_DEFINE)):
+        assert boulac.count("#define BL_CK_B 0.25f\n") == 1
+        assert "0.40000000596046448f" not in boulac
 
 
 # ----------------------------------------------------------------- kernels
@@ -512,6 +615,40 @@ def test_branch_rebases_only_the_parameter_set_file(tmp_path):
     inline = {"physics_params": {"name": "member", "values": {"mynn.czil": 0.1}}}
     assert _rebase_declared_paths(inline, tmp_path) == []
     assert inline["physics_params"]["name"] == "member"
+
+
+#: Every KIAPS SAS and BouLac row moved off its default at once, to values
+#: inside the physical limits that spell their literals several ways.
+_EVERY_SAS_AND_BOULAC_ROW = {
+    "sas.betal": 0.5, "sas.betas": 1.0, "sas.c0": 0.0, "sas.c1": 0.01,
+    "sas.xlamdd": 3.0e-4, "sas.xlamde": 0.0, "sas.clam": 0.2,
+    "sas.cxlamu": 2.5e-3, "sas.aafac": 1.0, "sas.dthk": 60.0,
+    "sas.cinpcrmx": 400.0, "sas.cinpcrmn": 0.0, "sas.bet1": 0.0,
+    "sas.cd1": 1.5, "sas.f1": 0.75, "sas.gam1": 0.0, "sas.tfac": 0.25,
+    "sas.dx1km": 250.0, "sas.dx5km": 34691.0, "sas.edtmaxl": 1.0,
+    "sas.edtmaxs": 0.0, "sas.evfacts": 1.0 / 0.9, "sas.evfactl": 1.0,
+    "sas.tf": 150.0, "sas.tcr": 260.0,
+    "boulac.ck_b": 0.2, "boulac.ceps_b": 1.5, "boulac.temin": 0.0,
+    "boulac.th0": 280.0, "boulac.dthv_min": 0.5, "boulac.exch_min": 1.0e-3,
+}
+
+
+@pytest.mark.gpu
+def test_every_sas_and_boulac_row_edited_at_once_compiles():
+    cp = pytest.importorskip("cupy")
+    from woof.core.boulac import BOULAC_DOWN_SIGN_DEFINE
+    rows = {n for n in pp.registry() if n.startswith(("sas.", "boulac."))}
+    assert set(_EVERY_SAS_AND_BOULAC_ROW) == rows
+    pset = pp.make_set("all", _EVERY_SAS_AND_BOULAC_ROW)
+    assert set(pset.changed()) == rows
+    pp.declare(pset, source="t")
+    for source, module in (
+            (kernel_loader.module_source("sas"), "sas"),
+            (kernel_loader.module_source_int_defines(
+                "boulac", BOULAC_DOWN_SIGN_DEFINE), "boulac")):
+        mod = cp.RawModule(code=source,
+                           options=kernel_loader.module_options(module))
+        mod.compile()
 
 
 @pytest.mark.gpu

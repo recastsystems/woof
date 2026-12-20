@@ -267,6 +267,7 @@
       "display_name": "NCEP GFS 0.25 degree historical archive at NCAR GDEX",
       "role": "deterministic",
       "license": "CC BY 4.0 archive distribution; underlying NOAA/NCEP US government data",
+      "map_credit": "NCEP GFS, NSF NCAR GDEX d084001, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -474,6 +475,7 @@
       "display_name": "ECMWF IFS HRES open data 0.25 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -636,7 +638,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -906,6 +909,7 @@
       "display_name": "ECMWF IFS HRES open data 0.25 degree below 50 hPa, NCEP GFS 0.25 degree above it (sea ice from the GFS analysis, as the ifs row)",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data) below 50 hPa; NCEP GFS above it and its sea ice: US government work, public domain",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -995,7 +999,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -1274,6 +1279,7 @@
       "display_name": "ECMWF IFS HRES open data 0.1 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.1,
@@ -1419,7 +1425,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -1679,6 +1686,7 @@
       "display_name": "ECMWF AIFS single open data 0.25 degree, any posted lead",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -1795,7 +1803,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -2009,6 +2018,7 @@
       "display_name": "ECMWF AIFS single open data 0.25 degree, any posted lead, with the same cycle's IFS open-data soil below 28 cm",
       "role": "deterministic",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -2159,7 +2169,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -2433,6 +2444,7 @@
       "display_name": "ECMWF IFS ENS open data 0.25 degree, one member at any posted lead",
       "role": "ensemble_member",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -2586,7 +2598,8 @@
       ],
       "decode": {
         "vtable": "vtables/Vtable.ECMWF-OD.rw",
-        "map_source": "ecmwf"
+        "map_source": "ecmwf",
+        "geopotential_gravity": 9.80665
       },
       "surface_input": {
         "product_role": "surface-input",
@@ -2777,6 +2790,7 @@
       "display_name": "ECMWF AIFS ENS open data 0.25 degree, one member at any posted lead",
       "role": "ensemble_member",
       "license": "CC-BY-4.0 (ECMWF open data)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -3218,8 +3232,23 @@
       },
       "forecast": {
         "interval_hours": 6,
-        "max_hours": 384,
+        "max_hours": 840,
         "ladders": [
+          {
+            "cycle_hours": [
+              0
+            ],
+            "steps": [
+              [
+                240,
+                3
+              ],
+              [
+                840,
+                6
+              ]
+            ]
+          },
           {
             "cycle_hours": null,
             "steps": [
@@ -3319,6 +3348,7 @@
         "about": "ERA5 is hourly analyses with no forecast hours: a region's lateral boundaries are its own analysis at each boundary time, read every analysis_every_hours (the source's time step) unless --boundary-interval-hours asks a multiple of it (regional_door.boundary_plan, lbc_producer.endpoint_clock). Without it both region doors refused every ERA5 region at plan ('era5 declares no forecast cadence for its boundaries')."
       },
       "license": "Licence to Use Copernicus Products: free, worldwide, commercial use permitted with attribution (https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products); CDS account and key required",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -3474,8 +3504,10 @@
       ],
       "engine_source_id": null,
       "display_name": "DWD ICON global open data (R2B7 icosahedral, about 13 km), any posted lead",
+      "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -4100,8 +4132,10 @@
       ],
       "engine_source_id": null,
       "display_name": "DWD ICON-EU open data (native R03B08 nest of ICON, about 6.5 km, Europe), any posted lead",
+      "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -4725,8 +4759,10 @@
       ],
       "engine_source_id": null,
       "display_name": "DWD ICON-D2 open data (native R19B07, about 2.2 km, Germany and the Alps), any posted lead",
+      "ruc_soil_needs_gpuwm": "3.0.15",
       "role": "deterministic",
       "license": "DWD open data (CC-BY-4.0)",
+      "map_credit": "Source: Deutscher Wetterdienst, CC BY 4.0, modified",
       "grid": {
         "family": "icosahedral_unstructured",
         "resolution_deg": null,
@@ -5786,6 +5822,7 @@
         "about": "ERA5 is hourly analyses with no forecast hours: a region's lateral boundaries are its own analysis at each boundary time, read every analysis_every_hours (the source's time step) unless --boundary-interval-hours asks a multiple of it (regional_door.boundary_plan, lbc_producer.endpoint_clock). Without it both region doors refused every ERA5 region at plan ('era5 declares no forecast cadence for its boundaries')."
       },
       "license": "Licence to Use Copernicus Products: free, worldwide, commercial use permitted with attribution (https://cds.climate.copernicus.eu/licences/licence-to-use-copernicus-products); no CDS account or key required",
+      "map_credit": "Contains modified Copernicus C3S information {year}",
       "grid": {
         "family": "regular_latlon",
         "resolution_deg": 0.25,
@@ -5997,7 +6034,13 @@
             "{yyyy}-{mm}-{dd}T{hh}",
             "--hours",
             "0",
-            "--area=-90,0,90,360"
+            "--area={area}"
+          ],
+          "area": [
+            -90,
+            0,
+            90,
+            360
           ]
         }
       ],
@@ -6161,6 +6204,7 @@
       "display_name": "ECCC HRDPS 2.5 km continental (GEM, rotated lat-lon), MSC Datamart",
       "role": "deterministic",
       "license": "ECCC Data Servers End-use Licence v2.1.1 (worldwide, royalty-free, commercial use allowed; attribution: \"Data Source: Environment and Climate Change Canada\"; no endorsement; https://eccc-msc.github.io/open-data/licence/readme_en/)",
+      "map_credit": "Data Source: Environment and Climate Change Canada",
       "coverage": "limited_area",
       "grid": {
         "family": "rotated_latitude_longitude",
@@ -6223,6 +6267,7 @@
       "display_name": "ECCC RDPS 10 km regional (GEM, rotated lat-lon), MSC Datamart",
       "role": "deterministic",
       "license": "ECCC Data Servers End-use Licence v2.1.1 (worldwide, royalty-free, commercial use allowed; attribution: \"Data Source: Environment and Climate Change Canada\"; no endorsement; https://eccc-msc.github.io/open-data/licence/readme_en/)",
+      "map_credit": "Data Source: Environment and Climate Change Canada",
       "coverage": "limited_area",
       "grid": {
         "family": "rotated_latitude_longitude",
@@ -6498,6 +6543,110 @@
           20000
         ],
         "about": "Selected by name. HRRR's analysis on a cut inside HRRR's own grid, GFS on the whole mesh, and between them a smoothstep taper that is 0 on the cut's boundary rings and 1 a taper's width inside them, so NOAA's conus3km mesh (whose outer 8.6 % of cells, its lateral-boundary rings included, HRRR's grid misses) starts from HRRR over the interior and from GFS on its rings, where the GFS boundary files drive it. On a limited-area mesh the mesh's own boundary rings are GFS's whatever the cut. Above the lid taper the start is GFS's: HRRR's column top sits near the conus3km lid. The cut takes the whole-mesh vertical grid; the start uses HRRR f000 (wrfnat + wrfsfc). The outside half is the gfs-rrfs row (pgrb2 + pgrb2b, 58 first-guess levels), the start the conus3km deck's GFS boundary files are built from, so the rings equal the first boundary file's source at t=0; the gfs row (pgrb2 alone, 34 levels) left them up to 3.6 K apart at the lowest level."
+      }
+    },
+    {
+      "id": "hrrr-gfs-gfssoil",
+      "gfs_v17_start": {
+        "row": null,
+        "why": "a regional source: it starts no global run"
+      },
+      "aliases": [
+        "hrrr-gfs-soil-gfs"
+      ],
+      "display_name": "HRRR air and skin inside its CONUS grid, GFS soil, GFS outside, blended",
+      "role": "deterministic",
+      "license": "US government work, public domain",
+      "coverage": "global",
+      "blend": {
+        "inside": "hrrr",
+        "outside": "gfs-rrfs",
+        "taper_km": 300,
+        "lid_taper_m": [
+          15000,
+          20000
+        ],
+        "about": "Selected by name; hrrr-gfs in every respect but the soil: soil temperature, soil moisture and liquid soil water stay the outside (GFS) init's on every cell, so HRRR brings the air, the skin and the condensate and GFS the soil column under them. THE BREAKAGE (hex-t2-night, zoom 96 to 3 km over Oklahoma, 2026-12-08 06Z, convection_permitting): hrrr-gfs took HRRR's RUC soil onto Noah's layers at their true midpoints, 6.5 K under the Oklahoma Mesonet at 5 cm and 6.1 K at 10 cm under sod (118 sites; GFS 2.6 and 2.0 K under), while its air took the start's 2 m temperature from +3.0 K (GFS) to +0.2 K at 186 ASOS.",
+        "keep_outside": [
+          "tslb",
+          "smois",
+          "sh2o"
+        ]
+      }
+    },
+    {
+      "id": "refs-gfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
+      "aliases": [
+        "rrfs-ens-gfs"
+      ],
+      "display_name": "REFS member inside CONUS, GFS outside, blended (experimental)",
+      "role": "ensemble",
+      "license": "US government work, public domain",
+      "coverage": "global",
+      "blend": {
+        "inside": "rrfs-ens",
+        "outside": "gfs",
+        "taper_km": 400,
+        "about": "Selected by name; experimental. One REFS member (--member 1..5, NOAA's m001..m005) on a cut inside RRFS v1's CONUS map, GFS on the whole mesh, the rrfs-gfs row's 400 km taper between them. The member is composed by the engine as in a REFS region (its 14 levels from 250 to 1000 hPa under the deterministic RRFS above, with RRFS's soil, snow, skin and sea ice), so it starts dry unless --start-condensate companion lends the deterministic run's cloud and precipitation. One GFS outside init can serve every member of a cycle (--outside-init); the init's ugwp_oro_data.nc is carried beside each blended start."
+      }
+    },
+    {
+      "id": "refs-gefs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
+      "aliases": [
+        "rrfs-ens-gefs"
+      ],
+      "display_name": "REFS member inside CONUS, a GEFS member outside, blended (experimental)",
+      "role": "ensemble",
+      "license": "US government work, public domain",
+      "coverage": "global",
+      "blend": {
+        "inside": "rrfs-ens",
+        "outside": "gefs",
+        "taper_km": 400,
+        "about": "Selected by name; experimental. One REFS member inside (--member 1..5) and one GEFS member outside (--outside-member 0..30, 0 the control), each admitted against its own row; the rrfs-gfs row's 400 km taper between them. GEFS is the pgrb2a + pgrb2b pair at 0.5 degree with CLMR as its only cloud field; REFS starts dry unless --start-condensate companion."
+      }
+    },
+    {
+      "id": "hrrr-gefs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
+      "display_name": "HRRR inside its CONUS grid, a GEFS member outside, blended (experimental)",
+      "role": "ensemble",
+      "license": "US government work, public domain",
+      "coverage": "global",
+      "blend": {
+        "inside": "hrrr",
+        "outside": "gefs",
+        "taper_km": 300,
+        "lid_taper_m": [
+          15000,
+          20000
+        ],
+        "about": "Selected by name; experimental. HRRR's analysis on a cut inside HRRR's own grid, one GEFS member (--outside-member 0..30, 0 the control) on the whole mesh, the hrrr-gfs row's 300 km taper and 15-20 km lid taper between them (above the lid the start is the GEFS member's). HRRR declares no members, so --member is refused; the outside member carries the spread."
+      }
+    },
+    {
+      "id": "hrrr-ifs",
+      "gfs_v17_start": {
+        "row": null,
+        "why": "a regional source: it starts no global run"
+      },
+      "display_name": "HRRR inside its CONUS grid, ECMWF IFS outside, blended (experimental)",
+      "role": "deterministic",
+      "license": "US government work, public domain (HRRR); CC-BY-4.0 (ECMWF open data, outside)",
+      "map_credit": "© {year} ECMWF, CC BY 4.0, modified",
+      "coverage": "global",
+      "attribution": "Contains modified ECMWF open data, licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); source: ECMWF (www.ecmwf.int). ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.",
+      "blend": {
+        "inside": "hrrr",
+        "outside": "ifs",
+        "taper_km": 300,
+        "lid_taper_m": [
+          15000,
+          20000
+        ],
+        "about": "Selected by name; experimental (the storm-scale ensemble roster, 10 Dec 2026). HRRR's analysis on a cut inside HRRR's own grid, the ECMWF IFS (open data, 0.25 degree) on the whole mesh, the hrrr-gfs row's 300 km taper and 15-20 km lid taper between them, so the large scale outside the core is a second centre's. --boundary-cycle names the IFS run; the IFS lead is the start's valid time less that run, admitted by the ifs row's own ladder. THE BREAKAGE IT CLOSES: a zoom globe could start HRRR inside only with GFS (or a GEFS member) outside, so no member of a storm-scale ensemble could take its large scale from another centre."
       }
     },
     {

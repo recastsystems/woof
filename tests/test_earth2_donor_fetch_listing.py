@@ -1,6 +1,6 @@
 """The Earth-2 donor is the file the fetch delivered, whichever transport delivered it.
 
-Named breakage (WOOF run_6b3482bc3f8d1785, 2026-10-26): under WOOF_FETCH_POLICY=aws the GDAS analysis arrives whole
+Named breakage (a recorded run, 2026-10-26): under WOOF_FETCH_POLICY=aws the GDAS analysis arrives whole
 from S3 as gdas.tHHz.pgrb2.0p25.f000, not as the NOMADS subset (gdas.*.subset.grib2) the model table names, so every
 Earth-2 run from a cycle inside the forecast-donor window stopped at "donor recipe expected one gdas.*.subset.grib2,
 found 0". The file names below are the ones each transport wrote on a real fetch of 2026-10-26 12Z.

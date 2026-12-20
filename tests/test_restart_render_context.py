@@ -238,3 +238,33 @@ def test_the_hour_before_a_frame_holds_the_saved_frames_between_hours(tmp_path):
     assert hour_before(tmp_path / "wrfout_d02_2026-09-27_03_15_00", history) == []
     # A grid with no saved whole hour has nothing to close.
     assert hour_before(tmp_path / "wrfout_d03_2026-09-27_03_00_00", history) == []
+
+
+def test_second_resume_takes_context_from_every_earlier_segment(tmp_path, monkeypatch):
+    """A run killed twice resumes from a checkpoint inside segment-001.
+
+    Its first new hour needs the whole-hour frame the first attempt saved
+    in the run folder: on the March 960 m parent resumed from 19:30, the
+    19:45 and 20:00 qpf_1h and qpf_total pictures were not drawn
+    ("windowed accumulations need more than one stored whole-hour frame").
+    The first attempt also wrote 01:00 before it was killed; the resumed
+    copy in segment-001 is the one used, and 01:30, past the checkpoint,
+    is not.
+    """
+    model, start = _sealed_tree_fixture(monkeypatch, forcing_count=3,
+                                       run_seconds=7200, payload_seed=91)
+    root = tmp_path / "run"
+
+    def frame(folder, minutes):
+        valid = start + timedelta(minutes=minutes)
+        path = folder / "wrfout" / f"wrfout_d01_{valid:%Y-%m-%d_%H_%M_%S}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"{folder.name} {minutes}".encode())
+        return path
+
+    first = [frame(root, minutes) for minutes in (0, 30, 60)]
+    segment = root / "segment-001"
+    resumed = [frame(segment, minutes) for minutes in (60, 90)]
+    checkpoint = write_tree_restart(segment, model, start + timedelta(hours=1))
+    assert checkpoint.parent == segment
+    assert history_before_restart(checkpoint) == (first[0], first[1], resumed[0])

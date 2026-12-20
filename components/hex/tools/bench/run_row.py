@@ -61,23 +61,23 @@ def revision(name, package, subdir):
 
 
 def cli_command(args, work):
-    cli = Path(sys.executable).parent / "woof hex"
+    cli = Path(sys.executable).parent / "woof"          # (WOOF) the hex model is its "hex" command
     if not cli.is_file():
-        raise ValueError("use the Python interpreter beside the installed woof hex command")
+        raise ValueError("use the Python interpreter beside the installed woof command")
     if args.km == 3:
         deck = Path(required_env("BENCH_REGIONAL")).resolve()
         inputs = [deck / "mesh_rw" / ("la3km-cull." + s + ".nc") for s in ("grid", "static")]
         inputs += [deck / "hrrrv5" / ("la3km-cull-hrrrv5." + s) for s in ("init.nc", "lbc")]
         if not all(p.exists() for p in inputs):
             raise ValueError("regional deck is missing a grid, static, init or LBC input")
-        return [sys.executable, str(cli), "forecast", "--mesh", "q3.96.59419.n34.00w118.30", "--grid", str(inputs[0]),
+        return [sys.executable, str(cli), "hex", "forecast", "--mesh", "q3.96.59419.n34.00w118.30", "--grid", str(inputs[0]),
                 "--static", str(inputs[1]), "--init", str(inputs[2]), "--lbc-dir", str(inputs[3]),
                 "--init-source", "GFS 2026-11-30T12", "--start-time", "2026-11-30_12:00:00",
                 "--hours", str(args.hours), "--dt", "15", "--radiation-seconds", "900",
                 "--history-every-minutes", "60", "--physics-suite", "hrrrv5",
                 "--out", str(work / "forecast"), "--scratch", str(work / "scratch"), "--no-products"]
     devices = ",".join(str(i * args.cards // args.ranks) for i in range(args.ranks))
-    cmd = [sys.executable, str(cli), "global", "--row", f"global-{args.km}km", "--cycle", "2024-05-21T00",
+    cmd = [sys.executable, str(cli), "hex", "global", "--row", f"global-{args.km}km", "--cycle", "2024-05-21T00",
            "--hours", str(args.hours), "--devices", devices, "--geog", required_env("BENCH_GEOG"),
            "--history-every-minutes", "60", "--forecast-arg=--physics-suite=gfs_v17",
            "--forecast-arg=--radiation-seconds=3600", "--work-dir", str(work),

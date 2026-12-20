@@ -30,6 +30,7 @@ from woof.experiment import build_experiment, deferred_perturbation_config
 from woof.hrrr_forecast import hrrr_forcing_end_hour
 from woof.hrrr_native_static import (
     sha256_file,
+    require_root_selection,
     verified_static_catalog,
     verify_hrrr_native_static,
 )
@@ -262,13 +263,7 @@ def with_config_lifecycle(native_exp, config: Path):
     """
     from dataclasses import fields, replace
 
-    from woof.config_authority import read_config_authority
-    from woof.experiment import build_experiment_from_config_tables
-
-    authority = read_config_authority(config)
-    declared = build_experiment_from_config_tables(
-        tomllib.loads(authority.payload.decode("utf-8")),
-        source=str(authority.source), base_dir=authority.base_dir)
+    declared = _declared_experiment(config)
     by_id = {int(dc.grid_id): dc for dc in declared.domains}
     names = [name for name in ("spawn", "follow", "retire", "rearm")
              if name in {f.name for f in fields(native_exp.domains[0])}]
@@ -280,6 +275,32 @@ def with_config_lifecycle(native_exp, config: Path):
             continue
         domains.append(replace(dc, **{name: getattr(source, name) for name in names}))
     return replace(native_exp, domains=tuple(domains))
+
+
+def _declared_experiment(config: Path):
+    from woof.config_authority import read_config_authority
+    from woof.experiment import build_experiment_from_config_tables
+
+    authority = read_config_authority(config)
+    return build_experiment_from_config_tables(
+        tomllib.loads(authority.payload.decode("utf-8")),
+        source=str(authority.source), base_dir=authority.base_dir)
+
+
+def with_config_relocation(exp, config: Path):
+    """``exp`` with the config's tree-level ``[relocation]``, for the corridor.
+
+    The namelists cannot spell ``[relocation]`` any more than a domain's
+    follow table, so a tree-level follower came through as a nest that
+    never moves: its statics corridor covered only its own footprint, and
+    the forecast refused it against the follower's reach before the first
+    step.  Only the corridor (and the corridor births) read this; every
+    document the stage publishes stays the namelists' own, as for the
+    lifecycle tables.
+    """
+    from dataclasses import replace
+
+    return replace(exp, relocation=_declared_experiment(config).relocation)
 
 
 def _native_experiment(wps_namelist: Path, namelist_input: Path,
@@ -303,8 +324,13 @@ def _native_experiment(wps_namelist: Path, namelist_input: Path,
     # door does.  This route's statics come from its sealed root, and its
     # static catalog refuses the token by name unless that root builds it.
     from woof.experiment import build_experiment_from_config_tables
+    # The pair describes the run this process forecasts, and a WRF namelist
+    # cannot spell its [physics_params] set: the reading inherits the set
+    # the process runs, or it would declare no set beside the bound one and
+    # refuse the run (woof.physics_params.with_bound_set).
+    from woof.physics_params import with_bound_set
     exp = build_experiment_from_config_tables(
-        tomllib.loads(resolved),
+        with_bound_set(tomllib.loads(resolved)),
         source=f"native HRRR hierarchy {wps_namelist} + {namelist_input}",
         base_dir=Path(wps_namelist).parent,
     )
@@ -496,6 +522,30 @@ def _require_raw_stock_delta(
             "carries to the stock arm unchanged), "
             "stock-only ghg_input=0, and stock-only do_radar_ref=1")
     normalized_stock = deepcopy(stock)
+    # Stock 4.6.1 rejects unknown keys even when their values are zero.
+    # Validate each omitted control before allowing the raw comparison.
+    fork_deltas = {}
+    for section, key in (("physics", "prec_acc_dt1"),
+                         ("physics", "bl_mynn_tkebudget"),
+                         ("dynamics", "diff_6th_factor2")):
+        if key in stock[section]:
+            raise ValueError(f"stock-WRF namelist must omit {key}")
+        if key not in native[section]:
+            continue
+        values = native[section][key]
+        if key == "bl_mynn_tkebudget":
+            valid = _same_typed_values(values, [0])
+        else:
+            valid = len(values) == max_dom and all(
+                type(v) in (int, float) and np.isfinite(v) and v >= 0
+                for v in values)
+        if not valid:
+            raise ValueError(f"invalid native {key} values {values}")
+        normalized_stock[section][key] = list(values)
+        fork_deltas[f"{section}.{key}"] = {
+            "native": list(values), "stock": None,
+            "reason": "Stock WRF 4.6.1 has no such namelist key.",
+        }
     normalized_stock["physics"]["ra_lw_physics"] = list(native_lw)
     normalized_stock["physics"].pop("ghg_input")
     normalized_stock["physics"].pop("do_radar_ref")
@@ -533,6 +583,7 @@ def _require_raw_stock_delta(
         "max_dom": max_dom,
         "certified_native_runtime": observed_pins,
         "allowed_deltas": {
+            **fork_deltas,
             "physics.ra_lw_physics": {
                 "native": list(native_lw), "stock": stock_lw_expected},
             "physics.ghg_input": {"native": None, "stock": [0]},
@@ -559,6 +610,10 @@ def _require_raw_stock_delta(
                 "The native arm applies sun-angle land albedo and the "
                 "stock WRF 4.6.1 arm does not. This comparison cannot "
                 "qualify identical land shortwave forcing."]
+    if "dynamics.diff_6th_factor2" in fork_deltas:
+        receipt.setdefault("comparison_limitations", []).append(
+            "Stock WRF has no second sixth-order filter coefficient. "
+            "The namelist comparison cannot certify identical diffusion.")
     return receipt
 
 
@@ -1504,12 +1559,12 @@ def _chained_hierarchy_tail(c) -> dict[str, object]:
         corridor_directory = (staging / HIERARCHY_HEAD_DIRNAME
                               / STATICS_CORRIDOR_DIRNAME)
         corridor_receipt = emit_statics_corridor_set(
-            exp=c.lifecycle_exp, grids=c.grids, static_catalog=c.static_catalog,
+            exp=c.corridor_exp, grids=c.grids, static_catalog=c.static_catalog,
             directory=corridor_directory,
             statics_corridor=c.statics_corridor,
             static_highres=c.static_highres)
         births = corridor_birth_statics(
-            corridor_directory, corridor_receipt, c.lifecycle_exp)
+            corridor_directory, corridor_receipt, c.corridor_exp)
         child_results, child_seconds = initialize_native_hierarchy_children(
             exp=exp, root_node=c.root,
             catalog=catalog_with_corridor_births(c.catalog, births),
@@ -1906,6 +1961,11 @@ def prepare_hrrr_hierarchy(
     # a 4090 host: ExperimentDocumentError).
     lifecycle_exp = (native_exp if lifecycle_config is None
                      else with_config_lifecycle(native_exp, Path(lifecycle_config)))
+    # The corridor ALONE also reads the config's tree-level [relocation]
+    # (with_config_relocation); the exported experiment stays lifecycle_exp.
+    corridor_exp = (lifecycle_exp if lifecycle_config is None
+                    else with_config_relocation(lifecycle_exp,
+                                                Path(lifecycle_config)))
     from woof.static.highres_production import parse_sealed_static_highres
     declared_highres = identity.get("source_identity", {}).get("static_highres")
     # The echo carries the nests' own terrain smoothing and the urban
@@ -2056,11 +2116,7 @@ def prepare_hrrr_hierarchy(
             Path(wps_namelist), Path(geog_root),
             [domain.grid_id for domain in native_exp.domains],
             **selection_carrier_kwargs(static_highres))
-        if catalog_receipt["selections"]["d01"] != static_receipt.get(
-                "geog_selection"):
-            raise ValueError(
-                "WPS d01 GEOG selection differs from the sealed root static "
-                "selection")
+        require_root_selection(catalog_receipt, static_receipt)
         catalog = NestedInputCatalog(
             snapshots=snapshots, static_catalog=static_catalog,
             water_temperature_policy=case_policy["water_temperature_policy"],
@@ -2142,7 +2198,7 @@ def prepare_hrrr_hierarchy(
                 root_preparation=Path(root_preparation), root_head=root_head,
                 paths=paths, staging=staging, output_root=output_root,
                 native_exp=native_exp, export_exp=export_exp, grids=grids,
-                lifecycle_exp=lifecycle_exp,
+                lifecycle_exp=lifecycle_exp, corridor_exp=corridor_exp,
                 root=root, restored=restored, root_soil=root_soil,
                 static_fields=static_fields, catalog=catalog,
                 static_catalog=static_catalog, static_highres=static_highres,
@@ -2164,11 +2220,11 @@ def prepare_hrrr_hierarchy(
         # after the artifact join.
         pending_corridor = staging / ".statics-corridor-pending"
         corridor_receipt = emit_statics_corridor_set(
-            exp=lifecycle_exp, grids=grids, static_catalog=static_catalog,
+            exp=corridor_exp, grids=grids, static_catalog=static_catalog,
             directory=pending_corridor,
             statics_corridor=statics_corridor, static_highres=static_highres)
         births = corridor_birth_statics(
-            pending_corridor, corridor_receipt, lifecycle_exp)
+            pending_corridor, corridor_receipt, corridor_exp)
         result = initialize_and_export_native_hierarchy(
             exp=export_exp, root_node=root,
             catalog=catalog_with_corridor_births(catalog, births),

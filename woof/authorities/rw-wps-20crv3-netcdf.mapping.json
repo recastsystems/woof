@@ -491,6 +491,72 @@
         "kind": "reject"
       }
     },
+    "sea_ice_fraction": {
+      "selectors": [
+        {
+          "format": "netcdf",
+          "name": [
+            "icec"
+          ],
+          "attributes": {
+            "level_desc": "Surface"
+          }
+        }
+      ],
+      "units": {
+        "source": "frac.",
+        "target": "1",
+        "scale": 1.0,
+        "offset": 0.0
+      },
+      "source_axes": [
+        "time",
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
+    },
+    "snow_water_equivalent": {
+      "selectors": [
+        {
+          "format": "netcdf",
+          "name": [
+            "weasd"
+          ],
+          "attributes": {
+            "level_desc": "Surface"
+          }
+        }
+      ],
+      "units": {
+        "source": "kg/m^2",
+        "target": "kg m-2",
+        "scale": 1.0,
+        "offset": 0.0
+      },
+      "source_axes": [
+        "time",
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "landmask_zero_water"
+      }
+    },
     "terrain_height": {
       "selectors": [
         {
@@ -895,9 +961,7 @@
       "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
       "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
       "vertical_velocity": "explicit_zero_with_adapter_validation",
-      "snow_water_equivalent": "published_by_20crv3_but_not_yet_semantically_bound",
-      "snow_depth": "published_by_20crv3_but_not_yet_semantically_bound",
-      "sea_ice_fraction": "published_by_20crv3_as_icec_but_not_yet_bound"
+      "snow_depth": "from_snow_water_placed_by_height"
     }
   }
 }

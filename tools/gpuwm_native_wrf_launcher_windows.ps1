@@ -107,7 +107,7 @@ try {
     $env:WOOF_GRIB2_DUMP = Join-Path $Root "libexec\bridges\grib2_dump.exe"
     $env:WOOF_GFS_GRIB2_BRIDGE = Join-Path $Root "libexec\bridges\gfs_grib2_bridge.exe"
     $env:WOOF_GDT101_REMAP = Join-Path $Root "libexec\bridges\gdt101_remap.exe"
-    $env:WOOF_RW_FETCH = Join-Path $Root "libexec\bridges\rw_fetch.exe"
+    $env:GPUWM_RW_FETCH = Join-Path $Root "libexec\bridges\rw_fetch.exe"
     $env:WOOF_CPU_PREPROCESS_BRIDGE = Join-Path $Root "libexec\bridges\gpuwm_preprocess_cpu.dll"
     $env:WOOF_NATIVE_DISTRIBUTION_MANIFEST = Join-Path $Root "manifest.json"
 

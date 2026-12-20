@@ -126,6 +126,14 @@ def test_next_capture_releases_downloaded_queued_snapshot(monkeypatch, tmp_path)
 
     monkeypatch.setattr(wrfout.WrfoutWriter, "write_frame", held_write)
     monkeypatch.setattr(writer, "_admit", record_ticket)
+    # The writer bounds its backlog in BYTES (_pending_budget_bytes: a
+    # quarter of host memory, at most 64 GiB), not by a ticket count, so a
+    # frame this small never waits on a real host and the third capture
+    # returned at once.  Hold the budget to two of these frames -- the one
+    # being written and one queued -- so the third must wait for the first
+    # write to land.
+    monkeypatch.setattr(writer, "_pending_budget_bytes",
+                        lambda: 2 * tickets[0].nbytes)
 
     def submit(index):
         with producer:
@@ -199,6 +207,18 @@ def test_frame_past_the_snapshot_budget_is_copied_straight_to_host(monkeypatch, 
             snapshots.append(args)
             return array(*args, **kwargs)
 
+        # Hold the writer stream so any work submit leaves on it runs late.
+        # The direct copy downloads on the producer stream; a contiguous
+        # gather of the strided T queued on the writer stream instead was
+        # downloaded before it ran (T written as zeros on a loaded card).
+        spin = cp.RawKernel(
+            "extern \"C\" __global__ void spin(long long cycles) {"
+            " long long start = clock64();"
+            " while (clock64() - start < cycles) {} }", "spin")
+        spin((1,), (1,), (np.int64(0),))
+        producer.synchronize()
+        with writer.stream:
+            spin((1,), (1,), (np.int64(1_000_000_000),))
         monkeypatch.setattr(cp, "array", counted)
         try:
             writer.submit(path, datetime(2026, 10, 18), None)

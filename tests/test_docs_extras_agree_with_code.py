@@ -902,3 +902,141 @@ def test_every_documented_domain_override_key_is_still_accepted():
         "woof/experiment.py no longer accepts them, so a `[[domain]]` "
         "table written from the page is refused naming the key:\n  "
         + "\n  ".join(stale))
+
+
+def test_pooled_products_use_their_own_option_table(capsys):
+    from woof.ensemble import pool
+
+    # --members selects a different parser even when it follows another option.
+    name = "woof ensemble-products --members"
+    parsers = _doors()
+    for arg in ("--members list.json", "--members=list.json"):
+        command = f"woof ensemble-products --out maps {arg} --hour 2026-11-18T09:00:00"
+        assert _resolve_door(command, parsers)[0] == name
+    assert _resolve_door("woof ensemble-products manifest.json", parsers)[0] == "woof ensemble-products"
+    with pytest.raises(SystemExit) as done:
+        pool.main(["--help"])
+    assert done.value.code == 0
+    flags = set(_FLAG.findall(capsys.readouterr().out)) - {"--help"}
+    assert "--hour" in flags
+    assert _documented_options()[name] == flags
+    assert "--hour" not in _door_options(parsers["woof ensemble-products"])
+
+
+def test_package_examples_have_no_recorded_job_identifiers():
+    """A run key in a troubleshooting example identifies an individual job."""
+    pattern = re.compile(rb"run_[0-9a-f]{16}", re.I)
+    package = Path(__file__).resolve().parents[1] / "woof"
+    assert not [p.relative_to(package) for p in package.rglob("*")
+                if p.suffix in {".py", ".json"} and p.is_file() and pattern.search(p.read_bytes())]
+
+
+def test_option_table_includes_short_spellings():
+    """Both the report and suite init parsers accept a short output option."""
+    from tools.build_cli_options_doc import doors, _options
+
+    missing = []
+    for name, parser in doors().items():
+        rows = _options(parser)
+        for action in parser._actions:
+            for flag in action.option_strings:
+                if flag not in {"-h", "--help"} and not flag.startswith("--"):
+                    if not any(flag in spelling.replace(",", " ").split() for spelling, _ in rows):
+                        missing.append((name, flag))
+    assert not missing
+
+
+def test_release_states_the_map_cadence_and_level_two_bounds():
+    from _woof_snapshot import engine_note
+    from woof import live_products, rustwx
+
+    assert live_products.map_frame_minutes({}) == {}
+    assert live_products.map_frame_minutes({"WOOF_MAP_FRAME_MINUTES": "3:15,4:17,5:90"}) == {3: 15}
+    config = {"formats": ["level2"]}
+    for instant, kept in [("1970-01-01_23:59:59", False), ("1970-01-02_00:00:00", True),
+                          ("2149-06-05_00:00:00", True), ("2149-06-05_00:00:01", False)]:
+        result = rustwx.level2_dates_config(config, ["wrfout_d01_" + instant])
+        assert result["formats"] == (["level2"] if kept else ["cfradial2"])
+    entry = engine_note("3.0.15")
+    if entry is None:
+        pytest.skip("the code half is checked; Recast WOOF's CHANGELOG links to the engine's notes")
+    assert "divide 60" in entry
+    assert "1970-01-02 00:00 UTC" in entry and "2149-06-05 00:00 UTC" in entry
+
+
+def test_roster_source_names_the_problem_without_tracking_codes():
+    # The release archive includes troubleshooting comments as well as rendered help.
+    root = _repo_root() / "woof"
+    pattern = re.compile(rb"\bR\d+ (?:8-GPU cycle|door defect [A-Z]\d+)")
+    paths = [root / "authority_digests.py", *(root / "ensemble").glob("*.py")]
+    assert not [p.name for p in paths if pattern.search(p.read_bytes())]
+
+
+def test_inert_go_options_are_distinct_from_active_options():
+    import ast
+    import inspect
+    from woof.go_cli import SpeedHooks
+    from tools.build_cli_options_doc import doors
+
+    flags = {"--stage-only", "--warm-kernels", "--static-cache-root",
+             "--static-cache-key", "--readiness-fold", "--live-products-width"}
+    hooks = ast.parse(inspect.getsource(SpeedHooks))
+    reads = {node.attr for node in ast.walk(hooks) if isinstance(node, ast.Attribute)
+             and isinstance(node.value, ast.Name) and node.value.id == "args"}
+    reads.update(node.value for node in ast.walk(hooks)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str))
+    assert not reads.intersection(flag[2:].replace("-", "_") for flag in flags)
+    page = (_repo_root() / "docs/public/CLI-OPTIONS.md").read_text(encoding="utf-8")
+    parsers = doors()
+    for command in ("woof go", "woof ensemble"):
+        section = page.split(f"## `{command}`\n", 1)[1].split("\n## ", 1)[0]
+        assert flags <= _door_options(parsers[command])
+        marked = {line.split("`")[1].split()[0] for line in section.splitlines()
+                  if "has no effect" in line and line.startswith("| `--")}
+        assert marked == flags
+    active = page.split("## `woof import-namelist`\n", 1)[1].split("\n## ", 1)[0]
+    assert "has no effect" not in next(row for row in active.splitlines() if "--static-cache-root" in row)
+    assert "## `woof warm-kernels`" in page
+
+
+def test_pooled_commands_in_the_release_include_an_output():
+    from _woof_snapshot import engine_note
+    from woof.ensemble.pool import build_parser
+    import shlex
+
+    note = engine_note("3.0.15")
+    if note is None:
+        pytest.skip("Recast WOOF's CHANGELOG links to the engine's notes, which hold these commands")
+    commands = re.findall(r"`woof ensemble-products (--members [^`]+)`", note)
+    assert commands
+    for command in commands:
+        parsed = build_parser().parse_args(shlex.split(command))
+        assert parsed.members and parsed.out
+
+
+def test_release_distinguishes_ensemble_defaults_and_missing_store_entries(tmp_path, monkeypatch):
+    from woof.ensemble import prepared_store, roster_door, shared_horizontal
+
+    go = _doors()["woof go"]
+    plain = go.parse_args(["case.toml"])
+    assert roster_door.expand(plain) is None
+    for flag in ("--roster-rows", "--roster-donor"):
+        with pytest.raises(roster_door.RosterRefusal, match="take a --roster"):
+            roster_door.expand(go.parse_args(["case.toml", flag, "one"]))
+    assert prepared_store.open_store(plain, "test") is None
+    stored = go.parse_args(["case.toml", "--prepared-store", str(tmp_path)])
+    assert prepared_store.open_store(stored, "test").mode == "copy"
+    monkeypatch.delenv("WOOF_SHARED_HORIZONTAL", raising=False)
+    assert not shared_horizontal.enabled()
+    monkeypatch.setenv("WOOF_SHARED_HORIZONTAL", "1")
+    assert shared_horizontal.enabled()
+
+    from _woof_snapshot import engine_note
+
+    note = engine_note("3.0.15")
+    if note is None:
+        pytest.skip("the code half is checked; Recast WOOF's CHANGELOG links to the engine's notes")
+    text = " ".join(note.split())
+    assert "`--roster-rows` and `--roster-donor` both require `--roster`" in text
+    assert "missing or damaged" in text and "copy (default)" in text
+    assert "Horizontal sharing is off by default" in text

@@ -26,6 +26,7 @@ which is exactly what ``streaming.decide`` does with a configured
 from __future__ import annotations
 
 import json
+import math
 import textwrap
 
 import pytest
@@ -139,12 +140,13 @@ def test_the_estimate_keys_are_stable_for_the_document_a_front_end_draws(
     }
     for document in (resident, streamed):
         assert required <= set(document), required - set(document)
-        # Every numeric field survives a JSON round trip as a number and
-        # not as a string or a NaN, which is what a front end divides by.
-        for key in ("seconds_per_step_low", "wall_seconds_low",
-                    "realtime_ratio_low"):
-            assert isinstance(document[key], (int, float))
-            assert document[key] == document[key]        # not NaN
+        # The reader divides by both ends of each bracket. Python's JSON
+        # round trip permits infinities, and bool is a subclass of int.
+        for key in required - {"road", "measured", "reference_card", "basis", "sentence"}:
+            value = document[key]
+            if key == "resident_column_limit" and value is None:
+                continue  # no card capacity available
+            assert type(value) in (int, float) and math.isfinite(value), (key, value)
 
 
 def test_the_sentence_names_both_roads(tmp_path):

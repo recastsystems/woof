@@ -1,0 +1,136 @@
+diff -ru a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -768,6 +768,7 @@
+         Rgba::BLACK,
+         1,
+         crate::request::ContourLinePattern::Solid,
++        (0, 0, 79, 79),
+     );
+     draw_contour_stroke(
+         &mut dashed,
+@@ -778,6 +779,7 @@
+         Rgba::BLACK,
+         1,
+         crate::request::ContourLinePattern::Dashed,
++        (0, 0, 79, 79),
+     );
+     let solid_pixels = solid
+         .pixels()
+@@ -1173,6 +1175,32 @@
+     }
+ }
+ 
++/// On a zoomed map the edge cells reach past the view; their isobars, solid or dashed, end at the map box.
++#[test]
++fn isobars_of_cells_past_the_view_end_at_the_map_box() {
++    let layout = Layout { map_x: 20, map_y: 20, map_w: 40, map_h: 40, ..contour_test_layout() };
++    // Three by three cells of 30 px on a 40 px map, from 25 px left of and above it to 25 px past it.
++    let at = |k: usize| k as f32 * 30.0 - 25.0;
++    let points: Vec<Option<(f32, f32)>> = (0..16).map(|k| Some((at(k % 4), at(k / 4)))).collect();
++    for pattern in [crate::request::ContourLinePattern::Solid, crate::request::ContourLinePattern::Dashed] {
++        for along_x in [true, false] {
++            let data = (0..16).map(|k| if along_x { k % 4 } else { k / 4 } as f64).collect();
++            let overlay = ContourOverlay { pattern, ..isobar_cell_overlay(data, 4, 4, vec![1.3, 1.7]) };
++            let mut img = RgbaImage::from_pixel(80, 80, image::Rgba([255, 255, 255, 255]));
++            draw_contours(&mut img, &layout, &overlay, Some(&points), None, &mut ContourLabelPlacer::default());
++            let inked: Vec<(u32, u32)> =
++                img.enumerate_pixels().filter(|(_, _, p)| p.0 != [255, 255, 255, 255]).map(|(x, y, _)| (x, y)).collect();
++            let inside = |v: u32| (20..60).contains(&v);
++            assert!(inked.len() > 40, "{pattern:?}: only {} pixels drawn", inked.len());
++            let out = inked.iter().filter(|(x, y)| !inside(*x) || !inside(*y)).count();
++            assert_eq!(out, 0, "{pattern:?}: {out} pixels outside the map box");
++            let reach = |v: fn(&(u32, u32)) -> u32| (inked.iter().map(v).min().unwrap(), inked.iter().map(v).max().unwrap());
++            let (lo, hi) = if along_x { reach(|p| p.1) } else { reach(|p| p.0) };
++            assert!(lo < 32 && hi > 48, "{pattern:?}: the lines stop short of the frame ({lo} to {hi})");
++        }
++    }
++}
++
+ /// U-E9 (2.9.9 R10 look): a small closed isobar on the R11 d01 MSLP/10 m
+ /// winds map had a one-cell gap with nothing in it.  The ring passed exactly
+ /// through a grid node (the node's MSLP equalled the 2 hPa level), the cell
+diff -ru a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -3758,6 +3758,19 @@
+     }
+ }
+ 
++/// The map box's pixels on the canvas (left, top, right, bottom; all four drawn).
++fn map_box(layout: &Layout) -> (i32, i32, i32, i32) {
++    (
++        layout.map_x as i32,
++        layout.map_y as i32,
++        (layout.map_x + layout.map_w) as i32 - 1,
++        (layout.map_y + layout.map_h) as i32 - 1,
++    )
++}
++
++/// One contour piece, kept inside `clip` (`map_box`). THE BREAKAGE THIS PREVENTS (19 Dec 2026): on a zoomed map
++/// (`--bounds`) the grid cells at the edge reach past the view, and the isobars of every sea-level pressure and 2 m
++/// temperature map ran up to a cell's width over the frame into the margin and the colour bar.
+ fn draw_contour_stroke(
+     img: &mut RgbaImage,
+     x0: f64,
+@@ -3767,9 +3780,10 @@
+     color: Rgba,
+     width: u32,
+     pattern: crate::request::ContourLinePattern,
++    clip: (i32, i32, i32, i32),
+ ) {
+     if !matches!(pattern, crate::request::ContourLinePattern::Dashed) {
+-        draw::draw_line_aa_width(img, x0, y0, x1, y1, color, width);
++        draw::draw_line_aa_width_in(img, (x0, y0), (x1, y1), color, width, clip);
+         return;
+     }
+ 
+@@ -3785,21 +3799,20 @@
+     let phase = (x0 * dx + y0 * dy).rem_euclid(period);
+     let mut offset = if phase < dash {
+         let end = (dash - phase).min(len);
+-        draw::draw_line_aa_width(img, x0, y0, x0 + dx * end, y0 + dy * end, color, width);
++        draw::draw_line_aa_width_in(img, (x0, y0), (x0 + dx * end, y0 + dy * end), color, width, clip);
+         end + gap
+     } else {
+         period - phase
+     };
+     while offset < len {
+         let end = (offset + dash).min(len);
+-        draw::draw_line_aa_width(
++        draw::draw_line_aa_width_in(
+             img,
+-            x0 + dx * offset,
+-            y0 + dy * offset,
+-            x0 + dx * end,
+-            y0 + dy * end,
++            (x0 + dx * offset, y0 + dy * offset),
++            (x0 + dx * end, y0 + dy * end),
+             color,
+             width,
++            clip,
+         );
+         offset += period;
+     }
+@@ -3838,6 +3851,7 @@
+             overlay.color,
+             contour_level_width(overlay, level_index),
+             overlay.pattern,
++            map_box(layout),
+         );
+         maybe_place_contour_label(
+             layout,
+@@ -4401,12 +4415,7 @@
+     timing.bucket_ms = start.elapsed().as_millis();
+     timing.segment_count = pieces.len() as u64;
+ 
+-    let map = (
+-        layout.map_x as i32,
+-        layout.map_y as i32,
+-        (layout.map_x + layout.map_w) as i32 - 1,
+-        (layout.map_y + layout.map_h) as i32 - 1,
+-    );
++    let map = map_box(layout);
+     let mut stroke = |piece: &ContourPiece, color: Rgba, width: u32| {
+         let (ox, oy) = (layout.map_x as f64, layout.map_y as f64);
+         draw::draw_line_aa_width_in(

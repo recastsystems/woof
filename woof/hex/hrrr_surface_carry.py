@@ -52,6 +52,7 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 RECORDS = {  # name in the .idx -> (discipline, category, parameter), the start's variable, bounds
     "VEG": ((2, 0, 4), "vegfra", (0.0, 100.0)),
@@ -156,17 +157,12 @@ def fetch_records(cycle: str, lead: int, out: Path, source: str = "hrrr") -> Pat
     row = SOURCES[source]
     key = row["key"](cycle, lead)
     def get(url, rng=None):
-        # Three tries: a rented box's link reset one of RRFS's 37 range requests mid-handshake (18 Nov 2026).
+        # Tried again: a rented box's link reset one of RRFS's 37 range requests mid-handshake (18 Nov 2026).
         request = urllib.request.Request(url, headers={"User-Agent": CLIENT, **({"Range": f"bytes={rng}"} if rng else {})})
-        for attempt in range(3):
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    return response.read()
-            except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
-                if attempt == 2 or getattr(error, "code", None) == 404:
-                    raise
-                import time  # noqa: PLC0415
-                time.sleep(2 * (attempt + 1))
+        # The shared retry (woof.hex.net_retry): a body cut short is fetched again too, and an answer that will not
+        # change (404, 403, a refused range) stops at once.
+        from .net_retry import read_url
+        return read_url(request, timeout=120)
     lines = get(f"{row['bucket']}/{key}.idx").decode().splitlines()
     offsets = [int(line.split(":")[1]) for line in lines]
     wanted = {(spec[0], spec[1]) for spec in SPECS[source]} | {("LAND", "surface")}
@@ -270,7 +266,7 @@ def carry(init: Path, grib: Path, *, max_km: float = 6.0, work: Path | None = No
         raise CarryRefusal(f"{grib} holds no LAND record; the carry needs HRRR's own land mask")
     nx, ny = int(grid["nx"]), int(grid["ny"])
     receipt = {"source": source, "grib": str(grib), "max_km": max_km, "fields": {}}
-    with netCDF4.Dataset(init, "r+") as d:
+    with NETCDF, netCDF4.Dataset(init, "r+") as d:
         if any(spec[4] is not None for spec in specs):
             if "zs" not in d.variables:
                 raise CarryRefusal(f"{init} holds no zs: the soil levels cannot be matched to {source}'s depths")
@@ -435,8 +431,11 @@ def _ruc_suite(suite) -> bool:
     return bool(suite) and (suite == "hrrrv5" or str(suite).startswith("rrfs"))
 
 
-def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: str = "carry"):
+def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: str = "carry",
+               grib: Path | None = None):
     """The init doors' call (init-source and the blend): None where it does not apply, else a receipt entry.
+    ``grib``: HRRR's records for this cycle and lead already fetched (the blend fetches them beside the mesh); else
+    they are fetched here.
 
     A failed carry does not stop the start: it says so loudly on stderr and in the receipt ("FALLBACK"), as the
     blend's own fallback does, and the start keeps the table values it was built with."""
@@ -463,7 +462,8 @@ def door_carry(init: Path, *, row_id: str, suite, cycle: str, lead: int, word: s
                 "carried_cells": r["carried_cells"], "land_cells_outside": r["land_cells_outside_hrrr"],
                 "receipt": str(Path(init).with_name(Path(init).name + ".surface-carry.json"))}
     try:
-        grib = fetch_records(cycle, lead, Path(init).with_name(f"hrrr-surface-{cycle}-f{lead:02d}.grib2"))
+        if grib is None or not Path(grib).is_file():
+            grib = fetch_records(cycle, lead, Path(init).with_name(f"hrrr-surface-{cycle}-f{lead:02d}.grib2"))
         r = carry(Path(init), grib)
     except Exception as error:  # noqa: BLE001 - reported, never silent
         source = ("FALLBACK: the init's own land (HRRR soil, skin and snow water through the intermediate; monthly "

@@ -662,7 +662,7 @@ sys.exit(main(sys.argv[1:]))
 
 
 def test_a_class_without_ocean_columns_carries_no_sea_ice_and_still_moves():
-    """Owner run run_1227117932ed36db: 4 LTS classes, fields/ice_* only in the 2 with water cells; the move stopped."""
+    """Owner run: 4 LTS classes, fields/ice_* only in the 2 with water cells; the move stopped."""
     from copy import deepcopy
     from woof.hex.moving_physics import restore_remapped_backend
     from woof.hex.moving_seaice import SEAICE_FIELDS
@@ -676,13 +676,22 @@ def test_a_class_without_ocean_columns_carries_no_sea_ice_and_still_moves():
     backend=SimpleNamespace(restart_state=lambda:deepcopy(wet),restore_restart_state=lambda s:None)
     payload=dict(backends=[wet,dry],layouts=[None,None],mesh=None,time_seconds=1800.)
     cache={}
-    try:
+    # Stop at the first remapping operation after the field validation.
+    # An unrelated exception before that point must fail the test.
+    from unittest.mock import patch
+    from woof.hex import moving_seaice
+
+    class ReachedRemap(Exception):
+        pass
+
+    def reached(payload, weights, target_mesh, target_landmask):
+        assert payload is cache["ice_complete_payload"]
+        raise ReachedRemap
+
+    cache["target_landmask"] = np.ones(8)
+    with patch.object(moving_seaice, "remap_ocean_ice", reached), pytest.raises(ReachedRemap):
         restore_remapped_backend(backend,payload,None,SimpleNamespace(cell_l2g=np.arange(8)),base_dt=18.75,rate=1,
                                  mapped_cache=cache)
-    except ValueError as error:
-        assert 'different persistent fields' not in str(error) and 'sea-ice' not in str(error)
-    except Exception:
-        pass   # the stand-in payload stops later; the persistent-field check is what this test holds
     completed=cache['ice_complete_payload']['backends'][1]['seam']['arrays']
     np.testing.assert_array_equal(completed['fields/ice_thickness'],np.zeros((1,8),np.float32))
     other=deepcopy(wet);del other['seam']['arrays']['fields/xland']
@@ -692,7 +701,7 @@ def test_a_class_without_ocean_columns_carries_no_sea_ice_and_still_moves():
 
 
 def test_a_column_seam_with_an_empty_threshold_takes_the_fractional_rule():
-    """run_f3e336fa8500473d: the RUC column seam seals xice_threshold=None; the first move died in float(None)."""
+    """Recorded example: the RUC column seam seals xice_threshold=None; the first move died in float(None)."""
     from woof.hex.moving_physics import sea_ice_threshold
     assert sea_ice_threshold({'xice_threshold': None}) == pytest.approx(0.02)
     assert sea_ice_threshold({'xice_threshold': None, 'fractional_seaice': 0}) == 0.5
@@ -700,7 +709,7 @@ def test_a_column_seam_with_an_empty_threshold_takes_the_fractional_rule():
 
 
 def test_a_column_seam_surface_or_soil_field_maps_across_cells_only():
-    """run_2bfb0e1e82195f53: a seam/ field with 9 (soil) or 1 (surface) leading levels hit the height map and stopped."""
+    """Recorded example: a seam/ field with 9 (soil) or 1 (surface) leading levels hit the height map and stopped."""
     from woof.hex.moving_physics import field_intensive
     class Weights:
         source_dzw = np.ones(55)
@@ -716,7 +725,7 @@ def test_a_column_seam_surface_or_soil_field_maps_across_cells_only():
 
 
 def test_blended_surface_optics_come_with_the_new_members_ice():
-    """A check of run_2bfb0e1e82195f53: carried albedo against the new member's xice gave RUC an ice albedo above 1."""
+    """A check of the recorded run: carried albedo against the new member's xice gave RUC an ice albedo above 1."""
     from woof.hex.moving_physics import STATIC
     assert {'fields/xice', 'fields/albedo', 'fields/emiss', 'fields/xicem'} <= STATIC
 

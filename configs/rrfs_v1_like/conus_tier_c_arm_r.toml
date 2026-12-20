@@ -13,9 +13,10 @@
 # lake, GSL drag, RRTMG every 15 min.  Declared missing, never substituted:
 # scale-aware SAS (C1), smoke and dust (C9, C11), the ozone tracer and
 # h2ophys (C4), HAILCAST, lightning threat and the hourly maxima (C10).
-# Refused options, run at the engine's value: MYNN TKE
-# advection (C2), RUC snow cover option 3 (C3), decorrelation-length cloud
-# overlap (C5), radiation aerosol climatology (C6).  Never matched: FV3's
+# MYNN advects TKE, as RRFS does (bl_mynn_tkeadvect).  Refused options,
+# run at the engine's value: RUC snow cover option 3 (C3),
+# decorrelation-length cloud overlap (C5), radiation aerosol climatology
+# (C6).  Never matched: FV3's
 # dycore, its 36 s step and its sequential physics coupling.  Outward name:
 # "RRFS-like", never "RRFS".
 #
@@ -64,7 +65,7 @@ bl_pbl_physics = 5
 bl_mynn_edmf = 1
 bl_mynn_edmf_mom = 1
 bl_mynn_mixlength = 1
-bl_mynn_tkeadvect = false
+bl_mynn_tkeadvect = true
 icloud_bl = 1
 scalar_pblmix = 1
 sf_sfclay_physics = 5

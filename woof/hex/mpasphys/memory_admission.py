@@ -253,7 +253,8 @@ def input_payload_bytes(path):
     """Metadata only: count the pinned init's numeric/S1 words, without decode."""
     from netCDF4 import Dataset
     import numpy as np
-    with Dataset(path) as dataset:
+    from ..netcdf_lock import NETCDF
+    with NETCDF, Dataset(path) as dataset:
         return sum(int(value.size) * np.dtype(value.dtype).itemsize
                    for value in dataset.variables.values()
                    if value.dtype is not str)

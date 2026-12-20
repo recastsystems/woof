@@ -13,7 +13,6 @@ import os
 from pathlib import Path
 import subprocess
 import time
-import urllib.request
 
 from .s2s_door import S2SError, cores, write_json
 from .s2s_terrain import LAPSE_RATE_K_PER_M, normal_orography, temperature_on_model_terrain
@@ -194,9 +193,9 @@ def climatology_path(value, args, env, latitude=None, longitude=None):
         path = Path(value["paths"]["work"]) / "era5-window-climatology.nc"
         if not path.is_file():
             temporary = path.with_suffix(".part")
-            with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as stream:
-                while block := response.read(1 << 20):
-                    stream.write(block)
+            # Fetched again on a transient failure or a body cut short (woof.hex.net_retry); a short file was kept.
+            from .net_retry import copy_url
+            copy_url(url, temporary, timeout=120)
             temporary.replace(path)
         return path, "ERA5 fetched window climatology"
     from .s2s_climatology import fetch_normals

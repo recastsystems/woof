@@ -397,17 +397,17 @@ def _link_directory(source: Path, link: Path) -> None:
 
 
 def _link_file(source: Path, link: Path) -> None:
-    """One member without the copy: hardlink where the volume allows it.
+    """One member of the installed-shaped tree: a copy, never a hard link.
 
-    Hardlinks need no privilege on NTFS and the tables are the whole cost
-    -- ``rrtmgp-gas-sw-g224.nc`` alone is 10.6 MiB.  A cross-volume tmpdir
-    falls back to a real copy rather than skipping.
+    A hard link to the checkout's file moves that file's ctime, and a reader
+    of the same file in another test (woof.tables._file_state and
+    read_validated_table_asset compare st_ctime_ns before and after a read)
+    then refuses it as "changed while being read". tests/test_table_fetch.py
+    made 8 of the first 3.0.14 Stage 1 run's 9 reds that way
+    (fold/3014-table-link-race); this helper linked the same packaged tables.
     """
 
-    try:
-        os.link(source, link)
-    except OSError:
-        shutil.copy2(source, link)
+    shutil.copyfile(source, link)
 
 
 def _installed_shaped_tree(destination: Path) -> Path:

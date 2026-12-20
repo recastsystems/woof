@@ -492,6 +492,11 @@ def _rk3_graph_eligible(state, cfg, acoustic: bool, mass_flux_observer, mass_flu
     from woof import numerics
     if dycore.WRF_EXACT or numerics.mode() == "strict" or not acoustic:
         return False
+    if float(cfg.dt) < 0:
+        # The graph's pointer kernels are the forward advection tier; a
+        # backward step (the digital filter's) needs WRF's sign(1,time_step)
+        # on the upwind dissipation, which the ordinary launchers select.
+        return False
     if launch_observer.OBSERVER is not None or ad_seams.HANDLER is not None:
         return False
     if mass_flux_observer is not None or mass_flux_accumulator is not None:
@@ -616,6 +621,7 @@ def _lbc_step_info(state, cfg):
     lbc_key = (
         "specified", id(iv_start), int(resident.external_reload_count),
         width, int(cfg.spec_zone), int(cfg.relax_zone),
+        getattr(cfg, "qv_relaxation_mass", "standard"),
     )
     return True, lbc_key, dtbc_start, dtbc_end, width, fcx, gcx, dev_iv
 
@@ -1368,7 +1374,7 @@ def _do_install_hooks() -> None:
             np.int32(open_x), np.int32(open_y), np.int32(vorder),
         )
         kern(grid, (moist_mod._TPB, 1, 1), args)
-        if vorder == 5:
+        if vorder == 5 and not getattr(coord, "stock_pd_vertical", False):
             _get_dtptr_kernel("pd_vertical_sl", "pd_vertical_sl")(
                 grid, (moist_mod._TPB, 1, 1), args,
             )
@@ -1472,7 +1478,7 @@ def _do_install_hooks() -> None:
         _get_dtptr_kernel("pd_advection_fast", "pd_fluxes_fast", fast=True)(
             ((nx + 1 + 31) // 32, (ny + 1 + 7) // 8, nz + 1), block, fluxes,
         )
-        if vorder == 5:
+        if vorder == 5 and not getattr(state, "stock_pd_vertical", False):
             _get_dtptr_kernel("pd_vertical_sl", "pd_vertical_sl")(
                 ((nx + 1 + moist_mod._TPB - 1) // moist_mod._TPB, ny + 1, nz + 1),
                 (moist_mod._TPB, 1, 1), fluxes,
@@ -1586,6 +1592,7 @@ def run_rk3_core(
     struct_key = (
         cfg.nx, cfg.ny, cfg.nz, nsubs, cfg.diff_opt, cfg.km_opt,
         cfg.diff_6th_opt, cfg.damp_opt, cfg.specified, cfg.nested,
+        cfg.moist_mix6_off, cfg.rain_mix6_off,
         cfg.w_damping, cfg.mp_physics, cfg.use_theta_m,
         lbc_key, cfl_enabled, lbc_mod.fused_relaxation_enabled(),
         dycore_fast.acoustic_enabled(), dycore_fast.advection_enabled(),

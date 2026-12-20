@@ -105,9 +105,17 @@ def _offline() -> bool:
 
 def _get(url: str, span=None) -> bytes:
     headers = {"Range": f"bytes={span[0]}-{span[1]}"} if span else {}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as resp:
-        data = resp.read()
-        status = getattr(resp, "status", None)
+    from ..net_retry import check_length, retrying
+
+    def attempt():
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as resp:
+            body = resp.read()
+            check_length(resp, len(body))
+            return body, getattr(resp, "status", None)
+
+    # A reset, a timeout, a body cut short or a 408/429/5xx is fetched again (woof.hex.net_retry); any other answer
+    # (a 404, a server that ignores the range) stops at once, as before.
+    data, status = retrying(attempt)
     if span is not None:
         if status is not None and int(status) != 206:
             raise ValueError(f"{url} bytes={span[0]}-{span[1]} returned HTTP {status}, expected 206")

@@ -1258,6 +1258,7 @@ class ProductionBackend:
         engine, engine_bin = self._ensure_fetch_engine()
         check_prior_request(
             source_root, source="hrrr", cycle=cycle, area=plan.area)
+        from woof.preparation_assets import HRRR_START_EXTRAS
         return fetch_hrrr(
             cycle=cycle, hours=tuple(range(lead + 1)), area=plan.area,
             out=source_root, progress=self.progress,
@@ -1266,7 +1267,8 @@ class ProductionBackend:
             probe=self.probe, sleeper=self.sleeper, clock=self.monotonic,
             engine=engine, engine_bin=engine_bin, mode=HRRR_DEFAULT_MODE,
             cache_dir=plan.cache_dir,
-            runtime_surface=_declared_runtime_surface(plan))
+            runtime_surface=_declared_runtime_surface(plan),
+            extras=HRRR_START_EXTRAS)
 
     def bind_plan_authorities(self, plan: StreamPlan) -> None:
         """Route every child import through the pinned registry bytes."""

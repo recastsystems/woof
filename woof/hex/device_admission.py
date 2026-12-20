@@ -151,6 +151,7 @@ imports it before any refusal, on boxes with no CUDA lane at all.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -190,9 +191,20 @@ __all__ = [
     "PHYSICS_ROUTES",
     "ROUTE_RUN_MARGIN",
     "MPAS_MEMBER_ROWS",
+    "MESH_KINDS",
+    "MESH_KIND_ENV",
+    "GLOBE_MESH_KINDS",
+    "VR_GLOBE_MESH_KIND",
+    "co_tenancy_table",
+    "roster_mesh_kind",
     "mpas_member_increment_bytes",
     "mpas_rank_card_bytes",
     "RouteRunPeak",
+    "STRICT_RADIATION_ROWS",
+    "StrictRadiationRow",
+    "strict_numerics_extra_bytes",
+    "gfs_v17_step_one_copy_bytes",
+    "gfs_v17_step_one_copy_price_words",
     "route_required_free_bytes",
     "route_peak_rows",
     "route_run_curve_mib",
@@ -208,15 +220,50 @@ __all__ = [
 MIB = 1024**2
 
 
+#: The kinds of mesh the co-tenancy and member rows are keyed on: a quasi-uniform globe, a regional cull (it has
+#: lateral boundaries), and a variable-resolution globe (the zoom globe and drawn meshes: one globe with no boundaries,
+#: its cells gathered in a fine region, so its time per cell and memory per cell are not a quasi-uniform globe's).
+GLOBAL_MESH_KIND = "global"
+POINT_CULL_MESH_KIND = "point-cull"
+VR_GLOBE_MESH_KIND = "vr-globe"
+MESH_KINDS = (GLOBAL_MESH_KIND, POINT_CULL_MESH_KIND, VR_GLOBE_MESH_KIND)
+#: The kinds with no lateral boundaries: a member of either is priced on the globe's footprint rows.
+GLOBE_MESH_KINDS = frozenset({GLOBAL_MESH_KIND, VR_GLOBE_MESH_KIND})
+#: The ensemble door (``global_ensemble.run_forecasts``) names the kind of mesh in each group's environment, so the
+#: forecast process's own roster admission prices its members on the rows the planner read (:func:`roster_mesh_kind`).
+MESH_KIND_ENV = "WOOF_HEX_ENSEMBLE_MESH_KIND"
+
+
+def roster_mesh_kind(*, has_boundaries: bool) -> str:
+    """The kind of mesh a forecast roster's members are priced on: the kind the ensemble door named
+    (:data:`MESH_KIND_ENV`) when it agrees with the members' boundaries, else "point-cull" with boundaries and
+    "global" without, as before.
+
+    THE BREAKAGE IT PREVENTS (E2c, 10 Dec 2026): a zoom-globe group was planned on the "vr-globe" rows while the
+    forecast process's roster admission read "global" for any mesh without boundaries, so the two admissions could
+    read different member rows and disagree (the planner packs N members, the runtime refuses and the group is split)."""
+    named = os.environ.get(MESH_KIND_ENV, "").strip()
+    if named in MESH_KINDS and (named == POINT_CULL_MESH_KIND) == bool(has_boundaries):
+        return named
+    return POINT_CULL_MESH_KIND if has_boundaries else GLOBAL_MESH_KIND
+
+
 @dataclass(frozen=True)
 class CoTenancyRow:
-    """Conservative resident-member limit, independent of forecast case names."""
+    """Resident-member limit for one kind of mesh up to a size, on cards of at least a size."""
 
     mesh_kind: str
     maximum_cells: int
     maximum_levels: int
     minimum_card_bytes: int
     maximum_members: int
+    #: The run the row rests on: card, mesh, suite, members side by side against one after another (wall per member,
+    #: seconds per forecast hour while stepping) and peak card MiB.  "unmeasured: ..." for a shape awaiting its run
+    #: (such a row stays at one member a card).  Empty on the rows older than E2c, which name theirs in a comment.
+    receipt: str = ""
+    #: The physics suite the row was measured on; None covers any suite (the older rows).  A row measured on one
+    #: suite packs only that suite's members: another suite's time and memory per member differ.
+    suite: str | None = None
 
 
 # These are scheduling limits, not measured footprint fits. Admission still
@@ -238,12 +285,30 @@ CO_TENANCY_ROWS = (
     CoTenancyRow("global", 655_362, 55, 15 * 1024**3, 2),
     CoTenancyRow("global", 655_362, 55, 30 * 1024**3, 3),
     CoTenancyRow("global", 655_362, 55, 60 * 1024**3, 4),
+    # E2c (10 Dec 2026): the 3 km r480 region (hrrrv5, 59 levels) and the 96-to-3 km zoom globe at r400 (163,522 cells,
+    # hrrrv5, 59 levels).  One member a card until the 96 GB run (members side by side against one after another, same
+    # mesh) names its numbers here; a row packs more only where that run measured it faster per member.
+    CoTenancyRow("point-cull", 120_453, 59, 0, 1, suite="hrrrv5",
+                 receipt="unmeasured: the 3 km r480 region (120,453 cells, 35.5N 97.5W, 96 km background), hrrrv5, 59 levels; one "
+                         "RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
+    CoTenancyRow(VR_GLOBE_MESH_KIND, 163_522, 59, 0, 1, suite="hrrrv5",
+                 receipt="unmeasured: the 96-to-3 km zoom globe at r400 (800 km 3 km core, 35.5N 97.5W), hrrrv5, "
+                         "59 levels; one RTX PRO 6000 96 GB run of 10 members at 1, 2 and 3 a card awaits (E2c)"),
 )
+
+
+def co_tenancy_table(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, suite: str | None = None) -> int:
+    """The table's resident-member limit: the largest of the rows of this kind of mesh that cover the mesh (cells,
+    levels), the card (its size) and the suite (a row with no suite covers any), 1 where none does."""
+    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
+            and int(cells) <= row.maximum_cells and int(levels) <= row.maximum_levels
+            and int(card_bytes) >= row.minimum_card_bytes and row.suite in (None, suite)]
+    return max((row.maximum_members for row in rows), default=1)
 
 
 def co_tenancy_limits(*, mesh_kind: str, cells: int, levels: int, card_bytes: int, free_bytes: int,
                       solo_required_bytes: int, member_additional_bytes: Sequence[int] = (),
-                      member_increment_bytes: int | None = None) -> tuple[int, int]:
+                      member_increment_bytes: int | None = None, suite: str | None = None) -> tuple[int, int]:
     """``(table limit, memory limit)`` for resident members of one mesh on one card.
 
     The ONE pricing both the ensemble planner (``global_ensemble.group_limit``) and the runtime
@@ -254,10 +319,7 @@ def co_tenancy_limits(*, mesh_kind: str, cells: int, levels: int, card_bytes: in
     member, so every first group was refused and split; the refusal also printed "memory limit 2" because it
     divided by the solo floor alone, when only 1 member fits.
     """
-    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
-            and cells <= row.maximum_cells and levels <= row.maximum_levels
-            and card_bytes >= row.minimum_card_bytes]
-    table = max((row.maximum_members for row in rows), default=1)
+    table = co_tenancy_table(mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=card_bytes, suite=suite)
     extra = max(member_additional_bytes, default=0)
     if member_increment_bytes is not None:
         # The first member pays its solo price, each further member the measured increment (MPAS_MEMBER_ROWS).
@@ -272,7 +334,7 @@ def admit_co_tenancy(*, mesh_kind: str, cells: int, levels: int,
                      members: int, card_bytes: int, free_bytes: int,
                      solo_required_bytes: int,
                      member_additional_bytes: tuple[int, ...] = (),
-                     member_increment_bytes: int | None = None) -> dict[str, Any]:
+                     member_increment_bytes: int | None = None, suite: str | None = None) -> dict[str, Any]:
     """Refuse before construction rather than OOM at a member's radiation step.
 
     ``member_increment_bytes`` (MPAS suite groups, :data:`MPAS_MEMBER_ROWS`): every member after the first is
@@ -286,7 +348,7 @@ def admit_co_tenancy(*, mesh_kind: str, cells: int, levels: int,
     limit, memory_limit = co_tenancy_limits(
         mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=card_bytes, free_bytes=free_bytes,
         solo_required_bytes=solo_required_bytes, member_additional_bytes=member_additional_bytes,
-        member_increment_bytes=member_increment_bytes)
+        member_increment_bytes=member_increment_bytes, suite=suite)
     additional = sum(member_additional_bytes)
     if member_increment_bytes is None:
         required = members * solo_required_bytes + additional
@@ -1879,6 +1941,14 @@ ARWEN_GFS_V17_RUN_PEAKS: tuple[RouteRunPeak, ...] = (
                  "twice, at 16,560 s and at 12,240 s ('Out of memory allocating 720,905,216 bytes'), the lease's "
                  "processes' peak 31,940 MiB; the same shape from an IFS start (no sub-step) completed holding "
                  "31,092 and 30,886 MiB")),
+    # The completed runs that superseded the 0.7.5 floor above (superseded_floors): 0.7.8 ran the same start, and a
+    # second, for 24 h on such a card with nothing else on it (ARWEN_CARD_FITS, the 60 km binary32 row).
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=163_842, peak_mib=28_306.0, suite="gfs_v17:binary32",
+        receipt=("x1.163842 60 km, 55 levels, binary32 state, fast numerics, 24 h at 360 s with hourly history, "
+                 "sub-stepping from the first step, rc 0, 25 frames each, alone on one 32 GB card (32,607 MiB, 170 SM): "
+                 "GFS 4 Dec 2026 00Z held 28,262 MiB and GFS 11 Dec 2026 00Z 28,306 MiB (whole card, every 0.5 s); "
+                 "woof hex 0.7.8, woof 3.0.15; 16 Dec 2026")),
     RouteRunPeak(
         route="arwen", multiprocessors=170, levels=55, cells=40_962, peak_mib=16_838.0, suite="gfs_v17:binary32",
         receipt=("x1.40962 120 km, 55 levels, 720 s, 3 h straight then 1.8 h + resume + 1.2 h, "
@@ -1899,6 +1969,93 @@ ARWEN_GFS_V17_RUN_PEAKS: tuple[RouteRunPeak, ...] = (
 )
 ARWEN_ROUTE_RUN_PEAKS = ARWEN_ROUTE_RUN_PEAKS + ARWEN_GFS_V17_RUN_PEAKS
 
+_RRFS_V2_DEV_RECEIPT = ("rrfs_v2_dev on the WOOF-ArWen route, a 3 km zoom globe from the GFS 2026-12-12 12Z start, fast "
+                        "numerics, woof 3.0.14, the mesh-plan door's --generate --run, one member alone on one card")
+
+#: Whole-run peaks of ONE rrfs_v2_dev member alone on one card on the ArWen route (zoom globes: 3 km cores on a 96 or
+#: 120 km background).
+#:
+#: THE BREAKAGE IT PREVENTS (woof hex 0.7.7, the site's zoom order, 12 Dec 2026), both ways. With no rows of its own
+#: the suite was priced by the forecast door from the footprint row alone, and by mesh-plan from the card's ArWen runs
+#: of another suite: on a 32 GB card one arwen_mpas_column run of hex 0.4.4 (128,942 cells, 13,036 MiB), carried
+#: cell-linear through zero cells. So the 400 km core (163,522 cells) was admitted by the door at 13,984 MiB and held
+#: 21,164 MiB, and the plan's line gave about 19,940; the 650 km core (284,354 cells) was admitted by the door on a
+#: 96 GB card at 21,958 MiB and the card held 35,933 MiB. Priced from these runs (arwen_suite_curve_mib,
+#: ROUTE_RUN_MARGIN), the door, the plan and the ensemble door ask the same, and no shape is asked under a run of this
+#: suite.
+ARWEN_RRFS_V2_DEV_RUN_PEAKS: tuple[RouteRunPeak, ...] = (
+    RouteRunPeak(
+        route="arwen", multiprocessors=142, levels=55, cells=81_215, peak_mib=16_172.0, suite="rrfs_v2_dev",
+        receipt=("120 -> 3 km zoom globe, 200 km core at 37.0N 97.0W, 81,215 cells, 3 h at 18 s with hourly history, "
+                 "rc 0 in 337 s, 518 maps; one NVIDIA L40S (48 GB, 142 SM); the card's nvidia-smi memory.used every "
+                 "2 s, peak 16,172 MiB (the forecast stage; the card holds more where it has room); woof hex 0.7.7 "
+                 "wheel cffeadb3; 12 Dec 2026; " + _RRFS_V2_DEV_RECEIPT)),
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=163_522, peak_mib=21_164.0, suite="rrfs_v2_dev",
+        receipt=("96 -> 3 km zoom globe, 400 km core at 34.0S 60.0W, 163,522 cells, 1 h at 18 s with hourly "
+                 "history, rc 0; one RTX 5090 (32,607 MiB, 170 SM); the forecast stage's processes every 1 s, peak "
+                 "21,164 MiB (the door had asked 13,984 MiB); woof hex 0.7.6; global-vr-receipt sha256 "
+                 "396760d0ccca0726; 12 Dec 2026; " + _RRFS_V2_DEV_RECEIPT)),
+    # The 650 km core on a 96 GB card, from four production runs of 12-13 Dec 2026 (0.7.6 + 3.0.14, fast numerics,
+    # 6 h, 284,354 cells, one member alone). The whole card held 35.0 to 35.9 GB through each forecast, about 1.3 GB
+    # over the forecast's own processes (34,388 to 34,594 MiB, 1 s samples): the live map conversion on the same card,
+    # which the card holds beside the forecast. The door had admitted each at 21,958 MiB.
+    RouteRunPeak(
+        route="arwen", multiprocessors=188, levels=55, cells=284_354, peak_mib=35_933.0, suite="rrfs_v2_dev",
+        receipt=("96 -> 3 km zoom globe, 650 km core, 284,354 cells, 6 h at 18 s with hourly history, status "
+                 "complete; one RTX PRO 6000 Blackwell Server (97,312 MiB, 188 SM); the card's memory every 10 s, "
+                 "largest of four runs 35,933 MiB (35,663, 35,869, 35,919, 35,933), their forecast processes every "
+                 "1 s 34,388 to 34,594 MiB; woof hex 0.7.6; global-vr-receipt sha256 671598fe3f180570; "
+                 "12-13 Dec 2026; " + _RRFS_V2_DEV_RECEIPT)),
+)
+ARWEN_ROUTE_RUN_PEAKS = ARWEN_ROUTE_RUN_PEAKS + ARWEN_RRFS_V2_DEV_RUN_PEAKS
+
+_RRFS_V2_TEMPO_RECEIPT = ("rrfs_v2_tempo_candidate on the WOOF-ArWen route with these --physics keys (mp_tempo, "
+                          "convection off, shcu_physics=0, bl_mynnedmf, sf_mynnsfclay, sf_ruc, bl_ysu_gwdo, "
+                          "cld_fraction_mynn), --dt 18 with full-step LTS active at max rate 1, hourly deflate-fast "
+                          "history, fingerprints off, --no-products --no-store, 1 h, fast numerics with the fast-float "
+                          "words; a 48 km globe with a 3 km cap at 37.0N 91.0W (rw_mpas_mesh, morton-xyz-21, the cap "
+                          "radius and spacings fitted to the count), 55 levels (tc55-v1), GFS 2026-12-16 12Z; one RTX "
+                          "5090 (32,607 MiB, 170 SM) with nothing else on it; the forecast process every 1 s "
+                          "(nvidia-smi --query-compute-apps); woof hex 0.7.10, woof 3.0.16; 17 Dec 2026")
+
+#: Whole-run peaks of ONE rrfs_v2_tempo_candidate member alone on one card on the ArWen route.
+#:
+#: THE BREAKAGE IT PREVENTS (woof hex 0.7.10, an 8-card 32 GB box, 17 Dec 2026). With no rows of its own the suite was
+#: priced from the footprint row alone, whose slope (58,267 B a local column) was measured on lighter physics; this
+#: suite holds 0.067 to 0.084 MiB a column. A 610,089-cell 48 km to 3 km globe on two 32 GB cards was priced at
+#: 28,107.9 MiB a rank (31,311.1 MiB with the margin) by the DERIVED process-rank row: a card with 30,949 MiB free
+#: refused it, but an idle card (about 32,146 MiB free) would have admitted it, and one context of 305,412 columns ran
+#: out of a whole 32 GB card at its second step. On eight cards the row asked 15,362.5 MiB a rank for ranks that held
+#: 17.2 to 17.7 GB. The one-card door admitted the 79,052-column run below at 10,010.6 MiB and it held 16,806 MiB.
+#: Priced from these runs (arwen_suite_curve_mib, ROUTE_RUN_MARGIN), one member alone on a card and a rank alone on its
+#: card (arwen_shared_card_floor_bytes: the one-card price at its local columns) are asked what the runs held, as
+#: rrfs_v2_dev's are.
+ARWEN_RRFS_V2_TEMPO_RUN_PEAKS: tuple[RouteRunPeak, ...] = (
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=79_052, peak_mib=16_806.0,
+        suite="rrfs_v2_tempo_candidate",
+        receipt=("79,052 cells (an 8-card rank of the 610,089-cell globe), 200 steps, rc 0; peak at step 102, after the 30 min "
+                 "radiation step; whole card 16,822 MiB; " + _RRFS_V2_TEMPO_RECEIPT)),
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=157_560, peak_mib=22_086.0,
+        suite="rrfs_v2_tempo_candidate",
+        receipt=("157,560 cells (a 4-card rank of that globe), 200 steps, rc 0; peak at step 115, after the 30 min "
+                 "radiation step; whole card 22,106 MiB; " + _RRFS_V2_TEMPO_RECEIPT)),
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=230_005, peak_mib=28_196.0,
+        suite="rrfs_v2_tempo_candidate",
+        receipt=("230,005 cells, 200 steps, rc 0; peak at step 50; whole card 28,412 MiB; " + _RRFS_V2_TEMPO_RECEIPT)),
+    RouteRunPeak(
+        route="arwen", multiprocessors=170, levels=55, cells=305_412, peak_mib=31_384.0,
+        suite="rrfs_v2_tempo_candidate", lower_bound=True,
+        receipt=("305,412 cells (a 2-card rank of that globe): out of card memory at step 2 (t = 36 s) in the "
+                 "monotonic scalar-transport pass, 'Out of memory allocating 1,410,994,688 bytes (allocated so far: "
+                 "31,605,333,504 bytes)'; the process held 31,384 MiB, the whole card 32,130 MiB; "
+                 + _RRFS_V2_TEMPO_RECEIPT)),
+)
+ARWEN_ROUTE_RUN_PEAKS = ARWEN_ROUTE_RUN_PEAKS + ARWEN_RRFS_V2_TEMPO_RUN_PEAKS
+
 @dataclass(frozen=True)
 class ArwenCardFit:
     """A shape that completed on one card: ``cells`` columns on the card (a rank's local columns, halo included, on
@@ -1912,6 +2069,9 @@ class ArwenCardFit:
     levels: int
     free_mib: float
     receipt: str
+    #: The completed run's own largest whole-card peak (MiB, from the receipt), where recorded: what the ask leaves
+    #: over it beyond the margin is room an allocation that run did not hold may take (completed_shape_cap_mib).
+    peak_mib: float | None = None
 
 
 #: THE BREAKAGE IT PREVENTS (woof hex 0.7.0 with gfs_v17, 1 Dec 2026): priced at ROUTE_RUN_MARGIN over its own peak, a
@@ -1923,15 +2083,16 @@ class ArwenCardFit:
 #: of a MiB under it and were refused "short by 0.0 MiB" (31,642.5 MiB free on one card, 31,642.6 shown on another), so
 #: the shape never ran on the card class it was proven on. The row now takes the runs' largest whole-card peak instead.
 ARWEN_CARD_FITS: tuple[ArwenCardFit, ...] = (
-    # NO ROW FOR 60 km WITH THE BINARY32 STATE ON ONE 32 GB CARD. A row stood here from four runs of 1 Dec 2026 on such
-    # a card (whole-card peaks 26,668 to 30,548 MiB), made before the scalar sub-steps of 0.7.4 (woof.hex.scalar_substep:
-    # a step whose scalar vertical Courant number passes 1 moves its scalars in sub-steps, holding one more copy of the
-    # scalars and the density windows). THE BREAKAGE ITS REMOVAL PREVENTS: on 4 Dec 2026 a plain
-    # `woof hex global --row global-60km --source gfs --hours 6` with GPUWM_FWD_SPEED=1, alone on one RTX 5090
-    # (31,642.6 MiB free), was admitted at 28,791 MiB predicted, sub-stepped from its first step and ran out of card
-    # memory twice, at 16,560 s and at 12,240 s ("Out of memory allocating 720,905,216 bytes", the lease's peak
-    # 31,940 MiB); the same shape from an IFS start, with no sub-step, held 31,092 and 30,886 MiB. Without the row the
-    # shape is priced from its run peak with the route's margin, so a 32 GB card is refused before the start by name.
+    # THE BREAKAGE THIS ROW ENDS (woof hex 0.7.5 to 0.7.7): 60 km with the binary32 state was refused on every 32 GB card.
+    # A 6 h run of 0.7.5 from GFS 4 Dec 2026 00Z, sub-stepping its scalars (woof.hex.scalar_substep), had run out of card
+    # memory there twice, at 12,240 s and 16,560 s (lease peak 31,940 MiB), so the earlier row was taken out. 0.7.8 ran that
+    # same start for 24 h, and a second one, on such a card with nothing else on it. 31,600 MiB sits just under the
+    # 31,642.6 MiB an idle card reads and 3,294 MiB over the larger peak: the card has to be the run's alone.
+    ArwenCardFit(suite="gfs_v17:binary32", cells=163_842, levels=55, free_mib=31_600.0, peak_mib=28_306.0,
+                 receipt=("x1.163842 60 km, 55 levels, binary32 state, fast numerics, 24 h at 360 s with hourly history, "
+                          "sub-stepping from the first step, rc 0, 25 frames each, alone on one 32 GB card (32,607 MiB, "
+                          "170 SM): GFS 4 Dec 2026 00Z held 28,262 MiB and GFS 11 Dec 2026 00Z 28,306 MiB (whole card, "
+                          "every 0.5 s); woof hex 0.7.8, woof 3.0.15; 16 Dec 2026")),
     # NO ROW FOR 15 km ON SIX 96 GB CARDS. A row stood here from a 6 h run of 30 Nov (444,107 to 444,566 local columns a
     # rank, 94,739 to 96,650 MiB a card at its peak on cards of 97,887 MiB): that run was of an earlier tree. THE
     # BREAKAGE ITS REMOVAL PREVENTS: this release's own runs hold more a column (60 km on one card: 40,923 MiB at its
@@ -1943,20 +2104,33 @@ ARWEN_CARD_FITS: tuple[ArwenCardFit, ...] = (
     # at 18,521.8 MiB free (the 16,838 MiB lease peak of 1 Dec on a 32 GB card, whose allocator keeps its pool while
     # the card has room, plus the margin), so a 24 GB card with about 2 GB held by anything else refused a run that
     # fits. The plain 6 h runs of 5 Dec held 11,734 to 11,920 MiB; the price stops at their largest plus the margin.
-    ArwenCardFit(suite="gfs_v17:binary32", cells=40_962, levels=55, free_mib=13_112.0,
+    ArwenCardFit(suite="gfs_v17:binary32", cells=40_962, levels=55, free_mib=13_112.0, peak_mib=11_920.0,
                  receipt=("x1.40962 120 km, 55 levels, binary32 state (GPUWM_FWD_SPEED=1), GFS 4 Dec 2026 00Z, 6 h at "
                           "720 s, rc 0: the lease's processes held 11,920 MiB on one 32 GB card (170 SM) and 11,736 and "
                           "11,734 MiB on one 24 GB card (128 SM), the last on this release's code; 13,112 MiB is the "
                           "largest plus ROUTE_RUN_MARGIN; 5 Dec 2026")),
-    ArwenCardFit(suite="gfs_v17", cells=40_962, levels=127, free_mib=31_642.6,
+    # THE BREAKAGE THE 31,600 MiB VALUE PREVENTS (woof hex 0.7.7 on an idle RTX 5090, 12 Dec 2026): the row
+    # took the free memory the door read before the 1 Dec run, 31,642.6 MiB, which is all an idle 32 GB card shows,
+    # so the door refused the shape it proves on that card "short by 0.0 MiB" (the same fault the 60 km binary32
+    # value had). 31,600 MiB sits under what an idle card reads and 2,484 MiB over the run's lease peak.
+    ArwenCardFit(suite="gfs_v17", cells=40_962, levels=127, free_mib=31_600.0, peak_mib=29_116.0,
                  receipt=("x1.40962 120 km, --vertical-spec gfs-v17-l127, binary64 state, fast numerics, 24 h at 720 s "
                           "on one 32 GB card (the door read 31,642.6 MiB free of 32,149.8), rc 0, lease peak 29,116 "
                           "MiB; 1 Dec 2026")),
-    ArwenCardFit(suite="gfs_v17:binary32", cells=655_362, levels=55, free_mib=87_997.0,
+    ArwenCardFit(suite="gfs_v17:binary32", cells=655_362, levels=55, free_mib=87_997.0, peak_mib=79_997.0,
                  receipt=("x1.655362 30 km, 55 levels, gfs_v17:binary32 (GPUWM_FWD_SPEED=1 + budgeted fast transport "
                           "1536 MiB), 4 h at 180 s on one 96 GB card (96,691.6 MiB free), rc 0, 0 non-finite, "
                           "1 s nvidia-smi peak 79,997 MiB; free_mib retains full 10% ROUTE_RUN_MARGIN (87,997 MiB); "
                           "5 Dec 2026")),
+    # THE BREAKAGE THIS ROW PREVENTS (rrfs_v2_tempo_candidate's own runs, 17 Dec 2026): past 157,560 columns the line
+    # through its runs (arwen_column_level_line, the steepest chord) asks 32,491 MiB at 230,005 columns, more than an
+    # idle 32 GB card has free (32,145.9 MiB), for a shape that completed on that card. 31,254 MiB is the run's
+    # whole-card peak plus the full ROUTE_RUN_MARGIN; larger shapes keep the line (305,412 columns ran out of the card).
+    ArwenCardFit(suite="rrfs_v2_tempo_candidate", cells=230_005, levels=55, free_mib=31_254.0, peak_mib=28_412.0,
+                 receipt=("230,005 cells of a 48 km globe with a 3 km cap, 55 levels, --dt 18 with full-step LTS, 1 h, "
+                          "fast numerics, rc 0, two history frames, alone on one 32 GB card (32,607 MiB, 170 SM): the "
+                          "process held 28,196 MiB, the whole card 28,412 MiB (1 s samples); free_mib is that plus 10 %; "
+                          "woof hex 0.7.10, woof 3.0.16; 17 Dec 2026")),
 )
 
 
@@ -2076,6 +2250,93 @@ def admission_suite(suite: str | None, environ: Mapping[str, str] | None = None)
     return key if on and not strict else suite
 
 
+#: What the plain key of a suite with a state switch (:data:`SUITE_STATE_SWITCHES`) runs, for a plan's words.
+SUITE_PLAIN_STATE_WORDS: Mapping[str, str] = MappingProxyType({
+    "gfs_v17": "the GFS physics state in binary64",
+})
+
+
+def _numerics_word(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def planned_admission_suite(suite: str | None, environ: Mapping[str, str] | None = None, *,
+                            numerics: str | None = None) -> str | None:
+    """The key a run of ``suite`` that has not started yet is priced under at its forecast door: :func:`admission_suite`
+    on this environment as the forecast door will hold it, after the suite's default state is applied to a copy
+    (``turbo_controls.apply_gfs_v17_fast_default``, which the forecast and global doors call before they price the
+    card).  ``numerics``: the mode the run will take (None: this process's, ``woof.hex.numerics``); strict numerics, or
+    ``GPUWM_WRF_EXACT=1`` (an exact run, which needs strict), keep the plain key.  Nothing in this process's
+    environment changes.
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.11, a 60 km globe with a 30 km CONUS region, 184,939 cells, one RTX
+    5090, 18 Dec 2026): ``mesh-plan --global-mesh --physics-suite gfs_v17`` priced the binary64 state (52,289.9 MiB
+    required, "fits 3 cards"), the price of a run made with ``WOOF_HEX_GFS_V17_FAST_DEFAULT=0``, while the run it
+    plans takes the binary32 state, the gfs_v17 default since 0.7.6: the door prices that state only after it has set
+    the default in its own process, and the plan never did.  ``GPUWM_FWD_SPEED=1`` and ``WOOF_GFS_V17_FP32_POOL=1``
+    did not move the plan's figure either.  The global door's own run of 60 km gfs_v17 on that card class asked
+    31,600 MiB (``ADMISSION ... predicted=29,843.2 MiB margin=1,756.8 MiB``) where the plan asked 47,559."""
+
+    if suite is None or suite not in SUITE_STATE_SWITCHES:
+        return suite
+    import os
+
+    env = dict(os.environ if environ is None else environ)
+    if numerics is None:
+        from . import numerics as _numerics
+        numerics = _numerics.mode()
+    mode = "strict" if (_numerics_word(numerics) == "strict"
+                        or str(env.get("GPUWM_WRF_EXACT", "") or "").strip() == "1") else "fast"
+    env["WOOF_HEX_NUMERICS"] = env["GPUWM_NUMERICS"] = mode
+    from .turbo_controls import apply_gfs_v17_fast_default
+
+    apply_gfs_v17_fast_default(suite, env)
+    return admission_suite(suite, env)
+
+
+def planned_state_words(suite: str | None, environ: Mapping[str, str] | None = None, *,
+                        numerics: str | None = None) -> dict[str, Any] | None:
+    """For a plan of ``suite``: the key it is priced under (:func:`planned_admission_suite`), the state that key runs,
+    and the words that chose it; None for a suite with no state switch."""
+
+    if suite is None or suite not in SUITE_STATE_SWITCHES:
+        return None
+    import os
+
+    env = os.environ if environ is None else environ
+    if numerics is None:
+        from . import numerics as _numerics
+        numerics = _numerics.mode()
+    key = planned_admission_suite(suite, env, numerics=numerics)
+    word, switched, what = SUITE_STATE_SWITCHES[suite]
+    from .turbo_controls import GFS_V17_FAST_DEFAULT_MARK, gfs_v17_fast_default_held_off
+
+    exact = str(env.get("GPUWM_WRF_EXACT", "") or "").strip() == "1"
+    if key == switched:
+        if _switch_on(env.get(word)):
+            why = f"{word}=1"
+        elif _switch_on(env.get("GPUWM_FWD_SPEED")):
+            why = f"GPUWM_FWD_SPEED=1 (it sets {word}=1)"
+        else:
+            why = (f"the {suite} default since 0.7.6 ({GFS_V17_FAST_DEFAULT_MARK}=0 or --numerics strict prices "
+                   f"{SUITE_PLAIN_STATE_WORDS.get(suite, 'the plain state')})")
+        state = what.split(",")[0]
+    else:
+        if _numerics_word(numerics) == "strict" or exact:
+            why = "GPUWM_WRF_EXACT=1 (exact numerics, strict)" if exact else "strict numerics"
+        elif gfs_v17_fast_default_held_off(env):
+            why = f"{GFS_V17_FAST_DEFAULT_MARK}=0"
+        elif _switch_off(env.get(word)):
+            why = f"{word}=0"
+        elif _switch_off(env.get("GPUWM_FWD_SPEED")):
+            why = "GPUWM_FWD_SPEED=0"
+        else:
+            why = f"{word} off"
+        state = SUITE_PLAIN_STATE_WORDS.get(suite, f"{suite} without {word}")
+    return {"suite": suite, "priced_as": key, "state": state, "why": why,
+            "numerics": "strict" if exact else _numerics_word(numerics) or "fast"}
+
+
 def arwen_suite_switch_words(cells: int, levels: int, suite: str | None, run_margin: float | None = None) -> str:
     """For a refusal of ``suite`` priced without its state switch: the word and what its runs need free here; empty
     for a suite with no switch or no runs under it."""
@@ -2103,9 +2364,10 @@ SUITE_OTHER_ROUTES: Mapping[str, str] = MappingProxyType({
 
 
 def arwen_shared_card_switch_words(local_cells: Sequence[int], levels: int, suite: str | None,
-                                   run_margin: float | None = None) -> str:
+                                   run_margin: float | None = None, *, mesh_cells: int | None = None) -> str:
     """For a same-host refusal of ``suite`` priced without its state switch: the word and what the rank processes of
-    this card (their local columns ``local_cells``) need free under it; empty for a suite with no switch, with the
+    this card (their local columns ``local_cells``; ``mesh_cells`` the whole mesh's, as
+    :func:`arwen_shared_card_floor_bytes` takes it) need free under it; empty for a suite with no switch, with the
     switch already on, or where its runs ask no less.
 
     THE BREAKAGE THIS PREVENTS (woof hex 0.7.0, 1 Dec 2026): gfs_v17 at 15 km on six 96 GB cards is refused at 110,512
@@ -2116,8 +2378,8 @@ def arwen_shared_card_switch_words(local_cells: Sequence[int], levels: int, suit
         return ""
     word, key, what = SUITE_STATE_SWITCHES[suite]
     cells = [int(n) for n in local_cells]
-    floor = arwen_shared_card_floor_bytes(cells, int(levels), key, run_margin)
-    plain = arwen_shared_card_floor_bytes(cells, int(levels), suite, run_margin)
+    floor = arwen_shared_card_floor_bytes(cells, int(levels), key, run_margin, mesh_cells=mesh_cells)
+    plain = arwen_shared_card_floor_bytes(cells, int(levels), suite, run_margin, mesh_cells=mesh_cells)
     if floor is None or (plain is not None and floor >= plain):
         return ""
     return f"; {word}=1 ({what}) is priced at {floor / MIB:,.0f} MiB free on this card for the same ranks"
@@ -2286,18 +2548,53 @@ def mpas_rank_card_bytes(local_cells: int, levels: int, model: "ShapedFootprintM
             + (0 if margin_bytes is None else int(margin_bytes)))
 
 
-def route_peak_rows(route: str = "mpas", suite: str | None = None) -> tuple["RouteRunPeak", ...]:
+def _peak_card_mib(peak: "RouteRunPeak") -> float:
+    """The memory of the card class a measured run was made on (its multiprocessor count, one known card), else
+    infinite: a run on an unknown class supersedes nothing."""
+    keys = [key for key, card in KNOWN_CARDS.items() if int(card.multiprocessors) == int(peak.multiprocessors)]
+    if len(keys) != 1:
+        return math.inf
+    from .mesh_point import CARD_ALIASES
+
+    return next((float(nameplate) for key, _generator, nameplate in CARD_ALIASES.values() if key == keys[0]),
+                math.inf)
+
+
+def superseded_floors(rows: Sequence["RouteRunPeak"]) -> tuple["RouteRunPeak", ...]:
+    """The out-of-memory floors (``lower_bound``) among ``rows`` that a completed run contradicts: the same suite,
+    drag and rank count, at no fewer columns times levels, on a card with no more memory, holding less than the
+    floor.  The two cannot both describe the code that prices: the floor is of a build since fixed.  The rule
+    ``card_fit.one_card_peak`` applies to the plan's own rows.
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.12 plan check, 18 Dec 2026): the 0.7.5 floor of 31,940 MiB at 60 km on a
+    32 GB card (binary32, scalar sub-steps, out of memory twice) stayed a point of the gfs_v17:binary32 curve after
+    0.7.8 completed that start for 24 h on that card class holding 28,306 MiB.  The completed shape capped the ask at
+    31,600 MiB up to 163,842 cells, and one column more read the floor: 35,163.7 MiB at 164,118 cells, 3,564 MiB more
+    for 276 columns, in the forecast door and the plan alike."""
+    done = [peak for peak in rows if not peak.lower_bound]
+    return tuple(row for row in rows if row.lower_bound and any(
+        peak.suite == row.suite and peak.ngw == row.ngw and peak.ranks == row.ranks
+        and int(peak.cells) * int(peak.levels) >= int(row.cells) * int(row.levels)
+        and _peak_card_mib(peak) <= _peak_card_mib(row) and float(peak.peak_mib) < float(row.peak_mib)
+        for peak in done))
+
+
+def route_peak_rows(route: str = "mpas", suite: str | None = None, *,
+                    keep_superseded: bool = False) -> tuple["RouteRunPeak", ...]:
     """The measured whole runs that price one ``route`` member of ``suite``: the suite's own rows when it has any,
-    otherwise the route's general rows (data, never a code path per suite name)."""
+    otherwise the route's general rows (data, never a code path per suite name); an out-of-memory floor a completed
+    run superseded (:func:`superseded_floors`) is not one of them, unless ``keep_superseded``."""
 
     # The ArWen runs with the drag on price only a run with it on (arwen_suite_curve_mib).
     rows = MPAS_ROUTE_RUN_PEAKS if route == "mpas" else tuple(peak for peak in ARWEN_ROUTE_RUN_PEAKS if not peak.ngw)
     own = tuple(peak for peak in rows if suite is not None and peak.suite == suite)
-    return own or tuple(peak for peak in rows if peak.suite is None)
+    chosen = own or tuple(peak for peak in rows if peak.suite is None)
+    gone = () if keep_superseded else superseded_floors(chosen)
+    return tuple(peak for peak in chosen if peak not in gone)
 
 
 def route_run_curve_mib(cells: int, route: str = "mpas", levels: int = MODEL_VERTICAL_LEVELS,
-                        suite: str | None = None) -> float | None:
+                        suite: str | None = None, *, keep_superseded: bool = False) -> float | None:
     """Peak MiB of one ``route`` member on ``cells`` columns, from that route's measured whole runs, or None.
 
     ``suite``: a physics suite with measured runs of its own is read from those (:func:`route_peak_rows`).
@@ -2309,7 +2606,7 @@ def route_run_curve_mib(cells: int, route: str = "mpas", levels: int = MODEL_VER
     inside :data:`ROUTE_RUN_MARGIN`.  Derived between and past the measured sizes, not measured there."""
 
     points: dict[int, float] = {}
-    for peak in route_peak_rows(route, suite):
+    for peak in route_peak_rows(route, suite, keep_superseded=keep_superseded):
         if peak.levels == int(levels):
             points[peak.cells] = max(points.get(peak.cells, 0.0), float(peak.peak_mib))
     if not points:
@@ -2468,8 +2765,13 @@ def arwen_suite_curve_mib(cells: int, levels: int, suite: str | None, *, ngw: bo
         curves += [route_run_curve_mib(int(cells), "arwen", count, suite) or 0.0
                    for count in measured if count <= int(levels)]
         if measured and int(levels) > measured[-1]:
-            curves.append((route_run_curve_mib(int(cells), "arwen", measured[-1], suite) or 0.0)
-                          * int(levels) / measured[-1])
+            # Scaled to a level count no run of this key measured, a superseded floor still stands: the runs that
+            # superseded it were made at its own level count.  THE BREAKAGE IT PREVENTS (0.7.12, the price-cliff
+            # fold): dropping the 0.7.5 60 km floor here moved gfs_v17:binary32 at 127 levels and 60 km from 81,128
+            # to 73,271 MiB, under 2 % over the 71,883 MiB a 2 h run of the tree before the 0.7.0 fold held there
+            # (ARWEN_GFS_V17_RUN_PEAKS, the 120 km binary32 row), where a 24 h run holds more.
+            curves.append((route_run_curve_mib(int(cells), "arwen", measured[-1], suite, keep_superseded=True)
+                           or 0.0) * int(levels) / measured[-1])
         if not measured or int(levels) < measured[0]:
             curves.append(_curve_at_levels(int(cells), "arwen", int(levels), suite) or 0.0)
         return max(curves)
@@ -2481,37 +2783,280 @@ def arwen_suite_curve_mib(cells: int, levels: int, suite: str | None, *, ngw: bo
     return max(max(0.0, float(peak.peak_mib) + per_column * (int(cells) - peak.cells)) for peak in rows)
 
 
+@dataclass(frozen=True)
+class StrictRadiationRow:
+    """What strict numerics add to ONE process of ``suite`` on the WOOF-ArWen route over the default numerics its measured
+    whole runs (:data:`ARWEN_ROUTE_RUN_PEAKS`) were made with: the radiation image built in binary64 in place of
+    binary32.  Two parts, each measured: the per-thread local frame of the widest radiation kernel, binary64 against
+    binary32, at two level counts (the CUDA local-memory store is ``(frame - 1,024 B)`` times the card's resident
+    threads, so the store grows by the frame difference times those threads); and one radiation call's device
+    high-water over its inputs, binary64 against binary32, at several column counts and the two level counts: a fixed
+    part (the call's chunk scratch, ``chunk_columns`` wide) and a part per column per level, for at most
+    ``block_columns`` columns (the seam calls the radiation on blocks of that many)."""
+
+    suite: str
+    levels: tuple[int, int]
+    frame_delta_bytes: tuple[int, int]
+    chunk_columns: int
+    block_columns: int
+    scratch_bytes_per_chunk_column_level: float
+    bytes_per_column_level: float
+    receipt: str
+
+    def frame_delta(self, levels: int) -> float:
+        (l0, l1), (f0, f1) = self.levels, self.frame_delta_bytes
+        return max(0.0, f0 + (f1 - f0) * (int(levels) - l0) / (l1 - l0))
+
+    def extra_bytes(self, cells: int, levels: int, resident_threads: int) -> int:
+        columns = min(int(cells), int(self.block_columns))
+        scratch = self.scratch_bytes_per_chunk_column_level * min(int(self.chunk_columns), columns) * (int(levels) + 1)
+        arena = self.bytes_per_column_level * columns * int(levels)
+        return int(round(self.frame_delta(levels) * int(resident_threads) + scratch + arena))
+
+
+#: THE BREAKAGE IT PREVENTS (woof hex 0.7.7, found by the gpuwm 3.0.15 pre-flight frame census, 12 Dec 2026): a
+#: gfs_v17 run under ``--numerics strict`` builds the GFS v17 radiation in binary64 (woof's gfs_v17 host: "double"
+#: when strict, "single" otherwise), whose shortwave kernel carries a 16,784 B local frame at 127 levels against the
+#: 13,664 B of the binary32 image, and whose call holds every column array at twice the width.  Every 127-level gfs_v17
+#: run the price reads was made with default numerics, so at 120 km and 127 levels the door asked 31,643 MiB of an
+#: RTX 5090 (32,149 MiB free) for a strict run that needs about 3.5 GiB more than the default run's 29,116 MiB: it said
+#: "fits" for a run that cannot fit.  Measured on an RTX 5070 Ti (70 SM, 1,536 threads per SM), gpuwm 3.0.14, one
+#: GfsRadiation.run per process as the seam calls it (chunk 4096): frames 16,784 / 13,664 B at 127 levels and 7,568 /
+#: 6,176 B at 55 (the store read 1,616 against 1,298 MiB and 670 against 530 MiB, the frame law to the MiB); the call's
+#: high-water over its inputs, binary64 less binary32, 2,012.8 / 2,781.0 / 3,681.5 MiB at 20,000 / 40,962 / 65,536
+#: columns and 127 levels and 1,217.2 / 1,611.5 MiB at 40,962 / 65,536 columns and 55 levels: 1,280 and 560 MiB of
+#: chunk scratch (5 arrays of (levels + 1) x 128 g-points x 4096 columns x 4 B) plus 302.6 and 305.9 B a column a
+#: level, the larger kept.
+STRICT_RADIATION_ROWS: tuple[StrictRadiationRow, ...] = (
+    StrictRadiationRow(
+        suite="gfs_v17", levels=(55, 127), frame_delta_bytes=(7_568 - 6_176, 16_784 - 13_664), chunk_columns=4_096,
+        block_columns=65_536, scratch_bytes_per_chunk_column_level=5 * 128 * 4, bytes_per_column_level=305.9,
+        receipt=("GfsRadiation.run, binary64 against binary32, woof 3.0.14, RTX 5070 Ti (70 SM), 12 Dec 2026; "
+                 "one process per precision and column count, the seam's chunk 4096")),
+)
+
+
+def strict_numerics_extra_bytes(cells: int, levels: int, suite: str | None, *, card: CardProfile | None = None,
+                                numerics: str | None = None) -> int:
+    """What strict numerics add to one process of ``suite`` holding ``cells`` columns on ``card``, over the default
+    numerics its measured runs were made with (:data:`STRICT_RADIATION_ROWS`); 0 for default numerics, for a suite
+    with no row, and for a state switch's key (binary32 is refused under strict).  ``numerics`` None: this process's
+    mode (``woof.hex.numerics``).  ``card`` None: the known card that holds the most threads, so a price with no card
+    named never under-states the store."""
+
+    if numerics is None:
+        from . import numerics as _numerics
+        numerics = _numerics.mode()
+    if str(numerics).strip().lower() != "strict" or suite is None:
+        return 0
+    rows = [row for row in STRICT_RADIATION_ROWS if row.suite == suite]
+    if not rows:
+        return 0
+    threads = (int(card.resident_threads) if card is not None
+               else max(int(profile.resident_threads) for profile in KNOWN_CARDS.values()))
+    return max(row.extra_bytes(int(cells), int(levels), threads) for row in rows)
+
+
 def arwen_suite_floor_bytes(cells: int, levels: int, suite: str | None,
-                             run_margin: float | None = None, *, ngw_store_bytes: int = 0) -> int | None:
+                             run_margin: float | None = None, *, ngw_store_bytes: int = 0,
+                             card: CardProfile | None = None, numerics: str | None = None) -> int | None:
     """Bytes one member of ``suite`` alone on one card needs free on the WOOF-ArWen route, from that suite's own measured
     whole runs (:func:`arwen_suite_curve_mib`) plus :data:`ROUTE_RUN_MARGIN` (or ``run_margin``, the door's
     ``--memory-margin``); None for a suite with no runs there (its price is the footprint row alone).
 
     ``ngw_store_bytes``: the opt-in drag's local-memory store, which the caller adds on top of this floor
     (``woof.hex.arwen_ngw.admission_bytes``).  With it, the floor plus the store is also never under the suite's runs
-    with the drag on plus the margin."""
+    with the drag on plus the margin.
+
+    ``card`` and ``numerics``: under strict numerics the measured increment over the default-numerics runs
+    (:func:`strict_numerics_extra_bytes`, on ``card``'s threads) is added with the margin, after the completed-shape
+    cap, which is evidence of a default-numerics run only.
+
+    gfs_v17 on woof before 3.0.18: the drag coordinate's step-1 copy (:func:`gfs_v17_step_one_copy_bytes`, one
+    interface field of ``cells`` columns), which no measured run held.  It is added to the curve after the margin,
+    unscaled (its size is exact; the margin is for the spread of measured peaks).  A completed shape's ask
+    (:func:`completed_shape_cap_mib`) holds it only in the room that ask leaves over its own run's peak plus the
+    margin, and rises by the rest."""
+
+    return _suite_floor_bytes(cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes, card=card,
+                              numerics=numerics, copy_processes=1)
+
+
+def gfs_v17_step_one_copy_bytes(mesh_cells: int, levels: int, suite: str | None, *, processes: int = 1) -> int:
+    """What ``processes`` gfs_v17 host processes allocate at step 1 on woof before 3.0.18, each copying the
+    registered drag coordinate into one interface field of the whole mesh (``mesh_cells`` columns) at the width of
+    the state the price key ``suite`` names; 0 for every other suite and engine (``woof.hex.gfs_v17_drag_coordinate``).
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.12): since the drag coordinate comes from the vertical grid (on by default),
+    every gfs_v17 forecast registers it at its first step, and gpuwm 3.0.14 to 3.0.17 turn the registration into a
+    device array of ``(levels + 1) x mesh`` values held through that step's physics and radiation. No measured run the
+    price reads held it (one card registered nothing, and no gfs_v17 rank run is a row), so a shape priced within
+    that much of a card's limit could run out of memory at step 1: 35.0 MiB at 60 km and 560.0 MiB at 15 km a
+    process in binary32 (70.0 and 1,120.0 MiB in binary64), and on ranks the whole mesh's field in every process."""
+
+    from .gfs_v17_drag_coordinate import step_one_copy_bytes
+
+    return int(processes) * step_one_copy_bytes(int(mesh_cells), int(levels), suite)
+
+
+def _copy_mib(levels: int, suite: str | None, mesh_cells: int | None, processes: int):
+    """MiB of :func:`gfs_v17_step_one_copy_bytes` at a size: one card copies its own columns (``mesh_cells`` None),
+    rank processes the whole mesh's whatever their own; None when nothing is copied."""
+    if not processes or not gfs_v17_step_one_copy_bytes(1, int(levels), suite):
+        return None
+
+    def at(size: int) -> float:
+        return gfs_v17_step_one_copy_bytes(int(size) if mesh_cells is None else int(mesh_cells), int(levels), suite,
+                                           processes=int(processes)) / MIB
+    return at
+
+
+def _suite_floor_bytes(cells: int, levels: int, suite: str | None,
+                       run_margin: float | None = None, *, ngw_store_bytes: int = 0,
+                       card: CardProfile | None = None, numerics: str | None = None,
+                       copy_mesh: int | None = None, copy_processes: int = 0,
+                       copy_suite: str | None = None) -> int | None:
+    """:func:`arwen_suite_floor_bytes`, with the step-1 copy of ``copy_processes`` processes (each of ``copy_mesh``
+    columns; None: ``cells``) in the state of ``copy_suite`` (None: ``suite``; the plain suite's cap on a switch's
+    key keeps the key's own width); ``copy_processes`` 0: the measured runs, the margin and the caps alone."""
 
     curve = arwen_suite_curve_mib(int(cells), int(levels), suite)
     if curve is None:
         return None
     fraction = _run_margin_fraction(run_margin)
-    floor = int(round(curve * (1.0 + fraction) * MIB))
+    width = suite if copy_suite is None else copy_suite
+    copy = _copy_mib(int(levels), width, copy_mesh, copy_processes)
+    added = 0.0 if copy is None else copy(int(cells))
+    floor = int(round((curve * (1.0 + fraction) + added) * MIB))
     if ngw_store_bytes:
         on = arwen_suite_curve_mib(int(cells), int(levels), suite, ngw=True)
         if on is not None:
-            floor = max(floor, int(round(on * (1.0 + fraction) * MIB)) - int(ngw_store_bytes))
+            floor = max(floor, int(round((on * (1.0 + fraction) + added) * MIB)) - int(ngw_store_bytes))
     else:
-        # A shape no larger than one that completed on a card is never priced above it (ARWEN_CARD_FITS).
-        fit = arwen_card_fit(int(cells), int(levels), suite)
-        if fit is not None:
-            floor = min(floor, int(fit.free_mib * MIB))
+        # A shape no larger than one that completed on a card is never priced above it (ARWEN_CARD_FITS), and one
+        # larger is priced on from it, with no step (completed_shape_cap_mib).
+        cap = completed_shape_cap_mib(int(cells), int(levels), suite, run_margin, copy=copy)
+        if cap is not None:
+            floor = min(floor, int(round(cap[0] * MIB)))
     plain = switch_base_suite(suite)
     if plain is not None:
-        # A state switch's key is never priced above the plain suite at the same shape (switch_base_suite).
-        capped = arwen_suite_floor_bytes(int(cells), int(levels), plain, run_margin, ngw_store_bytes=ngw_store_bytes)
+        # A state switch's key is never priced above the plain suite at the same shape (switch_base_suite); the copy
+        # is the key's own state's.
+        capped = _suite_floor_bytes(int(cells), int(levels), plain, run_margin, ngw_store_bytes=ngw_store_bytes,
+                                    card=card, numerics=numerics, copy_mesh=copy_mesh, copy_processes=copy_processes,
+                                    copy_suite=width)
         if capped is not None:
             floor = min(floor, capped)
+    else:
+        floor += int(round(strict_numerics_extra_bytes(int(cells), int(levels), suite, card=card, numerics=numerics)
+                           * (1.0 + fraction)))
     return floor
+
+
+def gfs_v17_step_one_copy_price_words(cells: int, levels: int, suite: str | None, run_margin: float | None = None,
+                                      *, local_cells: Sequence[int] | None = None) -> tuple[int, str]:
+    """``(bytes the price adds, words)`` for gfs_v17's step-1 copy (:func:`gfs_v17_step_one_copy_bytes`) in the
+    price of one member alone on one card of ``cells`` columns, or (``local_cells``) of the rank processes of one
+    card of a member on a mesh of ``cells`` columns; ``(0, "")`` where nothing is copied."""
+
+    processes = 1 if local_cells is None else len(local_cells)
+    size = gfs_v17_step_one_copy_bytes(int(cells), int(levels), suite, processes=processes)
+    if not size:
+        return 0, ""
+    from .gfs_v17_drag_coordinate import step_one_copy_words
+
+    words = step_one_copy_words(int(cells), int(levels), suite, processes=processes)
+    if local_cells is None:
+        added = (_suite_floor_bytes(int(cells), int(levels), suite, run_margin, copy_processes=1)
+                 - _suite_floor_bytes(int(cells), int(levels), suite, run_margin))
+    else:
+        added = (_shared_card_floor_bytes(local_cells, int(levels), suite, run_margin, copy_mesh=int(cells),
+                                          copy_processes=processes)
+                 - _shared_card_floor_bytes(local_cells, int(levels), suite, run_margin))
+    if added >= size - MIB / 10:
+        return int(added), f"the price adds {words}"
+    room = ("the room a completed run's ask leaves over that run's peak plus the margin (ARWEN_CARD_FITS) holds "
+            + (f"{(size - added) / MIB:,.1f} MiB of it" if added > 0 else "it"))
+    return int(added), (f"the price adds {added / MIB:,.1f} MiB of {words}; " if added > 0 else f"{words}: ") + room
+
+
+def _anchor_sizes(levels: int, suite: str) -> list[int]:
+    """The measured sizes of ``suite`` at ``levels`` on one card: its completed shapes (:data:`ARWEN_CARD_FITS`) and
+    its completed runs (:func:`route_peak_rows`, drag off)."""
+    sizes = {int(fit.cells) for fit in ARWEN_CARD_FITS if fit.suite == suite and int(fit.levels) == int(levels)}
+    sizes |= {int(peak.cells) for peak in route_peak_rows("arwen", suite)
+              if peak.suite == suite and int(peak.levels) == int(levels) and not peak.lower_bound and peak.ranks == 1}
+    return sorted(sizes)
+
+
+def completed_shape_cap_mib(cells: int, levels: int, suite: str | None,
+                            run_margin: float | None = None, *, copy=None) -> tuple[float, str] | None:
+    """What the completed shapes of ``suite`` (:data:`ARWEN_CARD_FITS`) allow one member alone on one card of
+    ``cells`` columns at ``levels`` to be asked, in MiB, with the words that say why; None where none bounds it.
+
+    At or under a completed shape, its ask (:func:`arwen_card_fit`).  Above the largest completed shape under
+    ``cells``, where its ask is under the curve plus the margin at its own size, the ask is carried up: straight from
+    it to the price at the next measured size (a completed shape's ask, else the curve plus the margin there), and
+    past every measured size its ask plus the curve's own rise and the margin.  Between two measured sizes the price
+    is straight, as the curve is straight between measured runs.
+
+    ``copy``: MiB a process adds at a size that its completed run did not hold (gfs_v17's step-1 copy,
+    :func:`_copy_mib`).  A completed shape's ask holds it in the room the ask leaves over its run's peak plus the
+    margin (:attr:`ArwenCardFit.peak_mib`; none where the peak is not recorded) and rises by the rest; the curve plus
+    the margin adds it whole; past every measured size its growth past that size is added.
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.12 plan check, 18 Dec 2026): a completed shape capped the ask up to its
+    own size and not one column past it, so each one was a step: gfs_v17:binary32 at 55 levels asked 31,600 MiB at
+    163,842 columns and 35,163.7 MiB at 164,118 (the curve, raised by a superseded floor, plus the margin), 13,112
+    MiB at 40,962 columns and 18,522 MiB at 40,963, 87,997 MiB at 655,362 and the curve plus the margin past it.  A
+    60 km globe with the smallest 30 km region was refused on a 32 GB card by 3,521 MiB for 276 columns more than the
+    shape that completed there."""
+
+    if suite is None:
+        return None
+    cells, levels = int(cells), int(levels)
+    fits = [fit for fit in ARWEN_CARD_FITS if fit.suite == suite and int(fit.levels) == levels]
+    if not fits:
+        return None
+    fraction = _run_margin_fraction(run_margin)
+    extra = (lambda size: 0.0) if copy is None else copy
+
+    def held(fit: ArwenCardFit, size: int) -> float:
+        # A completed shape's ask with what its run did not hold at ``size``: the room over the run's peak plus the
+        # margin takes it first.
+        room = 0.0 if fit.peak_mib is None else max(0.0, float(fit.free_mib) - float(fit.peak_mib) * (1.0 + fraction))
+        return float(fit.free_mib) + max(0.0, extra(size) - room)
+
+    def priced(size: int) -> float:
+        # The price at a measured size: the curve plus the margin, never above a completed shape at least as large.
+        fit = arwen_card_fit(size, levels, suite)
+        curve = (arwen_suite_curve_mib(size, levels, suite) or 0.0) * (1.0 + fraction) + extra(size)
+        return curve if fit is None else min(curve, held(fit, size))
+
+    direct = arwen_card_fit(cells, levels, suite)
+    best = None if direct is None else (
+        held(direct, cells), f"a completed run of this shape or larger caps it ({direct.receipt.split(';')[0]})")
+    under = [fit for fit in fits if int(fit.cells) < cells]
+    if under:
+        low = max(int(fit.cells) for fit in under)
+        ask = priced(low)
+        curve_low = (arwen_suite_curve_mib(low, levels, suite) or 0.0)
+        later = [size for size in _anchor_sizes(levels, suite) if size > low]
+        if ask < curve_low * (1.0 + fraction) + extra(low) and not any(size < cells for size in later):
+            following = next((size for size in later if size >= cells), None)
+            if following is not None:
+                top = max(priced(following), ask)
+                carried = ask + (top - ask) * (cells - low) / (following - low)
+                words = (f"straight from the {ask:,.1f} MiB the completed {low:,}-column shape asks to the "
+                         f"{top:,.1f} MiB priced at the next measured size, {following:,} columns")
+            else:
+                rise = max(0.0, (arwen_suite_curve_mib(cells, levels, suite) or 0.0) - curve_low)
+                carried = ask + rise * (1.0 + fraction) + max(0.0, extra(cells) - extra(low))
+                words = (f"the {ask:,.1f} MiB the completed {low:,}-column shape asks, plus the curve's rise past it "
+                         f"and the margin")
+            if best is None or carried < best[0]:
+                best = (carried, words)
+    return best
 
 
 def switch_base_suite(suite: str | None) -> str | None:
@@ -2533,13 +3078,18 @@ def switch_base_suite(suite: str | None) -> str | None:
     return None
 
 
-def arwen_suite_runs_words(cells: int, levels: int, suite: str | None, run_margin: float | None = None) -> str:
+def arwen_suite_runs_words(cells: int, levels: int, suite: str | None, run_margin: float | None = None, *,
+                           step_one_copy: bool = True) -> str:
     """The measured runs a refusal names: the suite's one-card runs at ``levels`` (all of them where none was run
     there) and what the price reads at ``cells`` before the margin; empty for a suite with none.  Where a completed
     run (:data:`ARWEN_CARD_FITS`) or the plain suite (:func:`switch_base_suite`) caps the price under the curve plus
-    the margin, the words name the cap and its run, so the curve quoted beside the ask is never mistaken for it."""
+    the margin, the words name the cap and its run, so the curve quoted beside the ask is never mistaken for it.
+    ``step_one_copy``: name gfs_v17's step-1 copy of one member alone on one card
+    (:func:`gfs_v17_step_one_copy_price_words`); a rank refusal names its own processes' copies instead."""
 
     rows = [peak for peak in ARWEN_ROUTE_RUN_PEAKS if peak.suite == suite and peak.ranks == 1 and not peak.ngw]
+    gone = superseded_floors(rows)
+    rows = [peak for peak in rows if peak not in gone]
     if not rows:
         return ""
     at = [peak for peak in rows if peak.levels == int(levels)] or rows
@@ -2556,20 +3106,25 @@ def arwen_suite_runs_words(cells: int, levels: int, suite: str | None, run_margi
     curve = arwen_suite_curve_mib(int(cells), int(levels), suite)
     if curve is not None:
         words += f" ({curve:,.0f} MiB at {int(cells):,} columns and {int(levels)} levels before the margin)"
-        floor = arwen_suite_floor_bytes(int(cells), int(levels), suite, run_margin)
+        floor = _suite_floor_bytes(int(cells), int(levels), suite, run_margin)
         uncapped = int(round(curve * (1.0 + _run_margin_fraction(run_margin)) * MIB))
         if floor is not None and floor < uncapped:
-            fit = arwen_card_fit(int(cells), int(levels), suite)
-            if fit is not None and floor == int(fit.free_mib * MIB):
-                why = f"a completed run of this shape or larger caps it ({fit.receipt.split(';')[0]})"
+            cap = completed_shape_cap_mib(int(cells), int(levels), suite, run_margin)
+            if cap is not None and floor == int(round(cap[0] * MIB)):
+                why = cap[1]
             else:
                 why = f"the plain {switch_base_suite(suite) or suite} state's price for this shape caps it"
             words += f"; asked {floor / MIB:,.1f} MiB, not the curve plus the margin: {why}"
+    copy = gfs_v17_step_one_copy_price_words(int(cells), int(levels), suite, run_margin)[1] if step_one_copy else ""
+    if copy:
+        words += f"; {copy}"
     return words
 
 
 def arwen_shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite: str | None,
-                                  run_margin: float | None = None, *, ngw_store_bytes: int = 0) -> int | None:
+                                  run_margin: float | None = None, *, ngw_store_bytes: int = 0,
+                                  card: CardProfile | None = None, numerics: str | None = None,
+                                  mesh_cells: int | None = None) -> int | None:
     """Bytes a card needs free for the rank processes of ONE ``suite`` member it holds on the WOOF-ArWen route (their local
     columns ``local_cells``), from the suite's measured runs; None for a suite with none.
 
@@ -2579,7 +3134,26 @@ def arwen_shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite
     (:data:`ARWEN_SHARED_CARD_PEAKS` less the one-card curve at the same shape), plus the margin.  With the drag on
     (``ngw_store_bytes``, one process's store): every process's store on top, and never under the suite's runs with
     the drag on by the same rule.  The added cost of a further process was measured at 55 levels and is used
-    unscaled at other level counts."""
+    unscaled at other level counts.
+
+    gfs_v17 on woof before 3.0.18: each rank process on this card copies the whole mesh's drag coordinate at step 1
+    (:func:`gfs_v17_step_one_copy_bytes` at ``mesh_cells``, the whole mesh's columns; not given, the sum of
+    ``local_cells``, which is the mesh only where these ranks hold all of it), combined with the runs as in
+    :func:`arwen_suite_floor_bytes`."""
+
+    return _shared_card_floor_bytes(local_cells, levels, suite, run_margin, ngw_store_bytes=ngw_store_bytes,
+                                    card=card, numerics=numerics, copy_mesh=mesh_cells,
+                                    copy_processes=len(local_cells))
+
+
+def _shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite: str | None,
+                             run_margin: float | None = None, *, ngw_store_bytes: int = 0,
+                             card: CardProfile | None = None, numerics: str | None = None,
+                             copy_mesh: int | None = None, copy_processes: int = 0,
+                             copy_suite: str | None = None) -> int | None:
+    """:func:`arwen_shared_card_floor_bytes` with the step-1 copies of ``copy_processes`` processes of ``copy_mesh``
+    columns each (None: the card's own columns), in the state of ``copy_suite`` (None: ``suite``); ``copy_processes``
+    0: the measured runs, the margin and the caps alone."""
 
     ranks = len(local_cells)
     if ranks < 1:
@@ -2589,6 +3163,10 @@ def arwen_shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite
     if curve is None:
         return None
     fraction = _run_margin_fraction(run_margin)
+    if copy_mesh is not None and int(copy_mesh) == total:
+        # These processes hold the whole mesh: their copy is of the card's own columns, as one member alone's is, so
+        # one rank process on its card is priced as that member (the completed shapes' room, at their own sizes).
+        copy_mesh = None
 
     def further(ngw: bool) -> float:
         added = [0.0]
@@ -2600,23 +3178,31 @@ def arwen_shared_card_floor_bytes(local_cells: Sequence[int], levels: int, suite
                 added.append((float(peak.peak_mib) - alone) / (peak.ranks - 1))
         return max(added)
 
-    need = int(round((curve + (ranks - 1) * further(False)) * (1.0 + fraction) * MIB))
+    width = suite if copy_suite is None else copy_suite
+    copy = _copy_mib(int(levels), width, copy_mesh, copy_processes)
+    added = 0.0 if copy is None else copy(total)
+    need = int(round(((curve + (ranks - 1) * further(False)) * (1.0 + fraction) + added) * MIB))
     if ranks == 1 and not ngw_store_bytes:
-        # One rank process on its card: never above a completed shape at least as large (ARWEN_CARD_FITS).
-        fit = arwen_card_fit(total, int(levels), suite)
-        if fit is not None:
-            need = min(need, int(fit.free_mib * MIB))
+        # One rank process on its card: priced as one member alone (completed_shape_cap_mib), with its own copy.
+        cap = completed_shape_cap_mib(total, int(levels), suite, run_margin, copy=copy)
+        if cap is not None:
+            need = min(need, int(round(cap[0] * MIB)))
     plain = switch_base_suite(suite)
     if plain is not None and not ngw_store_bytes:
         # A state switch's key is never priced above the plain suite for the same ranks (switch_base_suite).
-        capped = arwen_shared_card_floor_bytes(local_cells, int(levels), plain, run_margin)
+        capped = _shared_card_floor_bytes(local_cells, int(levels), plain, run_margin, card=card, numerics=numerics,
+                                          copy_mesh=copy_mesh, copy_processes=copy_processes, copy_suite=width)
         if capped is not None:
             need = min(need, capped)
+    else:
+        # Strict numerics: each rank process holds its own binary64 radiation store and call (STRICT_RADIATION_ROWS).
+        need += sum(int(round(strict_numerics_extra_bytes(int(cells), int(levels), suite, card=card, numerics=numerics)
+                              * (1.0 + fraction))) for cells in local_cells)
     if ngw_store_bytes:
         need += ranks * int(ngw_store_bytes)
         on = arwen_suite_curve_mib(total, int(levels), suite, ngw=True)
         if on is not None:
-            need = max(need, int(round((on + (ranks - 1) * further(True)) * (1.0 + fraction) * MIB)))
+            need = max(need, int(round(((on + (ranks - 1) * further(True)) * (1.0 + fraction) + added) * MIB)))
     return need
 
 

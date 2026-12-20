@@ -7,7 +7,7 @@ order: the first leaves each kind of state behind the way those tests did, the s
 """
 import os
 
-from woof.hex import species_row
+from woof.hex import compile_memory, species_row
 
 LEFT = {"WOOF_HEX_STORE_HISTORY": "1", "WOOF_HEX_PROCESS_TRANSPORT": "nccl"}
 ROW = "test-run-state-restored-mp901"
@@ -20,9 +20,12 @@ def test_a_test_leaves_door_knobs_and_an_engine_row_behind():
     species_row.register_engine_row(species_row.engine_species_row(
         scheme_name=ROW, mp_physics=901, species=("qv", "qc", "nc"), mass_species=("qv", "qc")))
     assert ROW in species_row.registered_engine_rows()
+    compile_memory.hold_for_run(12_000)
+    compile_memory.share_between(4)
 
 
 def test_the_next_test_starts_without_them():
     assert {name: os.environ.get(name) for name in LEFT} == BEFORE
     assert ROW not in species_row.registered_engine_rows()
     assert ROW not in species_row.registered_species_rows()
+    assert compile_memory.budget_mib(16_384) == 8_192      # no run's price held, shared with nobody

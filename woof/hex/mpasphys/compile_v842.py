@@ -30,7 +30,7 @@ class MpasPhysicsKernelCache(KernelCache):
         return kernel
 
     def _raw_kernel_v842(self, name, source, *, module_key, options=()):
-        if module_key == 'hexcore.cuda_physics_prep_v841':
+        if module_key in ('hexcore.cuda_physics_prep_v841', 'hexcore.cuda_winds_cell_v841'):
             from .math_v842 import bind_common_carrier_math
             source = bind_common_carrier_math(source)
         # The additive shared API is an integrator reconciliation. Until it

@@ -47,7 +47,7 @@ fn main()->R<()> {
  let r:Request=serde_json::from_slice(&fs::read(path)?)?;
  if r.threads==0||r.threads>24||r.frames.is_empty()||r.search_radius_km<=0.||r.wind_radius_km<=0. {return Err("invalid request".into());}
  for pair in r.frames.windows(2){if pair[0].valid>=pair[1].valid{return Err("frames must be ordered unique UTC times".into());}}
- fs::create_dir_all(&r.output)?;rayon::ThreadPoolBuilder::new().num_threads(r.threads).build_global()?;
+ fs::create_dir_all(&r.output)?;rustwx_render::threads::pool_builder().num_threads(r.threads).build_global()?;
  let frames:Vec<R<Reduced>>=r.frames.par_iter().enumerate().map(|(i,f)|read_frame(f,&r,i)).collect();
  let mut center=r.initial_center;let mut rows=Vec::new();
  for frame in frames {

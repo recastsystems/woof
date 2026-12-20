@@ -46,9 +46,9 @@ def test_the_refusal_names_every_missing_flag(monkeypatch):
 
 
 @pytest.mark.parametrize("env,words", [
-    ({}, "This run's column physics is binary64 (GPUWM_HEX_GFS_V17_FAST_DEFAULT=0"),
+    ({}, "This run's column physics is binary64 (WOOF_HEX_GFS_V17_FAST_DEFAULT=0"),
     ({"GPUWM_FWD_SPEED": "1"}, "This run's column physics is binary32 (GPUWM_FWD_SPEED=1"),
-    ({"GPUWM_FWD_SPEED": "1", "GPUWM_HEX_GFS_V17_FAST_DEFAULT": "1"},
+    ({"GPUWM_FWD_SPEED": "1", "WOOF_HEX_GFS_V17_FAST_DEFAULT": "1"},
      "This run's column physics is binary32, the gfs_v17 default"),
     ({"WOOF_GFS_V17_FP32_POOL": "1"}, "This run's GFS physics state is binary32"),
 ])

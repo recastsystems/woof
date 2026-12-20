@@ -252,3 +252,20 @@ def test_keps_ensemble_member_fields_are_independent():
         assert np.array_equal(cp.asnumpy(drivers[1].fields[n]), before[n])
     assert float(cp.max(drivers[0].fields['keps_tke'])) > 1.e-4
     assert b.elapsed_seconds == 0.
+
+
+@pytest.mark.gpu
+def test_a_dry_step_takes_no_transport_buffer_the_plan_lacks():
+    """The scheme's three carriers advect on a dry state too; the memory plan must hold the buffers."""
+    from woof.core.dycore import run_steps
+    from woof.core.physics import DECLARED_CONSTANT_GLW_WM2, initialize_physics
+    from woof.core.preflight import scratch_slot_registry
+    from test_keps_integration import _TRANSPORT_SLOTS
+    cfg = _driver_cfg(moist=False, mp_physics=0)
+    state = _driver_state(cfg)
+    initialize_physics(state, cfg, landmask=1.0, tsk=310.0, glw=DECLARED_CONSTANT_GLW_WM2, swdown=600.0)
+    run_steps(state, cfg, 1)
+    taken = _TRANSPORT_SLOTS & set(state._scratch)
+    assert taken == _TRANSPORT_SLOTS
+    plan = scratch_slot_registry(cfg)
+    assert all(tuple(state._scratch[name].shape) == tuple(plan[name]) for name in taken)

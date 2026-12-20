@@ -12,6 +12,10 @@ from woof.hex import numerics
 
 @pytest.fixture
 def fresh(monkeypatch):
+    from woof import numerics as shared
+    monkeypatch.setattr(shared, "_mode", None)
+    monkeypatch.delenv("GPUWM_NUMERICS", raising=False)
+    monkeypatch.delenv("GPUWM_WRF_EXACT", raising=False)
     monkeypatch.delenv(numerics.ENV, raising=False)
     numerics._reset_for_tests()
     yield numerics
@@ -110,3 +114,31 @@ def test_native_parser_never_receives_numerics_in_other_group(fresh):
     from woof.hex.mpasphys.forecast_v842 import split_physics_mode
     text, mode, _ = split_physics_mode("&physics\nconfig_numerics='fast'\n/\n")
     assert 'config_numerics' not in text and mode is None
+
+
+@pytest.mark.parametrize("engine, requested", [("fast", "strict"), ("strict", "fast")])
+def test_refuse_mixed_engine_before_cache_lookup(fresh, monkeypatch, engine, requested):
+    from woof import numerics as shared
+    from woof.hex.cuda_backend import aot
+    monkeypatch.setenv("GPUWM_NUMERICS", engine)
+    monkeypatch.setattr(shared, "_mode", engine)
+    with pytest.raises(fresh.NumericsError, match=engine):
+        fresh.set_mode(requested)
+        aot.effective_options(fresh.kernel_base())
+
+
+def test_implicit_strict_binds_the_engine_before_image_lookup(fresh, monkeypatch):
+    from woof import numerics as shared
+    from woof.hex.cuda_backend import aot
+    monkeypatch.setattr(shared, "_mode", None)
+    monkeypatch.setenv(fresh.ENV, "strict")
+    monkeypatch.delenv("GPUWM_NUMERICS", raising=False)
+    assert "--fmad=false" in aot.effective_options(fresh.kernel_base())
+    assert shared.mode() == fresh.receipt_block()["mode"] == "strict"
+
+
+def test_exact_engine_cannot_supply_fast_hex(fresh, monkeypatch):
+    monkeypatch.setenv("GPUWM_WRF_EXACT", "1")
+    with pytest.raises(fresh.NumericsError, match="strict"):
+        fresh.set_mode("fast")
+        fresh.kernel_base()

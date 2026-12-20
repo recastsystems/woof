@@ -100,7 +100,7 @@ def test_retry_cannot_launch_canary_from_previous_attempt_head(tmp_path, monkeyp
         partial = head_path.with_suffix(".pending")
         partial.write_text(json.dumps(head))
         partial.replace(head_path)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60     # the watcher looks every 0.2 s; a loaded host can take seconds more
         while not calls and time.monotonic() < deadline:
             check()
             time.sleep(.02)

@@ -182,7 +182,7 @@ def stages(monkeypatch):
     record = SimpleNamespace(prepared=[], admitted=[], forecast=[], fail={}, canaries=[],
                              forecast_result=0, session=None, sim=[])
 
-    def owner(plan, *, config_path, exp, observer, run_dir, prepare_only):
+    def chain(plan, *, config_path, exp, observer, run_dir, prepare_only):
         from woof.mapped_composition import _SHARED_COMPOSITION
         index = int(Path(run_dir).parent.name.rsplit("-", 1)[1])
         record.prepared.append({
@@ -204,13 +204,13 @@ def stages(monkeypatch):
         return record.forecast_result
 
     @contextmanager
-    def scope(request, *, output_directory, session_factory=None, input_provider=None):
+    def scope(request, *, output_directory, session_factory=None, input_provider=None, render_products=None):
         record.session = SimpleNamespace(request=request, input_provider=input_provider, member_roster=None,
-                                         completed_products=lambda: {"frames": 1})
+                                         completed_products=lambda: {"frames": 1}, render_products=render_products)
         yield record.session
 
     monkeypatch.setattr(regional_preparation, "preparation_chains", lambda: {
-        key: owner for key in ("prepared:go", "prepared:hrrr", "prepared:staged")})
+        key: chain for key in ("prepared:go", "prepared:hrrr", "prepared:staged")})
     # ``raising=False``: a door with no gate step still runs these tests, and
     # fails them on what it does rather than on the missing name.
     monkeypatch.setattr(recipe_door, "admit", raising=False, value=(
@@ -514,6 +514,67 @@ def test_member_inputs_reapply_the_shared_preflight_to_the_members_bundle(tmp_pa
     # The forecast controls are the base member's, unchanged.
     assert (seen["physics_profile"], seen["run_seconds"], seen["history_interval_seconds"]) == (
         "profile", 3600.0, 900.0)
+
+
+def test_member_inputs_carry_the_shared_preflights_tiles_to_every_member(tmp_path, monkeypatch):
+    """The base member's preflight holds the run's [tiles]; every member's preflight takes it."""
+    from woof import prepared_single_domain_forecast, stage_cli
+    from woof.core.streaming import StreamingOptions
+    seen = {}
+    monkeypatch.setattr(stage_cli, "resolve_bundle", lambda root: {"source": "hrrr", "root": root})
+    monkeypatch.setattr(stage_cli, "single_domain_digests", lambda bundle: {
+        "proof": "p" * 64, "source_manifest": "m" * 64, "prepared_content": "c" * 64})
+    monkeypatch.setattr(prepared_single_domain_forecast, "preflight_prepared_forecast",
+                        lambda **arguments: seen.update(arguments) or "member-inputs")
+    tiles = StreamingOptions(mode="on", tile_nx=48, tile_ny=48)
+    shared = SimpleNamespace(preflight_arguments={
+        "source": "hrrr", "prepared_root": tmp_path / "base", "source_manifest_sha256": "0" * 64,
+        "experiment_config": tmp_path / "base.toml", "wps_namelist": tmp_path / "base.wps",
+        "run_seconds": 3600.0, "history_interval_seconds": 900.0, "tiles": tiles})
+    prepared = {"prepared_root": str(tmp_path / "member"), "experiment_config": str(tmp_path / "m.toml"),
+                "wps_namelist": str(tmp_path / "m.wps")}
+    assert recipe_door.member_inputs(shared, prepared) == "member-inputs"
+    assert seen["tiles"] is tiles
+
+
+TILES_TABLE = '\n[tiles]\nmode = "on"\ntile_nx = 60\ntile_ny = 56\nstore = "host"\n'
+
+
+@pytest.mark.parametrize("how", ["table", "flag", "none"])
+def test_the_configs_tiles_reach_the_members_forecast_runner(how, tmp_path, door, stages):
+    """[tiles] in an ensemble config, or go --tiles, is the members' forecast mode.
+
+    Breakage it prevents: the native preparation renders its own experiment
+    without [tiles], and the recipe door launched the members' runner without
+    --tiles, so a config that asked to stream was priced streamed and every
+    member stepped whole on the card; a tile the single run refuses was
+    accepted.  The single-run door hands it over as --tiles.
+    """
+    config = _case(tmp_path, table=TILES_TABLE if how == "table" else "")
+    flags = ("--tiles", "on") if how == "flag" else ()
+    result = door("go", config, *RECIPE_FLAGS, *flags, "--outdir", tmp_path / "out", "--products", "none")
+    assert result.code == 0, result.text
+    (sim,) = stages.sim
+    tiles = sim.get("tiles")
+    if how == "none":
+        assert tiles is None
+        return
+    assert tiles is not None and tiles.mode == "on"
+    if how == "table":
+        assert (tiles.tile_nx, tiles.tile_ny, tiles.store) == (60, 56, "host")
+    # Every member is prepared from a config that carries the same table.
+    for row in stages.prepared:
+        member = tomllib.loads(row["config"].read_text(encoding="utf-8"))
+        assert member["tiles"]["mode"] == "on"
+
+
+def test_member_tiles_leaves_a_tree_and_an_unstreamed_run_to_their_own_documents():
+    from woof.core.streaming import OFF, StreamingOptions
+    on = StreamingOptions(mode="on")
+    assert recipe_door.member_tiles(SimpleNamespace(tiles=on), {"layout": "single"}) is on
+    assert recipe_door.member_tiles(SimpleNamespace(tiles=on), {"layout": "tree"}) is None
+    assert recipe_door.member_tiles(SimpleNamespace(tiles=OFF), {"layout": "single"}) is None
+    assert recipe_door.member_tiles(SimpleNamespace(), {"layout": "single"}) is None
 
 
 def test_nested_member_inputs_bind_its_own_sealed_tree_and_config(tmp_path, monkeypatch):
@@ -1233,6 +1294,24 @@ def test_a_member_stage_failure_exits_with_its_code_and_marks_the_receipt(name, 
     assert receipt["failure"] == {"stage": "prepare", "member_id": 1, "exit_code": code,
                                   "error_class": type(error).__name__, "message": str(error)}
     assert [member["member_id"] for member in receipt["members"]] == [0]
+    # Start-first: the runner may have started once member 0 was prepared.
+    # It binds each member before any step, so the failure is still member
+    # 1's preparation (its own code and sentence), never a forecast's.
+    assert len(stages.forecast) <= 1
+
+
+def test_the_barrier_path_never_starts_the_runner_before_every_member_is_prepared(
+        tmp_path, door, stages, monkeypatch):
+    """WOOF_ENSEMBLE_START_FIRST=0 keeps the barrier path for an A/B proof."""
+    from woof.go_cli import GoStageFailed
+    monkeypatch.setenv("WOOF_ENSEMBLE_START_FIRST", "0")
+    stages.fail[1] = GoStageFailed(3, "the preparer's last lines")
+    out = tmp_path / "out"
+    result = door("ensemble", _case(tmp_path), *RECIPE_FLAGS, "--outdir", out)
+    assert result.code == 3 and "during member 1's preparation" in result.err
+    run, receipt = _receipt(out)
+    assert receipt["preparation_execution"]["start_first"] is False
+    assert receipt["failure"]["stage"] == "prepare" and receipt["failure"]["member_id"] == 1
     assert stages.forecast == []
 
 
@@ -1243,7 +1322,12 @@ def test_a_refusal_inside_a_member_chain_keeps_its_sentence_and_marks_the_receip
     assert result.code == 2 and "the HRRR fetch wrote no SHA256SUMS" in result.err
     receipt = _receipt(tmp_path / "out")[1]
     assert receipt["status"] == "failed" and receipt["failure"]["member_id"] == 0
-    assert receipt["failure"]["exit_code"] == 2 and receipt["members"] == []
+    # Start-first writes a member's row as its own preparation ends, so member 1 may be listed when its
+    # preparation finished before member 0's refusal stopped the door; the failed member never is, and the
+    # preparation is not sealed ready, so a relaunch reuses nothing from this receipt.
+    assert receipt["failure"]["exit_code"] == 2
+    assert all(row["member_id"] != 0 for row in receipt["members"]), receipt["members"]
+    assert receipt["preparation_status"] != "ready"
 
 
 @pytest.mark.parametrize("outcome, code", [(RuntimeError("ordinary member returned a failing forecast receipt"), 1),
@@ -1903,8 +1987,9 @@ def test_prepare_only_admission_needs_geography_and_disk_but_no_forecast_device(
     recipe_door.admit([], config=tmp_path / "case.toml", geog_root=tmp_path,
                       case_root=tmp_path, request=None, options={"prepare_only": True})
     assert geography == [tmp_path] and len(disk) == 1
-    monkeypatch.setattr(go_cli, "geography_refusal", lambda root, **_: "geography is missing")
-    with pytest.raises(recipe_door.RecipeRefusal, match="geography is missing"):
+    monkeypatch.setattr(go_cli, "geography_refusal", lambda root, remedy=None, **_: f"geography is missing; {remedy}")
+    monkeypatch.setattr(go_cli, "geography_fetch_command", lambda root, configs: f"fetch {len(configs)} for {root.name}")
+    with pytest.raises(recipe_door.RecipeRefusal, match=f"geography is missing; fetch 1 for {tmp_path.name}"):
         recipe_door.admit([], config=tmp_path / "case.toml", geog_root=tmp_path,
                           case_root=tmp_path, request=None, options={"prepare_only": True})
 
@@ -2027,3 +2112,233 @@ def test_member_load_naming_its_folder_is_not_shared(tmp_path):
     named = SimpleNamespace(table=str(folder / "farms.txt"))
     assert recipe_door._names_folder(named, folder)
     assert not recipe_door._names_folder(SimpleNamespace(table="/elsewhere/farms.txt"), folder)
+
+
+# ---- start-first: a member is bound as soon as its own preparation ends ----------
+
+def _blocking_chain(stages, gates, seen):
+    """The fixture's preparation stand-in, with members that wait on a gate."""
+    import threading
+
+    def chain(plan, *, config_path, exp, observer, run_dir, prepare_only):
+        index = int(Path(run_dir).parent.name.rsplit("-", 1)[1])
+        gate = gates.get(index)
+        if gate is not None:
+            # Opened by the test once the door has done what it checks: seconds of in-process door on a loaded
+            # host, so a minute before the member gives up on it.
+            seen[f"member {index} gate opened"] = gate.wait(timeout=60)
+        root = Path(run_dir) / "bundle"
+        root.mkdir(parents=True)
+        seen.setdefault("finished", []).append(index)
+        stages.prepared.append({"member": index, "config": Path(config_path)})
+        return {"prepared_root": str(root), "experiment_config": str(config_path),
+                "wps_namelist": str(Path(config_path).with_name("experiment.namelist.wps"))}
+    return chain
+
+
+def test_the_runner_starts_once_member_zero_is_prepared_and_waits_only_for_each_members_own(
+        tmp_path, door, stages, monkeypatch):
+    """Breakage it prevents: the door waited for every member's preparation
+    before the forecast runner started (recipe_door, the roster-order
+    ``future.result()`` loop), so the runner's own start and every member's
+    preflight came after the slowest preparation (an
+    8-member ensemble: 751.6 s of preparation, then 44.5 s before step 1)."""
+    import threading
+    from woof import prepared_single_domain_forecast, regional_preparation
+
+    gates, seen = {1: threading.Event()}, {}
+    chain = _blocking_chain(stages, gates, seen)
+    monkeypatch.setattr(regional_preparation, "preparation_chains", lambda: {
+        key: chain for key in ("prepared:go", "prepared:hrrr", "prepared:staged")})
+    monkeypatch.setattr(recipe_door, "member_inputs", lambda shared, prepared: ("bound", prepared["prepared_root"]))
+
+    def runner(argv, observer=None):
+        provider = stages.session.input_provider
+        seen["runner started while member 1 prepared"] = 1 not in seen.get("finished", [])
+        assert provider(shared_inputs="shared", member_id=0, request=None) == "shared"
+        gates[1].set()
+        bound = provider(shared_inputs="shared", member_id=1, request=None)
+        seen["member 1 bound"] = bound[0] == "bound" and 1 in seen["finished"]
+        stages.forecast.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(prepared_single_domain_forecast, "main", runner)
+    out = tmp_path / "out"
+    result = door("ensemble", _case(tmp_path), *RECIPE_FLAGS, "--outdir", out, "--products", "none")
+    assert result.code == 0, result.text
+    assert seen["runner started while member 1 prepared"], seen
+    assert seen["member 1 bound"] and seen["member 1 gate opened"]
+    run, receipt = _receipt(out)
+    assert receipt["status"] == "complete" and receipt["preparation_status"] == "ready"
+    assert receipt["preparation_execution"]["start_first"] is True
+    execution = receipt["preparation_execution"]
+    assert execution["forecast_started_seconds"] < execution["complete_seconds"]
+    assert [row["member_id"] for row in receipt["members"]] == [0, 1]
+    for row in receipt["members"]:
+        assert row["preparation_started_seconds"] <= row["preparation_finished_seconds"] <= row["recorded_seconds"]
+        assert row["provenance"]["member"] == row["member_id"]
+
+
+def test_member_rows_are_written_as_each_preparation_ends_not_in_roster_order(
+        tmp_path, door, stages, monkeypatch):
+    """Breakage it prevents: rows were written in roster order after waiting,
+    so a run folder showed nothing about the members already prepared while
+    the first one was still preparing, and the receipt could not say when
+    each card could have started."""
+    import threading
+    import time
+    from woof import regional_preparation
+
+    gates, seen = {0: threading.Event()}, {}
+    chain = _blocking_chain(stages, gates, seen)
+    monkeypatch.setattr(regional_preparation, "preparation_chains", lambda: {
+        key: chain for key in ("prepared:go", "prepared:hrrr", "prepared:staged")})
+    out = tmp_path / "out"
+
+    def release_member_zero():
+        # Member 1 has no gate and ends first; its row must reach the
+        # receipt on disk while member 0 is still preparing.
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            runs = list(out.glob("run-*"))
+            if runs and (runs[0] / recipe_door.RECEIPT_NAME).is_file():
+                document = json.loads((runs[0] / recipe_door.RECEIPT_NAME).read_text(encoding="utf-8"))
+                if [row["member_id"] for row in document["members"]] == [1]:
+                    seen["member 1 row while member 0 prepared"] = True
+                    break
+            time.sleep(0.05)
+        gates[0].set()
+
+    helper = threading.Thread(target=release_member_zero)
+    helper.start()
+    result = door("ensemble", _case(tmp_path), *RECIPE_FLAGS, "--outdir", out, "--products", "none")
+    helper.join()
+    assert result.code == 0, result.text
+    assert seen.get("member 1 row while member 0 prepared"), seen
+    _, receipt = _receipt(out)
+    # The finished receipt is in roster order again.
+    assert [row["member_id"] for row in receipt["members"]] == [0, 1]
+
+
+def test_a_freed_preparation_slot_goes_to_the_lowest_waiting_member():
+    """Breakage it prevents: on a host that admits fewer preparations than
+    members, whichever thread woke first took a freed slot, so member 15
+    could prepare ahead of member 1 while the runner waited on member 1."""
+    import threading
+    import time
+    admission = recipe_door._PreparationAdmission(1)
+    admission.budget = None                      # the CPU bound alone: one slot
+    order = []
+    admission.acquire(0)
+
+    def member(index):
+        admission.acquire(index)
+        order.append(index)
+        admission.__exit__(None, None, None)
+
+    def waiting(members):
+        # Each thread inside its wait, not merely started: after a fixed 0.2 s
+        # a loaded host could free the slot before member 1 had asked for it.
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            with admission.condition:
+                if admission._waiting == members:
+                    return True
+            time.sleep(0.01)
+        return False
+
+    late = threading.Thread(target=member, args=(15,))
+    late.start()
+    assert waiting({15})                         # member 15 waits first
+    early = threading.Thread(target=member, args=(1,))
+    early.start()
+    assert waiting({1, 15})
+    admission.__exit__(None, None, None)         # member 0 ends
+    late.join(5)
+    early.join(5)
+    assert order == [1, 15]
+
+
+def test_member_inputs_bind_a_streamed_members_head_not_a_seal(tmp_path, monkeypatch):
+    from woof import prepared_single_domain_forecast, stage_cli
+    seen = {}
+    monkeypatch.setattr(stage_cli, "resolve_bundle", lambda root: pytest.fail(
+        "a member streamed from its head has no seal to resolve yet"))
+    monkeypatch.setattr(stage_cli, "resolve_head_bundle", lambda root, head: {
+        "layout": "single", "source": "hrrr", "head_sha256": head, "source_manifest_sha256": "m" * 64})
+    monkeypatch.setattr(prepared_single_domain_forecast, "preflight_prepared_forecast",
+                        lambda **arguments: seen.update(arguments) or "head-inputs")
+    shared = SimpleNamespace(preflight_arguments={
+        "source": "hrrr", "prepared_root": tmp_path / "base", "source_manifest_sha256": "0" * 64,
+        "experiment_config": tmp_path / "base.toml", "wps_namelist": tmp_path / "base.wps",
+        "physics_profile": "profile", "run_seconds": 3600.0, "history_interval_seconds": 900.0})
+    prepared = {"prepared_root": str(tmp_path / "member"), "experiment_config": str(tmp_path / "m.toml"),
+                "wps_namelist": str(tmp_path / "m.wps"), "prepared_head_sha256": "h" * 64}
+    assert recipe_door.member_inputs(shared, prepared) == "head-inputs"
+    assert seen["prepared_root"] == (tmp_path / "member").resolve()
+    assert seen["prepared_head_sha256"] == "h" * 64 and seen["source_manifest_sha256"] == "m" * 64
+    assert "proof_sha256" not in seen and "prepared_content_sha256" not in seen
+    assert (seen["physics_profile"], seen["run_seconds"]) == ("profile", 3600.0)
+
+
+def test_members_step_on_their_chained_heads_before_their_preparations_seal(
+        tmp_path, door, stages, monkeypatch):
+    # Named breakage: the roster door built each member's whole 48 h boundary
+    # before step 1, 84.4-369.5 s per member (a storm-scale run,
+    # 2026-12-10).  A preparation that publishes a chained head hands the
+    # member to the forecast at once; the seal comes beside the forecast.
+    import threading
+    from woof import prepared_single_domain_forecast, regional_preparation, stage_cli
+    from woof.ingest import boundary_stream
+    forecast_started = threading.Event()
+    order = []
+
+    def chain(plan, *, config_path, exp, observer, run_dir, prepare_only):
+        root = Path(run_dir) / "bundle"
+        (root / "boundary-stream").mkdir(parents=True)
+        (root / "boundary-stream" / "head.json").write_text("{}", encoding="utf-8")
+        observer.events.emit("warning", code="preparation_progress", phase="prepare",
+                             message="Publish prepared head", preparation={
+                                 "schema": "gpuwm.prep-stage.v1", "stage": "prepared_head",
+                                 "event": "finished", "label": "Publish prepared head"})
+        # The rest of the boundary: sealed only once the forecast is stepping.
+        # The wait is long because a loaded machine took over 10 s to import the forecast.
+        order.append(("sealed", forecast_started.wait(timeout=120)))
+        return {"prepared_root": str(root), "experiment_config": str(config_path),
+                "wps_namelist": str(Path(config_path).with_name("experiment.namelist.wps"))}
+
+    def runner(argv, observer=None):
+        order.append(("forecast",))
+        forecast_started.set()
+        return 0
+
+    monkeypatch.setattr(regional_preparation, "preparation_chains", lambda: {
+        key: chain for key in ("prepared:go", "prepared:hrrr", "prepared:staged")})
+    monkeypatch.setattr(boundary_stream, "fresh_chained_head", lambda root, since: (
+        {"head_sha256": "h" * 64, "decision": {"chained": True}}
+        if (Path(root) / "boundary-stream" / "head.json").is_file() else None))
+    monkeypatch.setattr(stage_cli, "resolve_head_bundle", lambda root, head: {
+        "layout": "single", "source": "hrrr", "root": Path(root), "head_sha256": head})
+    monkeypatch.setattr(prepared_single_domain_forecast, "main", runner)
+    config = _case(tmp_path)
+    out = tmp_path / "out"
+    result = door("ensemble", config, *RECIPE_FLAGS, "--outdir", out, "--products", "none")
+    assert result.code == 0, result.text
+    assert order[0] == ("forecast",), order
+    assert order[1:] == [("sealed", True), ("sealed", True)], order
+    run, receipt = _receipt(out)
+    assert receipt["status"] == "complete"
+    assert [member["prepared_head_sha256"] for member in receipt["members"]] == ["h" * 64] * 2
+    assert receipt["preparation_execution"]["streamed_members"] == [0, 1]
+    assert receipt["preparation_execution"]["sealed_after_forecast_seconds"] >= 0
+
+
+def test_members_that_compose_a_companion_run_prepare_one_at_a_time():
+    """Breakage it prevents: five REFS members of one wofs order were admitted three at a time at the 16 GiB a
+    member is priced before one is measured; each composed the whole CONUS RRFS beside its member, sized to the
+    host's headroom, and the kernel killed their engines (exit -9; a 24-core, 123 GB host, 17 Dec 2026).  Read from the packaged
+    composition, so a source without a companion (HRRR, GFS) keeps its side-by-side preparations."""
+    assert recipe_door._composes_companion("rrfs-ens")
+    assert recipe_door._composes_companion("rrfsens")
+    for source in ("hrrr", "rrfs", "gfs-pressure", "gefs", "no-such-source"):
+        assert not recipe_door._composes_companion(source), source

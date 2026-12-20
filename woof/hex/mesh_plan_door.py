@@ -56,9 +56,9 @@ def receipt_json(receipt: Mapping[str, Any], **kwargs: Any) -> str:
 
     THE BREAKAGE THIS PREVENTS: a uniform global spec (no regions) has a steepest gradient of 0 %/cell, so its
     transition band is ln 2 / ln 1 = inf cells, and json.dumps wrote the bare token ``Infinity`` into
-    global-vr-receipt.json. That is not JSON: strict readers (JavaScript's JSON.parse, jq, the WOOF site's customer copy
-    of a run's receipt) refused the whole file, so every uniform-global run's receipt was withheld from its customer
-    (run_c20529382a29ebc8, uniform 15 km, hex 0.4.14, 2026-11-07). The in-memory receipt keeps the float; only the
+    global-vr-receipt.json. That is not JSON: strict readers (JavaScript's JSON.parse, jq, the published copy
+    of a run's receipt) refused the whole file, so every uniform-global run's receipt was withheld from its user
+    (the recorded run, uniform 15 km, hex 0.4.14, 2026-11-07). The in-memory receipt keeps the float; only the
     written text changes, and only where a value was non-finite.
     """
     return json.dumps(_finite(receipt), allow_nan=False, **kwargs)
@@ -175,7 +175,10 @@ def _report(spec: Mapping[str, Any], receipt: Mapping[str, Any]) -> list[str]:
 
 def run_mesh_plan(arguments: argparse.Namespace) -> int:
     from .swath.sizing import dry_run
+    from .global_ensemble import zoom_ensemble_door
 
+    # An ensemble word on a road that runs no ensemble is refused, never accepted and left unread.
+    zoom_ensemble_door(arguments)
     if getattr(arguments, "global_mesh", False) and not getattr(arguments, "plan_only", False):
         return run_global_mesh(arguments)
     drawn = (getattr(arguments, "shape", None) is not None
@@ -273,6 +276,18 @@ def spec_row(arguments: argparse.Namespace) -> dict[str, Any] | None:
     return dict(document) if mesh_ask.is_row(document) else None
 
 
+def _rate_words(fit: Mapping[str, Any]) -> str:
+    """Whose measured run the quoted minutes stand on, and what a first run adds to them.
+
+    THE BREAKAGE THIS PREVENTS (0.7.8 release check, 16 Dec 2026): the printed plan said "a measured run of this route,
+    card" where the rate was another suite's; only --json named it, and only --json had the first run's compile time."""
+
+    suite, reference = fit["physics"]["suite"], fit["runtime"].get("reference") or {}
+    words = (f"extrapolated from a measured run of {suite} on this card and card count" if reference.get("suite") == suite
+             else f"{suite} was not timed on this card and card count: the rate is {reference.get('suite')}'s")
+    return words + (f"; {reference['startup_note']}" if reference.get("startup_note") else "")
+
+
 def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) -> int:
     """``--plan-only``: the price of a mesh, printed before anything is generated.
 
@@ -294,11 +309,17 @@ def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) 
             raise MpasPortError("--plan-only needs --spec ROW.json, or --point (or a drawn core) with --fine-dx-m")
         row = mesh_point.arguments_row(arguments)
     cards = [arguments.card] if getattr(arguments, "card", None) else None
+    # THE BREAKAGE THIS PREVENTS (0.7.8 release check, 16 Dec 2026): --physics-suite rrfs_v2_dev with --plan-only priced
+    # hrrrv5 and convection_permitting on a globe, and said nothing of the suite that was asked.
+    options = mesh_point.regional_memory_options(arguments)
+    suite, levels = options.get("suite"), options.get("levels")
+    suites = (((suite, levels or dict(mesh_ask.PLAN_SUITES).get(suite, 55)),) if suite else
+              tuple((name, levels) for name, _ in mesh_ask.PLAN_SUITES) if levels else None)
     try:
-        planned = mesh_ask.plan(row, engine=arguments.mesh_exe, cards=cards,
+        planned = mesh_ask.plan(row, engine=arguments.mesh_exe, cards=cards, suites=suites,
                                 geometry=getattr(arguments, "geometry", None),
                                 ramp_onset=getattr(arguments, "ramp_onset", None),
-                                regional_memory=mesh_point.regional_memory_options(arguments),
+                                regional_memory=options,
                                 budget_mib=None if arguments.vram_gib is None else 1024.0 * arguments.vram_gib)
     except mesh_ask.MeshAskRefusal as error:
         raise MpasPortError(str(error)) from error
@@ -384,7 +405,22 @@ def add_mesh_plan_parser(commands: argparse._SubParsersAction) -> None:
     global_group.add_argument("--history-every-minutes", type=int, default=180)
     global_group.add_argument("--staged", type=Path, action="append", default=[])
     global_group.add_argument("--source-table", type=Path, default=None)
-    global_group.add_argument("--member", type=int, default=None)
+    global_group.add_argument("--member", type=int, default=None,
+                              help="the member of an ensemble --source (gefs 0..30); for a named blend, the inside "
+                                   "row's member (refs-gfs, refs-gefs: REFS 1..5)")
+    global_group.add_argument("--outside-member", type=int, default=None, metavar="N",
+                              help="for a named blend whose outside row is an ensemble (hrrr-gefs, refs-gefs): that "
+                                   "row's member (GEFS 0..30); experimental")
+    global_group.add_argument("--start-condensate", choices=("source", "companion"), default=None,
+                              help="for a named blend over REFS: companion lends the deterministic RRFS's cloud and "
+                                   "precipitation to the member (experimental); default source, as published")
+    global_group.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
+                              help="for a named blend over REFS: a companion fetch cache shared between members of "
+                                   "one cycle and lead")
+    global_group.add_argument("--earth2-input", type=Path, default=None, metavar="DIR",
+                              help="for a generated --source (earth2-*, e.g. earth2-weathernext2): a sealed forecast "
+                                   "folder (`woof fetch --source earth2-<model>`) every start reads in place, with no "
+                                   "inference: a member's start reads that member's frames (--members k -> member k)")
     global_group.add_argument("--jobs", type=int, default=8)
     global_group.add_argument("--region", action="append", default=[],
                               help="products view NAME=region:CLAT,CLON,W_KM,H_KM")
@@ -395,13 +431,33 @@ def add_mesh_plan_parser(commands: argparse._SubParsersAction) -> None:
                               help="the physics suite the forecast will run (hrrrv5, convection_permitting, ...): the "
                                    "plan prices its card memory and time on it, and --run forecasts with it. The "
                                    "same as --forecast-arg=--physics-suite=SUITE. Default: the hex default physics")
+    ensemble_group = parser.add_argument_group(
+        "zoom-globe ensemble (experimental, opt-in)",
+        "with --global-mesh --generate --run: one mesh and static, a start per member (--members, crossed with "
+        "--lagged), the members' forecasts over --cards card queues, each member's maps on every view and the "
+        "ensemble's maps (mean, spread, probabilities) per view; RUN/ensemble.json lists every member and the missing "
+        "ones with their stage and reason. Without --members the door runs one member, as before")
+    from .global_ensemble import add_ensemble_arguments
+    add_ensemble_arguments(ensemble_group)
+    ensemble_group.add_argument(
+        "--prepare-only", action="store_true", default=False,
+        help="EXPERIMENTAL, with --roster or --members: plan, mesh, static and every member's start (a roster's "
+             "perturbed starts with their checks) on this host's cores, then stop before any card is asked; "
+             "RUN/ensemble.json records each start")
+    ensemble_group.add_argument(
+        "--roster", type=Path, default=None, metavar="ROSTER.json",
+        help="EXPERIMENTAL, off by default: a gpuwm.roster.v1 member roster; its rows whose engine is hex run as the "
+             "members of one zoom-globe ensemble (each row's start, outside run, perturbation, stochastic physics and "
+             "hours; the roster names the place, core, suite and cycle). With --global-mesh --generate --run --card "
+             "--out-dir; members' records in RUN/members/<id>/roster-member.json, their fields on the roster lattice "
+             "in RUN/members/<id>/pool/")
     parser.set_defaults(handler=run_mesh_plan)
 
 
 __all__ = ["add_mesh_plan_parser", "run_mesh_plan"]
 
 
-#: THE BREAKAGE THIS PREVENTS (U-H6, production run_fde6921eaf18b793, 2026-10-26; zoom
+#: THE BREAKAGE THIS PREVENTS (U-H6, a recorded run, 2026-10-26; zoom
 #: globes use premade circular VR meshes rotated to the user's point, never fresh mesh generation on the start
 #: path): a zoom globe (120 -> 15 km, 2,000 km core at 40N 97W) on a new box generated its mesh with rw_mpas_mesh
 #: (16.6 s) because the library holds exact points only. A concentric cap family is the same mesh wherever its
@@ -596,6 +652,80 @@ def suite_forecast_args(arguments: argparse.Namespace) -> list[str]:
     return named if word in named else [*named, word]
 
 
+def _run_zoom_ensemble(zoom: Any, arguments: argparse.Namespace, *, extra: list[str], root: Path, grid: Path,
+                       static: Path, geog: Any, row: Any, levels: int, cycle: Any, issued_label: str, spec_sha: str,
+                       dt: float, finest: float, courant_limit: Any, measured_fit: Mapping[str, Any], prefix: list[Any],
+                       receipt: dict[str, Any]) -> dict[str, Any]:
+    """A zoom-globe ensemble's forecasts and maps (experimental, --members): the one-member door's forecast command,
+    its physics and step, its drag statistics built once, run for every member through the ensemble's group queue
+    (:meth:`woof.hex.global_ensemble.ZoomEnsemble.run`)."""
+    from woof.output_formats import argument_values
+    from .correct_mode import DEFAULT_PHYSICS_MODE
+    from .global_door import forecast_arg_physics
+    from .mpasphys.route_table import forecast_arg_overrides, named_variant
+    from .physics_default import door_step
+    from .wave_options import argument_values as wave_arguments
+
+    extra = list(extra)
+    # hex's own GSL drag statistics once, beside the members' inits (orographic_statistics_job), or the first start's
+    # producer file (global_ensemble.ZoomEnsemble._prepare_once): every member reads the same file.
+    oro_job = orographic_statistics_job(extra, row.name, grid, geog, root)
+    named = forecast_arg_physics(extra)
+    receipt["physics"] = {"suite": named.get("suite") or "arwen", "mode": named.get("mode") or DEFAULT_PHYSICS_MODE,
+                          **({"profile": named["profile"]} if named.get("profile") else {}),
+                          **({"namelist": named["namelist"]} if named.get("namelist") else {})}
+    variant = named_variant(named.get("suite"), forecast_arg_overrides(extra))
+    if variant is not None:
+        receipt["physics"]["variant"] = variant[0]
+        receipt["physics"]["differences_from_suite"] = list(variant[1].get("differences_from_suite", ()))
+    lts = any(str(item).split("=", 1)[0] == "--fullstep-local-timestep" for item in extra)
+    step = [] if lts else door_step(named, dt, finest, courant_limit)
+    zoom.shared_ready.wait()
+    first = zoom.shared.get("from_start")
+    oro = finish_orographic_statistics(oro_job, extra, Path(zoom.inputs[first]["init_dir"]).parent if first else root)
+    if oro is not None:
+        receipt["orographic_statistics"] = oro
+        extra += ["--orographic-statistics", oro["path"]]
+    extra += argument_values(arguments)
+    extra += wave_arguments(arguments)
+    forecast = ["forecast", "--mesh", row.name, "--grid", grid, "--static", static, "--init", root / "init.nc",
+                "--init-source", f"{arguments.source} {issued_label}; spec {spec_sha}",
+                "--start-time", cycle.start_time, "--hours", arguments.hours, *step,
+                "--history-every-minutes", arguments.history_every_minutes,
+                "--out", root / "ensemble", "--scratch", root / "scratch", "--no-products", *extra]
+    value = {"paths": {"work": str(root), "grid": str(grid)},
+             "commands": {"forecast": [str(item) for item in forecast]},
+             "mesh": {"cells": int(row.n_cells), "id": row.name, "runtime_name": row.name, "kind": "vr-globe",
+                      "solo_required_mib": measured_fit.get("required_free_mib")},
+             "vertical": {"n_vert_levels": int(levels)}, "source": arguments.source, "cycle": arguments.cycle,
+             "row": {"id": row.name},
+             "look_args": [word for region in arguments.region for word in ("--region", region)]}
+    zoom.info.update(start_time=cycle.start_time, physics=receipt["physics"],
+                     mesh={"row": row.name, "cells": int(row.n_cells), "grid": str(grid), "static": str(static),
+                           "kind": "vr-globe"})
+    return zoom.run(value)
+def automatic_source(arguments: argparse.Namespace, spec: Mapping[str, Any], table: Mapping[str, Any]) -> dict[str, Any]:
+    """The start a zoom globe gets when ``--run`` names no ``--source``: :func:`woof.hex.blend_start.auto_source` over
+    the spec's refined core (its finest region's cap and transition), with the cycle each blend half needs admitted.
+
+    THE BREAKAGE THIS CLOSES: the 0.7.6 changelog says the zoom globe's automatic start takes the blend for a core the
+    fitted box holds, but no door called auto_source: ``mesh-plan --run`` without ``--source`` answered "--run
+    requires --source and --cycle".  A named ``--source`` still wins; nothing a run named before changes."""
+
+    from .blend_start import auto_source, core_cap
+
+    centre, reach = core_cap(spec)
+    source, why = auto_source(table, centre, reach, int(getattr(arguments, "lead_hours", 0) or 0),
+                              cycle=arguments.cycle, boundary_cycle=getattr(arguments, "boundary_cycle", None))
+    if source is None:
+        raise MpasPortError(f"--run names no --source and the init-source table offers no automatic start ({why})")
+    from .init_sources import resolve_source
+
+    row = resolve_source(dict(table), source)
+    return {"source": source, "why": why, "blend": bool(row.get("blend")),
+            "core": None if centre is None else {"centre_deg": [float(v) for v in centre], "reach_km": float(reach)}}
+
+
 def run_global_mesh(arguments: argparse.Namespace) -> int:
     """A generated spec to a bound global forecast through existing doors.
 
@@ -618,6 +748,15 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     drawn = getattr(arguments, "shape", None) is not None or getattr(arguments, "ellipse", None) is not None
     if (arguments.point is not None or drawn) and arguments.spec is not None:
         raise MpasPortError("--spec and --point (or --shape/--ellipse) are mutually exclusive")
+    if getattr(arguments, "run", False) and getattr(arguments, "source", None):
+        # An ICON-family start on RUC needs gpuwm 3.0.15 (init_sources.ICON_RUC_GPUWM): refused before the mesh.
+        from .global_door import forecast_arg_physics
+        from .init_sources import require_icon_ruc_engine
+        require_icon_ruc_engine(arguments.source, forecast_arg_physics(suite_forecast_args(arguments)).get("suite"))
+    if getattr(arguments, "run", False):
+        # P3 or ISHMAEL with convection on a woof that cannot number convective ice (woof.hex.convective_ice).
+        from .convective_ice import require_forecast_args
+        require_forecast_args(suite_forecast_args(arguments))
     # The generator's words for a geometry other than its default: given to every build, the rotation
     # template's and the dry run, so the plan counts the mesh that geometry builds.
     generator_words: list[str] = []
@@ -681,6 +820,20 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     # convection_permitting per card for a forecast that ran the aerosol profile).
     recipe_context = _recipe_context(arguments, regions)
     arguments.forecast_arg = suite_forecast_args(arguments)
+    automatic = None
+    if getattr(arguments, "run", False) and not arguments.source and arguments.cycle:
+        # The start is chosen before the price: a plain run's physics follows it (the rule below).
+        from .init_sources import load_table as source_rows
+        automatic = automatic_source(arguments, spec, source_rows(arguments.source_table))
+        arguments.source = automatic["source"]
+        print(f"SOURCE {arguments.source} (automatic: no --source was named; {automatic['why']})", flush=True)
+    # A plain run from a source with a gfs_v17 start runs gfs_v17, by the rule and with the words `global` uses
+    # (global_door.global_default_suite); the line names the earlier default's flags. An explicit suite wins.
+    from .global_door import global_default_suite
+    named_flags = [str(item) for item in getattr(arguments, "forecast_arg", None) or ()]
+    earlier = with_default_physics(named_flags, finest, context=recipe_context)[len(named_flags):]
+    chosen_suite = global_default_suite(arguments, {"route": argv_physics_route([*named_flags, *earlier])},
+                                        {"nominal_dx_m": finest}, source=arguments.source or "", earlier=earlier)
     plan_flags = with_default_physics([str(item) for item in getattr(arguments, "forecast_arg", None) or ()], finest,
                                       context=recipe_context)
     planned = planned_physics(plan_flags)
@@ -691,9 +844,15 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         levels = int(producer[1]["vertical"]["levels"])
     physics = {"route": argv_physics_route(plan_flags), "suite": planned.get("suite"),
                "profile": planned.get("profile")}
-    cards = plan_cards(arguments, plan_flags)
+    # A zoom-globe ensemble (--members, global_ensemble.ZoomEnsemble): the plan prices ONE member on the cards it
+    # spans (--cards-per-member, else 1 and more only when one card cannot hold it); --cards are the ensemble's queues.
+    from .global_ensemble import zoom_ensemble_door
+    zoom = zoom_ensemble_door(arguments)
+    asked_span = str(getattr(arguments, "cards_per_member", "auto") or "auto")
+    cards = (plan_cards(arguments, plan_flags) if zoom is None else
+             int(asked_span) if asked_span.isdigit() else 1)
     # The forecast runs on the cards priced: --cards N with no --samehost-devices of the caller's passes 0..N-1.
-    samehost = ([] if cards == 1 or samehost_cards(plan_flags) is not None else
+    samehost = ([] if zoom is not None or cards == 1 or samehost_cards(plan_flags) is not None else
                 ["--samehost-devices=" + ",".join(str(index) for index in range(cards))])
     lts_mode = fullstep_lts_mode(plan_flags)
     coarsest = max([float(spec["background_km"])] + [float(r["spacing_km"]) for r in regions]) * 1000
@@ -712,8 +871,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     if arguments.run:
         if not arguments.generate or arguments.out_dir is None:
             raise MpasPortError("--run requires --generate --out-dir")
-        if not arguments.source or not arguments.cycle:
-            raise MpasPortError("--run requires --source and --cycle")
+        if not arguments.cycle:
+            raise MpasPortError("--run requires --cycle")
         from .init_sources import Cycle, load_table, resolve_source, resolve_writer, resolve_vtable
         issued = Cycle.parse(arguments.cycle)
         lead = int(getattr(arguments, "lead_hours", 0) or 0)
@@ -733,15 +892,22 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         issued_label = f"{arguments.cycle} f{lead:03d}" if lead else arguments.cycle
         source_table = load_table(arguments.source_table)
         source = resolve_source(source_table, arguments.source)
-        from .init_sources import admit_cycle
+        from .init_sources import admit_cycle, require_engine_for
 
+        require_engine_for(source)
         # Refused before minutes of mesh and static: a cycle the source never posted or posted without what
         # the init needs (the row's cycles block).
-        from .blend_start import blend_rows, effective_row
+        from .blend_start import blend_members, blend_rows, effective_row
         horizon_cycle, horizon_lead = issued, lead
+        # The member the forecast horizon is read against: a blend's outside half's own member.
+        horizon_member = arguments.member
         if source.get("blend"):
             outside, inside = blend_rows(source_table, source)
             admit_cycle(inside, issued)
+            # Each half's member against its own row (--member the inside's, --outside-member the outside's), before
+            # minutes of mesh and static.
+            if zoom is None:  # an ensemble admits each member through the blend in its plan (ZoomEnsemble.plan)
+                horizon_member = blend_members(source, inside, outside, arguments)["outside"]
             outside_issued = Cycle.parse(arguments.boundary_cycle or arguments.cycle)
             from .regional_door import admit_boundary_cycle
             admit_boundary_cycle(outside, outside_issued)
@@ -749,11 +915,33 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             if outside_lead < 0:
                 raise MpasPortError(f"{outside['id']} outside cycle is later than the run's start")
             from .init_sources import template_context
-            template_context(outside_issued, outside, arguments.member, outside_lead)
+            if zoom is None or not outside.get("members"):  # an ensemble's members are checked one by one (plan)
+                template_context(outside_issued, outside, horizon_member, outside_lead)
             horizon_cycle, horizon_lead = outside_issued, outside_lead
+            # A refined core the inside source's map gives no weight is refused here, before the mesh, the static and
+            # the decode stage's downloads.  THE BREAKAGE THIS PREVENTS: a zoom over London sent `--source hrrr-gfs`
+            # by hand fetched GFS and HRRR beside the mesh and was refused only at the init (the init's own check
+            # needs the mesh), minutes and a gigabyte later.  The cap is the core's reach (radius and transition), so
+            # nothing the init would take is refused.
+            from .blend_start import blend_block, cap_region, core_cap, region_outside_refusal
+            centre, reach = core_cap(spec)
+            if centre is not None:
+                refusal = region_outside_refusal(
+                    cap_region(centre, reach, kind="refined core"), Path("the zoom globe"),
+                    inside["intermediate"]["row"], float(blend_block(source)["taper_km"]), source["id"],
+                    inside["id"], outside["id"])
+                if refusal:
+                    raise MpasPortError(refusal)
         elif arguments.boundary_cycle:
             raise MpasPortError("--boundary-cycle applies to a named blend source on a globe")
+        elif (getattr(arguments, "outside_member", None) is not None
+              or (getattr(arguments, "start_condensate", None) or "source") != "source"):
+            raise MpasPortError("--outside-member and --start-condensate apply to a named blend source on a globe "
+                                "(refs-gfs, refs-gefs, hrrr-gefs)")
         admit_cycle(source, issued)
+        if zoom is not None:
+            # Every member's row, member and clock, refused here before minutes of mesh and static.
+            zoom.plan(source_table, source, issued, lead)
         source = effective_row(source_table, source)
         resolve_writer(None)
         resolve_vtable(source)
@@ -764,11 +952,11 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             from .source_horizon import brand as horizon_brand
             arguments.brand = horizon_brand(f"{arguments.source} {issued_label}", extension)
         issued_label = horizon_label(issued_label, extension)
-        if lead:
+        if lead and (zoom is None or not source.get("members")):
             from .init_sources import template_context
 
             # Refused here, before minutes of mesh and static: a lead off the row's cadence or past its horizon.
-            template_context(horizon_cycle, source, arguments.member, horizon_lead)
+            template_context(horizon_cycle, source, horizon_member, horizon_lead)
         seconds = arguments.hours * 3600
         cadence = arguments.history_every_minutes * 60
         if (not math.isfinite(seconds) or seconds <= 0 or cadence <= 0 or
@@ -787,9 +975,21 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     pricing = dict(card=card, levels=levels, dt_seconds=plan_dt, hours=arguments.hours,
                    budget_mib=None if arguments.vram_gib is None else arguments.vram_gib * 1024,
                    suite=physics["suite"], route=physics["route"], profile=physics["profile"],
-                   fullstep_lts=lts_mode)
+                   fullstep_lts=lts_mode, numerics=card_fit.forecast_numerics(plan_flags))
     fit = card_fit.predict(sizing["predicted_cells"], cards=cards, **pricing)
     fit.update(card_fit.by_card_count(sizing["predicted_cells"], **pricing))
+    if zoom is not None:
+        if not fit["fits"] and not asked_span.isdigit() and fit.get("fewest_cards_that_fit"):
+            # One card cannot hold a member: each member spans the fewest cards that do (its same-host ranks).
+            cards = int(fit["fewest_cards_that_fit"])
+            fit = card_fit.predict(sizing["predicted_cells"], cards=cards, **pricing)
+            fit.update(card_fit.by_card_count(sizing["predicted_cells"], **pricing))
+        queues = int(arguments.cards) if getattr(arguments, "cards", None) else None
+        if queues is not None and queues < cards:
+            raise MpasPortError(f"a member spans {cards} cards (--cards-per-member, or the fewest that hold it) and "
+                                f"--cards gives the ensemble {queues}; give --cards {cards} or more")
+        zoom.info.update(cards_per_member=cards, cards=queues, predicted_cells=sizing["predicted_cells"],
+                         levels=levels, route=physics["route"])
     receipt: dict[str, Any] = {
         "schema": "gpuwm-hex.global-vr/v1", "status": "planned", "spec": spec,
         "created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -798,6 +998,10 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     }
     if generator_words:
         receipt["generator_words"] = list(generator_words)
+    if automatic is not None:
+        receipt["source_choice"] = automatic
+    if getattr(arguments, "default_suite_words", None):
+        receipt["physics_choice"] = dict(arguments.default_suite_words)  # the suite line: which suite and why
     # The step the forecast will run, said in the plan (before generation it is checked against the limit a
     # build of this geometry holds; the ADMIT and STEP lines after generation use the mesh's measured one).
     receipt["planned_forecast_step"] = plan_step
@@ -812,8 +1016,7 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
               f"{fit['predicted_peak_mib']:,.1f} MiB peak per card, "
               f"{fit['required_free_mib']:,.1f} MiB required, fits={fit['fits']}; "
               f"fewest cards that fit: {fit['fewest_cards_that_fit'] or 'more than ' + str(card_fit.CARD_COUNTS[-1])}; "
-              + (f"forecast runtime {runtime_seconds:,.1f} s (extrapolated from a measured run of this route, card "
-                 f"and card count)" if runtime_seconds is not None else
+              + (f"forecast runtime {runtime_seconds:,.1f} s ({_rate_words(fit)})" if runtime_seconds is not None else
                  "forecast runtime: no measured rate for this route/card"), flush=True)
         if generator_words:
             print(f"  generator        {' '.join(generator_words)}: the cells above are the count this geometry "
@@ -827,6 +1030,12 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         print("  cards            " + ", ".join(
             f"{row['cards']}: {row['predicted_peak_mib']:,.0f} MiB a card{'' if row['fits'] else ' (no)'}"
             for row in fit.get("by_cards", ()) if row["cards"] in (1, 2, 4, 8)), flush=True)
+        for line in card_fit.plan_memory_lines(fit):
+            print(line, flush=True)
+        if zoom is not None:
+            print(f"  ensemble         {len([m for m in zoom.members if not m.get('refused')]) or 'the'} member(s), "
+                  f"each priced above on {cards} card{'s' if cards > 1 else ''}, over "
+                  f"{zoom.info.get('cards') or 'the visible'} card queue(s) (experimental)", flush=True)
     if arguments.out is not None:
         arguments.out.parent.mkdir(parents=True, exist_ok=True)
         arguments.out.write_text(receipt_json(receipt, indent=2, sort_keys=True) + "\n")
@@ -838,7 +1047,11 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             f"whole global mesh requires {fit['required_free_mib']:,.1f} MiB per card on {cards} card(s); "
             f"budget {fit['budget_mib']:,.1f} MiB. "
             + (f"It fits {fewest} cards: pass --cards {fewest}. " if fewest else "")
-            + "Or coarsen or shrink the refinement region")
+            + "Or coarsen or shrink the refinement region"
+            + (f". gfs_v17 is this run's default, not a suite it named: "
+               f"{arguments.default_suite_words['earlier_words']} runs the mesh's earlier default "
+               f"({arguments.default_suite_words['earlier']}), and the plan prices that with the same words"
+               if chosen_suite else ""))
     if arguments.out_dir is None:
         raise MpasPortError("--global-mesh --generate requires --out-dir")
     root = arguments.out_dir.expanduser().absolute()
@@ -902,6 +1115,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     forecast_finished = False
     try:
         static_engine = resolve(STATIC, arguments.static_exe)
+        from .door_geography import stage_door_geography
+        stage_door_geography(arguments.geog)
         geog = mesh_point.resolve_geog(arguments.geog)
         generator_receipt = root / "mesh-generator.json"
         static_receipt = root / "mesh-static.json"
@@ -955,7 +1170,34 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 save()
                 print(f"STAGE {name} from the library ({got.get('key', '')[:12]})", flush=True)
 
-        if arguments.run:
+        if arguments.run and zoom is not None:
+            # Every member's fetch and decode beside the mesh and static, each start's init once the static exists
+            # (global_ensemble.ZoomEnsemble.start): the one-member prefetch below, once per distinct start.
+            # A blend's words every member's init takes, as the one-member door passes them (its outside member when
+            # the members are the inside row's, the condensate choice, one companion cache for all the members of a
+            # cycle, and the fallback of a blend the door chose itself).
+            condensate = getattr(arguments, "start_condensate", None) or "source"
+            cache = (Path(arguments.source_cache).expanduser().absolute()
+                     if getattr(arguments, "source_cache", None) is not None
+                     else root / "source-cache" if condensate == "companion" else None)
+            blend_words = [*(["--earth2-input", Path(arguments.earth2_input).expanduser().absolute()]
+                             if getattr(arguments, "earth2_input", None) is not None else []),
+                           *(["--outside-member", arguments.outside_member]
+                             if getattr(arguments, "outside_member", None) is not None else []),
+                           *(["--start-condensate", condensate] if condensate != "source" else []),
+                           *(["--source-cache", cache] if cache is not None else []),
+                           *(["--blend-fallback", "outside"]
+                             if (automatic or {}).get("blend") else [])]
+            prefetch = zoom.start(prefix, ["--jobs", arguments.jobs, *init_flags(extra),
+                                           *(["--boundary-cycle", arguments.boundary_cycle]
+                                             if arguments.boundary_cycle else []),
+                                           *(["--table", arguments.source_table] if arguments.source_table else []),
+                                           *blend_words, *producer_init_geog(extra, geog)], env)
+            receipt.setdefault("started_stages", {})["init-source-decode"] = {
+                "starts": len(zoom.inputs), "jobs": zoom.stages["prepare"]["jobs"], "beside": ["mesh", "static"],
+                "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            save()
+        elif arguments.run:
             init_common = ["init-source", "--source", arguments.source, "--cycle", arguments.cycle,
                            *(["--lead-hours", lead] if lead else []), "--out-dir", root / "init",
                            "--jobs", arguments.jobs, *init_flags(extra)]
@@ -967,6 +1209,18 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 init_common += ["--table", arguments.source_table]
             if arguments.member is not None:
                 init_common += ["--member", arguments.member]
+            if getattr(arguments, "outside_member", None) is not None:
+                init_common += ["--outside-member", arguments.outside_member]
+            if (getattr(arguments, "start_condensate", None) or "source") != "source":
+                init_common += ["--start-condensate", arguments.start_condensate]
+            if getattr(arguments, "source_cache", None) is not None:
+                init_common += ["--source-cache", Path(arguments.source_cache).expanduser().absolute()]
+            if getattr(arguments, "earth2_input", None) is not None:
+                init_common += ["--earth2-input", Path(arguments.earth2_input).expanduser().absolute()]
+            if automatic is not None and automatic.get("blend"):
+                # Chosen by the door, not by name: if the inside half fails the run still starts, from the outside
+                # row alone, and the init's receipt and stderr say so (blend_start --blend-fallback outside).
+                init_common += ["--blend-fallback", "outside"]
             # A suite whose init has its own producer (hrrrv5, rrfs_*) builds its own static from the geography
             # (init_sources.producer_geog_flags): the zoom globe hands the init the geography its static was built from.
             init_common += producer_init_geog(extra, geog)
@@ -1036,18 +1290,37 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                                                       "scope": "vectorised array rotation"}})
             save()
             print(f"STAGE mesh rotated from the cap-family template in {rotation['wall_seconds']:.1f} s", flush=True)
+        # The GSL drag's orographic statistics (hrrrv5's bl_ugwp_gwdo) read the grid and the 30" terrain alone, so
+        # they start here, beside the static and the source decode. THE BREAKAGE THIS PREVENTS (site release,
+        # 10 Dec 2026, hex zoom 96 -> 3 km, hrrrv5): started after the decode and the static, their 33 s build ran
+        # on the init's clock and the canary missed its 300 s click-to-first-map bar. The file's name is the mesh
+        # row's (hex-vr-<spec>-<nCells>, nCells read from the grid, as the admission reads it).
+        # The grid is read for the name only when the run's physics reads the statistics (a suite without the GSL
+        # drag starts no job and reads nothing here).
+        oro_job = oro_name = None
+        from .ugwp_oro import forecast_args_read_ugwp
+        if arguments.run and forecast_args_read_ugwp([str(item) for item in extra]):
+            oro_name = f"hex-vr-{receipt['spec_sha256'][:16]}-{mesh_rows._dimensions(grid)['nCells']}"
+            oro_job = orographic_statistics_job(extra, oro_name, grid, geog, root)
         stored_stage("static", [static_engine, "--grid", grid, "--out", static, "--geog", geog,
                                 "--nominal-dx-m", finest, "--native-init", "--native-gwd-static",
                                 "--receipt", static_receipt])
         errors = mesh_point.static_coordinate_errors(grid, static)
         if errors:
             raise MpasPortError(errors[0])
+        if zoom is not None and arguments.run:
+            zoom.static_built(grid, static, vertical)
         admission = mesh_point.admit_pair(grid, static, fine_dx_m=finest)
         dt = admission["timestep_choice"]["dt_seconds"]
         # The point fields remain descriptive legacy metadata. The complete
         # authored spec, rather than an invented cap, is the row's authority.
         shape = min(regions, key=lambda region: float(region["spacing_km"]))["shape"] if regions else {}
         point = tuple(shape.get("center_deg", [0.0, 0.0]))
+        if shape.get("kind") == "spacing_grid":
+            # A painted grid names no centre: its point is its finest texel.
+            from .mesh_ask import shape_centre
+
+            point = tuple(shape_centre(shape))
         row = mesh_rows.describe_resolution_spec(
             spec=spec, name=f"hex-vr-{receipt['spec_sha256'][:16]}-{admission['n_cells']}",
             grid=grid, static=static, spec_path=spec_path,
@@ -1072,7 +1345,19 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         save()
         if not measured_fit["fits"]:
             raise MpasPortError("the emitted global mesh exceeds its card budget; see prediction_on_generated_mesh")
-        if arguments.run:
+        if arguments.run and zoom is not None:
+            cadence = arguments.history_every_minutes * 60
+            if abs(cadence / run_dt - round(cadence / run_dt)) > 1e-8:
+                raise MpasPortError(f"history cadence does not divide the forecast's timestep {run_dt:g} s on this mesh")
+            env[mesh_rows.MESH_ROWS_ENVIRONMENT] = os.pathsep.join(
+                [str(rows_file), *[str(p) for p in mesh_rows.row_files()]])
+            zoom.env.update(env)
+            receipt["ensemble"] = _run_zoom_ensemble(
+                zoom, arguments, extra=extra, root=root, grid=grid, static=static, geog=geog, row=row, levels=levels,
+                cycle=cycle, issued_label=issued_label, spec_sha=receipt["spec_sha256"], dt=dt, finest=finest,
+                courant_limit=courant_limit, measured_fit=measured_fit, prefix=prefix, receipt=receipt)
+            receipt["products_manifest"] = str(root / "members")
+        elif arguments.run:
             cadence = arguments.history_every_minutes * 60
             if abs(cadence / run_dt - round(cadence / run_dt)) > 1e-8:
                 raise MpasPortError(f"history cadence does not divide the forecast's timestep {run_dt:g} s on this mesh")
@@ -1083,12 +1368,17 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
             save()
             if decoded["returncode"]:
                 raise MpasPortError(f"init-source-decode exited {decoded['returncode']}; log {decoded['log']}")
-            # The GSL drag's orographic statistics (hrrrv5's bl_ugwp_gwdo), built beside the init on all cores so
-            # the forecast never waits on them (orographic_statistics_job).
-            oro_job = orographic_statistics_job(extra, row.name, grid, geog, root)
+            # The GSL drag's orographic statistics (hrrrv5's bl_ugwp_gwdo), started beside the static and the decode
+            # above, joined here after the init so the forecast never waits on them (orographic_statistics_job).
             stage("init-source", [*prefix, *init_common, "--from-decoded",
                                   "--grid", grid, "--static", static, "--vertical-spec", vertical])
             oro = finish_orographic_statistics(oro_job, extra, root)
+            if oro is not None and oro_name != row.name and oro.get("method") == "hex-ugwp-oro":
+                # The row's name is the file's name; the bytes do not depend on it.
+                from .ugwp_oro import default_path
+                named = default_path(grid, row.name)
+                os.replace(oro["path"], named)
+                oro["path"] = str(named)
             if oro is not None:
                 receipt["orographic_statistics"] = oro
                 extra += ["--orographic-statistics", oro["path"]]
@@ -1154,11 +1444,18 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 *step, "--history-every-minutes", arguments.history_every_minutes,
                 "--out", run, "--scratch", root / "scratch", "--no-products", *extra, *samehost])
             forecast_finished = True
-            receipt["first_look"] = look.finish()
-            # The forecast was the run's last GPU work; the products are CPU work in Rust binaries, so a card
-            # queue gets its card back now instead of after the maps (woof.hex.card_lease).
+            # The forecast was the run's last GPU work; the first look's last hours and the products are CPU work in
+            # Rust binaries (first_look starts every draw with no visible card), so a card queue gets its card back
+            # now, before the wait for the first look, instead of after the maps (woof.hex.card_lease). THE BREAKAGE
+            # THIS PREVENTS (woof hex 0.7.11 public-package chain, one RTX 5090, 18 Dec 2026): given back after
+            # look.finish(), the card sat at 0 % for 3 min 51 s after the forecast ended (07:30:33Z to 07:34:24Z).
             from .card_lease import gpu_work_done
-            receipt["card_given_back_before_products"] = gpu_work_done(env)
+            given = gpu_work_done(env)
+            receipt["card_given_back_before_products"] = receipt["card_given_back_before_first_look"] = given
+            if given:
+                receipt["card_given_back_utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            save()
+            receipt["first_look"] = look.finish()
             receipt["predicted_vs_measured"] = card_fit.comparison(measured_fit, measured)
             products = [*prefix, "products", run, "--out", root / "products", "--case", case, "--jobs", arguments.jobs,
                         *label_argv(arguments)]
@@ -1168,6 +1465,15 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                 products += ["--live-frames", look.receipt()]
             stage("products", products)
             receipt["products_manifest"] = str(root / "products")
+            # A view the converter refused by name, and a view left out by design, are named in the receipt with
+            # why (products_door: refused_views, views_not_drawn); the run is complete with the views it made.
+            try:
+                drawn = json.loads((root / "products" / case / "products-manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                drawn = {}
+            for key in ("refused_views", "views_not_drawn"):
+                if drawn.get(key):
+                    receipt[f"products_{key}"] = drawn[key]
             receipt["live_export"] = live_export.finish(forecast_ok=True)
             live_export = None
         receipt["status"] = "complete" if arguments.run else "generated"

@@ -59,8 +59,22 @@ _TABLE_ORDER = ("experiment", "projection", "shared")
 #: not carry it refused the root preparation of every HRRR-recipe run
 #: ("unsupported experiment table(s) ['output']",
 #: tests/test_go_prepare_only.py on configs/recipes/hrrr_v4_gsd41.toml).
+#: ``hydro`` rides with it as well: a forecast configuration's own [hydro]
+#: table is its hydrology request, and a runner started without ``woof go``
+#: reads it from the published authority (woof.hydro.runtime.forecast_scope);
+#: a document that could not carry it stopped the root preparation of every
+#: HRRR run that asked for hydro in its file ("unsupported experiment
+#: table(s) ['hydro']").
+#: ``physics_params`` rides with it as well: the forecast binds the run's
+#: parameter set from the published authority, and a document that could
+#: not carry the table stopped the root preparation of every HRRR run with
+#: a [physics_params] set ("unsupported experiment table(s)
+#: ['physics_params']", measured on a 3 km HRRR run with boulac.ck_b = 0.2,
+#: 18 Dec 2026).  A ``set = "file.toml"`` reference is published as the
+#: set it names (:func:`_portable_physics_params`).
 _COMPANION_TABLES = ("case_data", "static", "ingest", "perturbation",
-                     "simulated_radar", "devices", "output", "nudging", "spectral_nudging")
+                     "simulated_radar", "devices", "output", "nudging", "spectral_nudging",
+                     "hydro", "physics_params")
 
 #: Long numeric arrays (eta ladders) wrap at this many values per line.
 _ARRAY_WRAP = 5
@@ -164,6 +178,27 @@ def render_experiment_document(raw: Mapping[str, object]) -> str:
     return "\n".join(chunks)
 
 
+def _portable_physics_params(raw: Mapping[str, object], experiment):
+    """``raw`` with a ``[physics_params] set = "file.toml"`` reference
+    replaced by the set it names (name and float32 values, the same digest:
+    :func:`woof.physics_params.table`).  The reference is relative to the
+    configuration's folder, which the published document does not share, so
+    publishing it as written would refuse at the reload below or run a
+    different file.  Any other table is returned unchanged."""
+
+    table = raw.get("physics_params")
+    if not isinstance(table, Mapping) or "set" not in table:
+        return raw
+    from woof.physics_params import table as physics_params_table
+
+    resolved = physics_params_table(getattr(experiment, "physics_params", None))
+    if resolved is None:
+        raise ExperimentDocumentError(
+            "[physics_params] names a set file but the experiment carries no "
+            "set; the published authority would run the defaults under it")
+    return {**raw, "physics_params": resolved}
+
+
 def publish_experiment_document(
         path: str | Path, raw: Mapping[str, object], experiment,
 ) -> Path:
@@ -190,7 +225,7 @@ def publish_experiment_document(
     from woof.ingest.prepared_cache import prepared_domain_config_identity
 
     target = Path(path)
-    text = render_experiment_document(raw)
+    text = render_experiment_document(_portable_physics_params(raw, experiment))
     target.parent.mkdir(parents=True, exist_ok=True)
     # Create-only: a published authority is bound by digest downstream,
     # so silently replacing one would invalidate a receipt already written.

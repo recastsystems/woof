@@ -408,7 +408,21 @@ def row_files(path: Path | str | None = None) -> list[Path]:
     if path is not None:
         return [Path(path)]
     raw = os.environ.get(MESH_ROWS_ENVIRONMENT, "")
-    return [Path(piece.strip()) for piece in raw.split(os.pathsep) if piece.strip()]
+    # One file named twice is read once.  THE BREAKAGE THIS PREVENTS (hillclimb edit aim, 96 GB box, 18 Dec 2026):
+    # the sensitivity doors gfs_v17 start put the plans row file in front of the same file its caller had named,
+    # and the bind refused "two runtime row files both register hex-x1.40962-native".  Two different files that
+    # register one name are still refused.
+    out: list[Path] = []
+    seen: set[str] = set()
+    for piece in raw.split(os.pathsep):
+        if not piece.strip():
+            continue
+        location = Path(piece.strip())
+        key = os.path.realpath(location)
+        if key not in seen:
+            seen.add(key)
+            out.append(location)
+    return out
 
 
 def load_rows(path: Path | str | None = None) -> list[MeshRow]:
@@ -423,8 +437,9 @@ def load_rows(path: Path | str | None = None) -> list[MeshRow]:
 # ---------------------------------------------------------------------------
 def _dimensions(path: Path) -> dict[str, int]:
     from netCDF4 import Dataset
+    from .netcdf_lock import NETCDF
 
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         return {key: int(value.size) for key, value in dataset.dimensions.items()}
 
 
@@ -525,8 +540,9 @@ def describe_generated(
 def _variable_values(path: Path, name: str):
     from netCDF4 import Dataset
     import numpy as np
+    from .netcdf_lock import NETCDF
 
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         variable = dataset.variables.get(name)
         if variable is None:
             return None, float(getattr(dataset, "sphere_radius", 0.0) or 0.0)
@@ -647,9 +663,11 @@ def describe_cull(
 
     from .mesh import REGIONAL_BOUNDARY_MASK_NAMES, regional_boundary_mask_digest
 
+    from .netcdf_lock import NETCDF
+
     grid = Path(grid)
     static = Path(static)
-    with Dataset(str(grid)) as dataset:
+    with NETCDF, Dataset(str(grid)) as dataset:
         dataset.set_auto_maskandscale(False)
         dims = {key: int(value.size) for key, value in dataset.dimensions.items()}
         masks = {
@@ -657,14 +675,14 @@ def describe_cull(
             for item in REGIONAL_BOUNDARY_MASK_NAMES
             if item in dataset.variables
         }
-        if len(masks) != len(REGIONAL_BOUNDARY_MASK_NAMES):
-            raise MeshRowRefusal(
-                f"{grid} carries {sorted(masks)} of the boundary-mask triple "
-                f"{list(REGIONAL_BOUNDARY_MASK_NAMES)}; a cull with an "
-                f"incomplete triple cannot identify its own rings"
-            )
-        zone_width = int(np.max(np.asarray(masks["bdyMaskCell"])))
-        digest = regional_boundary_mask_digest(masks)
+    if len(masks) != len(REGIONAL_BOUNDARY_MASK_NAMES):
+        raise MeshRowRefusal(
+            f"{grid} carries {sorted(masks)} of the boundary-mask triple "
+            f"{list(REGIONAL_BOUNDARY_MASK_NAMES)}; a cull with an "
+            f"incomplete triple cannot identify its own rings"
+        )
+    zone_width = int(np.max(np.asarray(masks["bdyMaskCell"])))
+    digest = regional_boundary_mask_digest(masks)
     if zone_width <= 0:
         raise MeshRowRefusal(
             f"{grid} carries an all-zero boundary mask, so it is not a "

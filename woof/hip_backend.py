@@ -493,10 +493,12 @@ def compile_shared(source, target=None):
     key=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     cache=Path(os.environ.get('CUPY_CACHE_DIR',str(Path.home()/'.cache/cupy')))/'gpuwm-hip'
     cache.mkdir(parents=True,exist_ok=True);image=cache/(key+'.so');meta=image.with_suffix('.so.json')
-    import fcntl
-    with (cache/(key+'.lock')).open('w') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        if image.exists() and meta.exists() and hashlib.sha256(image.read_bytes()).hexdigest()==json.loads(meta.read_text()).get('image_sha256'):
+    def complete():
+        try:return hashlib.sha256(image.read_bytes()).hexdigest()==json.loads(meta.read_text()).get('image_sha256')
+        except (OSError,ValueError,AttributeError):return False  # absent, or a record cut short by a kill
+    from woof.kernel_cache_lock import held
+    with held(cache/(key+'.lock'),'the host launcher library',ready=complete):
+        if complete():
             return image
         with tempfile.TemporaryDirectory(prefix='gpuwm-hip-host-') as tmp:
             path=Path(tmp)/'host.hip.cpp';path.write_text(hip);output=Path(tmp)/'host.so'
@@ -507,5 +509,7 @@ def compile_shared(source, target=None):
             blob=output.read_bytes()
             with tempfile.NamedTemporaryFile(dir=cache,delete=False) as handle:handle.write(blob);temporary=handle.name
             os.replace(temporary,image)
-            meta.write_text(json.dumps(dict(key=key,arch=target,command=command,image_sha256=hashlib.sha256(blob).hexdigest()),indent=2))
+            record=json.dumps(dict(key=key,arch=target,command=command,image_sha256=hashlib.sha256(blob).hexdigest()),indent=2)
+            with tempfile.NamedTemporaryFile('w',dir=cache,delete=False) as handle:handle.write(record);temporary=handle.name
+            os.replace(temporary,meta)
     return image

@@ -19,6 +19,10 @@ import test_nextgen_mc_initial_cuda as mc_fixture
 
 
 def baseline(name, relative):
+    # The baseline is the woof/hydro tree before 234190bfb8 (the independent routing clock),
+    # staged beside the source by proof/hydro-routing-clock (git archive 234190bfb8^ woof/hydro).
+    if not os.environ.get('HYDRO_CLOCK_BASELINE'):
+        pytest.skip('needs HYDRO_CLOCK_BASELINE: the pre-234190bfb8 woof/hydro tree')
     root = Path(os.environ['HYDRO_CLOCK_BASELINE'])
     spec = importlib.util.spec_from_file_location(name, root / relative)
     module = importlib.util.module_from_spec(spec)

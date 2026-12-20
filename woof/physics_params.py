@@ -79,6 +79,14 @@ class KernelSite:
 
 @dataclass(frozen=True)
 class TunableConstant:
+    """One registry row.
+
+    ``lower`` and ``upper`` bound the values a set may give the constant
+    (``-inf``/``inf`` where the registry writes ``null``: no limit on that
+    side); ``lower_open``/``upper_open`` exclude the bound itself.  A row
+    whose bounds are the constant's physical limits names what breaks past
+    them in ``limits``, which the refusal quotes."""
+
     name: str
     scheme: str
     requires: Mapping[str, tuple[int, ...]]
@@ -94,6 +102,22 @@ class TunableConstant:
     transform: str | None = None
     categories: Mapping[str, tuple[int, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
+    lower_open: bool = False
+    upper_open: bool = False
+    limits: str = ""
+
+
+@dataclass(frozen=True)
+class Ordering:
+    """Two registered constants whose float32 values must stay strictly
+    ordered, ``lower`` below ``upper`` (each at its registered default
+    unless the set names it); ``limits`` names what breaks otherwise."""
+
+    lower: str
+    upper: str
+    limits: str
+    lower_default: float
+    upper_default: float
 
 
 def registry_bytes() -> bytes:
@@ -103,6 +127,38 @@ def registry_bytes() -> bytes:
 @lru_cache(maxsize=1)
 def registry_sha256() -> str:
     return hashlib.sha256(registry_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def _bound(raw, missing: float) -> float:
+    return missing if raw is None else float(raw)
+
+
+def _admits(row: TunableConstant, value: float) -> bool:
+    """``value`` (finite) lies inside ``row``'s bounds.
+
+    A closed bound admits the value itself and any value that rounds to the
+    bound's float32 word, as before.  An open bound is judged on the float32
+    word the kernel will read: a value that rounds onto an excluded bound
+    (``tcr - tf`` of two equal words, a zero coefficient a kernel divides
+    by) is the breakage the bound is there for."""
+    word = _float32(value)
+    if row.lower_open:
+        low_ok = word > _float32(row.lower)
+    else:
+        low_ok = value >= row.lower or word == _float32(row.lower)
+    if row.upper_open:
+        high_ok = word < _float32(row.upper)
+    else:
+        high_ok = value <= row.upper or word == _float32(row.upper)
+    return low_ok and high_ok
+
+
+def _interval(row: TunableConstant) -> str:
+    low = "-inf" if math.isinf(row.lower) else repr(row.lower)
+    high = "inf" if math.isinf(row.upper) else repr(row.upper)
+    return (("(" if row.lower_open or math.isinf(row.lower) else "[")
+            + f"{low}, {high}"
+            + (")" if row.upper_open or math.isinf(row.upper) else "]"))
 
 
 @lru_cache(maxsize=1)
@@ -119,12 +175,19 @@ def registry() -> Mapping[str, TunableConstant]:
         if name in rows:
             raise PhysicsParamsError(f"duplicate registry row {name!r}")
         kind = str(row["kind"])
-        default, lower, upper = (float(row["default"]), float(row["lower"]),
-                                 float(row["upper"]))
-        if not (lower <= default <= upper) or not lower < upper:
+        default = float(row["default"])
+        lower = _bound(row["lower"], -math.inf)
+        upper = _bound(row["upper"], math.inf)
+        bounds = dict(lower_open=bool(row.get("lower_open", False)),
+                      upper_open=bool(row.get("upper_open", False)),
+                      limits=str(row.get("limits", "")))
+        probe = TunableConstant(
+            name=name, scheme="", requires={}, kind=kind, default=default,
+            lower=lower, upper=upper, units="", description="", **bounds)
+        if not lower < upper or not _admits(probe, default):
             raise PhysicsParamsError(
                 f"registry row {name!r}: default {default} outside "
-                f"[{lower}, {upper}]")
+                f"{_interval(probe)}")
         requires = MappingProxyType({
             str(key): tuple(int(item) for item in values)
             for key, values in dict(row.get("requires", {})).items()})
@@ -148,7 +211,7 @@ def registry() -> Mapping[str, TunableConstant]:
                 name=name, scheme=str(row["scheme"]), requires=requires,
                 kind=kind, default=default, lower=lower, upper=upper,
                 units=str(row["units"]),
-                description=str(row["description"]), sites=sites)
+                description=str(row["description"]), sites=sites, **bounds)
         elif kind == "kernel-transform":
             # A structural opt-in: a named Python transformation rewrites
             # its sites only while the set changes the row's value.  The
@@ -163,7 +226,7 @@ def registry() -> Mapping[str, TunableConstant]:
                 kind=kind, default=default, lower=lower, upper=upper,
                 units=str(row["units"]),
                 description=str(row["description"]), sites=sites,
-                transform=str(row["transform"]))
+                transform=str(row["transform"]), **bounds)
         elif kind == "table-multiplier":
             if default != 1.0:
                 raise PhysicsParamsError(
@@ -176,11 +239,39 @@ def registry() -> Mapping[str, TunableConstant]:
                 table=str(row["table"]), column=str(row["column"]),
                 categories=MappingProxyType({
                     str(section): tuple(int(c) for c in cats)
-                    for section, cats in dict(row["categories"]).items()}))
+                    for section, cats in dict(row["categories"]).items()}),
+                **bounds)
         else:
             raise PhysicsParamsError(
                 f"registry row {name!r}: unknown kind {kind!r}")
     return MappingProxyType(rows)
+
+
+@lru_cache(maxsize=1)
+def orderings() -> tuple[Ordering, ...]:
+    """The registry's cross-row limits, validated against the defaults.
+
+    Read from the registry file itself, so the family knob bootstrap (which
+    swaps :func:`registry` for a merged view) keeps them."""
+    document = json.loads(registry_bytes().decode("utf-8"))
+    defaults = {str(row["name"]): float(row["default"])
+                for row in document["constants"]}
+    result = []
+    for item in document.get("orderings", ()):
+        low, high = str(item["lower"]), str(item["upper"])
+        for name in (low, high):
+            if name not in defaults:
+                raise PhysicsParamsError(
+                    f"registry ordering names {name!r}, which is not a row")
+        pair = Ordering(lower=low, upper=high, limits=str(item["limits"]),
+                        lower_default=_float32(defaults[low]),
+                        upper_default=_float32(defaults[high]))
+        if not pair.lower_default < pair.upper_default:
+            raise PhysicsParamsError(
+                f"registry ordering {low} < {high} is false for the "
+                "registered defaults")
+        result.append(pair)
+    return tuple(result)
 
 
 def _float32(value: float) -> float:
@@ -265,18 +356,31 @@ def make_set(name: str, values: Mapping[str, object], *,
                 "number")
         value = float(raw)
         row = rows[key]
-        in_range = (row.lower <= value <= row.upper
-                    or value in (_float32(row.lower), _float32(row.upper)))
-        if not math.isfinite(value) or not in_range:
+        if not math.isfinite(value) or not math.isfinite(_float32(value)):
             raise PhysicsParamsError(
                 f"[physics_params] of {source}: {key} = {value!r} is outside "
-                f"its registered range [{row.lower}, {row.upper}] "
-                f"({row.units}). The scheme was not written for values past "
-                "that range (a Prandtl number at or below zero makes the "
-                "heat diffusivity negative, a roughness multiplier of zero "
-                "takes the log of zero); widen the registry row with "
-                "evidence rather than the set.")
+                "every range: the kernels and tables read a finite float32 "
+                "number, and this is not one.")
+        if not _admits(row, value):
+            reason = row.limits or (
+                "this row's range is a registered band, not a physical "
+                "limit of the scheme; widen the registry row, naming what "
+                "breaks past its new bound, rather than the set.")
+            raise PhysicsParamsError(
+                f"[physics_params] of {source}: {key} = {value!r} is outside "
+                f"its registered range {_interval(row)} ({row.units}): "
+                f"{reason}")
         resolved[key] = _float32(value)
+    for pair in orderings():
+        if pair.lower not in resolved and pair.upper not in resolved:
+            continue
+        low = resolved.get(pair.lower, pair.lower_default)
+        high = resolved.get(pair.upper, pair.upper_default)
+        if not low < high:
+            raise PhysicsParamsError(
+                f"[physics_params] of {source}: {pair.lower} = {low!r} must "
+                f"stay below {pair.upper} = {high!r} (a constant the set does "
+                f"not name keeps its default): {pair.limits}")
     return PhysicsParamSet(name=name.strip(),
                            values=tuple(sorted(resolved.items())))
 
@@ -361,6 +465,36 @@ def document(pset: PhysicsParamSet | None) -> dict[str, object] | None:
     if pset is None:
         return None
     return dict(pset.identity(), sha256=pset.sha256())
+
+
+def table(pset: PhysicsParamSet | None) -> dict[str, object] | None:
+    """A ``[physics_params]`` table that :func:`parse_table` reads back as
+    ``pset`` (same name, same float32 values, same digest), or ``None``.
+
+    For a configuration re-read from the WRF namelists a route wrote for the
+    run that ``pset`` binds: a namelist has no spelling for a parameter set,
+    so the re-read inherits it as it inherits the run's acknowledgements.
+    Without it the re-read declares no set in a process that runs one and
+    :func:`declare` refuses the run."""
+    if pset is None:
+        return None
+    return {"name": pset.name, "values": dict(pset.values)}
+
+
+def with_bound_set(raw: dict) -> dict:
+    """``raw``, a configuration read back from WRF namelists inside a
+    process that runs a set, with that set as its ``[physics_params]``.
+
+    A route that writes namelists for its run and reads them again (the
+    importer's own schema check, the HRRR round trip, the native hierarchy)
+    builds an experiment of the same run; a namelist has no spelling for a
+    set, and a reading without one declares no set beside the bound one,
+    which :func:`declare` refuses.  A process with no set, or a table that
+    names one, is returned unchanged."""
+    pset = active()
+    if pset is None or "physics_params" in raw:
+        return raw
+    return {**raw, "physics_params": table(pset)}
 
 
 def check_schemes(pset: PhysicsParamSet, run_configs, *, source: str) -> None:

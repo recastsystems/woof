@@ -9,6 +9,7 @@ from __future__ import annotations
 
 AOT_FIRST_USE_ONLY = "opt-in GPUWM_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
 
+import re
 import threading
 import weakref
 from typing import Any
@@ -1816,6 +1817,141 @@ extern "C" __global__ void reconstruct_winds_fast_v841_f32(
 """
 
 
+
+# --------------------------------------------------------------------------------------------------
+# Wave 5 (experimental opt-in WOOF_HEX_FAST_WAVE5=1 inside the fast path; turbo_controls.fast_wave5_enabled).
+# With the switch unset nothing below is compiled or launched: every kernel comes from _FAST_DYCORE_SOURCE under
+# the 0.7.1 module key.  With it set, every kernel of this module comes from _FAST_DYCORE_SOURCE_W5:
+#   * cells are hoisted into 6 register slots instead of 10 (cells with 7+ edges take the unhoisted loop);
+#   * the six third-order vertical fluxes multiply by 1/12 instead of dividing by 12;
+#   * rho_edge is formed inside the PV edge kernel (one launch and one rho gather less), which also writes the
+#     packed (u, pv) edge pair that the momentum kernel reads with one 8-byte load per neighbour edge.
+# --------------------------------------------------------------------------------------------------
+
+def _w5_replace(source: str, old: str, new: str, count: int = 1) -> str:
+    """Replace ``old`` exactly ``count`` times, or refuse by name (the Wave-5 source is derived from 0.7.1's)."""
+    found = source.count(old)
+    if found != count:
+        raise RuntimeError(f"Wave-5 dycore source derivation: expected {count} of {old[:60]!r}, found {found}")
+    return source.replace(old, new)
+
+
+def _w5_kernel_text(source: str, name: str) -> str:
+    head = f'extern "C" __global__ void {name}('
+    start = source.find(head)
+    end = source.find("\n}\n", start)
+    if start < 0 or end < 0 or source.count(head) != 1:
+        raise RuntimeError(f"Wave-5 dycore source derivation: kernel {name} not found once")
+    return source[start:end + 3]
+
+
+def _w5_dycore_source() -> str:
+    src = _w5_replace(_FAST_DYCORE_SOURCE, "#ifndef HEX_HOIST_CELL\n#define HEX_HOIST_CELL 10\n",
+                      "#ifndef HEX_HOIST_CELL\n#define HEX_HOIST_CELL 6\n")
+    src = _w5_replace(src, "__constant__ float mpas_third_order_denominator = 12.0f;",
+                      "static __device__ constexpr float mpas_inv_12 = 1.0f / 12.0f;")
+    src = _w5_replace(
+        src,
+        "mpas_div(mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))), "
+        "mpas_third_order_denominator)",
+        "mpas_mul(mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))), mpas_inv_12)",
+        count=3,
+    )
+    src = _w5_replace(
+        src,
+        "mpas_div(mpas_mul(mpas_abs(vel), mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))), "
+        "mpas_third_order_denominator)",
+        "mpas_mul(mpas_mul(mpas_abs(vel), mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))), "
+        "mpas_inv_12)",
+        count=2,
+    )
+    src = _w5_replace(
+        src,
+        "mpas_div(mpas_mul(mpas_mul(coefficient, mpas_abs(vel)), mpas_sub(mpas_sub(qp1, qm2), "
+        "mpas_mul(3.0f, mpas_sub(qi, qm1)))), mpas_third_order_denominator)",
+        "mpas_mul(mpas_mul(mpas_mul(coefficient, mpas_abs(vel)), mpas_sub(mpas_sub(qp1, qm2), "
+        "mpas_mul(3.0f, mpas_sub(qi, qm1)))), mpas_inv_12)",
+    )
+    if "mpas_third_order_denominator" in src:
+        raise RuntimeError("Wave-5 dycore source derivation: a division by the third-order denominator is left")
+
+    pv = _w5_kernel_text(_FAST_DYCORE_SOURCE, "pv_edge_apvm_fast_v841")
+    pv = _w5_replace(pv, "pv_edge_apvm_fast_v841(", "pv_edge_upv_rho_w5_v841(")
+    pv = _w5_replace(pv, "    const float * __restrict__ pv_cell,\n",
+                     "    const float * __restrict__ pv_cell,\n    const float * __restrict__ rho,\n")
+    pv = _w5_replace(pv, "    float * __restrict__ pv_edge,\n",
+                     "    float * __restrict__ pv_edge,\n    float2 * __restrict__ u_pv_edge,\n"
+                     "    float * __restrict__ rho_edge,\n")
+    pv = _w5_replace(pv, "        pv_edge[ei] = val;\n",
+                     "        pv_edge[ei] = val;\n"
+                     "        u_pv_edge[ei] = make_float2(normal_velocity[ei], val);\n"
+                     "        rho_edge[ei] = mpas_mul(0.5f, mpas_add(rho[C2(k, c0, ncells)], rho[C2(k, c1, ncells)]));\n")
+
+    vm = _w5_kernel_text(_FAST_DYCORE_SOURCE, "vector_momentum_fast_v841")
+    vm = _w5_replace(vm, "vector_momentum_fast_v841(", "vector_momentum_upv_w5_v841(")
+    vm = _w5_replace(vm, "    const float * __restrict__ pv_edge,\n", "    const float2 * __restrict__ u_pv_edge,\n")
+    vm = _w5_replace(vm, "        const float pv_self = pv_edge[ei];\n",
+                     "        const float2 self_upv = u_pv_edge[ei];\n        const float pv_self = self_upv.y;\n")
+    vm = _w5_replace(
+        vm,
+        "                    const int ni = E2(k, nb[slot], nedges);\n"
+        "                    const float wpv = mpas_mul(0.5f, mpas_add(pv_self, pv_edge[ni]));\n"
+        "                    q = mpas_add(q, mpas_mul(mpas_mul(wt[slot], u[ni]), wpv));\n",
+        "                    const float2 nb_upv = u_pv_edge[E2(k, nb[slot], nedges)];\n"
+        "                    const float wpv = mpas_mul(0.5f, mpas_add(pv_self, nb_upv.y));\n"
+        "                    q = mpas_add(q, mpas_mul(mpas_mul(wt[slot], nb_upv.x), wpv));\n",
+    )
+    vm = _w5_replace(
+        vm,
+        "                const int ni = E2(k, eoe_sm[slot * nedges + edge], nedges);\n"
+        "                const float wpv = mpas_mul(0.5f, mpas_add(pv_self, pv_edge[ni]));\n"
+        "                q = mpas_add(q, mpas_mul(mpas_mul(woe_sm[slot * nedges + edge], u[ni]), wpv));\n",
+        "                const float2 nb_upv = u_pv_edge[E2(k, eoe_sm[slot * nedges + edge], nedges)];\n"
+        "                const float wpv = mpas_mul(0.5f, mpas_add(pv_self, nb_upv.y));\n"
+        "                q = mpas_add(q, mpas_mul(mpas_mul(woe_sm[slot * nedges + edge], nb_upv.x), wpv));\n",
+    )
+    vm = _w5_replace(vm, "            mpas_mul(mpas_mul(u[ei], 0.5f),", "            mpas_mul(mpas_mul(self_upv.x, 0.5f),")
+    if re.search(r"(?<!u_)pv_edge\[|\bu\[(ni|ei)\]", vm):
+        raise RuntimeError("Wave-5 dycore source derivation: a scalar pv_edge read is left in the momentum kernel")
+    # The two new kernels carry the derived arithmetic too (they are appended after the replacements).
+    extra = "\n/* Wave 5: fused PV edge + rho_edge + packed (u, pv) edge pair, and the momentum kernel that reads it */\n" + pv + "\n" + vm
+    extra = _w5_replace(
+        extra,
+        "mpas_div(mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))), "
+        "mpas_third_order_denominator)",
+        "mpas_mul(mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))), mpas_inv_12)",
+    )
+    extra = _w5_replace(
+        extra,
+        "mpas_div(mpas_mul(mpas_abs(vel), mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))), "
+        "mpas_third_order_denominator)",
+        "mpas_mul(mpas_mul(mpas_abs(vel), mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))), "
+        "mpas_inv_12)",
+    )
+    return src + extra
+
+
+_FAST_DYCORE_SOURCE_W5 = _w5_dycore_source()
+DYCORE_W5_MODULE_KEY = "hexcore.cuda_dycore_fast_v841.w5"
+_W5_ONLY_KERNELS = frozenset(("pv_edge_upv_rho_w5_v841", "vector_momentum_upv_w5_v841"))
+#: One (normal velocity, pv_edge, packed (u, pv) pair) per (horizontal operator, stream): the pair the Wave-5
+#: diagnostics wrote, handed to the momentum kernel only when it is called with those very arrays.  Replaced on
+#: every diagnostics call, so it holds at most one pair per operator and stream.
+_UPV_EDGE_CACHE: dict[tuple[int, int], tuple[Any, Any, Any]] = {}
+_W5_SWITCH_MEMO: list[Any] = [None, False]
+#: How often the momentum kernel found the diagnostics' packed pair (hit) or packed one itself (packed).
+W5_UPV_STATS: dict[str, int] = {"hit": 0, "packed": 0}
+
+
+def _wave5() -> bool:
+    import os
+    raw = tuple(os.environ.get(n) for n in ("WOOF_HEX_FAST_WAVE5", "GPUWM_FWD_SPEED", "WOOF_HEX_FAST_DYCORE"))
+    if _W5_SWITCH_MEMO[0] != raw:
+        from .turbo_controls import fast_wave5_enabled
+        _W5_SWITCH_MEMO[1] = bool(fast_wave5_enabled())
+        _W5_SWITCH_MEMO[0] = raw
+    return bool(_W5_SWITCH_MEMO[1])
+
 _KERNELS: dict[tuple[Any, str], Any] = {}
 _COMPILE_LOCK = threading.Lock()
 _CACHE_LOCK = threading.RLock()
@@ -1974,13 +2110,19 @@ def _get_kernel(name: str, kernel_cache: Any | None) -> Any:
     if cache is None:
         from .cuda_backend.runtime import KernelCache
         cache = _tr_base._CACHE = KernelCache()
-    key = (id(cache), name)
+    w5 = _wave5()
+    if name in _W5_ONLY_KERNELS and not w5:
+        raise ValueError(f"{name} is a Wave-5 kernel (WOOF_HEX_FAST_WAVE5=1 only)")
+    key = (id(cache), ("w5:" + name) if w5 else name)
     k = _KERNELS.get(key)
     if k is None:
         with _COMPILE_LOCK:
             k = _KERNELS.get(key)
             if k is None:
-                k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE, module_key="hexcore.cuda_dycore_fast_v841.v6")
+                if w5:
+                    k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE_W5, module_key=DYCORE_W5_MODULE_KEY)
+                else:
+                    k = cache.raw_kernel(name, _FAST_DYCORE_SOURCE, module_key="hexcore.cuda_dycore_fast_v841.v6")
                 _KERNELS[key] = k
     return k
 
@@ -2185,14 +2327,16 @@ def launch_solve_diagnostics_fast(
 
     lpt = _full_lpt(nlev)
     nchunks = (nlev + lpt - 1) // lpt
+    w5 = _wave5()
 
-    # 1. rho_edge ONLY (no 108 MB ke_edge!)
+    # 1. rho_edge ONLY (no 108 MB ke_edge!); Wave 5 forms it inside the PV edge kernel (step 5)
     rho_edge = cp.empty((nlev, nedges), dtype=cp.float32)
-    _launch_1d(
-        _get_kernel("rho_edge_fast_v841", kc),
-        nedges * nchunks,
-        (rho_c, horiz.mesh.cells_on_edge, np.int32(nlev), np.int32(ncells), np.int32(nedges), rho_edge, np.int32(lpt)),
-    )
+    if not w5:
+        _launch_1d(
+            _get_kernel("rho_edge_fast_v841", kc),
+            nedges * nchunks,
+            (rho_c, horiz.mesh.cells_on_edge, np.int32(nlev), np.int32(ncells), np.int32(nedges), rho_edge, np.int32(lpt)),
+        )
 
     # 2. tangential velocity (subcycle start / RK3; RK1/RK2 reuse cached!)
     if rk_step is None or rk_step == 3:
@@ -2251,18 +2395,37 @@ def launch_solve_diagnostics_fast(
     # 5. FUSED pv_edge_base + pv_apvm!
     pv_edge = cp.empty((nlev, nedges), dtype=cp.float32)
     scale = np.float32(apvm_upwinding) * np.float32(dt)
-    _launch_1d(
-        _get_kernel("pv_edge_apvm_fast_v841", kc),
-        nedges * nchunks,
-        (
-            normal, tangential, kv_pv_vertex, pv_cell,
-            horiz.mesh.vertices_on_edge, horiz.mesh.cells_on_edge,
-            horiz.v841.inv_dc_edge, horiz.v841.inv_dv_edge,
-            scale, np.int32(has_apvm),
-            np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nvertices),
-            pv_edge, np.int32(lpt),
-        ),
-    )
+    sptr = int(cp.cuda.get_current_stream().ptr)
+    if w5:
+        # Wave 5: the same pv_edge words, plus rho_edge and the packed (u, pv) pair, in one launch.
+        u_pv_edge = cp.empty((nlev, nedges, 2), dtype=cp.float32)
+        _launch_1d(
+            _get_kernel("pv_edge_upv_rho_w5_v841", kc),
+            nedges * nchunks,
+            (
+                normal, tangential, kv_pv_vertex, pv_cell, rho_c,
+                horiz.mesh.vertices_on_edge, horiz.mesh.cells_on_edge,
+                horiz.v841.inv_dc_edge, horiz.v841.inv_dv_edge,
+                scale, np.int32(has_apvm),
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nvertices),
+                pv_edge, u_pv_edge, rho_edge, np.int32(lpt),
+            ),
+        )
+        _UPV_EDGE_CACHE[(id(horiz), sptr)] = (normal, pv_edge, u_pv_edge)
+        del u_pv_edge
+    else:
+        _launch_1d(
+            _get_kernel("pv_edge_apvm_fast_v841", kc),
+            nedges * nchunks,
+            (
+                normal, tangential, kv_pv_vertex, pv_cell,
+                horiz.mesh.vertices_on_edge, horiz.mesh.cells_on_edge,
+                horiz.v841.inv_dc_edge, horiz.v841.inv_dv_edge,
+                scale, np.int32(has_apvm),
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nvertices),
+                pv_edge, np.int32(lpt),
+            ),
+        )
     del kv_pv_vertex, pv_cell
 
     diag = CudaSolveDiagnostics(
@@ -2278,7 +2441,6 @@ def launch_solve_diagnostics_fast(
         grad_pv_normal=None,
         grad_pv_tangential=None,
     )
-    sptr = int(cp.cuda.get_current_stream().ptr)
     if compute_mass_divergence and bool(getattr(horiz, "_fast_mdiv_scope_active", False)):
         _MASS_DIV_CACHE[(id(horiz), sptr)] = (rho_u, mass_div)
     else:
@@ -2556,16 +2718,37 @@ def launch_vertical_u_and_momentum_fast(
         add_mode = 0
         e_arg, p_arg = dummy_f32, dummy_f32
 
+    momentum_name = "vector_momentum_fast_v841"
+    pv_arg = pv_edge
+    if _wave5():
+        # Wave 5: the packed (u, pv) pair the diagnostics wrote, used only on one rank (no halo exchange can have
+        # rewritten u's halo edges since the diagnostics) and only when this call's u and pv_edge are the very arrays
+        # it was formed from; otherwise it is packed here from them, as they are now.
+        # WOOF_HEX_FAST_WAVE5_UPV_REUSE=0 always packs here (the identity check of the reuse).
+        hit = _UPV_EDGE_CACHE.pop((id(driver.horizontal), int(cp.cuda.get_current_stream().ptr)), None)
+        import os as _os
+        reuse = (getattr(driver, "halo_exchanger_v841", None) is None
+                 and _os.environ.get("WOOF_HEX_FAST_WAVE5_UPV_REUSE", "1").strip() != "0")
+        if reuse and hit is not None and hit[0] is u and hit[1] is pv_edge:
+            pv_arg = hit[2]
+            W5_UPV_STATS["hit"] += 1
+        else:
+            W5_UPV_STATS["packed"] += 1
+            pv_arg = cp.empty((nlev, nedges, 2), dtype=cp.float32)
+            _launch_1d(_get_kernel("pack_theta_w_v841", kc), nlev * nedges,
+                       (np.int32(nlev * nedges), u, pv_edge, pv_arg))
+        del hit
+        momentum_name = "vector_momentum_upv_w5_v841"
     out = cp.empty((nlev, nedges), dtype=cp.float32)
     _launch_1d(
-        _get_kernel("vector_momentum_fast_v841", kc),
+        _get_kernel(momentum_name, kc),
         nedges * nchunks,
         (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             u, rw,
             driver.atmosphere.vertical.fzm, driver.atmosphere.vertical.fzp,
             driver.atmosphere.vertical.rdzw,
-            rho_edge, pv_edge, kinetic, mass_div,
+            rho_edge, pv_arg, kinetic, mass_div,
             mesh.cells_on_edge, eoe_sm, mesh.n_edges_on_edge, woe_sm,
             driver.v841_context.inv_dc_edge,
             np.int32(0 if ref_cor is None else 1),

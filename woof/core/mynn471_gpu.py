@@ -483,8 +483,25 @@ extern "C" __global__ void mynn471_post(int count,int nz,int scol,int slev,
 '''
 
 
-def post_run(stage,out,delt,*,icloud):
+def post_run_mass(stage, out, *, cloud):
+    """Correct-mode MY2's specific -> mixing ratio conversion for the two
+    generated routes (kernels/mynn_pbl.cu ``mynn_generated_post_mass``)."""
+    from woof.core.kernels import get_kernel
+    n, nz = stage['qv'].shape
+    count = n * nz
+    get_kernel('mynn_pbl', 'mynn_generated_post_mass')(
+        ((count + 127) // 128,), (128,),
+        (np.int32(count), np.int32(nz),
+         *(np.int32(s // 4) for s in stage['qv'].strides),
+         *(np.int32(s // 4) for s in out['sqv'].strides),
+         np.int32(1 if cloud else 0), stage['qv'], out['sqv'],
+         out['rqvblten'], out['rqcblten'], out['rqiblten'], out['qc_bl'], out['qi_bl']))
+
+
+def post_run(stage,out,delt,*,icloud,column_mass=False):
     import cupy as cp
+    if column_mass:
+        return post_run_mass(stage,out,cloud=bool(icloud))
     n,nz=stage['qv'].shape
     module,_=image(nz,cp.cuda.Device().id,os.environ.get('GPUWM_WRF_EXACT')=='1')
     kernel=module.get_function('mynn471_post')

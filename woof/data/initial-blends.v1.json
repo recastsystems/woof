@@ -1,0 +1,45 @@
+{
+  "schema": "gpuwm-initial-blends-v1",
+  "about": "Blended starts for one regional domain (gpuwm.initial_blend): [fetch].initial_source names a row; its inside source's analysis is used where that source's grid reaches, the boundary source's own start everywhere else, with the same weighting rule as gpuwm-hex's hrrr-gfs blend.",
+  "rows": [
+    {
+      "id": "hrrr-gfs",
+      "inside": "hrrr-native",
+      "taper_km": 300,
+      "margin_km": 30,
+      "lid_taper_m": [
+        15000,
+        20000
+      ],
+      "edge_rows": 10,
+      "min_mean_weight": 0.001,
+      "about": "NOAA HRRR's 3 km analysis (wrfnat f00) inside its CONUS grid less 30 km, rising to full weight over 300 km; the boundary source (GFS 0.25 on the staged chain, gfs-pressure) outside, above 20 km and in the lateral relaxation zone."
+    },
+    {
+      "id": "rrfs-gfs",
+      "inside": "rrfs",
+      "taper_km": 300,
+      "margin_km": 30,
+      "lid_taper_m": [
+        15000,
+        20000
+      ],
+      "edge_rows": 10,
+      "min_mean_weight": 0.001,
+      "about": "NOAA RRFS's 3 km analysis (prslev+2dfld f00) inside its CONUS grid less 30 km, rising to full weight over 300 km; the boundary source (GFS 0.25 on the staged chain, gfs-pressure) outside, above 20 km and in the lateral relaxation zone. EXPERIMENTAL (roster member: a domain that reaches past RRFS's CONUS grid)."
+    },
+    {
+      "id": "refs-gfs",
+      "inside": "rrfs-ens",
+      "taper_km": 300,
+      "margin_km": 30,
+      "lid_taper_m": [
+        15000,
+        20000
+      ],
+      "edge_rows": 10,
+      "min_mean_weight": 0.001,
+      "about": "One member of NOAA's 3 km RRFS ensemble (REFS; rrfs-ens, the public members m001-m005 with their deterministic companion above 250 hPa and for the soil) inside its CONUS grid less 30 km, rising to full weight over 300 km; the boundary source (GFS 0.25 on the staged chain, gfs-pressure) outside, above 20 km and in the lateral relaxation zone. The member is [fetch].initial_member. EXPERIMENTAL (roster member: a domain that reaches past the REFS grid)."
+    }
+  ]
+}

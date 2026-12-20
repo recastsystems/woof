@@ -80,8 +80,27 @@ module_small_step_em.F:383 and :392).  The upper boundary
 ``ph_tend`` term beside it.  The ridge probe then holds 10 of 10 steps.
 tools/ieva_wrf_oracle grades the kernel against WRF's routine with the
 same two corrections; unmodified WRF differs only in the columns whose
-boundary terms are active.  Everything else is WRF's arithmetic operator
-for operator (kernels/ieva.cu).
+boundary terms are active.  Under strict numerics (``--numerics strict``,
+``GPUWM_WRF_EXACT=1``) everything else is WRF's arithmetic operator for
+operator (kernels/ieva.cu).
+
+(5) FAST NUMERICS, THE DEFAULT, CORRECTS TWO WRF DEFECTS
+(:func:`flux_form`; CHANGELOG 3.0.16).  WRF's
+``CALC_MUT_NEW`` sums ``divv = msftx*div/rdnw`` with ``rdnw < 0`` and then
+subtracts the sum, so its column-mass estimate moves against the one the
+acoustic step makes (``advance_mu_t`` adds ``sum dnw*msftx*msfty*div +
+mu_tend``); the default adds it, with both map factors and ``rmu_t``, and
+leaves the forced frame row to ``rmu_t`` as the acoustic step does.  WRF's
+s/u/v/w solves solve for the coupled increment with coefficients divided
+by each row's own new mass, so under the hybrid coordinate the flux a
+level passes up is not the flux the next level receives, and the theta
+and scalar rows leave out the map factor their update multiplies by: the
+column total of what is a pure vertical redistribution drifts.  The
+default rows solve for the new value with each row multiplied through by
+its new mass (and the map factor) and return the explicit tendency minus
+the divergence of the upwind face fluxes of that solution, so every face
+flux leaves one level and enters the next.  With sigma levels and no map
+factor the two systems are the same to rounding.
 """
 
 from __future__ import annotations
@@ -93,6 +112,7 @@ import numpy as np
 
 from woof.core import constants as c
 from woof.core.acoustic import _boundary_forced as _forced
+from woof.core.acoustic import _mass_w_boundary_zone
 from woof.wrf_exact import ENABLED as WRF_EXACT
 from woof.core.ieva_constants import IEVA_LEVEL_TIERS, level_tier  # noqa: F401
 from woof.core.kernels import get_kernel_int_defines
@@ -117,6 +137,24 @@ R4CMX = np.float32(np.float32(1.0)
 #: WRF's ``t0`` (module_model_constants), the offset of ``t_2 = theta -
 #: t0``, the variable WRF's theta column solve reads.
 THETA_OFFSET = np.float32(c.T0)
+
+#: A test's answer for :func:`flux_form` (True or False), or None: not a run
+#: option.  tests/test_zadvect_implicit.py grades WRF's rows and
+#: tests/test_ieva_flux_form.py the corrected ones in one process.
+_FLUX_FORM = None
+
+
+def flux_form() -> bool:
+    """Whether this process runs declared difference (5): the sign-corrected
+    column-mass estimate and the conservative flux rows.  Fast numerics, the
+    default, does; strict numerics and ``GPUWM_WRF_EXACT=1`` promise WRF's
+    words and keep WRF's routines."""
+    if _FLUX_FORM is not None:
+        return _FLUX_FORM
+    if WRF_EXACT:
+        return False
+    from woof import numerics
+    return numerics.mode() != "strict"
 
 _TPB = 128
 
@@ -221,7 +259,10 @@ def stage_face_masses(state, cfg, mu):
 
 
 def column_mass_new(state, cfg, mut, mut_old, dt: float):
-    """WRF ``CALC_MUT_NEW``: ``mut_old - dt * sum_k divv(k)``."""
+    """WRF ``CALC_MUT_NEW`` under strict numerics: ``mut_old - dt *
+    sum_k divv(k)``.  Fast numerics integrates as ``advance_mu_t``
+    does, ``mut_old + dt*(msft**2 * sum_k dnw(k)*div(k) + rmu_t)``, with the
+    forced frame row advanced by ``rmu_t`` alone (declared difference (5))."""
     nz, ny, nx = state.p.shape
     mux, muy = stage_face_masses(state, cfg, mut)
     out = state.scratch((ny, nx), "ieva_mut_new")
@@ -232,7 +273,9 @@ def column_mass_new(state, cfg, mut, mut_old, dt: float):
          cp.ascontiguousarray(muy), state.c1h, state.c2h, state.rdnw,
          mut_old, state.msft, state.msfu, state.msfv_inv if WRF_EXACT else state.msfv,
          rdx, rdy, DTYPE(dt), DTYPE(1.0), np.int32(state.has_msf),
-         out, np.int32(nz), np.int32(ny), np.int32(nx)))
+         out, state.dnw, state.rmu_t,
+         np.int32(_mass_w_boundary_zone(cfg)), np.int32(flux_form()),
+         np.int32(nz), np.int32(ny), np.int32(nx)))
     return out
 
 
@@ -306,6 +349,7 @@ def solve_theta(state, cfg, ctx: DynamicsSplit) -> None:
         (state.rth_t, state.thp0, state.thb, np.int32(_base_mode(state.thb)),
          THETA_OFFSET, ctx.wwI, state.c1h, state.c2h, ctx.mut_old,
          ctx.mut_new, state.rdnw, ctx.dt, DTYPE(1.0), DTYPE(0.0),
+         state.msft, np.int32(state.has_msf), np.int32(flux_form()),
          np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
@@ -323,7 +367,7 @@ def solve_u(state, cfg, ctx: DynamicsSplit) -> None:
          ctx.mut_old, ctx.mut_new, state.rdnw, state.msfu, ctx.dt,
          DTYPE(1.0), DTYPE(0.0), DTYPE(0.5), np.int32(state.has_msf),
          np.int32(periodic), np.int32(f_lo), np.int32(f_hi),
-         cp.ascontiguousarray(face), np.int32(old),
+         cp.ascontiguousarray(face), np.int32(old), np.int32(flux_form()),
          np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
@@ -341,7 +385,7 @@ def solve_v(state, cfg, ctx: DynamicsSplit) -> None:
          ctx.mut_old, ctx.mut_new, state.rdnw, state.msfv, ctx.dt,
          DTYPE(1.0), DTYPE(0.0), DTYPE(0.5), np.int32(state.has_msf),
          np.int32(periodic), np.int32(f_lo), np.int32(f_hi),
-         cp.ascontiguousarray(face), np.int32(old),
+         cp.ascontiguousarray(face), np.int32(old), np.int32(flux_form()),
          np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
@@ -377,7 +421,7 @@ def solve_w(state, cfg, ctx: DynamicsSplit) -> None:
          rdx, rdy, ctx.dt, DTYPE(c.G), DTYPE(1.0), DTYPE(0.0), DTYPE(0.5),
          np.int32(state.has_msf), np.int32(not _periodic_x(cfg)),
          np.int32(not _periodic_y(cfg)),
-         np.int32(legacy(cfg)),
+         np.int32(legacy(cfg)), np.int32(flux_form()),
          np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
@@ -417,4 +461,5 @@ def solve_scalar(state, tend, q_old, wwI, mu_old, mu_new, dt: float,
          cp.ascontiguousarray(mu_old, dtype=DTYPE),
          cp.ascontiguousarray(mu_new, dtype=DTYPE),
          state.rdnw, DTYPE(dt), DTYPE(1.0), DTYPE(0.0),
+         state.msft, np.int32(state.has_msf), np.int32(flux_form()),
          np.int32(nz), np.int32(ny), np.int32(nx)))

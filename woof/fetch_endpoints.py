@@ -201,17 +201,18 @@ class Endpoint:
     transfer_rank: int = 0
     layouts: tuple = field(default=(), hash=False)
     #: An archive that takes a cycle some hours after it runs (its layout row's ``available_after_hours``): it does
-    #: not cover a younger cycle.  THE BREAKAGE THIS PREVENTS (WOOF production run_6452d3110cf0705f, 2026-10-26):
+    #: not cover a younger cycle.  THE BREAKAGE THIS PREVENTS (a recorded run, 2026-10-26):
     #: GFS 06Z asked for at 07:29Z, before it posted, ended on NCAR GDEX's 404, an archive about two days behind.
     available_after_hours: float | None = None
     key_rewrite: tuple[str, str] | None = None
     #: The cycles this host holds, ``(first, end)`` as ``YYYY-MM-DDTHH``,
-    #: end exclusive (a host row's ``cycle_window``).  A cycle outside it
+    #: end exclusive, ``None`` for a host that holds every later one (a host
+    #: row's ``cycle_window``).  A cycle outside it
     #: is not asked of this host.  THE BREAKAGE THIS PREVENTS: the public
     #: RRFS retrospectives sit in three season folders (summer 2023, winter
     #: 2023-24, spring 2024) of one bucket, and a cycle asked of the wrong
     #: folder is a 404 that reads as a missing cycle.
-    cycle_window: tuple[str, str] | None = None
+    cycle_window: tuple[str, str | None] | None = None
 
     @property
     def host(self) -> str:
@@ -263,9 +264,10 @@ class Endpoint:
 
     def supports_cycle(self, cycle: datetime) -> bool:
         stamp = cycle.strftime("%Y-%m-%dT%H")
-        if self.cycle_window is not None and not (
-                self.cycle_window[0] <= stamp < self.cycle_window[1]):
-            return False
+        if self.cycle_window is not None:
+            first, end = self.cycle_window
+            if stamp < first or (end is not None and stamp >= end):
+                return False
         return not self.layouts or any(
             stamp >= row["record_start"] and
             (not row.get("cycle_until") or stamp < row["cycle_until"])
@@ -1061,7 +1063,7 @@ def throttled(endpoint: Endpoint, error: BaseException) -> Throttle | None:
 
     The Rust backbone's answer has no body, so a row's ``codes`` cannot be
     read from it and its status alone counts.  The breakage this prevents
-    (WOOF 2026-10-29, run_19793057ff2979e3): every IFS 0.1-degree file
+    (WOOF 2026-10-29, the recorded run): every IFS 0.1-degree file
     moves through the backbone, so ECMWF's AWS mirror's 503 SlowDown was
     asked 5 times in 30 s and refused instead of being waited out on the
     host's own row.

@@ -127,10 +127,19 @@ def stored(frame: Path, out: Path) -> Path | None:
 def write_series(out: Path, *, say=print) -> dict:
     """Each fixed grid's point-forecast time series under a view's store ``out`` (``<out>/<dNN>/series.wser``,
     :func:`woof.soundings.write_series`): called once the view's frames are all stored. Returns a receipt (rows per
-    grid, seconds) or why none was written; never raises (readers use the hourly files)."""
+    grid, seconds) or why none was written; never raises (readers use the hourly files).
+
+    A live draw (WOOF_HEX_LIVE_DRAW=1, set by the live drawers on each draw while the forecast runs: first_look.py
+    and the WOOF worker's) is not the view's end and folds nothing; the products pass after the forecast writes each
+    series once. THE BREAKAGE THIS PREVENTS (a recorded run, 24 h 128 -> 2 km zoom globe, 97 frames,
+    2026-11-15): every live draw rewrote each view's whole series on every core after the frame's last map, the
+    globe's growing from 0.3 GB and 10 s to 4.6 GB and 55 s by the 32nd frame, so each draw held its slot longer as
+    the run went; draws side by side raced on the same file ("series not written: ... No such file or directory")."""
     started = time.monotonic()
     if not enabled():
         return {"files": 0, "skipped": "WOOF_COLUMNS=off"}
+    if os.environ.get("WOOF_HEX_LIVE_DRAW") == "1":
+        return {"files": 0, "skipped": "a live draw: the products pass writes the series"}
     if not Path(out).is_dir():
         return {"files": 0, "skipped": "no column store"}
     try:

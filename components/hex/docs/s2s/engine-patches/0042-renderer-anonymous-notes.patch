@@ -1,0 +1,133 @@
+0042 (hex 0.7.7): the renderer's notes and fitted-scales "why" texts name no recorded run.
+
+The same text change as gpuwm 3.0.15's renderer, carried onto public 724766daf + 0001-0041: comments, test comments
+and the "why" strings of rustwx-products/data/fitted-scales.json in 12 files under tools/rustwx/crates (rustwx-products,
+rustwx-render, rw-mpas, rw-simradar, rw-wrfbatch). A run's id becomes "the recorded run", "a recorded run" or "a trial
+run". No code, value or test assertion changes.
+
+It is written as git binary deltas so that the removed text is not carried in this file. Apply it with `git apply`
+(tools/build_s2s_diagnostics.sh does); git checks each file's preimage by its full blob id before writing.
+
+diff --git a/tools/rustwx/crates/rustwx-products/data/fitted-scales.json b/tools/rustwx/crates/rustwx-products/data/fitted-scales.json
+index cef7f5f472fe7b7dbc94bf5f81312c32e326ce47..67be036a196bd627ad51907ec841be2872e0c3fa 100644
+GIT binary patch
+delta 74
+zcmbQL{6=Ym1CL-ydA>qXYI1&2N@|KiQE6WB<{};rMuC!yR21ROeY~t#M3?iuV*&u;
+C$Qr-^
+
+delta 115
+zcmaE(G*x+n1CLR-zrUM8QE6U$T9UD$VWL^8sYPmvp-EDTLSkMDSi&^X*ucOb$t2an
+z)YRNE*>H0p4+o<NNQ;qyshNdIs;Rkwg_)^=S=#1IURJ0~Qj$Sxl7(rSv5}EQl9Bo5
+II=**I0OPVD=>Px#
+
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index 21fc85bb1f32a4a1f9de2e4e6addbd700afae81a..eb68633d6c30fefb4a02621ec317681a3995051c 100644
+GIT binary patch
+delta 153
+zcmZ3njpy@Lo`x-qb7KWcGEx<aQj_zGQc_bCic0ggZ;WMh<`Yg-$jvXy%u81=Ha1qs
+zRY)(&OxdoO!)V6Mmx!vopq$a84bzk}e;K2tFodUDOE6hrh_<&&Fl}#_U|z@s0ME@f
+A$^ZZW
+
+delta 186
+zcmeyom1o5^o`x-qb7Mt{O7r543{1@|Oj1qF4J^z|4b0NEuZ?AN=9~UNoJkTQpOj>f
+znq*;`W^80+kz{1PojHfmj9W6?-``CEtA6)#Mvpe^M$iAt7%hd>)ahIjOcr37R3j5h
+aOAB+;M8l*c6B7%A_8<wS?LiXE3z-1=xHj?t
+
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 4c9d6ca33e673e3c0139cc12d6cf7673af014495..ea592e44a3eaa7b49bd25d3961f3fd569c5c92fa 100644
+GIT binary patch
+delta 36
+rcmZ4Uo_FDU-i8*&7N#xC`3Zc93Pq{O`9&$IDGEiUdD}Y@m{r694&@Di
+
+delta 47
+zcmZ4Zo_EcA-i8*&7N#xC`3aKY{{C(XMWuQ1DX9j@=BAeBrb$VL=7uH)+iMe;Rm1_I
+C$`5}4
+
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index 04a9d82c38c4bcadfd49d98e064bfa7323bb1dfe..f9224560a63f291c53bb1e32a9fe51e73b26e87b 100644
+GIT binary patch
+delta 33
+pcmX@UkZsRGwhdG2_!1S0Qj_zGQc_bCic0gE*Vb)cTgNCR1OW4b4V?f0
+
+delta 44
+zcmdn9knQ+FwhdG2B*Xpv-4u#S^Wsxd4U)}GEzM1nk_^oaO$?eB)oou?$0#KP0C?LE
+AkpKVy
+
+diff --git a/tools/rustwx/crates/rustwx-render/src/theme.rs b/tools/rustwx/crates/rustwx-render/src/theme.rs
+index 7a2a830c787802fed34026bad093acd5ac2662ae..22e577fd12fea8747b086b84978c051642e9ca4a 100644
+GIT binary patch
+delta 44
+qcmca~n03=()(!P7+=&V$MVW~?3Pq)Pn`gC5n~f~6-CKdN-4Ot;>=Ew(
+
+delta 76
+zcmdmVnDx?O)(!P7(#eT=iA9wPMWuQ1#s<d5rY5N-hRI2$mMO^=o4Z=3&Bmu-yS4&j
+GyCVQqzZ$y$
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/convert.rs b/tools/rustwx/crates/rw-mpas/src/convert.rs
+index 408b40dc0cdb732d1818a3527f0b51d42213678e..3c3e3d10bd37bcd0a3c0ae7dbc1bf04ffd49daf1 100644
+GIT binary patch
+delta 74
+zcmaF5gXQK9mJLtj1WGbe6^c@m^NUhaQxu9y^EUsGTP%wqI(fZKDTd%?3tQd$0F6B!
+ABLDyZ
+
+delta 86
+zcmcb)gXQTCmJLtjM2brD;w=*m%q`85j8ZL=EmDn44L5(0TPzEfF*h_$woEm&G&D9e
+kGf6ctn!Mbm6fBW!Xkd|QU}Bk;nw(^klwz=1$5!_~07DNQmjD0&
+
+diff --git a/tools/rustwx/crates/rw-mpas/src/fieldmap.rs b/tools/rustwx/crates/rw-mpas/src/fieldmap.rs
+index ca33219e41adc4ff94b00dc3147bf4328e2839ac..5f003cd7dd4588761c74643758098c6173dc3be5 100644
+GIT binary patch
+delta 31
+ncmdnIg=zg3rVah|0wo!#3Pq{O`9&$IDGEiUd7Bs4Pmlrt*Xa#9
+
+delta 35
+rcmZ3#g=zB^rVah|B1NTn@s^1O=9XqjMyZy`7O6(2hMVWtPmlrt`N0he
+
+diff --git a/tools/rustwx/crates/rw-simradar/src/main.rs b/tools/rustwx/crates/rw-simradar/src/main.rs
+index e53539328630a594242068f55b1b5a591d7d8b4b..ac71e7a6f832ff3bf2c7dd2622e8e45492f51dc0 100644
+GIT binary patch
+delta 29
+kcmeA@$kcR@X@d_ZU!p=$YI1&2N@|KiQEA@hR8EcQ0HjL_#{d8T
+
+delta 40
+vcmZoV$kcm~X@d`^WVpY-n?g}(Uc70Fg_()DsaZ;*xv6=Qx#{L8PL1gR60Z!a
+
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs b/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs
+index 4d17fc052151acc82dab039ff022c3ec50547a21..de0cbc9fc9ad60b4ab26b66df347ff9097bc6a19 100644
+GIT binary patch
+delta 29
+lcmaF!gZbeP<_$k>`4Sb1Qj_zGQc_bCic0e~3)w~O0|3`b4G{nU
+
+delta 40
+wcmaF(gZa%5<_$k>CByyw-4u#S^Wx1C4N?p((<}^(QZ18`%#t^=+ePgI0AZ33asU7T
+
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs b/tools/rustwx/crates/rw-wrfbatch/src/hubwind_products.rs
+index 4b579695e70e0c7a0f673a8611906270222d010d..d40eeb311086eea564e741c3cc2ff07c05f63e6e 100644
+GIT binary patch
+delta 31
+ncmcb6o%!Z<<_&Wt1xhkf6^c@m^NUhaQxu9y^EPjk)VTxz;I$2U
+
+delta 35
+rcmcb4o%!x{<_&WtMT$!E;!O<AEDVfIjZ91oO-&M0EjO=~)VTxz_|6Qj
+
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index feead10169c2b539f4eb3c96b9ede8869c61a020..ae8367573f20104dc6e06d7b2407272671dccde5 100644
+GIT binary patch
+delta 37
+rcmZ26k9WpA-i9rVk1V(o6-tUS6LS=bO7q(PS}+1J)Aqj>%-UiAAq5Vu
+
+delta 53
+zcmbO+k9Wm9-i9rVk1V8<6Y~;_Diw-K^WrTN4a_agl8jO<lPyw>Oby%LS}+1J)AqL(
+H%-UiA8$A;U
+
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index d3938bb22029ee94b16d4b83cea69462a38258b6..f038aaee42c6f2aa10d4bf57546f8cd0c0470e54 100644
+GIT binary patch
+delta 67
+zcmezLRrKyx(S|LI_Pzoo8L0|Ismb|8DXA$6MWuP|!M=>!gMFFIPw*w8N~{!RZeJ<N
+LvVEl}t7j?znyndF
+
+delta 88
+zcmccnRrJ$W(S|LI_P!!TrFrqmhDND|sRri824<!vW=SUP{=SUc{e79tPskS(<)@S;
+nmt^MWDS%a4niv|Tr6pMyn<bl>rW&_T5oHEqmhDqSSv^w$iOe1M
+

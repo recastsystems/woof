@@ -124,13 +124,21 @@ def request_for_inputs(*, override=None, members=None, keep_member_files=None):
 
 @contextmanager
 def production_run_scope(request, *, output_directory, session_factory=None, input_provider=None,
-                         restart_roster=None):
+                         restart_roster=None, render_products=None):
     if request is None:
         if restart_roster is not None:
             raise ValueError("--restart-roster requires an ensemble request")
         yield None
         return
     request = EnsembleRequest.from_mapping(request)
+    # The door's --products: `none` draws no map, the ensemble's own included (production.ensemble_maps_off).
+    maps_off = str(render_products or "").strip().lower() == "none"
+    # `experimental` among them adds the ensemble's experimental winter types (production.products_experimental).
+    from woof.ensemble.production import products_experimental
+    experimental = products_experimental(render_products)
+    # `percentile` among them adds the ensemble percentile maps (production.products_percentile).
+    from woof.ensemble.production import products_percentile
+    percentile = products_percentile(render_products)
     existing = current_session()
     if existing is not None:
         if restart_roster is not None and existing.restart_roster != Path(restart_roster):
@@ -142,6 +150,10 @@ def production_run_scope(request, *, output_directory, session_factory=None, inp
                     or (existing.input_provider is not None and existing.input_provider is not input_provider)):
                 raise ValueError("nested recipe forecast already has another member input owner; replacing it would run a different prepared trajectory")
             existing.input_provider = input_provider
+        if maps_off:
+            existing.render_products = "none"
+        elif experimental or percentile:
+            existing.render_products = render_products
         yield existing
         return
     if session_factory is None:
@@ -149,7 +161,9 @@ def production_run_scope(request, *, output_directory, session_factory=None, inp
         session_factory = PreparedEnsembleSession
     session = session_factory(request, output_directory=output_directory,
         **({} if input_provider is None else {"input_provider": input_provider}),
-        **({} if restart_roster is None else {"restart_roster": restart_roster}))
+        **({} if restart_roster is None else {"restart_roster": restart_roster}),
+        **({"render_products": "none"} if maps_off
+           else {"render_products": render_products} if experimental or percentile else {}))
     with ensemble_scope(session):
         yield session
 

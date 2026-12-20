@@ -29,7 +29,7 @@ fn main() -> R<()> {
         return Err("invalid trajectory request".into());
     }
     for pair in r.frames.windows(2) { if pair[0].valid>=pair[1].valid { return Err("frames must have unique ordered UTC times".into()); } }
-    rayon::ThreadPoolBuilder::new().num_threads(r.threads).build_global()?;
+    rustwx_render::threads::pool_builder().num_threads(r.threads).build_global()?;
     let mesh=read_mesh_coordinates(&r.mesh,None)?;
     let cells:Vec<u32>=(0..mesh.n_cells() as u32).collect();
     let mut center=r.initial_center;let mut rows=Vec::new();

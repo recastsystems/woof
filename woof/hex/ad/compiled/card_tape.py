@@ -159,7 +159,16 @@ class CardTapeStepEngine(NativeCompiledAdjointEngine):
 
     def reset_step(self) -> None:
         """Clear a finished step; the rules, the mesh tables and the memory pool stay."""
-        if not self.strict_card or self.active or self.tl_active or self._offload_ops:
+        if not self.strict_card:
+            if self._offload_dir or self._keep_offload_descriptors:
+                raise RuntimeError("reset_step cannot recycle disk or retained snapshots")
+            # The base engine owns the host snapshot and token caches. A completed
+            # reverse pops the launch closures before those buffers may be reused.
+            super().reset_step()
+            self.card_snap_hits = self.card_snap_bytes_total = self._budget_check_counter = 0
+            self.hoisted_hits = 0
+            return
+        if self.active or self.tl_active or self._offload_ops:
             raise RuntimeError("reset_step needs a finished strict_card step")
         for finalizer in self._finalizers:
             finalizer.detach()

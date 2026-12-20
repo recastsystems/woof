@@ -64,7 +64,15 @@ def test_tile_ring_is_once_per_grid_never_per_buffer(monkeypatch):
     cfg = _config()
     off = autoplan.footprint_for(cfg)
     on = autoplan.footprint_for(replace(cfg, use_adaptive_time_step=True))
-    assert off is autoplan.FOOTPRINTS[autoplan.rung_of(cfg)]
+    # The table row, without the RRTMGP transient this configuration does
+    # not run (bff22a517a); with RRTMGP selected it is the row itself.
+    # The host store is counted by array, so on this 8 x 6 grid, where the
+    # staggered faces weigh, it stands above the row's figure.
+    for config, changes in ((cfg, dict(rrtmgp=False)), (_config(ra_physics=4), {})):
+        got, row = autoplan.footprint_for(config), autoplan.FOOTPRINTS[autoplan.rung_of(config)]
+        assert got.store_bytes_per_cell >= row.store_bytes_per_cell
+        assert got == replace(row, store_bytes_per_cell=got.store_bytes_per_cell,
+                              source=got.source, **changes)
     for buffers in (1, 2, 4):
         assert on.vram_bytes(500000, buffers) - off.vram_bytes(500000, buffers) == pytest.approx(WRF_CFL_BYTES * autoplan.VRAM_SAFETY)
         assert on.marginal_bytes(500000, buffers) - off.marginal_bytes(500000, buffers) == pytest.approx(WRF_CFL_BYTES * autoplan.VRAM_SAFETY)

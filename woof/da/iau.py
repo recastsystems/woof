@@ -390,6 +390,23 @@ class IauStepTendencies:
         self.scalars = scalars
         self._combined = {}
 
+    def __copy__(self):
+        """The dycore copies the step's tendencies before it converts the physics' dry theta rate to
+        moist theta, and the physics' own held arrays must not change under it."""
+        from copy import copy
+
+        return IauStepTendencies(None if self.base is None else copy(self.base), self.slow, self.scalars)
+
+    @property
+    def rtheta(self):
+        return None if self.base is None else self.base.rtheta
+
+    @rtheta.setter
+    def rtheta(self, value):
+        # add_to_slow adds the base's array, so the converted rate has to be the base's.  Set on this
+        # object alone it was never added: the physics ran as dry rates for the whole window.
+        self.base.rtheta = value
+
     def add_to_slow(self, state) -> None:
         if self.base is not None:
             self.base.add_to_slow(state)
@@ -423,7 +440,7 @@ class IauStepTendencies:
     def __getattr__(self, name):
         base = self.__dict__.get("base")
         if base is None:
-            if name in ("ru", "rv", "rw", "rtheta"):
+            if name in ("ru", "rv", "rw"):
                 return None
             raise AttributeError(name)
         return getattr(base, name)
@@ -438,9 +455,13 @@ class IauForcing:
     loop.
     """
 
-    def __init__(self, state, nodes, *, provenance=None, boundary_rows: int = 1):
+    def __init__(self, state, nodes, *, provenance=None, boundary_rows: int = 1, dry_theta: bool = False):
         if int(boundary_rows) < 1:
             raise IauError(f"boundary_rows {boundary_rows!r} must be at least 1")
+        #: True when the ``thp`` increment is of dry theta (an analysis's T).  On a state that carries
+        #: moist theta each step's rate is then converted at that step's theta and vapour
+        #: (:meth:`carried_rates`), so a resumed window forces what the unbroken one does.
+        self.dry_theta = bool(dry_theta)
         #: Rows from the edge of a specified or nested domain the forcing leaves to the
         #: lateral boundary.  One (the default) is the specified ring, as the physics
         #: couplers exclude it (WRF add_a2a).  The analysis door sets the whole boundary
@@ -527,7 +548,7 @@ class IauForcing:
         xp = np
         if hasattr(state.mup, "__cuda_array_interface__"):
             import cupy as xp  # noqa: N813
-        rates = self.step_rates(weights, dt)
+        rates = self.carried_rates(state, self.step_rates(weights, dt))
         slow, scalars = _couple(xp, state, cfg, rates, boundary_rows=self.boundary_rows)
         self.commit(weights, t0, dt)
         return IauStepTendencies(base, slow, scalars)
@@ -549,6 +570,15 @@ class IauForcing:
                 term = delta * delta.dtype.type(weight / dt)
                 rates[name] = term if name not in rates else rates[name] + term
         return rates
+
+    def carried_rates(self, state, rates: dict) -> dict:
+        """``rates`` with theta's as the state carries theta; unchanged when it carries dry theta."""
+        if (not self.dry_theta or not getattr(state, "use_theta_m", 0)
+                or not ("thp" in rates or "qv" in rates)):
+            return rates
+        from woof.core.theta_m_physics import moist_theta_rate
+
+        return {**rates, "thp": moist_theta_rate(state, rates.get("thp"), rates.get("qv"))}
 
     def commit(self, weights, t0: float, dt: float) -> None:
         """Book one forced domain step: each node's share and the step."""
@@ -894,6 +924,7 @@ class IauSweepLease:
             import cupy as xp  # noqa: N813
         rates = forcing.step_rates(
             weights, dt, window=lambda name, delta: window_of(xp, delta, spec, stagger_variant(name)))
+        rates = forcing.carried_rates(state, rates)
         slow, scalars = _couple(xp, state, cfg, rates, boundary_rows=forcing.boundary_rows,
                                 frame=(spec.cj0, spec.ci0, self.ny, self.nx))
         return IauStepTendencies(base, slow, scalars)

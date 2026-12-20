@@ -255,9 +255,9 @@ def test_install_refuses_regional_ranks_and_the_switch(monkeypatch):
     assert "not installed" in S.install(SimpleNamespace(regional_v841=None, halo_exchanger_v841=None))
 
 
-def test_the_pinned_driver_file_is_the_071_file():
-    """cuda_driver.py stays byte-identical to 0.7.1: woof pins it for the gfs_v17 derivative and the full-step shadow
-    audits it (woof.hex.cuda_fullstep_lts_shadow.NATIVE_DRIVER_SHA256)."""
+def test_the_pinned_driver_file_is_the_audited_file():
+    """cuda_driver.py is the file the full-step shadow audited (woof.hex.cuda_fullstep_lts_shadow.NATIVE_DRIVER_SHA256).
+    woof also pins it for the gfs_v17 derivative; a moved pin there is one log line, not a refusal."""
     import hashlib
     from pathlib import Path
     import woof.hex
@@ -366,3 +366,148 @@ def test_the_per_cell_reference_checks_the_rdzw_length_as_the_fold_does():
     finally:
         S._MAX_KERNEL.pop(device, None)
         S._KERNEL.pop(device, None)
+
+
+@pytest.mark.parametrize("needs", [(1, 3), (1, 1)])
+def test_ranks_use_largest_owned_count_and_publish_each_transport(monkeypatch, needs):
+    """One quiet partition and one convective partition, then both quiet on the same exchangers."""
+    from concurrent.futures import ThreadPoolExecutor
+    from woof.hex.partition_samehost_v841 import SameHostHaloExchanger
+    from woof.hex.mpasphys.samehost_v842 import ThreadComm
+
+    monkeypatch.delenv(S.ENV, raising=False)
+    comms = ThreadComm.world(2)
+
+    class Wire:
+        def exchange(self, rank, label, fields):
+            if label.endswith(":D"):
+                # The old time level for a repeated pass must carry the just-published halo.
+                fields[0][1][:, -1] = 77
+
+    def rank_run(rank):
+        table = SimpleNamespace(rank=rank, n_local_cells=3, n_owned_cells=2)
+        exchange = SameHostHaloExchanger(table, Wire(), expected_sequence="DDDEEDPA")
+        exchange.scalar_comm = comms[rank]
+        counter = SimpleNamespace(config=SimpleNamespace(config_dt=360.0), halo_exchanger_v841=exchange)
+        outer, r0, r1, uh, ww = _arrays()
+        outer[:, -1] = 77
+        seen, agreed = [], []
+
+        def native(*a, **kw):
+            if kw["rk_step"] == 3:
+                for part in range(2):
+                    exchange.round_fct_scale(a[2], a[2], part=part, parts=2)
+            seen.append((kw["rk_step"], a[8], a[4][0, 0], a[5][0, 0], a[2][0, -1]))
+            return _Out(a[3] + 1)
+
+        def count(*a):
+            assert a[-1] == 360.0
+            return needs[rank] if step == 1 else 1
+
+        advance = S.substep_transport(native, counter, need_fn=count, copy=np.copy)
+        for step in (1, 2):
+            exchange.begin_step(step)
+            stage = outer.copy()
+            for rk, dt in enumerate((120.0, 180.0, 360.0), 1):
+                exchange.round_transport(stage)
+                stage = advance(None, None, outer, stage, r0, r1, uh, ww, dt,
+                                config_split_dynamics_transport=True, rdzw=np.ones(2),
+                                halo_exchange=exchange, rk_step=rk).scalars
+            exchange.round_transport(stage)
+            exchange._round("P", [])
+            exchange._round("A", [])
+            exchange.end_step()
+            agreed.append(stage[0, 0])
+        return seen, agreed
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(rank_run, range(2)))
+    n = max(needs)
+    assert answers[0] == answers[1]
+    seen, agreed = answers[0]
+    assert agreed == [3 * n, 3]
+    for i in range(n):
+        left, right = S.density_window(i, n, *_arrays()[1:3])
+        for j, dt in enumerate((120.0, 180.0, 360.0)):
+            assert seen[3 * i + j] == (j + 1, dt / n, left[0, 0], right[0, 0], 77)
+    assert len(seen) == 3 * (n + 1)
+
+
+@pytest.mark.gpu
+def test_courant_excludes_halo_with_full_stride():
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no card")
+    rho = cp.ones((59, 87505), dtype=cp.float32)
+    ww = cp.zeros((60, 87505), dtype=cp.float32)
+    ww[:, 85383:] = 7
+    ww[58, 85382] = 2
+    assert S.substeps_needed(cp, ww, rho, rho, cp.ones(59), 1, owned_cells=85383) == 2
+    assert S.substeps_needed(cp, ww, rho, rho, cp.ones(59), 1) == 7
+
+
+@pytest.mark.gpu
+def test_donor_outflow_counts_all_faces_for_both_planners(monkeypatch):
+    """Each donor loses 0.75 vertically and 0.5 horizontally in a unit step."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no card")
+    monkeypatch.delenv(S.ENV, raising=False)
+    # A periodic strip with one incoming and one outgoing edge per cell.
+    cells, levels = 256130, 59
+    edges = cp.arange(cells, dtype="i4")
+    mesh = SimpleNamespace(
+        n_edges_on_cell=cp.full(cells, 2, "i4"),
+        edges_on_cell=cp.stack((edges, (edges-1) % cells), axis=1),
+        cells_on_cell=cp.stack(((edges+1) % cells, (edges-1) % cells), axis=1),
+        cells_on_edge=cp.stack((edges, (edges+1) % cells), axis=1),
+        edge_sign_on_cell=cp.tile(cp.asarray([1, -1], dtype="f4"), (cells, 1)),
+        dv_edge=cp.ones(cells, "f4"), area_cell=cp.ones(cells, "f4"))
+    rho = cp.ones((levels, cells), "f4")
+    ww = cp.zeros((levels+1, cells), "f4")
+    ww[20:22] = .75
+    uh = cp.full_like(rho, .5)
+    rd = cp.ones(levels, "f4")
+    driver = SimpleNamespace(atmosphere=SimpleNamespace(mesh=mesh, vertical=SimpleNamespace(rdzw=rd)),
+                             config=SimpleNamespace(config_dt=1., config_monotonic=True))
+    schedule = RKSchedule.from_mpas(1., order=2, acoustic_substeps=4)
+    calls = []
+
+    def tracer(*a, **kw):
+        calls.append(a[8])
+        return _Out(a[3])
+
+    advance = S.substep_transport(tracer, driver)
+    q = cp.zeros_like(rho)
+    for rk in schedule.stages:
+        advance(mesh, None, q, q, rho, rho, uh, ww, rk.large_timestep,
+                config_split_dynamics_transport=True, rk_step=rk.stage,
+                config_monotonic=True, config_positive_definite=False, rdzw=rd)
+    assert calls == [.25, .25, .5] * 2
+    assert S.plan(driver, ww, rho, rho, schedule, uh=uh).count == 2
+    # Inflow is never counted. With one outgoing vertical flux of 0.5 the bound is exactly one.
+    ww[20:22] = .5
+    assert S.plan(driver, ww, rho, rho, schedule, uh=-uh).count == 1
+    # Opposite signs on the two interfaces are two simultaneous vertical losses.
+    ww[20] = -.75
+    uh.fill(0.)
+    assert S.plan(driver, ww, rho, rho, schedule, uh=uh).count == 2
+
+
+def test_arwen_rank_installs_transport_when_binding_exchange(monkeypatch):
+    from woof.hex.cuda_driver import CudaDryDycoreDriver, advance_scalar_transport_cuda_v841
+    from woof.hex.drivers.samehost_rank_group_v841 import op_setup_exchange
+
+    monkeypatch.delenv(S.ENV, raising=False)
+    driver = object.__new__(CudaDryDycoreDriver)
+    ctx = SimpleNamespace(table=SimpleNamespace(rank=0), transport=object(), scalar_comm=object(),
+                          stack={"driver": driver, "interior_edge_mask": None})
+    op_setup_exchange(ctx, physics_rounds="DDDEDPA", regional=False)
+    step = driver._step_device_v841.__func__
+    installed = step.__globals__["advance_scalar_transport_cuda_v841"]
+    assert getattr(installed, "native", None) is advance_scalar_transport_cuda_v841
+    assert ctx.exchanger.scalar_comm is ctx.scalar_comm

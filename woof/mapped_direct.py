@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -82,6 +83,8 @@ from woof.ingest.land_state import land_state_context
 from woof.ingest.ruc_soil import preprocess_land_surface_soil
 from woof.ingest.water_temperature import WaterTemperatureStatics
 from woof.mapped_composition import (
+    PostedFrames,
+    posted_composition_bundle,
     MappedSourceBundle,
     _decoder_inventory,
     _path_inventory,
@@ -182,6 +185,21 @@ def _forcing_series(bundle):
         return ordered()
     return tuple(sorted(
         snapshots, key=lambda snapshot: snapshot.valid_time))
+
+
+def under_snow_convention(snapshots, convention):
+    """The series under the config's ``gfs_snow_convention``, and its identity entry.
+
+    The entry is empty unless the start's snow is NCEP's global field, so no
+    other source's preparation identity moves.  A plain tuple of finished
+    snapshots passes through.
+    """
+
+    apply = getattr(snapshots, "with_gfs_snow_convention", None)
+    if apply is None:
+        return snapshots, {}
+    snapshots = apply(convention)
+    return snapshots, snapshots.gfs_snow_binding()
 
 
 def _forcing_valid_times(snapshots) -> tuple:
@@ -477,7 +495,7 @@ def _validate_target_contract(
     d01; every child is built from its parent by the shared native
     hierarchy (``source_hierarchy``), the same code the HRRR door runs
     for ``max_dom = 1..21``.  Refusing a fifth domain named no breakage
-    (WOOF 2026-11-10, run_c8297bf7540c928d: a 9 km -> 40 m five-domain
+    (WOOF 2026-11-10, the recorded run: a 9 km -> 40 m five-domain
     LES ladder from IFS 0.1 deg was refused here after its box was
     rented, while the same ladder runs from HRRR).  What is refused is
     more than WRF's own ``max_domains`` (21), the size of every
@@ -566,6 +584,14 @@ def _validate_target_contract(
     # function answers the question at the frame join.
     dropped = warn_regular_join_drops(
         mapping.get("fields") or (), subject="this mapping")
+    # The same place for a source with no snow at all: said before anything
+    # is fetched or decoded, not found in the forecast.
+    if not {"snow_water_equivalent", "snow_depth"} & set(mapping.get("fields") or ()):
+        from woof.ingest.snow_placement import announce_bare_ground
+        announce_bare_ground(str(mapping.get("name")))
+    if "sea_ice_fraction" not in (mapping.get("fields") or ()):
+        from woof.ingest.snow_placement import announce_open_sea
+        announce_open_sea(str(mapping.get("name")))
     return {
         "status": "PASS",
         "regular_join_dropped_fields": list(dropped),
@@ -755,6 +781,274 @@ def _naive_time(value):
     return moment
 
 
+#: Host bytes one companion-composition valid time holds, and each engine
+#: worker beside it.  Measured on REFS m001 2026-12-08T06Z f000 (the RRFS
+#: CONUS companion decoded whole, a 240 x 220 target box) through
+#: ``woof source-intermediate``: maximum resident set 11,299,884, 11,442,168
+#: and 11,057,932 kB with 1, 4 and 8 workers, so the valid time is the price
+#: and a worker adds little;
+#: the worker price is kept at a quarter GiB as a margin.
+COMPANION_TIME_BASE_BYTES = 12 * 1024**3
+COMPANION_WORKER_BYTES = 256 * 1024**2
+
+
+def companion_compose_workers(requested=None, *, available_bytes=None,
+                              cpus=None) -> int:
+    """Engine workers for one valid time of a companion composition.
+
+    ``--preprocess-workers`` wins when it is given.  Otherwise the count is
+    what the host's headroom holds: the share of available memory the
+    preparation workers take (``WORKER_MEMORY_SHARE``), less one valid
+    time's resident composition, divided by one worker's price, and never
+    more than the cores this process may run on, nor fewer than one.
+    """
+
+    from woof.ingest.preparation_workers import (
+        WORKER_MEMORY_SHARE, cpu_budget, host_available_bytes)
+
+    if requested is not None:
+        return max(1, int(requested))
+    cores = cpu_budget()["available_cpus"] if cpus is None else int(cpus)
+    available = host_available_bytes() if available_bytes is None else available_bytes
+    if available is None:
+        return max(1, min(cores, 4))
+    spare = int(available * WORKER_MEMORY_SHARE) - COMPANION_TIME_BASE_BYTES
+    return max(1, min(cores, spare // COMPANION_WORKER_BYTES))
+
+
+def companion_compose_plan(leads, requested=None, *, available_bytes=None,
+                           cpus=None) -> tuple[int, int]:
+    """``(valid times composed at once, engine workers each)`` for a companion composition.
+
+    As many valid times run side by side as the host's headroom holds at one
+    valid time's price (and no more than the leads or the cores); the cores
+    are then shared among them, each engine taking the workers its share of
+    the headroom holds (:func:`companion_compose_workers`), or the
+    ``--preprocess-workers`` count when it is given.  A host whose headroom
+    holds one valid time composes them one after another.
+    """
+
+    from woof.ingest.preparation_workers import (
+        WORKER_MEMORY_SHARE, cpu_budget, host_available_bytes)
+
+    cores = cpu_budget()["available_cpus"] if cpus is None else int(cpus)
+    available = host_available_bytes() if available_bytes is None else available_bytes
+    if available is None:
+        return 1, (max(1, int(requested)) if requested is not None
+                   else max(1, min(cores, 4)))
+    slots = int(available * WORKER_MEMORY_SHARE) // (
+        COMPANION_TIME_BASE_BYTES + COMPANION_WORKER_BYTES)
+    concurrent = max(1, min(int(leads), int(slots), cores))
+    workers = companion_compose_workers(
+        requested, available_bytes=available // concurrent,
+        cpus=max(1, cores // concurrent))
+    return concurrent, workers
+
+
+def _companion_roles(composition) -> frozenset[str]:
+    """The supplement roles whose files are a companion source's: its levels
+    are stacked onto the primary's columns, time by time."""
+
+    document = json.loads(Path(composition).read_text(encoding="utf-8"))
+    return frozenset(
+        str(binding["data_role"])
+        for binding in (document.get("field_sources") or {}).values()
+        if isinstance(binding, dict) and "companion" in binding)
+
+
+def _companion_lead_batches(composition, primary, supplements, input_manifest):
+    """``[(lead, primary, supplements)]`` per valid time, or ``None``.
+
+    Only for a composition that stacks a companion source's levels onto the
+    primary's columns (``woof.source_intermediate._declares_companion``)
+    over a fetch whose manifest names every primary file's lead, with two
+    leads or more.  Breakage it prevents: one engine process decodes the
+    companion on its whole grid for every valid time its files carry and
+    holds them all to the end of the compose, so ``woof go --source
+    rrfs-ens`` on a 200 x 160 3 km domain peaked at 47.5 GB over f000-f003
+    and a 30 GB host stopped it (exit -9), where ``woof source-intermediate``
+    composes the same member one valid time per process at 11.4 GB.
+
+    A file's lead is its fetch row's, found by path, or by the SHA-256 the
+    input manifest binds it to when the preparation reads a verified copy
+    (the member tree ``woof-member-prep`` publishes beside the fetch).  A
+    supplement file with no lead is read by every batch.
+    """
+
+    from woof.source_intermediate import _declares_companion
+
+    if not _declares_companion(composition):
+        return None
+    primary = [Path(path).resolve() for path in primary]
+    if not primary:
+        return None
+    # The fetch that downloaded the files: the nearest folder above them
+    # whose manifest names their leads.
+    fetch_root = next((folder for folder in primary[0].parents
+                       if (folder / _FETCH_MANIFEST_NAME).is_file()), None)
+    if fetch_root is None:
+        return None
+    fetched = json.loads((fetch_root / _FETCH_MANIFEST_NAME).read_text(encoding="utf-8"))
+    by_path: dict[Path, int] = {}
+    by_digest: dict[str, set[int]] = {}
+    for entry in fetched.get("files") or ():
+        if not isinstance(entry, Mapping) or entry.get("lead") is None:
+            continue
+        if entry.get("relpath"):
+            by_path[(fetch_root / str(entry["relpath"])).resolve()] = int(entry["lead"])
+        if entry.get("sha256"):
+            by_digest.setdefault(str(entry["sha256"]), set()).add(int(entry["lead"]))
+    manifest_path = Path(input_manifest).resolve()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    rows = list(manifest.get("primary_files") or ())
+    for role_rows in (manifest.get("supplements") or {}).values():
+        rows += list(role_rows or ())
+    digests = {(manifest_path.parent / str(row["path"])).resolve(): str(row.get("sha256"))
+               for row in rows if isinstance(row, Mapping) and "path" in row}
+
+    def lead_of(path):
+        path = Path(path).resolve()
+        if path in by_path:
+            return by_path[path]
+        leads = by_digest.get(digests.get(path, ""), ())
+        return next(iter(leads)) if len(leads) == 1 else None
+
+    primary_leads = {path: lead_of(path) for path in primary}
+    if any(lead is None for lead in primary_leads.values()):
+        return None
+    held = sorted(set(primary_leads.values()))
+    if len(held) < 2:
+        return None
+    supplement_leads = {Path(path).resolve(): lead_of(path)
+                        for paths in supplements.values() for path in paths}
+    return [(lead,
+             [path for path in primary if primary_leads[path] == lead],
+             {role: [Path(path) for path in paths
+                     if supplement_leads[Path(path).resolve()] in (None, lead)]
+              for role, paths in supplements.items()})
+            for lead in held]
+
+
+def _side_by_side(calls, concurrent: int, *, discard) -> list:
+    """The results of ``calls`` in their order, ``concurrent`` at once.
+
+    When one fails the others are waited for, what they made is handed to
+    ``discard``, and the first failure is raised.
+    """
+
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    made, failure = [], None
+    with ThreadPoolExecutor(max_workers=max(1, int(concurrent)),
+                            thread_name_prefix="companion-lead") as pool:
+        futures = [pool.submit(contextvars.copy_context().run, call)
+                   for call in calls]
+        for future in futures:
+            try:
+                made.append(future.result())
+            except BaseException as error:  # noqa: BLE001 - re-raised below
+                failure = failure or error
+    if failure is not None:
+        for result in made:
+            discard(result)
+        raise failure
+    return made
+
+
+class _LeadBatchFrames(PostedFrames):
+    """A lead-batched decode's frames; closing them removes the batch manifests."""
+
+    def __init__(self, valid_times, where, scratch):
+        super().__init__(valid_times, lambda index: where[index])
+        self._scratch = scratch
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            shutil.rmtree(self._scratch, ignore_errors=True)
+
+
+def _decode_companion_by_lead(batches, *, composition, mapping, supplements,
+                              provenance, contributing, decoders,
+                              input_manifest, input_manifest_sha256,
+                              output_root, grids, workers, source_format,
+                              concurrent=1):
+    """Compose one valid time per engine process; the bundle one decode returns.
+
+    Each lead is composed under its own sub-manifest (the same author the
+    whole window's manifest came from, with the same member binding), and
+    the batches are merged by :func:`posted_composition_bundle` against the
+    window's sealed manifest, as an as-posted preparation merges its lead
+    batches.
+    """
+
+    from woof.mapped_authoring import author_input_manifest
+
+    manifest = json.loads(Path(input_manifest).read_text(encoding="utf-8"))
+    member = ({"member": manifest["member"],
+               "member_identity": manifest["member_identity"]}
+              if "member" in manifest else {})
+    scratch = Path(output_root).parent / f".lead-batches-{uuid.uuid4().hex[:8]}"
+    scratch.mkdir(parents=True, exist_ok=True)
+    def decode_one(batch):
+        lead, primary, lead_supplements = batch
+        authored = author_input_manifest(
+            scratch / f"lead-{lead:03d}.json", mapping_path=mapping,
+            composition_path=composition, primary_files=primary,
+            supplement_files=lead_supplements, provenance_files=provenance,
+            grib1_bridge=decoders.get("grib1_bridge"),
+            grib2_inventory=decoders.get("grib2_inventory"),
+            grib2_dump=decoders.get("grib2_dump"),
+            contributing_mappings=contributing,
+            expected_format=source_format, **member)
+        return decode_composed_source(
+            composition, mapping, primary, lead_supplements, provenance,
+            input_manifest=Path(authored["manifest"]["path"]),
+            input_manifest_sha256=str(authored["manifest"]["sha256"]),
+            contributing_mappings=contributing,
+            grib1_bridge=decoders.get("grib1_bridge"),
+            grib2_inventory=decoders.get("grib2_inventory"),
+            grib2_dump=decoders.get("grib2_dump"),
+            scratch_destination=output_root,
+            atmospheric_grids=grids, workers=workers, lead_batch=True)
+
+    bundles, where, times = [], [], []
+    try:
+        # Each valid time is its own engine process; ``concurrent`` of them
+        # run at once (companion_compose_plan), and the bundles are kept in
+        # lead order whatever order they finish in.
+        bundles = _side_by_side(
+            [functools.partial(decode_one, batch) for batch in batches],
+            concurrent, discard=lambda bundle: bundle.close())
+        for bundle in bundles:
+            frames = bundle.frames
+            decoded = tuple(getattr(frames, "valid_times", None)
+                            or (frame.valid_time for frame in frames))
+            for local, valid_time in enumerate(decoded):
+                where.append((frames, local))
+                times.append(valid_time)
+        steps = {later - earlier for earlier, later in zip(times, times[1:])}
+        if len(times) < 2 or len(steps) != 1 or min(steps).total_seconds() <= 0:
+            raise ValueError(
+                "the lead batches of a companion composition decoded valid "
+                f"times {[str(value) for value in times]}, not one series of "
+                "two or more times on one cadence")
+        frames = _LeadBatchFrames(times, where, scratch)
+        for bundle in bundles:
+            frames.add_part(bundle.frames)
+        return posted_composition_bundle(
+            bundles, frames, input_manifest_path=Path(input_manifest),
+            input_manifest_sha256=str(input_manifest_sha256),
+            supplement_files=supplements, shared_primary=False)
+    except BaseException:
+        for bundle in bundles:
+            bundle.close()
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+
+
 #: The most leads one as-posted batch decodes when its caller names no bound
 #: (:meth:`_PostedMappedSource.through`): six hourly leads is one decode
 #: child per six forcing hours, decoded ahead of the builds that read them.
@@ -781,8 +1075,14 @@ class _PostedMappedSource:
     a batch without that lead decodes it again and keeps only its own
     times (:meth:`_needs_first_lead`).  A supplement role drawn from the
     primary inventory (a source whose own files carry its surface) follows
-    the batch; any other supplement is read whole by every batch and must
-    be there when the first batch is decoded.
+    the batch, and so do a companion source's files, which the route plans
+    lead by lead beside the primary's; any other supplement is read whole by
+    every batch and must be there when the first batch is decoded.
+
+    A companion composition decodes one lead per engine process, as many at
+    once as host memory holds (:func:`companion_compose_plan`).  Breakage it
+    prevents: an engine process holds the companion's whole grid for every
+    valid time its files carry, about 11 GB a lead on the RRFS grid.
 
     At the seal :meth:`finish` authors the window's input manifest through
     the one-shot author (``author_input_manifest``) and returns the bundle
@@ -831,6 +1131,7 @@ class _PostedMappedSource:
         self.primary = tuple(Path(path) for path in primary)
         self.supplements = {role: tuple(Path(path) for path in paths)
                             for role, paths in supplements.items()}
+        self.companion_roles = _companion_roles(composition)
         self.provenance = dict(provenance)
         self.contributing = dict(contributing)
         self.decoders = dict(decoders)
@@ -901,7 +1202,10 @@ class _PostedMappedSource:
         self.planned = {
             (self.fetch_root / str(name)).resolve()
             for name in (*(prep.get("primary_files") or ()),
-                         *(prep.get("supplement_files") or ()))}
+                         *(prep.get("supplement_files") or ()),
+                         *(name for row in prep.get("extra_supplements") or ()
+                           if row.get("role") in self.companion_roles
+                           for name in row.get("files") or ()))}
         if not self.planned:
             raise ValueError(
                 f"{path} names no planned file (prep.primary_files); an "
@@ -1025,6 +1329,14 @@ class _PostedMappedSource:
         inland-water cells and forecast differently by cache state.
         """
 
+        # A whole cycle posts together. Its leads can land one at a time,
+        # but the publication estimate must not truncate the inland mean.
+        # An early five-lead cycle used one time before its scheduled
+        # release and all five afterwards, shifting water by up to 2.72 K.
+        # The reader still waits for and verifies each selected marker.
+        if self.schedule.get("shape") == "whole_cycle":
+            return len(self.leads)
+
         if now is None:
             from datetime import datetime, timezone
 
@@ -1105,6 +1417,14 @@ class _PostedMappedSource:
                 supplements[role] = tuple(
                     path for path in paths if path.resolve() in chosen)
                 continue
+            if role in self.companion_roles:
+                # Planned beside the primary, one set of files per lead.
+                # Read whole, the first batch asked for the companion files
+                # of leads not downloaded yet, and every batch decoded the
+                # companion for the whole window.
+                supplements[role] = tuple(
+                    path for path in paths if self._in_batch(path, leads))
+                continue
             late = [str(path) for path in paths if not self._available(path)]
             if late:
                 raise ValueError(
@@ -1116,6 +1436,38 @@ class _PostedMappedSource:
         return primary, supplements
 
     def _decode_batch(self, start: int, end: int) -> None:
+        started = time.perf_counter()
+        if not self.companion_roles or end == start:
+            parts = [self._decode_leads(start, end, len(self.batches),
+                                        self._engine_workers())]
+        else:
+            # While a forecast holds the card the decode runs under one
+            # process's reserved price (limit_future_decode), one at a time.
+            concurrent, workers = companion_compose_plan(
+                end + 1 - start, self.workers)
+            if self.decode_memory_budget_bytes is not None:
+                concurrent = 1
+            parts = _side_by_side(
+                [functools.partial(self._decode_leads, index, index,
+                                   len(self.batches) + index - start, workers)
+                 for index in range(start, end + 1)], concurrent,
+                discard=lambda part: part.bundle.close())
+        for part in parts:
+            self._keep_batch(part)
+        self.decode_seconds += time.perf_counter() - started
+
+    def _engine_workers(self):
+        """The engine's worker count: a companion's lead is held to what the
+        host's memory holds beside it, every other decode is the caller's."""
+
+        if not self.companion_roles:
+            return self.workers
+        return companion_compose_plan(1, self.workers)[1]
+
+    def _decode_leads(self, start: int, end: int, ordinal: int, workers):
+        """Decode ``leads[start:end + 1]`` in one engine process; nothing of
+        the window's state changes until :meth:`_keep_batch` takes it."""
+
         from woof.mapped_authoring import author_input_manifest
 
         leads = self.leads[start:end + 1]
@@ -1130,10 +1482,9 @@ class _PostedMappedSource:
             member_verification = verify_posted_member_batch(
                 self.fetch_root, leads=(*self.leads[:again], *leads),
                 primary_files=primary, trajectory=self.physical_trajectory())
-        started = time.perf_counter()
         self._scratch.mkdir(parents=True, exist_ok=True)
         authored = author_input_manifest(
-            self._scratch / f"batch-{len(self.batches):03d}.json",
+            self._scratch / f"batch-{ordinal:03d}.json",
             mapping_path=self.mapping, composition_path=self.composition,
             primary_files=primary, supplement_files=supplements,
             provenance_files=self.provenance,
@@ -1163,7 +1514,7 @@ class _PostedMappedSource:
             grib2_dump=self.decoders.get("grib2_dump"),
             scratch_destination=self.output_root,
             atmospheric_grids=self.grids,
-            workers=self.workers,
+            workers=workers,
             # A batch may be one lead; the window's series rules are held
             # over the planned times (prepare_mapped_wrf) and each batch's
             # times are held to them below.
@@ -1181,6 +1532,17 @@ class _PostedMappedSource:
                 f"the lead batch {', '.join(f'f{lead:03d}' for lead in leads)} "
                 f"decoded valid times {[str(value) for value in decoded]}, not "
                 "the ones the posting schedule names for those leads")
+        return SimpleNamespace(
+            start=start, end=end, again=again, bundle=bundle, frames=frames,
+            authored=authored, manifest_path=manifest_path, manifest=manifest,
+            member_verification=member_verification)
+
+    def _keep_batch(self, part) -> None:
+        start, end, again = part.start, part.end, part.again
+        bundle, frames, authored = part.bundle, part.frames, part.authored
+        manifest_path, manifest = part.manifest_path, part.manifest
+        member_verification = part.member_verification
+        leads = self.leads[start:end + 1]
         for local, index in enumerate(range(start, end + 1)):
             self._where[index] = (frames, local + again)
         if again:
@@ -1193,7 +1555,6 @@ class _PostedMappedSource:
         self.frames.add_part(frames)
         self.batches.append(bundle)
         self.batch_leads.append(tuple(leads))
-        self.decode_seconds += time.perf_counter() - started
         # Bind each physical knot to the actual ordinary batch decode. The
         # batch receipt is complete even while later raw leads are absent.
         from woof.ingest.boundary_stream import posted_lead_marker_sha256
@@ -1248,6 +1609,7 @@ class _PostedMappedSource:
 
         return _RegularSnapshots(SimpleNamespace(
             frames=self.frames,
+            contributing_sources=self.batches[0].contributing_sources,
             soil_layer_contract=self.batches[0].soil_layer_contract))
 
     def physical_trajectory(self):
@@ -1505,6 +1867,37 @@ def _seal_posted_mapped(posted_source, *, writer, plan, mapping_contract,
     }
 
 
+#: The outside start's lake-ice choice on a blended start: the GFS route's own default
+#: (woof.case_data.GFS_LAKE_ICE_CHOICES[0], woof.ingest.lake_ice).
+BLEND_OUTSIDE_LAKE_ICE = "observed"
+
+
+def _blend_outside_lake_ice(met, *, grid, lake, dx_m, valid_time):
+    """A blended start's outside (GFS) start with its lakes frozen from the observed daily analysis.
+
+    The GFS route freezes the lakes GFS does not resolve from IMS (woof.ingest.lake_ice); the staged
+    chain that gives a blend its outside start does not.  Breakage it closes: a blend across HRRR's edge
+    in winter started the small lakes beyond HRRR's grid (Canada) open under a frozen landscape, where a
+    plain GFS start of the same domain froze them.  HRRR's own lake ice stays inside, as on an HRRR
+    start.  The provider asks for nothing when the domain has no lake cells and falls back loudly,
+    for this run only, when no analysis can be read.  Returns ``(met, receipt)``."""
+    from dataclasses import replace
+    from woof.ingest.lake_ice import resolve_lake_ice_provider
+    where = f"the blended start's outside {valid_time:%Y-%m-%d %H} UTC"
+    provider = resolve_lake_ice_provider(BLEND_OUTSIDE_LAKE_ICE, valid_time, where=where)
+    lat, lon = grid.latlon_mass()
+    skin = getattr(met, "water_temperature", None)
+    fields, capped, receipt = provider.freeze(
+        met.fields, met.fields["SKINTEMP"] if skin is None else skin, lat=lat, lon=lon,
+        lake_mask=lake, dx_m=dx_m, where=where)
+    if fields is met.fields:
+        return met, receipt
+    changes = {"fields": fields}
+    if skin is not None:
+        changes["water_temperature"] = np.asarray(capped).astype(np.asarray(skin).dtype)
+    return replace(met, **changes), receipt
+
+
 @preprocess_math_call
 class _EarlyInitialDecode:
     """The separate initial analysis, decoded beside the boundary source.
@@ -1552,6 +1945,47 @@ class _EarlyInitialDecode:
             self._stack.close()
 
 
+class _StepClock:
+    """Wall seconds between named marks of one stage, and of parts inside them.
+
+    ``mark(name)`` closes the step that began at the previous mark (or at
+    the clock's start); ``part(name)`` adds a nested span's seconds to a
+    total of its own, so a step can say what inside it took the time.
+    """
+
+    def __init__(self, started: float):
+        self._last = float(started)
+        self.steps: list[dict[str, object]] = []
+        self.parts: dict[str, dict[str, float]] = {}
+
+    def mark(self, name: str) -> None:
+        now = time.perf_counter()
+        self.steps.append({"step": name, "seconds": round(now - self._last, 3)})
+        self._last = now
+
+    @contextlib.contextmanager
+    def part(self, name: str):
+        began = time.perf_counter()
+        try:
+            yield
+        finally:
+            row = self.parts.setdefault(name, {"calls": 0, "seconds": 0.0})
+            row["calls"] += 1
+            row["seconds"] = round(row["seconds"] + time.perf_counter() - began, 3)
+
+    def receipt(self) -> dict[str, object]:
+        return {"steps": list(self.steps), "parts": dict(self.parts)}
+
+    def say(self) -> None:
+        """One line on the preparation's log, so a stopped run still says it."""
+        if not self.steps:
+            return
+        words = ", ".join(f"{row['step']} {row['seconds']:.1f} s" for row in self.steps)
+        parts = "".join(f"; {name} {row['seconds']:.1f} s in {row['calls']} call(s)"
+                        for name, row in self.parts.items())
+        print(f"prepare: start state steps: {words}{parts}", file=sys.stderr, flush=True)
+
+
 def prepare_mapped_wrf(
     *,
     composition: str | Path,
@@ -1581,6 +2015,7 @@ def prepare_mapped_wrf(
     statics_corridor=None,
     as_posted: str | Path | None = None,
     initial_inputs: str | Path | None = None,
+    member_anomaly: str | Path | None = None,
     storm_merge: dict | None = None,
     vortex_init: dict | None = None,
     _source_manifest: str | Path | None = None,
@@ -1889,9 +2324,15 @@ def prepare_mapped_wrf(
     from woof.static.highres_production import (
         load_static_highres, apply_prepared_highres, static_highres_identity)
     static_highres = load_static_highres(experiment_config)
-    from woof.case_data import optional_case_data_from_config, preparation_case_policy
+    from woof.case_data import (
+        gfs_preparation_policy_from_config, optional_case_data_from_config,
+        preparation_case_policy)
     case_data = optional_case_data_from_config(experiment_config)
     case_policy = preparation_case_policy(case_data)
+    # Read here too: the snow water NCEP's global files publish reaches this
+    # route from GDAS, GEFS and every source that borrows it.
+    gfs_snow_convention = gfs_preparation_policy_from_config(
+        experiment_config, case_data)["gfs_snow_convention"]
     from woof.ingest.water_overlay import (
         load_bound_water_overlay, overlay_snapshot_sequence, verify_overlay_sequence)
     water_overlay, water_overlay_binding = load_bound_water_overlay(
@@ -1912,6 +2353,18 @@ def prepare_mapped_wrf(
         exp, "mapped-adapter prepared-cache")
     hierarchy = len(exp.domains) > 1
     initial_request = None
+    # A roster member's large-scale anomaly (woof.ensemble.roster_anomaly),
+    # added to every mapped forcing time it names before real initialization.
+    anomaly = None
+    if member_anomaly is not None:
+        if hierarchy:
+            raise ValueError("a roster member's anomaly is prepared on one domain; "
+                             "a domain tree would start its children unperturbed")
+        if physical_input_store is not None or physical_input_provider is not None:
+            raise ValueError("a roster member's anomaly and a physical member store "
+                             "would both replace the mapped state")
+        from woof.ensemble.roster_anomaly import open_member_anomaly
+        anomaly = open_member_anomaly(member_anomaly)
     storm_merge_binding = storm_merge_evidence = None
     vortex_binding = vortex_evidence = None
     if vortex_init is not None and storm_merge is not None:
@@ -1933,15 +2386,20 @@ def prepare_mapped_wrf(
             raise ValueError("separate initial inputs currently require a complete "
                              "single-domain forcing window; a tree needs the "
                              "analysis propagated into each child's initial state")
-        if as_posted is not None:
-            # Named breakage (2.9.4 rolling, HRRR recipe with --initial-inputs on
-            # the rap-native route): this refusal used to name a tree that was
-            # not there.  The as-posted head binds forcing leads as they post,
-            # so the window the separate start is checked against is not whole.
-            raise ValueError("separate initial inputs need the complete forcing window "
-                             "before the start, and this run fetches its forcing as it "
-                             "posts; run with --whole-cycle to fetch the whole window "
-                             "first")
+        # As posted, a single domain takes its separate start too: the start
+        # state is built from the analysis and the window's first lead (both
+        # down before the preparation starts), the later leads build the
+        # boundary as they post, and nothing reads the whole window first.
+        # Retired guard (2.9.4 refusal "separate initial inputs need the
+        # complete forcing window before the start"): it held every HRRR-
+        # inside start under GFS or ECMWF edges to the window's LAST lead
+        # (a storm-scale ensemble, 10 Dec 2026: a8ifs prepared from 65.2 s
+        # although its start lead and analysis were down by about 10 s).
+        if as_posted is not None and boundary_prestage is not None:
+            # The resident prestage builds every boundary time before it
+            # suspends the analysis; it has no posted window to wait on.
+            raise ValueError("the resident boundary prestage prepares a complete forcing "
+                             "window; run with --whole-cycle to fetch the whole window first")
         if physical_input_store is not None or physical_input_provider is not None:
             # A physical member store replaces every knot's interpolated
             # state, the start included, so the separate analysis would be
@@ -2001,6 +2459,8 @@ def prepare_mapped_wrf(
     if physical_provider is not None:
         if hierarchy:
             raise ValueError("posted physical providers require a single-domain as-posted preparation")
+        from woof.correct_mode import resolution_of
+        physical_provider.physics_mode = resolution_of(cfg).mode
     if physical_input_store is not None or physical_output_store is not None:
         from woof.ensemble.physical_store import NativePhysicalStore
         if hierarchy or physical_input_store is not None and as_posted is not None:
@@ -2050,11 +2510,34 @@ def prepare_mapped_wrf(
 
     posted_source = None
     early_initial = None
+    # A blended start (woof.initial_blend): the inside analysis is decoded
+    # and mapped on the grid with its off-source points clamped onto the
+    # source's inset lattice; the weights are checked before anything is
+    # decoded.  Every other start reads the grid itself.
+    start_blend = None
+    decode_grids = grids
+    if isinstance(initial_request, Mapping) and initial_request.get("blend"):
+        from woof.initial_blend import BlendRefusal, blend_row, check_domain, clamped_grid
+        if hierarchy:
+            raise ValueError("a blended start covers one domain; this configuration has "
+                             f"{len(grids)} grids. Next: start the nested run from one source")
+        row = blend_row(initial_request["blend"])
+        try:
+            weights = check_domain(row, grid, spec_bdy_width=int(cfg.spec_bdy_width))
+        except BlendRefusal as refusal:
+            from woof.ingest.source_coverage import SourceCoverageRefusal
+            raise SourceCoverageRefusal(
+                str(refusal), remedy="remedy: start the run from the boundary source "
+                "(no initial_source), or move the domain under the inside source's grid.") from None
+        map_grid, moved = clamped_grid(row, grid)
+        start_blend = SimpleNamespace(row=row, weights=weights, map_grid=map_grid,
+                                      clamped_points=moved)
+        decode_grids = (map_grid,)
     if initial_request is not None and boundary_prestage is None:
         early_initial = _EarlyInitialDecode(
-            initial_request, output_parent=output_root.parent, grids=grids,
+            initial_request, output_parent=output_root.parent, grids=decode_grids,
             valid_time=exp.start_time, workers=preprocess_workers,
-            decoders=decoders)
+            decoders=decoders, gfs_snow_convention=gfs_snow_convention)
         import atexit
         atexit.register(early_initial.close)
     with prep_stage("root_initialize" if physical_provider is not None else "source_decode",
@@ -2099,28 +2582,48 @@ def prepare_mapped_wrf(
                 posted_source.close()
                 raise
         else:
-            bundle = decode_composed_source(
-                composition, mapping, primary, supplements, provenance,
-                input_manifest=input_manifest,
-                input_manifest_sha256=input_manifest_sha256,
-                contributing_mappings=contributing,
-                grib1_bridge=decoders.get("grib1_bridge"),
-                grib2_inventory=decoders.get("grib2_inventory"),
-                grib2_dump=decoders.get("grib2_dump"),
-                # The engine's compose scratch holds the whole composed frame
-                # stream; naming this run's destination keeps that stream on the
-                # output's disk-backed filesystem instead of a tmpfs system temp
-                # with a quota smaller than the biggest registered sources.
-                scratch_destination=output_root,
-                atmospheric_grids=grids,
-                **({"full_initial_frame": True}
-                   if storm_merge is not None or vortex_init is not None else {}),
-                # An explicit --preprocess-workers is the count every host
-                # step takes, the source decode included; without one the
-                # engine uses every core it may run on.  Either way the
-                # engine narrows to what free memory holds.
-                workers=preprocess_workers,
-            )
+            lead_batches = (
+                None if engine_binary is None or storm_merge is not None
+                or vortex_init is not None else _companion_lead_batches(
+                    composition, primary, supplements, input_manifest))
+            if lead_batches is not None:
+                # One valid time per engine process, as many at once and with
+                # as many workers as the host's memory holds
+                # (_companion_lead_batches names the breakage); woof
+                # source-intermediate composes one valid time per process too.
+                bundle = _decode_companion_by_lead(
+                    lead_batches, composition=composition, mapping=mapping,
+                    supplements=supplements, provenance=provenance,
+                    contributing=contributing, decoders=decoders,
+                    input_manifest=input_manifest,
+                    input_manifest_sha256=input_manifest_sha256,
+                    output_root=output_root, grids=grids,
+                    **dict(zip(("concurrent", "workers"), companion_compose_plan(
+                        len(lead_batches), preprocess_workers))),
+                    source_format=str(mapping_contract["format"]))
+            else:
+                bundle = decode_composed_source(
+                    composition, mapping, primary, supplements, provenance,
+                    input_manifest=input_manifest,
+                    input_manifest_sha256=input_manifest_sha256,
+                    contributing_mappings=contributing,
+                    grib1_bridge=decoders.get("grib1_bridge"),
+                    grib2_inventory=decoders.get("grib2_inventory"),
+                    grib2_dump=decoders.get("grib2_dump"),
+                    # The engine's compose scratch holds the whole composed frame
+                    # stream; naming this run's destination keeps that stream on the
+                    # output's disk-backed filesystem instead of a tmpfs system temp
+                    # with a quota smaller than the biggest registered sources.
+                    scratch_destination=output_root,
+                    atmospheric_grids=grids,
+                    **({"full_initial_frame": True}
+                       if storm_merge is not None or vortex_init is not None else {}),
+                    # An explicit --preprocess-workers is the count every host
+                    # step takes, the source decode included; without one the
+                    # engine uses every core it may run on.  Either way the
+                    # engine narrows to what free memory holds.
+                    workers=preprocess_workers,
+                )
     decode_seconds = time.perf_counter() - decode_started
     if bundle.mapping_sha256 != mapping_snapshot.sha256:
         raise ValueError(
@@ -2167,6 +2670,8 @@ def prepare_mapped_wrf(
     for_grids = getattr(snapshots, "for_grids", None)
     if for_grids is not None:
         snapshots = for_grids(grids)
+    snapshots, gfs_snow_binding = under_snow_convention(
+        snapshots, gfs_snow_convention)
     snapshots = _within_run_window(snapshots, exp.start_time, exp.run_seconds)
     # The backend resolves later; an explicit --preprocess-workers is the
     # count every host step takes, and without one the automatic count.
@@ -2260,12 +2765,18 @@ def prepare_mapped_wrf(
     # THE COORDINATE, BEFORE ANYTHING IS BUILT ON IT.  The same call the
     # other source doors make, in the same place: root terrain in hand,
     # nothing yet built on a vertical coordinate.
-    exp, vertical_adaptation = adapt_experiment_for_statics(
-        exp, grids, root_terrain=static["HGT_M"],
-        static_catalog=_survey_static_catalog(
-            exp, wps_namelist, geog_root, static_highres),
-        static_highres=static_highres, announce=_announce_adaptation,
-        statics_corridor=statics_corridor)
+    # Each call between the terrain window and root init names itself: an
+    # ICON Regional prepare spent 32 s to 302 s here with no event, and
+    # nobody could say which call.
+    with prep_stage("static_survey", label="Survey child static catalog"):
+        _child_static_catalog = _survey_static_catalog(
+            exp, wps_namelist, geog_root, static_highres)
+    with prep_stage("vertical_adaptation", label="Fit vertical coordinate to terrain"):
+        exp, vertical_adaptation = adapt_experiment_for_statics(
+            exp, grids, root_terrain=static["HGT_M"],
+            static_catalog=_child_static_catalog,
+            static_highres=static_highres, announce=_announce_adaptation,
+            statics_corridor=statics_corridor)
     cfg = exp.root.run
 
     # Priced from the decoded composition, before the first device
@@ -2274,12 +2785,13 @@ def prepare_mapped_wrf(
     # named CPU fallback or refusal. A
     # backend already on the CPU is not priced.  The card is read again
     # here: the decode took minutes and the card may be shared.
-    preprocess = admit_preparation(
-        preprocess,
-        lambda: price_forcing_preparation(
-            "mapped", exp, snapshots,
-            boundary_species=mapping_boundary_species(mapping_contract)),
-        workers=preprocess_workers)
+    with prep_stage("prep_admission", label="Price and admit preparation (reads the first forcing time)"):
+        preprocess = admit_preparation(
+            preprocess,
+            lambda: price_forcing_preparation(
+                "mapped", exp, snapshots,
+                boundary_species=mapping_boundary_species(mapping_contract)),
+            workers=preprocess_workers)
     # The start time is built before the head exists, so no forecast sits
     # beside it: it takes the whole card when the build fits there, and
     # its result moves to the host before the head (start_time_backend).
@@ -2303,19 +2815,31 @@ def prepare_mapped_wrf(
             raise ValueError('NUDGING_UNSEALED_ANALYSIS_IDENTITY: an as-posted input plan changes its source digest at seal; prepare the complete source window before nudging')
         chain_tree = False  # selected nests need analyses from the complete hierarchy join
     # The same declared policy reaches the root and every child catalog.
-    water_statics = WaterTemperatureStatics.for_route(
-        route=_WATER_ROUTE, policy=case_policy["water_temperature_policy"],
-        landmask=static["LANDMASK"], lu_index=static["LU_INDEX"],
-        landuse_attrs=selection.landuse_global_attrs())
-    # Inland water the source does not resolve takes the forcing's
-    # daily-mean 2 m air temperature (WRF use_tavg_for_tsk).
-    water_statics = with_inland_air_temperature(
-        water_statics, snapshots, hours=inland_air_mean_hours)
+    with prep_stage("water_statics", label="Water temperature statics"):
+        water_statics = WaterTemperatureStatics.for_route(
+            route=_WATER_ROUTE, policy=case_policy["water_temperature_policy"],
+            landmask=static["LANDMASK"], lu_index=static["LU_INDEX"],
+            landuse_attrs=selection.landuse_global_attrs())
+        # Inland water the source does not resolve takes the forcing's
+        # daily-mean 2 m air temperature (WRF use_tavg_for_tsk).
+        water_statics = with_inland_air_temperature(
+            water_statics, snapshots, hours=inland_air_mean_hours)
+        # The terrain and land ice a source's snow is placed with, where its
+        # mapping asks for it (woof/ingest/snow_placement.py).
+        from woof.ingest.snow_placement import SnowStatics
+        snow_statics = SnowStatics.for_route(
+            terrain=static["HGT_M"], lu_index=static["LU_INDEX"],
+            landuse_attrs=selection.landuse_global_attrs())
     with prep_stage("root_initialize", label="Initialize root forcing states",
                     backend=str(preprocess_receipt["backend"]),
                     count=(len(snapshots) if hierarchy and not chain_tree
                            else 1)):
         initialize_started = time.perf_counter()
+        # Where the start state's wall goes, step by step (the forcing-time
+        # builds alone left about 38 s of a 71.6 s start unattributed on the
+        # storm-scale member a8ifs, 2026-12-10).  Written beside the
+        # forcing timings in preparation-runtime.json; no array changes.
+        root_steps = _StepClock(initialize_started)
         # ONE forcing time is ever resident.  A single domain builds the
         # start time FIRST, writes it into the published head and releases
         # it, then builds each later time and writes each interval as soon
@@ -2375,6 +2899,7 @@ def prepare_mapped_wrf(
                                                    else receipt_identity_sha256),
                     "preparation_case_policy": case_policy,
                     "water_temperature_overlay": water_overlay_binding,
+                    **gfs_snow_binding,
                     **({"static_highres": static_highres_identity(static_highres)}
                        if static_highres is not None else {})}
             physical_geometry = native_geometry_contract(grid, cfg)
@@ -2408,7 +2933,7 @@ def prepare_mapped_wrf(
             nudging_writer = analysis_writer(output_root, exp, times, source_manifest_sha256)
 
         def build_forcing_time(index, *, source_override=None, aerosol_snapshot=None,
-                               backend=None):
+                               backend=None, map_grid=None):
             nonlocal physical_output
             backend = preprocess if backend is None else backend
             # One forcing time's build, unchanged: interpolate, initialize,
@@ -2436,10 +2961,35 @@ def prepare_mapped_wrf(
             # (geogrid) landmask; the mapped lane declares it like the ERA5
             # lanes so soil, skin, snow, and physics share one surface.
             if physical_input is None:
-                met = interpolate_era5_to_lambert(
-                    source, grid, backend=backend,
-                    target_landmask=np.asarray(static["LANDMASK"]) >= 0.5,
-                    water_temperature_statics=water_statics)
+                # map_grid: a blended start's inside source is read on the
+                # grid with its off-source points clamped onto the source's
+                # inset lattice (woof.initial_blend.clamped_grid); every
+                # other build reads the grid itself.
+                def horizontal_step():
+                    return interpolate_era5_to_lambert(
+                        source, grid if map_grid is None else map_grid, backend=backend,
+                        target_landmask=np.asarray(static["LANDMASK"]) >= 0.5,
+                        water_temperature_statics=water_statics,
+                        snow_statics=snow_statics)
+                # The ensemble door's members of one start map each forcing
+                # time once (woof.ensemble.shared_horizontal); the anomaly
+                # and the column stages below stay this member's own.
+                from woof.ensemble import shared_horizontal
+                horizontal_bank = shared_horizontal.current()
+                if horizontal_bank is None:
+                    met = horizontal_step()
+                else:
+                    met = horizontal_bank.take(
+                        (index, str(source.valid_time), source_override is not None,
+                         map_grid is not None,
+                         str(getattr(backend, "name", type(backend).__name__))),
+                        horizontal_step)
+                if anomaly is not None:
+                    # On the domain's own mass points, also for a blend's
+                    # clamped inside read: the anomaly is a field over the domain.
+                    anomaly_lat, anomaly_lon = grid.latlon_mass()
+                    met = anomaly.apply(met, anomaly_lat, anomaly_lon, start_time=times[0])
+                    anomaly.write_receipt()
             else:
                 if source_override is not None:
                     # The member's captured fields would silently replace
@@ -2504,8 +3054,11 @@ def prepare_mapped_wrf(
                 state_backend="preprocess",
                 # Only the start time's result is kept below; every later
                 # time contributes its state to the boundaries.
+                # A blended start keeps the boundary source's own start whole:
+                # it is the outside of the blend.
                 boundary_only=(index != 0 or (
-                    initial_request is not None and source_override is None)),
+                    initial_request is not None and source_override is None
+                    and start_blend is None)),
                 boundary_species=boundary_species,
                 timing_report=column_timing,
                 **({"aerosol_snapshot": aerosol_snapshot}
@@ -2576,6 +3129,7 @@ def prepare_mapped_wrf(
                 initial_met, initial_result = build_forcing_time(0)
             start_preprocess = None
             forcing.add_state(initial_result.state, index=0)
+            root_steps.mark("start_time_build")
             if initial_request is not None:
                 from woof.initial_source import decode_initial_analysis
                 boundary_head_backend = preprocess
@@ -2585,9 +3139,20 @@ def prepare_mapped_wrf(
                 # analysis is released here.
                 aerosol_met = (aerosol_donor_snapshot(initial_met)
                                if cfg.use_rap_aero_icbc else None)
+                if start_blend is not None:
+                    # The outside of the blend: the boundary source's own
+                    # start, whole, as a run without initial_source has it,
+                    # its lakes frozen from the observed analysis as the GFS
+                    # route freezes a GFS start's (_blend_outside_lake_ice).
+                    start_blend.outside_met, start_blend.lake_ice = _blend_outside_lake_ice(
+                        initial_met, grid=grid, lake=water_statics.lake,
+                        dx_m=float(cfg.dx), valid_time=times[0])
+                    start_blend.outside_result = initial_result
+                    root_steps.mark("outside_lake_ice")
                 initial_met = None
                 del initial_result
                 release_backend_memory(preprocess)
+                root_steps.mark("boundary_head_release")
                 if boundary_prestage is not None:
                     from woof.ingest.preparation_workers import forcing_time_workers
                     prestage_workers = forcing_time_workers(
@@ -2606,13 +3171,20 @@ def prepare_mapped_wrf(
                         forcing=forcing, times=times, build=build_forcing_time,
                         release=lambda: release_backend_memory(preprocess),
                         workers=prestage_workers["workers"], output_root=output_root)
+                    if isinstance(initial_request, Mapping) and initial_request.get("blend"):
+                        # The resident prestage holds the boundary head only;
+                        # it has no outside start to blend into.
+                        raise ValueError("a blended start is not prepared on the resident "
+                                         "boundary prestage; prepare it in one pass")
                 try:
                     analysis_started = time.perf_counter()
                     with (early_initial.analysis() if early_initial is not None
                           else decode_initial_analysis(
                             initial_request, output_parent=output_root.parent,
-                            grids=grids, valid_time=exp.start_time,
-                            workers=preprocess_workers, decoders=decoders)) as analysis:
+                            grids=decode_grids, valid_time=exp.start_time,
+                            workers=preprocess_workers, decoders=decoders,
+                            gfs_snow_convention=gfs_snow_convention)) as analysis:
+                        root_steps.mark("initial_analysis_decode_wait")
                         if boundary_prestage is not None:
                             boundary_prestage.receipt["stages"].append({
                                 "name": "initial_analysis_decode",
@@ -2631,9 +3203,30 @@ def prepare_mapped_wrf(
                                 boundary_species=boundary_species),
                             workers=preprocess_workers)
                         preprocess_receipt = preprocess.receipt()
+                        root_steps.mark("initial_analysis_admission")
                         initial_met, initial_result = build_forcing_time(
                             0, source_override=analysis.snapshot,
-                            aerosol_snapshot=aerosol_met)
+                            aerosol_snapshot=aerosol_met,
+                            map_grid=(None if start_blend is None
+                                      else start_blend.map_grid))
+                        root_steps.mark("initial_analysis_build")
+                        if start_blend is not None:
+                            # outside + w * (inside - outside): the state in
+                            # the outside start's own arrays, the mapped
+                            # surface fields as a blended copy.  The soil is
+                            # blended below, from each start's own router.
+                            from woof.initial_blend import StartBlender
+                            start_blend.inside_met = initial_met
+                            start_blend.blender = StartBlender(
+                                start_blend.row, start_blend.weights,
+                                start_blend.outside_result)
+                            root_steps.mark("start_blend_weights")
+                            initial_result = start_blend.blender.result(
+                                start_blend.outside_result, initial_result)
+                            root_steps.mark("start_blend_result")
+                            initial_met = start_blend.blender.value(
+                                "met", start_blend.outside_met, start_blend.inside_met)
+                            root_steps.mark("start_blend_met")
                         # The first boundary record is the start state's
                         # own coupling, its tendency running to the next
                         # boundary-source record: WRFDA da_update_bc's rule,
@@ -2641,6 +3234,7 @@ def prepare_mapped_wrf(
                         # boundary source's atmosphere at the start time.
                         forcing.replace_start_state(
                             initial_result.state, index=0)
+                        root_steps.mark("replace_start_state")
                         if boundary_prestage is not None:
                             boundary_prestage.complete(forcing, times)
                             boundary_prestage.receipt["forcing_stage_timings"] = forcing_timings
@@ -2657,12 +3251,14 @@ def prepare_mapped_wrf(
                 finally:
                     aerosol_met = None
                     release_backend_memory(boundary_head_backend)
+                root_steps.mark("initial_analysis_close")
             boundaries = None
         # The chem processes' preparation-time arrays (dust statics, sulfur
         # lat/lon), before the head is published; nothing on a chem-off
         # state (woof/core/chem_statics.py).
         from woof.core.chem_statics import attach_chem_statics
         attach_chem_statics(initial_result.state, grid, geog_root, selection)
+        root_steps.mark("chem_statics")
         # No lake skin override: the masked=both SKINTEMP chain with
         # static-landmask targets already yields water-source skin at lakes,
         # matching real.exe's no-TAVGSFC behavior, except inland water with no
@@ -2680,45 +3276,68 @@ def prepare_mapped_wrf(
         from woof.core.landuse import (
             ruc_fractional_seaice as _ruc_fractional_seaice,
             seaice_threshold_of as _seaice_threshold_of)
-        soil = preprocess_land_surface_soil(
-            initial_met.fields,
-            # real.exe's adjust_for_seaice_pre/post keep the fraction under
-            # fractional_seaice = 1 (threshold 0.02) and snap to 0/1 at 0.5
-            # otherwise (module_soil_pre.F:216-219, :337-343, :392-393 of the HRRR
-            # v4.1.21 fork).
-            fractional_seaice=_ruc_fractional_seaice(cfg),
-            seaice_threshold=_seaice_threshold_of(cfg),
-            sf_surface_physics=int(cfg.sf_surface_physics),
-            # Resolved, not defaulted: see woof/ingest/hrrr_physics.py.
-            num_soil_layers=soil_layer_count(cfg),
-            soil_type=door_reconciled_soil_category(
-                static, initial_met.fields, selection.landuse_global_attrs(),
-                route="mapped source"),
-            deep_soil_temperature=static["TMN"],
-            soil_layer_contract=initial_soil_contract,
-            landmask=static["LANDMASK"],
-            # Land the source holds no land for takes the column the
-            # router builds (woof/ingest/soil.py: island_soil_columns).
-            soil_no_source_land=getattr(
-                initial_met, "soil_no_source_land", None),
-            terrain=static["HGT_M"],
-            source_orography=initial_met.fields["SOURCE_OROGRAPHY"],
-            water_temperature=getattr(initial_met, "water_temperature", None),
-            water_temperature_policy=water_statics.policy,
-            # Same seam as the elevation lapse above, for moisture and for the
-            # deep temperature: a mapped source's mesh can be coarser than this
-            # grid, and where it is, the soil state gets the target grid's own
-            # soil texture instead of the source cell's average.
-            soil_mesh=(initial_soil_mesh if initial_request is not None
-                       else soil_mesh_plan_from_case(
-                           snapshots[0], grid, experiment_config)),
-            # Where and when, for a same-model soil donor (woof/ingest/
-            # land_state.py: HRRR's RUC soil for a RUC run over CONUS).
-            land_state=land_state_context(grid, times[0]),
-            route=_WATER_ROUTE,
-        )
+        def soil_from(initial_met, initial_soil_contract, soil_mesh):
+            with root_steps.part("soil_router"):
+                return _soil_from(initial_met, initial_soil_contract, soil_mesh)
+
+        def _soil_from(initial_met, initial_soil_contract, soil_mesh):
+            return preprocess_land_surface_soil(
+                initial_met.fields,
+                # real.exe's adjust_for_seaice_pre/post keep the fraction under
+                # fractional_seaice = 1 (threshold 0.02) and snap to 0/1 at 0.5
+                # otherwise (module_soil_pre.F:216-219, :337-343, :392-393 of the HRRR
+                # v4.1.21 fork).
+                fractional_seaice=_ruc_fractional_seaice(cfg),
+                seaice_threshold=_seaice_threshold_of(cfg),
+                sf_surface_physics=int(cfg.sf_surface_physics),
+                # Resolved, not defaulted: see woof/ingest/hrrr_physics.py.
+                num_soil_layers=soil_layer_count(cfg),
+                soil_type=door_reconciled_soil_category(
+                    static, initial_met.fields, selection.landuse_global_attrs(),
+                    route="mapped source"),
+                deep_soil_temperature=static["TMN"],
+                soil_layer_contract=initial_soil_contract,
+                landmask=static["LANDMASK"],
+                # Land the source holds no land for takes the column the
+                # router builds (woof/ingest/soil.py: island_soil_columns).
+                soil_no_source_land=getattr(
+                    initial_met, "soil_no_source_land", None),
+                terrain=static["HGT_M"],
+                source_orography=initial_met.fields["SOURCE_OROGRAPHY"],
+                water_temperature=getattr(initial_met, "water_temperature", None),
+                water_temperature_policy=water_statics.policy,
+                # Same seam as the elevation lapse above, for moisture and for the
+                # deep temperature: a mapped source's mesh can be coarser than this
+                # grid, and where it is, the soil state gets the target grid's own
+                # soil texture instead of the source cell's average.
+                soil_mesh=soil_mesh,
+                # Where and when, for a same-model soil donor (woof/ingest/
+                # land_state.py: HRRR's RUC soil for a RUC run over CONUS).
+                land_state=land_state_context(grid, times[0]),
+                route=_WATER_ROUTE,
+            )
+        if start_blend is None:
+            soil = soil_from(initial_met, initial_soil_contract,
+                             initial_soil_mesh if initial_request is not None
+                             else soil_mesh_plan_from_case(
+                                 snapshots[0], grid, experiment_config))
+        else:
+            # Each start's own soil router output on the model's soil
+            # levels, then blended with the same weights as the air above.
+            soil = start_blend.blender.value(
+                "soil",
+                soil_from(start_blend.outside_met, bundle.soil_layer_contract,
+                          soil_mesh_plan_from_case(snapshots[0], grid, experiment_config)),
+                soil_from(start_blend.inside_met, initial_soil_contract, initial_soil_mesh))
+            initial_source_receipt["blend"] = start_blend.blender.receipt(
+                clamped_points=start_blend.clamped_points, outside_lake_ice=start_blend.lake_ice)
+            start_blend.outside_met = start_blend.inside_met = None
+            start_blend.outside_result = None
+        root_steps.mark("soil")
         soil_temperature_repair = soil_temperature_repair_proof(soil, grid)
+        root_steps.mark("soil_temperature_repair")
     initialize_seconds = time.perf_counter() - initialize_started
+    root_steps.say()
 
     # Keep atomic siblings short.  Repeating a user-supplied output name at
     # every nested transaction exceeded legacy Windows MAX_PATH before the
@@ -2845,8 +3464,10 @@ def prepare_mapped_wrf(
             "preprocessing": preprocess_identity(preprocess_receipt),
             "preparation_case_policy": case_policy,
             "water_temperature_overlay": water_overlay_binding,
+            **gfs_snow_binding,
             **({"initial_source": initial_source_receipt}
                if initial_source_receipt is not None else {}),
+            **({"member_anomaly": anomaly.identity} if anomaly is not None else {}),
         }
         if physical_input is not None:
             from woof.ensemble.physical_store import physical_input_binding, physical_static_identity
@@ -3122,6 +3743,7 @@ def prepare_mapped_wrf(
             **({"vortex_initialization": vortex_binding} if vortex_binding is not None else {}),
             **({"initial_source": initial_source_receipt}
                if initial_source_receipt is not None else {}),
+            **({"member_anomaly": anomaly.identity} if anomaly is not None else {}),
             "status": "READY_NOT_YET_STOCK_WRF_GATED",
             "stock_wrf_export": stock_wrf_export,
             "vertical_coordinate": _vertical_coordinate_receipt(
@@ -3385,7 +4007,8 @@ def prepare_mapped_wrf(
         # proof/head and retain all measurements in the adjacent runtime receipt.
         from woof.ingest.preparation_evidence import write_runtime_preparation
         write_runtime_preparation(writer.root, preprocessing=preprocess.receipt(),
-                                  parallelism=worker_policy, forcing_stage_timings=forcing_timings)
+                                  parallelism=worker_policy, forcing_stage_timings=forcing_timings,
+                                  root_initialize_steps=root_steps.receipt())
         # The seal-authored receipt keys, from every lead batch as one
         # decode (the head left them out).
         proof.update({key: posted_proof[key] for key in _AS_POSTED_SEAL_KEYS
@@ -3940,6 +4563,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--input-manifest", type=Path, required=True)
     parser.add_argument("--initial-inputs", type=Path)
+    parser.add_argument("--member-anomaly", type=Path,
+                        help="a roster member's gpuwm.member-anomaly.v1 declaration (EXPERIMENTAL)")
     from woof.storm_merge import add_arguments
     add_arguments(parser)
     from woof.tc.mapped_vortex import add_arguments as add_vortex_arguments
@@ -4097,8 +4722,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     (:mod:`woof.authority_digests`); the cache seals only after they match.
     """
     from woof import authority_digests
+    # An ensemble door's shared decode and horizontal banks, when it named
+    # them for this relaunched preparation (woof.ensemble.shared_horizontal).
+    from woof.ensemble.shared_horizontal import inherited_bindings
 
-    with authority_digests.deferred_checks():
+    with authority_digests.deferred_checks(), inherited_bindings():
         return _main(argv)
 
 
@@ -4247,6 +4875,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             input_manifest_sha256=args.input_manifest_sha256,
             **({"initial_inputs": args.initial_inputs}
                if args.initial_inputs is not None else {}),
+            **({"member_anomaly": args.member_anomaly}
+               if getattr(args, "member_anomaly", None) is not None else {}),
             # Named only as posted, so every other call is what it was.
             **({"as_posted": args.as_posted}
                if args.as_posted is not None else {}),

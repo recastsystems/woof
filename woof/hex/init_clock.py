@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 
 def _parse(value):
@@ -27,7 +28,7 @@ def valid_time(path):
             raise ValueError("unrecognized native initialization manifest")
         return _parse(value["valid"])
     from netCDF4 import Dataset
-    with Dataset(path) as state:
+    with NETCDF, Dataset(path) as state:
         state.set_auto_maskandscale(False)
         if "xtime" in state.variables:
             words = np.asarray(state["xtime"][:])

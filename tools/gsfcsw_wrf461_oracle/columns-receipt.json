@@ -9,12 +9,12 @@
     "-fno-tree-vectorize"
   ],
   "oracle_sha256": "124aaf3ae18a5e3690dc20504c4f53c1bd5e09fd4f0f14292561be89c4a8f235",
-  "fixture_sha256": "b2c92ef5c4806169bdbdba4a1db66e4d008afd77700e33850f27f688b0fe8ca9",
+  "fixture_sha256": "7d97ff21117eada70cb959e9d02d4f7b601490354ff7c50445f08e35c51bd83a",
   "fixtures": [
     {
       "layers": 8,
       "columns": 64,
-      "sha256": "2d9398d7d7f2967f04236a01b84aaaaa642296deabf580e24033e9142432ad40"
+      "sha256": "5027594ab47d3c1f949bf13600868d11a2844abf952e101cfdd456a4942d2823"
     },
     {
       "layers": 48,

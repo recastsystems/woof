@@ -1,4 +1,4 @@
-"""The regional adjoint names the card architectures its kernels were proven on, and refuses the others.
+"""The regional adjoint names the card architectures its kernels were proven on, and warns on the others.
 
 Breakage this prevents: the same derivative kernel source has been right on one
 card architecture and wrong on another (a restrict-qualified in-out view read
@@ -6,7 +6,7 @@ stale words on an RTX 4090, sm_89, and right ones on sm_120).  A derivative
 kernel changed after its card gates ran, or a card those gates never ran on,
 would ship a gradient no check backs.  PROVEN.json records the architectures
 and every kernel file's sha256 as it was proven; this fails when a file moved
-since, and the doors refuse an unlisted architecture by name.
+since, and the doors name an unlisted architecture.
 """
 import argparse
 import json
@@ -47,11 +47,45 @@ def test_every_family_the_session_loads_is_proven_on_both_architectures_under_bo
             assert set(rec[fam]["proven_with"]["sm_90"]) == {13}, fam
             assert any("sm_90" in c and "1 Dec 2026" in c for c in rec[fam]["checks"]), fam
         assert all(set(rec[fam]["proven_with"][a]) == {12, 13} for a in ("sm_89", "sm_120")), fam
+    for fam in session.FAMILIES:             # the single-precision build (--ad-grad-prec f32) has gates of its own
+        assert proven.single_proven_on(fam) and rec[fam]["single"]["checks"], fam
     files = rec["pbl_sfclay_noah"]["files"]
     for stem in ("sfclay", "ysu_480", "noah_column"):
         for mode in ("tl", "ad"):
             assert f"regional/families/pbl_sfclay_noah/generated/{stem}_{mode}.cu" in files
     assert "regional/families/thompson_mp/generated/thompson_ad_generated.cu" in rec["thompson_mp"]["files"]
+
+
+def test_the_single_precision_record_is_beside_the_double_one_and_is_dropped_with_it(tmp_path, monkeypatch, capsys):
+    """Breakage this prevents: a single-precision build listed as measured on a card whose gates ran on other kernel
+    files.  ``record_proven.py --single`` writes only onto a double record of the files as they are now, and
+    recording the double gates again drops the single entry."""
+    import importlib.util
+    from woof.ad import kernels
+    from woof.ad.regional import proven
+    spec = importlib.util.spec_from_file_location("record_proven", ROOT / "tools/ad/regional/record_proven.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    record = tmp_path / "PROVEN.json"
+    record.write_text(json.dumps({"families": {"diff_lbc": {"proven_on": ["sm_89"], "files": {}}}}), encoding="utf-8")
+    monkeypatch.setattr(proven, "RECORD", record)
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+    with pytest.raises(SystemExit, match="record its double gates first"):
+        tool.main(["--single", "--arch", "sm_120", "--family", "diff_lbc"])
+    assert tool.main(["--arch", "sm_89,sm_120", "--family", "diff_lbc"]) == 0
+    assert proven.single_proven_on("diff_lbc") == ()
+    assert tool.main(["--single", "--arch", "sm_120", "--family", "diff_lbc", "--checks", "gates"]) == 0
+    assert proven.single_proven_on("diff_lbc") == ("sm_120",) and proven.proven_on("diff_lbc") == ("sm_89", "sm_120")
+    monkeypatch.setattr(kernels, "_UNMEASURED_NOTED", set())
+    monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
+    capsys.readouterr()
+    proven.require_single(["diff_lbc"])
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
+    proven.require_single(["diff_lbc"])
+    assert "diff_lbc derivative kernels in single precision" in capsys.readouterr().err
+    assert tool.main(["--arch", "sm_89,sm_120", "--family", "diff_lbc"]) == 0
+    assert proven.single_proven_on("diff_lbc") == ()
 
 
 def test_an_unmeasured_architecture_runs_with_one_line(monkeypatch, capsys):
@@ -107,19 +141,18 @@ def test_a_family_missing_from_the_record_is_measured_on_nothing(monkeypatch, ca
 
 def test_attach_does_not_refuse_an_unmeasured_architecture(monkeypatch, capsys):
     from woof.ad import kernels
-    from woof.ad.regional import proven, session
+    from woof.ad.regional import session
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
-    kernels._UNMEASURED_NOTED.clear()
-    seen = []
-    monkeypatch.setattr(proven, "require", lambda fams, **kw: seen.append(list(fams)) or "sm_75")
+    monkeypatch.setattr(kernels, "_UNMEASURED_NOTED", set())
     monkeypatch.setitem(session._SESSION, "recorder", None)
-    try:
+    # Exercise the real family and architecture checks. Stop at the next
+    # precondition so the CPU test never needs to install device handlers.
+    monkeypatch.setattr(session, "_loaders_untouched", lambda: False)
+    with pytest.raises(RuntimeError, match="must run before the first model step"):
         session.attach()
-    except kernels.UnprovenArchitecture:  # pragma: no cover - the gate this test retires
-        pytest.fail("attach refused an unmeasured architecture")
-    except Exception:
-        pass  # past the architecture: what a CPU host cannot do is not this gate
-    assert seen and "les" not in seen[0]
+    notes = capsys.readouterr().err
+    assert "card architecture sm_75 is not among the measured ones" in notes
+    assert "regional adjoint's les derivative kernels" not in notes
 
 
 @pytest.mark.parametrize("door", ["adjoint-test", "sensitivity"])

@@ -74,7 +74,22 @@
     "row asks for is bit-identical at every pad. A re-placed cull earns its",
     "own contract deck and inherits its class's forecast mint, which is what",
     "the 2026-08-27 anchor re-keying made affordable -- the flip costs decks,",
-    "not mints."
+    "not mints.",
+    "",
+    "A TRACK ENDS WHERE ITS FEATURE IS LOST. Every track row says how long its",
+    "feature may go unseen and still be the same storm: maximum_missed_frames",
+    "frames of the history, and, past the next frame, maximum_gap_hours. A",
+    "track no feature has joined for longer takes no later feature; one found",
+    "later starts a track of its own. Before 0.7.13 a track never ended and its",
+    "reach (maximum_speed_km_per_hour times the hours since its last feature)",
+    "grew with the gap, so a storm lost early could take a different one far",
+    "away hours later and the plan put its path across the gap. The values",
+    "are the threat's own life: a convective, rainfall, wind or fire-weather",
+    "area lost for more than one frame or two hours is a new one when it",
+    "reappears (1, 2.0); a cyclone centre, a winter storm or an atmospheric",
+    "river may sink under its threshold for two frames up to one best-track",
+    "fix interval and still be the same system (2, 6.0). The next frame always",
+    "joins, so a track that misses no frame is followed as before."
   ],
   "fields": [
     {
@@ -685,7 +700,9 @@
       ],
       "track": {
         "maximum_speed_km_per_hour": 60.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 2,
+        "maximum_gap_hours": 6.0
       },
       "swath": {
         "half_width_km": 150.0,
@@ -741,7 +758,9 @@
       ],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 2,
+        "maximum_gap_hours": 6.0
       },
       "swath": {
         "half_width_km": 250.0,
@@ -778,7 +797,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 1,
+        "maximum_gap_hours": 2.0
       },
       "swath": {
         "half_width_km": 200.0,
@@ -822,7 +843,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 1,
+        "maximum_gap_hours": 2.0
       },
       "swath": {
         "half_width_km": 150.0,
@@ -869,7 +892,9 @@
       ],
       "track": {
         "maximum_speed_km_per_hour": 60.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 1,
+        "maximum_gap_hours": 2.0
       },
       "swath": {
         "half_width_km": 120.0,
@@ -906,7 +931,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 1,
+        "maximum_gap_hours": 2.0
       },
       "swath": {
         "half_width_km": 175.0,
@@ -943,7 +970,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 2,
+        "maximum_gap_hours": 6.0
       },
       "swath": {
         "half_width_km": 200.0,
@@ -980,7 +1009,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 1,
+        "maximum_gap_hours": 2.0
       },
       "swath": {
         "half_width_km": 150.0,
@@ -1017,7 +1048,9 @@
       "confirm_with": [],
       "track": {
         "maximum_speed_km_per_hour": 90.0,
-        "minimum_frames": 2
+        "minimum_frames": 2,
+        "maximum_missed_frames": 2,
+        "maximum_gap_hours": 6.0
       },
       "swath": {
         "half_width_km": 175.0,

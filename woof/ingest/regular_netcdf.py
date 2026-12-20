@@ -51,7 +51,8 @@ def inspect_regular_netcdf_times(paths) -> tuple[datetime, ...]:
     """Read only the file metadata and native-decoded CF time coordinate."""
     times = []
     for path in paths:
-        with Dataset(path) as dataset:
+        from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+        with netcdf4_session(), Dataset(path) as dataset:
             _schema(dataset)
             times.extend(dataset.variables["time"].times())
     if len(times) != len(set(times)):
@@ -78,7 +79,8 @@ def decode_regular_netcdf_files(paths, *, valid_times=None,
     missing = {}
     for raw_path in paths:
         path = Path(raw_path).resolve()
-        with Dataset(path) as dataset:
+        from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+        with netcdf4_session(), Dataset(path) as dataset:
             _schema(dataset)
             times = dataset.variables["time"].times()
             if len(times) != len(set(times)) or times != tuple(sorted(times)):

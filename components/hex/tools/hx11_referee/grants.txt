@@ -1,0 +1,27 @@
+# Card-grant switches the device tests check before they touch a card. HX11 runs every file on a card it holds
+# through the pool lease, so every grant is set. Switches that change behaviour (layout guards, forced options,
+# speed runs) are not grants and are not listed. HEX_TWO_CARD_GPU is added by run.sh only when two cards are visible.
+HEX_TEST_CUDA=1
+MPAS_NATIVE_DEVICE_TEST=1
+MPAS_REGIONAL_GPU=1
+WOOF_HEX_FUSION_GPU_TEST=1
+HEX_LTS_GPU_TESTS=1
+HEX_STOCHASTIC_GPU_TESTS=1
+HEX_STOCHASTIC_RUST_TESTS=1
+HEX_STOCHASTIC_NETCDF_TESTS=1
+HEX_SAMEHOST_GPU_TEST=1
+MPAS_PHYSICS_GPU_TESTS=1
+MPAS_CONVECTIVE_GPU=1
+MPAS_NTIEDTKE_GPU=1
+P25_SURFACE_GPU=1
+MPAS_OML_GPU=1
+S2S_SURFACE_GPU=1
+MPAS_MYNN_FUSION_GPU=1
+MPAS_KF_GPU=1
+MPAS_MM5_GPU=1
+MPAS_DIAG_GPU=1
+MYNN_SUBNORMAL_GPU=1
+RRFS_PHYSICS_GPU_TESTS=1
+MPAS_IN_GPU_SLOT=1
+WOOF_HEX_TRANSPORT_BATCH_GPU_TEST=1
+WOOF_HEX_REQUIRE_GEOMETRY_TESTS=1

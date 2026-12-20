@@ -72,6 +72,7 @@ from numpy.typing import NDArray
 
 from .errors import MeshValidationError
 from .host_parallel import run_blocks, threads
+from .netcdf_lock import NETCDF
 
 
 _COUNTED_CONNECTIVITY = {
@@ -252,7 +253,9 @@ def _read_netcdf(
     executor = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="hex-netcdf-copy")
                 if parallel else nullcontext(None))
     with executor as pool:
-        with Dataset(path, mode="r") as dataset:
+        # The process-wide netCDF lock for the reads (woof.hex.netcdf_lock): a resident moving process reads the next
+        # member's mesh on its preparation thread while the forecast writes with netCDF4 on its own.
+        with NETCDF, Dataset(path, mode="r") as dataset:
             try:
                 dataset.set_auto_mask(False)
                 dimensions.update({name: len(dim) for name, dim in dataset.dimensions.items()})
@@ -1303,7 +1306,7 @@ def _descends_through_static(grid_id: str, parents: list[str], static_path: str 
     if static_path is None:
         return False
     try:
-        with Dataset(Path(static_path).expanduser()) as static:
+        with NETCDF, Dataset(Path(static_path).expanduser()) as static:
             static_id = str(getattr(static, "file_id", "")).strip()
             static_parents = str(getattr(static, "parent_id", "")).splitlines()
     except (OSError, RuntimeError):

@@ -41,6 +41,7 @@
 //!            [--width N] [--height N] [--source-label TEXT] [--run-label TEXT]
 //!            [--stations FILE.json] [--station-mode observed|error]
 //!            [--observations FILE.json]
+//!            [--strip [--strip-shape auto|row|column]]
 //!            [--context WRFOUT ...] WRFOUT [WRFOUT ...]
 //! rw_compare --fetch-reference --store-root DIR --reference NAME
 //!            --cycle YYYYMMDDHH --forecast-hour N
@@ -52,6 +53,10 @@
 //! rw_compare --mode increment|spread|stamp|omb ...   (see da_sheet.rs)
 //! rw_compare --list-products | --help | --abi
 //! ```
+//!
+//! `--strip` (experimental, opt-in) draws the observations, the references
+//! and the run as ONE picture: one map size, one colour bar, nothing written
+//! on a map (`compare_strip.rs`).
 //!
 //! The `--panel` form is the N-panel sheet (`compare_panels.rs`): any number
 //! of labelled model panels beside the references, in the `--order` the
@@ -100,6 +105,9 @@ mod comparison_observations;
 
 #[path = "../compare_panels.rs"]
 mod compare_panels;
+
+#[path = "../compare_strip.rs"]
+mod compare_strip;
 
 /// The `--abi` contract line: the vocabulary the PYTHON half parses.
 use crate::cli_contracts::COMPARE as ABI_MARKER;
@@ -1277,6 +1285,9 @@ struct Args {
     /// `--panel-grid`: the history file whose grid a row of `frames:` or
     /// `ttenref:` panels alone is drawn on (its values are never drawn).
     panel_grid: Option<PathBuf>,
+    /// `--strip`: one shared-bar strip per product and time instead of a
+    /// sheet of finished panels, laid out in this shape.
+    strip: Option<rustwx_render::StripShape>,
 }
 
 fn usage() -> &'static str {
@@ -1284,7 +1295,8 @@ fn usage() -> &'static str {
 [--products LIST|all] [--difference auto|on|off] \
 [--reference-file FILE.grib2 | --reference-dir DIR] [--reference-cache DIR] [--offline] \
 [--cycle YYYYMMDDHH] [--layout nested|flat] [--flat-dir DIR] [--width N] [--height N] \
-[--source-label TEXT] [--run-label TEXT] [--theme NAME|FILE] [--context WRFOUT ...] WRFOUT [WRFOUT ...]\n       \
+[--source-label TEXT] [--run-label TEXT] [--theme NAME|FILE] [--strip [--strip-shape auto|row|column]] \
+[--context WRFOUT ...] WRFOUT [WRFOUT ...]\n       \
 rw_compare --fetch-reference --store-root DIR --reference NAME --cycle YYYYMMDDHH --forecast-hour N\n       \
 [--observations FILE.json] [--stations FILE.json] [--station-mode observed|error]\n       \
 rw_compare --store-root DIR --out-dir DIR [--reference NAME[,NAME...]] \
@@ -1333,8 +1345,7 @@ fn parse_args() -> Result<Invocation, String> {
     let mut cycle = None;
     let mut layout = Layout::Nested;
     let mut flat_dir = None;
-    let mut width = 1_200u32;
-    let mut height = 900u32;
+    let (mut width, mut height) = (None, None);
     let mut source_label = "WOOF".to_string();
     let mut run_label = "WOOF".to_string();
     let mut theme = None;
@@ -1349,6 +1360,8 @@ fn parse_args() -> Result<Invocation, String> {
     let mut order: Option<Vec<String>> = None;
     let mut sheet_name = None;
     let mut panel_grid = None;
+    let mut strip = false;
+    let mut strip_shape = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -1387,14 +1400,14 @@ fn parse_args() -> Result<Invocation, String> {
             }
             "--flat-dir" => flat_dir = Some(PathBuf::from(value("--flat-dir")?)),
             "--width" => {
-                width = value("--width")?
+                width = Some(value("--width")?
                     .parse()
-                    .map_err(|_| "--width needs a whole number".to_string())?
+                    .map_err(|_| "--width needs a whole number".to_string())?)
             }
             "--height" => {
-                height = value("--height")?
+                height = Some(value("--height")?
                     .parse()
-                    .map_err(|_| "--height needs a whole number".to_string())?
+                    .map_err(|_| "--height needs a whole number".to_string())?)
             }
             "--source-label" => source_label = value("--source-label")?,
             "--run-label" => run_label = value("--run-label")?,
@@ -1430,6 +1443,12 @@ fn parse_args() -> Result<Invocation, String> {
                 )
             }
             "--sheet-name" => sheet_name = Some(value("--sheet-name")?),
+            "--strip" => strip = true,
+            "--strip-shape" => {
+                let text = value("--strip-shape")?;
+                strip_shape = Some(rustwx_render::StripShape::parse(&text)
+                    .ok_or_else(|| format!("--strip-shape {text:?} is not auto, row or column"))?);
+            }
             "--panel-grid" => panel_grid = Some(PathBuf::from(value("--panel-grid")?)),
             // The DA sheet modes are dispatched before this parser runs.
             "--mode" => {
@@ -1459,13 +1478,37 @@ fn parse_args() -> Result<Invocation, String> {
         );
     }
     let panel_mode = !panels.is_empty();
+    // A strip is one scale, one bar and one canvas planned from the domain:
+    // each option that asks for something else is refused, not dropped.
+    if strip_shape.is_some() && !strip {
+        return Err("--strip-shape lays out a strip; give --strip".into());
+    }
+    if strip {
+        if panel_mode {
+            return Err("--strip draws one run beside its references; --panel arranges its own sheet".into());
+        }
+        if difference == DifferenceMode::On {
+            return Err("--strip draws every map on one colour scale and a difference has its own; \
+                        drop --difference on, or draw the sheet without --strip".into());
+        }
+        if width.is_some() || height.is_some() {
+            return Err("--strip plans its canvas from the domain; --width and --height size a sheet's panels".into());
+        }
+        if station_mode == "error" {
+            return Err("--strip draws station dots on the maps' own scale; --station-mode error has another".into());
+        }
+    }
+    let strip = strip.then(|| strip_shape.unwrap_or_default());
 
     let store_root = store_root.ok_or("--store-root is required")?;
     let out_dir = out_dir.or_else(|| fetch_reference.then(|| store_root.clone())).ok_or("--out-dir is required")?;
     if inputs.is_empty() && !fetch_reference && !panel_mode {
         return Err("at least one WRFOUT frame is required".into());
     }
-    if !(256..=4096).contains(&width) || !(256..=4096).contains(&height) {
+    // No size: every panel's canvas is planned from the run's grid.
+    let sized = width.is_some() || height.is_some();
+    let (width, height) = rw_wrfbatch::panel::canvas_size(width, height, (1_200, 900));
+    if sized && (!(256..=4096).contains(&width) || !(256..=4096).contains(&height)) {
         return Err(format!(
             "panel size {width}x{height} is outside 256..4096 on a side"
         ));
@@ -1568,6 +1611,7 @@ fn parse_args() -> Result<Invocation, String> {
         order,
         sheet_name,
         panel_grid,
+        strip,
     })))
 }
 
@@ -2771,6 +2815,33 @@ fn draw_one_panel(
     overlays: Option<&MapOverlays>,
     coverage: CoverageDraw<'_>,
 ) -> Result<rustwx_render::RgbaImage, String> {
+    let path = with_panel_request(
+        frame, theme, name, text, values, scale, tick, legend, contour_levels, overlays, coverage,
+        render_panel_with_unobserved,
+    )?;
+    Ok(image::open(&path)
+        .map_err(|error| format!("read back {}: {error}", path.display()))?
+        .to_rgba8())
+}
+
+/// The panel request every comparison map is drawn from, handed to `draw`
+/// with the cells to fill as unobserved: a sheet's panel writes it as its
+/// own picture, a strip's map goes into the strip's cell.
+#[allow(clippy::too_many_arguments)]
+fn with_panel_request<T>(
+    frame: PanelFrame<'_>,
+    theme: &rustwx_render::RenderTheme,
+    name: &str,
+    text: PanelText,
+    values: Vec<f32>,
+    scale: rustwx_render::ColorScale,
+    tick: Option<f64>,
+    legend: LegendControls,
+    contour_levels: &[f64],
+    overlays: Option<&MapOverlays>,
+    coverage: CoverageDraw<'_>,
+    draw: impl FnOnce(PanelRequest<'_>, Option<&[bool]>) -> Result<T, String>,
+) -> Result<T, String> {
     let (lat, lon, projection, ny, nx) = frame.geometry;
     let style = frame.style;
     let mut contours = if contour_levels.is_empty() {
@@ -2785,7 +2856,7 @@ fn draw_one_panel(
             show_extrema: false,
             pattern: Default::default(),
             major_every: None,
-            major_width: None,
+            major_width: None, rules: None,
         }]
     };
     let fill = match coverage {
@@ -2805,7 +2876,7 @@ fn draw_one_panel(
         }
         overlays
     });
-    let path = render_panel_with_unobserved(PanelRequest {
+    draw(PanelRequest {
         lat_deg: lat,
         lon_deg: lon,
         projection,
@@ -2830,10 +2901,7 @@ fn draw_one_panel(
         overlays: themed_overlays.as_ref(),
         annotations: None,
         out_path: frame.scratch.join(format!("{name}.png")),
-    }, fill)?;
-    Ok(image::open(&path)
-        .map_err(|error| format!("read back {}: {error}", path.display()))?
-        .to_rgba8())
+    }, fill)
 }
 
 fn draw_panels(set: PanelSet<'_>) -> Result<Vec<rustwx_render::RgbaImage>, String> {
@@ -3232,6 +3300,18 @@ fn render_reference_list(
     run_field: &RunField,
 ) -> Result<Result<PathBuf, String>, String> {
     let (lat, lon, projection, ny, nx) = geometry;
+    let mut served = Vec::new();
+    let mut left_out = Vec::new();
+    if args.strip.is_some() {
+        (served, left_out) = compare_strip::servers(chosen, forecasts, spec)?;
+        for line in &left_out {
+            println!("LEFT_OUT\t{}\t{line}", spec.name);
+        }
+        if served.is_empty() {
+            return Ok(Err(format!("no chosen reference has {}", spec.title.to_lowercase())));
+        }
+    }
+    let chosen = if args.strip.is_some() { &served[..] } else { chosen };
     let ResolvedReferences { style, references } = match resolve_references(
         args, chosen, forecasts, spec, times, geometry, model_id, run_field,
     )? {
@@ -3245,6 +3325,13 @@ fn render_reference_list(
             .collect::<Vec<_>>()
     };
     let run_values = convert(&run_field.values);
+    if let Some(shape) = args.strip {
+        return compare_strip::render(
+            args, shape, chosen, &left_out, spec, frame, times, domain_token, domain_label,
+            (lat, lon, projection, ny, nx), style, run_values, references,
+        )
+        .map(Ok);
+    }
     render_reference_sheet(
         args, chosen, spec, frame, times, domain_token, domain_label,
         (lat, lon, projection, ny, nx), style, run_values, references,
@@ -3882,7 +3969,7 @@ fn run(mut args: Args) -> Result<(), String> {
 
     // Each frame owns its fields and matching cache. Workers share only the
     // immutable import and product plan; PNG bytes do not depend on scheduling.
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = rustwx_render::threads::pool_builder()
         .num_threads(rayon::current_num_threads().min(8))
         .build().map_err(|error| format!("comparison workers: {error}"))?;
     let counts: Result<Vec<(usize, usize, usize)>, String> = pool.install(||
@@ -4027,7 +4114,7 @@ fn run(mut args: Args) -> Result<(), String> {
                     Err(reason) => return Ok(Err(reason)),
                 };
 
-                if !single_forecast {
+                if !single_forecast || args.strip.is_some() {
                     return render_reference_list(
                         &args,
                         &chosen,

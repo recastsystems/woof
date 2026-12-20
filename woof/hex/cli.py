@@ -71,15 +71,41 @@ def version_line() -> str:
     return f"{DISTRIBUTION_NAME} {__version__}"
 
 
+def installed_build() -> dict[str, object] | None:
+    """The installed wheel's build identity: the SHA-256 of its dist-info ``RECORD`` (which lists every file's own
+    SHA-256, so two builds of one version with any file changed differ) and the number of files it lists; ``None``
+    for a source checkout with no installed distribution.
+
+    THE BREAKAGE THIS PREVENTS (a runner on woof hex 0.7.6, 9 Dec 2026): a pre-release build and the published
+    0.7.6 both said ``0.7.6`` while 85 engine files differed, and nothing in ``version`` or ``doctor`` told them
+    apart; the published wheel's RECORD now names it."""
+
+    import hashlib
+    from importlib import metadata
+    from . import DISTRIBUTION_NAME
+    try:
+        record = metadata.distribution(DISTRIBUTION_NAME).read_text("RECORD")
+    except metadata.PackageNotFoundError:
+        return None
+    if not record:
+        return None
+    return {"record_sha256": hashlib.sha256(record.encode("utf-8")).hexdigest(),
+            "record_files": sum(1 for line in record.splitlines() if line.strip())}
+
+
 def _version(arguments: argparse.Namespace) -> int:
     from . import DISTRIBUTION_NAME, __version__
     from .forecast_door import PROJECT_ROOT
+    from .turbo_controls import FAST_PATH_KNOBS
 
     print(
         json.dumps(
             {
                 "distribution": DISTRIBUTION_NAME,
                 "version": __version__,
+                "build": installed_build(),
+                # the environment switches this build understands beyond GPUWM_FWD_SPEED (a patched build lists more)
+                "fast_path_knobs": list(FAST_PATH_KNOBS),
                 "package": str(Path(__file__).resolve().parent),
                 "source_checkout": (
                     str(PROJECT_ROOT) if PROJECT_ROOT is not None else None
@@ -312,6 +338,8 @@ def _add_render_parser(commands: argparse._SubParsersAction) -> None:
 #: * the differentiable-engine doors last (``tangent``, ``adjoint-test``, ``sensitivity``,
 #:   ``param-grad``): they replay a recorded forecast with its tangent and adjoint, so they come after the
 #:   doors that make forecasts.
+#: * hillclimb after them: it drives the forecast and derivative doors above (experimental, off by default);
+#:   ``ask`` last, the one-command front door of ``hillclimb investigate``.
 _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None]], ...] = (
     (("tc-verify",), _door(".tc_verify", "register_cli")),
     (("country",), _door(".country_door", "add_country_parser")),
@@ -322,6 +350,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("bench",), _door(".bench_report", "add_bench_parser")),
     (("mesh-plan",), _door(".mesh_plan_door", "add_mesh_plan_parser")),
     (("mesh-check",), _add_mesh_check_parser),
+    (("mesh-rotate",), _door(".mesh_rotate_door", "add_mesh_rotate_parser")),
     (("oracle-gate",), _add_oracle_gate_parser),
     (("cull",), _door(".cull_door", "add_cull_parser")),
     (("intermediate",), _door(".hrrr_intermediate", "add_intermediate_parser")),
@@ -358,6 +387,8 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("global-cycle",), _door(".global_cycle", "add_global_cycle_parser")),
     (("regional",), _door(".regional_door", "add_regional_parser")),
     (("tangent", "adjoint-test", "sensitivity", "param-grad"), _door(".ad_doors", "add_ad_parsers")),
+    (("hillclimb",), _door(".hillclimb.door", "add_hillclimb_parser")),
+    (("ask",), _door(".hillclimb.investigate", "add_ask_parser")),
 )
 
 
@@ -507,6 +538,22 @@ def _select_numerics(arguments: argparse.Namespace) -> None:
     arguments.numerics_source = source
 
 
+#: The map credit variable the render door reads (woof.hex.start_credit.SOURCE_CREDIT_ENV).
+SOURCE_CREDIT_ENV = "WOOF_HEX_SOURCE_CREDIT"
+
+
+def _credit_start_source(arguments: argparse.Namespace) -> None:
+    """Every map of a run started from a row whose licence asks for a credit carries it, when the host names none.
+
+    THE BREAKAGE THIS PREVENTS (WN2 on hex, 18 Dec 2026): WeatherNext 2's weights are CC BY 4.0 and its start is
+    ECMWF open data, both of which ask for a credit on every map; the maps of a hex zoom globe started from it said
+    "source: Hex forecast" alone."""
+    name = getattr(arguments, "source", None)
+    if isinstance(name, str) and name.strip():
+        from .start_credit import credit_start
+        credit_start(name, getattr(arguments, "cycle", None))
+
+
 def _fold_stochastic_switches(arguments: argparse.Namespace) -> None:
     """``--sppt/--no-sppt`` and ``--skeb/--no-skeb`` override the same keys of ``--stochastic`` JSON."""
     switches = {name: getattr(arguments, name) for name in ("sppt", "skeb")
@@ -611,6 +658,7 @@ def _main_once(argv: Sequence[str]) -> int:
                     require_binary(row)
         _fold_stochastic_switches(arguments)
         _select_numerics(arguments)
+        _credit_start_source(arguments)
         if arguments.command in {"init", "lbc"}:
             from .time_ledger import stage
 

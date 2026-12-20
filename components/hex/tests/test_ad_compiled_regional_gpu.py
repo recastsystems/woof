@@ -89,7 +89,7 @@ def test_the_door_finite_difference_check_passes_on_the_real_case(tmp_path):
     # runs before the in-process real-case test: the door is a second process on the same card, and this process
     # holding a built model's memory beside it took the pair to 31,848 MiB on a 32 GB card (8 Dec, 30,120 cells)
     cp.get_default_memory_pool().free_all_blocks()
-    words = [sys.executable, "-m", "hexcore", "adjoint-test", "--reverse", "compiled", "--compiled-model",
+    words = [sys.executable, "-m", "woof.hex", "adjoint-test", "--reverse", "compiled", "--compiled-model",
              "regional-moist", "--grid", _GRID, "--init", _INIT, "--case", _CASE, "--steps", "5",
              "--levels", "1-20", "--out", str(tmp_path / "o")]
     if _START:

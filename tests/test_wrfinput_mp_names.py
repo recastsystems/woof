@@ -42,10 +42,15 @@ def test_every_registry_package_is_named_by_the_door():
 
 
 @pytest.mark.parametrize("mp", sorted(_registry_mp_packages()))
-def test_a_refused_registry_package_is_refused_as_a_wrf_package(mp):
+def test_registry_package_is_restored_or_refused_as_a_wrf_package(mp):
+    attributes = {"MP_PHYSICS": mp, "SF_SURFACE_PHYSICS": 2}
     if mp in wrfinput.SUPPORTED_MICROPHYSICS:
-        pytest.skip("restored by the door")
-    text = wrfinput.unsupported_microphysics_refusal(mp)
+        expected = attributes.copy()
+        assert wrfinput.check_supported_schemes(attributes, source="test") == expected
+        return
+    with pytest.raises(wrfinput.ConfigurationRefused) as refused:
+        wrfinput.check_supported_schemes(attributes, source="test")
+    text = str(refused.value)
     assert "is a WRF package this port does not carry" in text
     assert "not a WRF microphysics package" not in text
 

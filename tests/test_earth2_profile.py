@@ -56,7 +56,7 @@ def test_short_forecast_keeps_next_boundary_without_loading_lazy_fields():
 
 
 def test_stormcast_mapping_reads_the_mslp_its_package_writes():
-    # WOOF run_025e9dd2419ae75e (2026-10-26): nvidia/stormcast-v1-era5-hrrr's metadata.zarr names the sea-level
+    # a recorded run (2026-10-26): nvidia/stormcast-v1-era5-hrrr's metadata.zarr names the sea-level
     # pressure "mslp", and prep refused "mapped field(s) ['air_pressure_at_mean_sea_level'] have no matching variable".
     from woof.mapped_source import load_mapping
     for name in ("stormcast-hrrr", "stormcast-conus-hrrr", "pl13-q"):

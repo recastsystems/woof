@@ -1,6 +1,6 @@
 """AIFS hindcasts take the ERA5 donor; forecasts keep the IFS analysis.
 
-WOOF owner canary run_a0a151f3100948b1 (AIFS ENS, 2024-09-24 12Z, 2026-10-26): the row forced the IFS open-data
+WOOF owner a trial run (AIFS ENS, 2024-09-24 12Z, 2026-10-26): the row forced the IFS open-data
 donor for every cycle and that cycle's file has no orography: 'donor lacks requested terrain_height'."""
 from datetime import datetime, timezone
 

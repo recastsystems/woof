@@ -182,6 +182,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from woof.core.lake import LAKE_HISTORY as _LAKE_HISTORY
+from woof.io.history_layout import THOMPSON_HAIL_SIZE_DIAGNOSTICS
 from woof.state_serialization_contract import STATE_SETUP_ARRAYS
 
 from tilestream import physics_inventory as physinv
@@ -677,12 +678,20 @@ def _domain_row_shape(shape, template_hw, domain_hw) -> tuple[int, ...]:
 _DIAGNOSTIC_PRODUCERS = {
     "XKMH": ("scratch", "smag_km"),
     "XKHH": ("scratch", "smag_kh"),
+    "V_ICE": ("scratch", "p3_vmi"),
+    "D_ICE": ("scratch", "p3_di"),
+    "RHO_ICE": ("scratch", "p3_rhopo"),
     "v_ice": ("scratch", "p3_vmi"),
     "d_ice": ("scratch", "p3_di"),
     "rho_ice": ("scratch", "p3_rhopo"),
     "v_ice2": ("scratch", "p3_vmi2"),
     "d_ice2": ("scratch", "p3_di2"),
     "rho_ice2": ("scratch", "p3_rhopo2"),
+    # Hail-aware Thompson (mp_physics = 38): the graupel-hail size rows,
+    # stash_hail_size's scratch slots (woof.io.history_layout
+    # THOMPSON_HAIL_SIZE_DIAGNOSTICS, the writer's own list).  Without them
+    # every [tiles] run of mp 38 refused its first frame.
+    **{name: ("scratch", slot) for name, slot in THOMPSON_HAIL_SIZE_DIAGNOSTICS},
 }
 
 
@@ -762,12 +771,19 @@ def diagnostic_members(obj) -> dict:
         elif hasattr(held, "shape"):
             members[f"diag/{attr}"] = held
     # P3 writes these output-only arrays directly in canonical scratch,
-    # without a driver bundle. Only MP52 publishes the category diagnostics.
-    if getattr(obj, "qi2", None) is not None:
-        for name in ("v_ice", "d_ice", "rho_ice", "v_ice2", "d_ice2", "rho_ice2"):
-            producer = _producer_array(obj, name)
-            if producer is not None:
-                members[f"diag/{name}"] = producer
+    # without a driver bundle. Match the history writer's package selection.
+    from woof.io.history_layout import p3_history_diagnostics
+    for name, _ in p3_history_diagnostics(obj):
+        producer = _producer_array(obj, name)
+        if producer is not None:
+            members[f"diag/{name}"] = producer
+    # Hail-aware Thompson's size rows, the same way: present exactly when
+    # stash_hail_size has made its slots (prime_lazy_carriers does it before
+    # the store is sized, on the domain and on every tile buffer).
+    for name, _ in THOMPSON_HAIL_SIZE_DIAGNOSTICS:
+        producer = _producer_array(obj, name)
+        if producer is not None:
+            members[f"diag/{name}"] = producer
     return {key: value for key, value in members.items() if value is not None}
 
 

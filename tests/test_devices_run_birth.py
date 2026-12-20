@@ -11,13 +11,6 @@ from woof.core.devices import DEVICES_OFF, DeviceOptions, DevicesRefused
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture(autouse=True)
-def _experimental_split_birth(monkeypatch):
-    """These gates exercise the experimental split birth, refused by default in 3.0.11."""
-    from woof.core.devices import SPLIT_BIRTH_ENV
-    monkeypatch.setenv(SPLIT_BIRTH_ENV, "1")
-
-
 def _spawn_tree():
     from woof.core.nest_spawn import SpawnConfig
     from woof.experiment import load_experiment
@@ -105,14 +98,10 @@ def test_receipt_names_only_built_split_grids(tmp_path, monkeypatch):
     assert seen == [()]
 
 
-def test_a_split_birth_is_refused_by_name_by_default(monkeypatch):
-    """3.0.11: a nest born split over cards differs from one card (up to 0.30 K), so it is refused."""
-    from woof.core.devices import SPLIT_BIRTH_ENV, validate_tree_devices
-    monkeypatch.delenv(SPLIT_BIRTH_ENV, raising=False)
-    with pytest.raises(DevicesRefused) as refused:
-        validate_tree_devices(_spawn_tree())
-    message = str(refused.value)
-    assert "d02, a nest born after the start" in message
-    assert "0.30 K" in message
-    assert "out of [devices] domains" in message
-    assert SPLIT_BIRTH_ENV in message
+def test_a_split_birth_needs_no_switch(monkeypatch):
+    """Refused by name from 3.0.11 to 3.0.15 unless an environment variable was set: a nest born split
+    differed from one card (up to 0.30 K).  It now matches (tests/test_split_newborn_clock_gpu.py)."""
+    import woof.core.devices as devices
+    monkeypatch.delenv("WOOF_EXPERIMENTAL_SPLIT_BIRTH", raising=False)
+    assert devices.validate_tree_devices(_spawn_tree()) == (2,)
+    assert not hasattr(devices, "split_birth_refusal")

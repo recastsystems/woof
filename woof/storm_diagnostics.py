@@ -31,7 +31,7 @@ def render(source, heights, label):
         rendered, comment, omitted = run_renderer_series(
             find_renderer(), selected, store_root=source / ('render-store-' + domain),
             out_dir=source / 'png' / domain, products=products, frames='all',
-            width=1400, height=1000, source_label=label)
+            layout_scale=1.3, source_label=label)
         for picture in rendered:
             product = next(name.removeprefix('var:') for name in products.split(',') if '_var_' + name.removeprefix('var:') in picture.stem)
             target = source / 'png' / domain / product / selected[0].name[11:21] / picture.name

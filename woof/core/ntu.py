@@ -306,7 +306,8 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False):
     pii = state.scratch((nz, ny, nx), "ntu_pii")
     dz = state.scratch((nz, ny, nx), "ntu_dz")
     z8w = state.scratch((nz + 1, ny, nx), "ntu_z8w")
-    theta[...] = thb + state.thp
+    # Dry theta, also when the run carries moist theta (moist_physics_finish would add the vapour factor as heating).
+    theta[...] = state.total_theta() if getattr(state, "use_theta_m", 0) else thb + state.thp
     pii[...] = cp.power(state.p / DTYPE(c.P0), DTYPE(c.RCP))
     # phy_prep: z_at_w = (phb+ph)/g, dz8w = z_at_w(k+1) - z_at_w(k).
     z8w[...] = (phb + state.php) / DTYPE(c.G)
@@ -359,7 +360,7 @@ def reflectivity(state, *, temperature=None, pressure=None, theta=None,
         thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
         theta = state.scratch((nz, ny, nx), "ntu_theta")
         pii = state.scratch((nz, ny, nx), "ntu_pii")
-        theta[...] = thb + state.thp
+        theta[...] = state.total_theta() if getattr(state, "use_theta_m", 0) else thb + state.thp
         pii[...] = cp.power(state.p / DTYPE(c.P0), DTYPE(c.RCP))
     refl = state.scratch((nz, ny, nx), "refl_10cm")
     arrays = {"theta": theta, "p": state.p, "dz": theta, "pii": pii,

@@ -1,0 +1,40 @@
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs	2026-12-18 19:15:30.201803485 +0000
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs	2026-12-18 19:16:11.926260382 +0000
+@@ -2425,6 +2425,9 @@
+             continue;
+         }
+         let lane_records = &plan.records[lo - first..hi - first];
++        // Where this frame's own variables and notes start in the lane's lists: its incremental record names those
++        // alone (`write_incremental_record` below).
++        let (own_vars, own_notes) = (all_vars.len(), all_notes.len());
+         if let Some(key) = &source_keys[plan_index] {
+             if let Some(record) = incremental_record(store_root, &model, &run, plan, key) {
+                 let _ = tx.send(WrfProcessMessage::Progress(format!(
+@@ -2766,8 +2769,14 @@
+             all_notes.extend(fields.notes);
+             written.push(result);
+         }
++        // The record names this frame's variables and notes, never the lane's.  THE BREAKAGE THIS PREVENTS
++        // (gpuwm-hex 0.7.8 zoom globe, 18 Dec 2026): the record took the whole lane's lists,
++        // which held every earlier frame of the lane read back from ITS record, so once a lane held several frames
++        // each new record was about the sum of the records before it.  The windowed catalog of each live hour
++        // (every frame so far, one new) read them all back: its peak held at 0.2-0.7 GiB to F044, then doubled
++        // every hour to 116 GiB at F068 and the host ran out of memory.
+         if let Some(key) = &source_keys[plan_index] {
+-            write_incremental_record(store_root, &model, &run, plan, key, &all_vars, &all_notes)?;
++            write_incremental_record(store_root, &model, &run, plan, key, &all_vars[own_vars..], &all_notes[own_notes..])?;
+         }
+     }
+         Ok(LaneOutcome { written, all_vars, all_notes })
+@@ -3025,7 +3034,10 @@
+     let reader = rw_store::reader::HourReader::open(&path).ok()?;
+     manifest.validate_hour_meta(slot, reader.meta()).ok()?;
+     let stat = std::fs::metadata(path).ok()?;
+-    Some((dir.join(format!("source-{slot:05}.json")), stat.len(),
++    // `frame-source-NNNNN.json`, not the `source-NNNNN.json` earlier builds wrote: theirs named every
++    // earlier frame of its lane (see `write_incremental_record`'s caller), grew to gigabytes, and are not read, so a
++    // store such a build kept imports each frame again, once.
++    Some((dir.join(format!("frame-source-{slot:05}.json")), stat.len(),
+         stat.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
+ }
+ fn incremental_record(store: &Path, model: &str, run: &str, plan: &WrfSourcePlan, source: &str)

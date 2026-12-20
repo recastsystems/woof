@@ -198,7 +198,7 @@ def test_the_door_passes_on_the_real_start(tmp_path):
     from woof.hex.ad.compiled import door as cd
     if cd.COMPILED_REFUSED:
         pytest.skip("--reverse compiled is refused at the door in this release")
-    r = subprocess.run([sys.executable, "-m", "hexcore", "adjoint-test", "--reverse", "compiled", "--dycore-only",
+    r = subprocess.run([sys.executable, "-m", "woof.hex", "adjoint-test", "--reverse", "compiled", "--dycore-only",
                         "--grid", _GRID, "--init", _INIT, "--out", str(tmp_path)], capture_output=True, text=True)
     print(r.stdout, r.stderr[-4000:])
     assert r.returncode == 0 and "--reverse compiled: PASS" in r.stdout

@@ -227,3 +227,26 @@ def test_a_companion_binding_may_lend_levels_alone():
         # still holds every composition_bound field to a provider.
         load_composition(composition, mapping_path, _raw=lone,
                          _mapping_raw=mapping)
+
+
+def test_the_default_refs_start_lends_the_companion_condensate_whole():
+    """The profile a REFS start reads by default (woof.initial_source, 3.0.17) stacks the companion above the
+    member's 250 hPa top and lends the five condensates whole, which the member publishes at no level.  Breakage
+    it prevents: a member start with no cloud or rain (the empty f00 map under the 14 Dec 2026 storms)."""
+    from woof.initial_source import initial_state_profile
+    from woof.source_authorities import packaged_authorities
+
+    condensates = ["cloud_water_mixing_ratio", "cloud_ice_mixing_ratio", "rain_water_mixing_ratio",
+                   "snow_mixing_ratio", "graupel_or_hail_mixing_ratio"]
+    paths = packaged_authorities(initial_state_profile("rrfs-ens"))
+    raw = json.loads(paths["composition"].read_text(encoding="utf-8"))
+    load_composition(paths["composition"], paths["mapping"], _raw=raw)
+    companion = _binding(raw)["companion"]
+    assert companion["vertical_extension"] == "above_primary_top"
+    assert companion["lent_columns"] == condensates
+    member_fields = json.loads(paths["mapping"].read_text(encoding="utf-8"))["fields"]
+    assert not set(condensates) & set(member_fields)
+    # The lent column is composed by the Rust mapped engine only; the Python composer says so by name.
+    lent = {**BINDING, "companion": {**BINDING["companion"], "lent_columns": condensates[:1]}}
+    with pytest.raises(ValueError, match="which the Rust mapped engine composes"):
+        _compose_bound_fields(_member(), _donor(), binding_name="companion", binding=lent)

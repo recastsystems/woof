@@ -60,6 +60,10 @@ def test_missing_binary_keeps_the_named_fetch_remedy(monkeypatch, tmp_path):
     monkeypatch.setattr("woof.bridges.prebuilt_bundle_offer",
                         lambda artifact=None: ("  woof fetch-bridges",))
     monkeypatch.setattr(rustwx, "simulated_radar_binary", lambda: None)
+    # An installed wheel names no binary of its own: a set WOOF_RW_SIMRADAR is an
+    # operator's choice that is never replaced by a fetch, and every machine that stages
+    # built natives sets it (fetched == [], 3.0.16 run of 15 Dec 2026).
+    monkeypatch.delenv(rustwx.SIMULATED_RADAR_ENV, raising=False)
     # On demand since 2.9.11: the door asks for a first-use fetch; a unit test
     # never downloads, so the fetch is recorded and fails.
     fetched = []

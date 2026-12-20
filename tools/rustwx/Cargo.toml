@@ -26,6 +26,7 @@ members = [
     "crates/rustwx-render",
     "crates/rusty-weather",
     "crates/rw-atms",
+    "crates/rw-awips",
     "crates/rw-fetch",
     "crates/rw-fieldcmp",
     "crates/rw-host-memory",

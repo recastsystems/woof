@@ -61,8 +61,19 @@ def test_classic_default_kernel_sources_and_options_are_unchanged():
     # Protect legacy modules, including composed strict headers. Other admitted
     # ports have their own source/options checks and intentionally new loaders.
     import subprocess
+    from pathlib import Path
     from woof.core import kernels
-    source=subprocess.check_output(['git','show','4123f1916e3:woof/core/kernels/__init__.py'],text=True)
+    # The candidate loader is read out of git history, so this needs a clone that holds
+    # 4123f1916e3: a shallow clone or a source export has not got it (git show exited 128 on
+    # the 3.0.16 run of 15 Dec 2026), and says so here instead of failing.
+    root=Path(__file__).resolve().parents[1]
+    held=subprocess.run(['git','cat-file','-e','4123f1916e3^{commit}'],cwd=root,
+                        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    if not held:
+        pytest.skip('needs commit 4123f1916e3 (the FLG candidate loader) in this clone; '
+                    'a shallow clone or source export lacks it: git fetch --unshallow')
+    source=subprocess.check_output(['git','show','4123f1916e3:woof/core/kernels/__init__.py'],
+                                   text=True,cwd=root)
     old={'__name__':'woof.core.kernels','__package__':'woof.core.kernels','__file__':kernels.__file__}
     exec(compile(source,'candidate-kernel-loader','exec'),old)
     checked=0
@@ -76,12 +87,22 @@ def test_classic_default_kernel_sources_and_options_are_unchanged():
                   # tests/test_strict_wrf461_seeds_20240521.py hold it.
                   'thompson_classic'}
     candidate_paths = subprocess.check_output(
-        ['git', 'ls-tree', '--name-only', '4123f1916e3:woof/core/kernels'], text=True).splitlines()
+        ['git', 'ls-tree', '--name-only', '4123f1916e3:woof/core/kernels'], text=True,
+        cwd=root).splitlines()
     for name in candidate_paths:
         if not name.endswith('.cu'): continue
         path = kernels._KDIR / name
         if path.stem.startswith('flg') or path.stem in port_modules:continue
-        assert kernels.module_source(path.stem)==old['module_source'](path.stem),path.name
+        expected=old['module_source'](path.stem)
+        if path.stem=='ruc':
+            # ruc.cu holds both arms of its two guards since 15 Dec 2026 (ac448dea78 snow
+            # closure, 2188c1cc65 canopy drip) and the loader keeps the arm this process runs:
+            # with neither on, the text compiled before the guards existed
+            # (tests/test_ruc_snow_closure.py). The candidate loader predates the guards, so
+            # its text takes the same resolution; every other word is still compared.
+            from woof.core.ruc_tier import resolve_ruc_guards
+            expected=resolve_ruc_guards(expected)
+        assert kernels.module_source(path.stem)==expected,path.name
         assert kernels.module_options(path.stem)==old['module_options'](path.stem),path.name
         checked+=1
     assert checked>200

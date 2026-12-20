@@ -21,7 +21,7 @@ def test_production_adapter_keeps_the_oracle_words_and_updates_history_once():
     outputs = kf_columns.read_outputs(fixture / "oracle-structured-O0.out")
     words = graded = 0
     for column, expected in zip(columns, outputs):
-        nz, warm, fqr, fqi, fqs, _stepcu, adaptive, _trigger = column["ints"]
+        nz, warm, fqr, fqi, fqs, _stepcu, adaptive, trigger = column["ints"]
         # No admitted microphysics option has QS without QI. That column
         # branch is covered by the existing direct-launcher oracle.
         if fqs and not fqi:
@@ -38,7 +38,12 @@ def test_production_adapter_keeps_the_oracle_words_and_updates_history_once():
         state = SimpleNamespace(w=device("w"), elapsed_seconds=0.0)
         cfg = SimpleNamespace(mp_physics=mp, dt=dt / 2, clock_dt=dt,
                               dx=dx, cudt_minutes=cudt,
-                              use_adaptive_time_step=bool(adaptive))
+                              use_adaptive_time_step=bool(adaptive),
+                              # The columns record WRF's KFETA_TRIGGER; the
+                              # 4.6.1 oracle runs without cloud feedback, and
+                              # no GFDL-Eta radiation (99) reads the cloud base.
+                              kfeta_trigger=int(trigger), cu_rad_feedback=False,
+                              ra_lw_physics=0, ra_sw_physics=0)
         adapter = KainFritsch()
         adapter.ensure_trigger_history(state)
         adapter.w0avg[...] = device("w0avg")

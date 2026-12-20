@@ -55,7 +55,7 @@ def test_nested_time_is_subtracted_from_the_parent(monkeypatch):
     perf_timing.reset()
     with perf_timing.stage("outer"):
         with perf_timing.stage("inner"):
-            time.sleep(0.05)
+            time.sleep(0.5)  # far longer than the parent's own time, even when the host pauses it
     rows = {row["stage"]: row for row in perf_timing.snapshot()["stages"]}
     assert rows["inner"]["self_seconds"] >= 0.04
     assert rows["outer"]["seconds"] >= rows["inner"]["seconds"]

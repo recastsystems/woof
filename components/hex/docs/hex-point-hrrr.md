@@ -90,7 +90,7 @@ NVLink measured 129.3 GB/s for a verified 1 GiB copy while the cards were
 busy. Hex's native CUDA IPC check declined the host's IOMMU configuration.
 In the initial strict forecast, a failed startup byte check disabled NCCL
 peer-to-peer transfers, so the ranks exchanged halos through host memory.
-[In-process copy receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-host-inprocess-peer.json)
+[In-process copy receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-host-inprocess-peer.json)
 
 Later isolated probes verified that NCCL can transfer bytes directly between
 the two process ranks on this host. They reproduced a race in the original
@@ -103,7 +103,7 @@ on the 329,362-cell Kentucky HRRRv5 mesh, the two-card threaded forecast with
 peer copies took a median 0.300 s per steady step without radiation. The
 single-card run on the same mesh took 0.540 s. The two-card arm was profiled.
 The comparison reflects both the split and its transport.
-[Threaded run and reference](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r277-threads.json)
+[Threaded run and reference](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r277-threads.json)
 
 On the 381 km Kentucky core, two H100s advanced steady steps without
 radiation 2.02× as fast as one H100. The larger 382 km core completed the
@@ -195,7 +195,7 @@ refused by `mynn_ruc_gsl_column`; use a nine-soil producer row such as
 In the Kentucky replay, both H100 ranks completed 600 steps over NCCL.
 The assembled history advanced to 07:00 UTC and the renderer wrote both
 maps. The replay reused prepared mesh, initial and boundary data.
-[Walkthrough receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-walkthrough.json)
+[Walkthrough receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-walkthrough.json)
 
 If a selected card has too little free memory, the forecast stops before
 constructing the rank stacks and writes `device-memory-admission.json`.
@@ -222,8 +222,8 @@ the space. Retain the `MET:*` intermediates if you intend to rebuild the
 initial state.
 `WOOF_HEX_PREP_CACHE` selects the host preparation cache directory.
 The default cap is 48 GiB. Before storing an entry, the cache evicts old
-entries as needed to keep a filesystem reserve of 10 GiB or 10% of the
-filesystem, whichever is larger. If eviction cannot make enough room,
+entries as needed to keep a filesystem reserve of 10% of the filesystem,
+at least 10 GiB and at most 100 GiB. If eviction cannot make enough room,
 preparation continues without storing that entry on disk.
 `WOOF_HEX_PREP_CACHE_MAX_GB` sets an explicit size policy in place of
 the default reserve. Put the cache on a filesystem with room for
@@ -252,13 +252,13 @@ check. On the 1 km Kentucky disk, both strict runs completed
 50 six-second steps. The single-card and two-card forecasts matched bit
 for bit in all 129 history and 119 diagnostic arrays at each of
 06:00 and 06:05 UTC. The two ranks used NCCL.
-[Prognostic LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-les-strict.json)
+[Prognostic LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-les-strict.json)
 
 A separate strict pair with `config_les_model=3d_smagorinsky` and the same
 surface and scalar settings also completed 50 steps on one and two
 cards. All 496 saved arrays matched across the initial and five-minute
 frames. Both split ranks used NCCL and passed its startup peer test.
-[Smagorinsky LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-smag-strict.json)
+[Smagorinsky LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-smag-strict.json)
 
 Both configurations need the LES fixes. With varying surface fluxes and
 scalar mixing, the published 0.7.0 wheel stopped at the first integration
@@ -323,7 +323,7 @@ and its `next` list is the rest of the chain with every path filled in.
 
 ## Runtime rows: `mesh-rows.json` beside the mesh
 
-`woof hex forecast` resolves `--mesh` against `src/hexcore/drivers/mpas_mesh_binding.py`
+`woof hex forecast` resolves `--mesh` against `woof/hex/drivers/mpas_mesh_binding.py`
 and refuses a name it does not hold. A mesh generated at an arbitrary point
 cannot be a row in that file, and a checkout edit per point would be the
 hand-written-row-per-swath defect the cascade retired. `woof.hex.mesh_rows`

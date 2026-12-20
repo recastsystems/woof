@@ -98,8 +98,9 @@ def test_documented_maps_match_their_run_receipts():
     gradient = json.loads((images / "theta-sensitivity.receipt.json").read_text())
     expected = {
         "freezing-level-f001.png": freezing["source_sha256"]["hex121km_north-america_freezing_level_f001.png"],
-        "theta-sensitivity.NOT-JUDGEABLE.png": gradient["map_sha256"],
+        "theta-sensitivity.png": gradient["map_sha256"],
     }
     for name, digest in expected.items():
         assert hashlib.sha256((images / name).read_bytes()).hexdigest() == digest
-    assert gradient["verdict"] == "NOT JUDGEABLE" and gradient["exit"] == 4
+    assert gradient["verdict"] == "AGREES TO FIRST ORDER" and gradient["exit"] == 0
+    assert gradient["offered_fields"] == ["dJ_dtheta_m"] and len(gradient["withheld_fields"]) == 4

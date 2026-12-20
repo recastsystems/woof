@@ -220,19 +220,14 @@ def expert_budget(monkeypatch):
 def _resolved_bldt_by_domain(path: Path) -> dict[int, tuple[float, int]]:
     """``{grid_id: (bldt, sf_surface_physics)}`` as the loaders resolve it.
 
-    The ``[case_data]`` table is split off exactly as
-    :func:`woof.case_data.load_experiment_case` does; this gate is about the
-    physics cadence and must not depend on a case's inputs being present.
+    The public file loader validates and splits companion tables without
+    requiring case inputs. Calling the dict builder with [fetch] or
+    [static] still present drops real experiments out of this audit.
     """
-    import tomllib
-
-    from woof.experiment import build_experiment, is_experiment_toml
+    from woof.experiment import is_experiment_toml, load_experiment
 
     if is_experiment_toml(path):
-        with open(path, "rb") as handle:
-            raw = tomllib.load(handle)
-        raw.pop("case_data", None)
-        experiment = build_experiment(raw, source=str(path))
+        experiment = load_experiment(path)
         return {dc.grid_id: (dc.run.bldt, int(dc.run.sf_surface_physics))
                 for dc in experiment.domains}
     cfg = load_config(path)
@@ -247,6 +242,9 @@ def test_every_opted_in_config_actually_opted_in(expert_budget):
     """
     for name in OPT_IN_CONFIGS:
         path = CONFIG_DIR / name
+        from _woof_snapshot import left_out
+        if left_out(f"configs/{name}"):
+            continue   # a case-named configuration Recast WOOF leaves out (tests/_woof_left_out.txt)
         assert path.exists(), f"{name} is in OPT_IN_CONFIGS but does not exist"
         text = path.read_text(encoding="utf-8")
         positive = [(value, comment)
@@ -285,19 +283,33 @@ def test_the_interval_is_scoped_to_the_nest_that_needs_it(expert_budget):
                 f"was granted an interval")
 
 
-def test_every_other_config_loads_at_zero():
+def test_every_other_config_loads_at_zero(monkeypatch, tmp_path):
     """The resolved value, not the literal -- this catches inheritance.
 
     Per-domain, because an experiment TOML resolves one RunConfig per nest and
     a value arriving through ``[shared]`` would otherwise be invisible here.
     """
-    for path in _config_files():
+    import tomllib
+
+    # Parse declarations without requiring a local copy of the demo.
+    monkeypatch.setenv("WOOF_DEMO_20110427_ROOT", str(tmp_path))
+    monkeypatch.setenv("WOOF_PACKAGE_ROOT", str(CONFIG_DIR.parent))
+    # These declarations have no RunConfig or physics clock. Fail if
+    # either grows a domain instead of ignoring an entire load error.
+    non_runs = {
+        "highres_static_demo.toml": {"demo", "static"},
+        "rrfs-v2-hex-tempo.toml": {"model_preset"},
+    }
+    paths = _config_files()
+    assert paths
+    for path in paths:
         if path.name in OPT_IN_CONFIGS:
             continue
-        try:
-            resolved = _resolved_bldt_by_domain(path)
-        except Exception:
-            continue  # cases whose data root is absent are not this gate's job
+        if path.name in non_runs:
+            assert set(tomllib.loads(path.read_text(encoding="utf-8"))) == non_runs[path.name]
+            continue
+        resolved = _resolved_bldt_by_domain(path)
+        assert resolved, path
         for gid, (value, _) in resolved.items():
             assert value == 0.0, (
                 f"{path.name} domain {gid} resolves to bldt = {value} without "

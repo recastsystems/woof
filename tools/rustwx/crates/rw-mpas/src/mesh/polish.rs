@@ -24,7 +24,7 @@ use crate::error::{MpasError, MpasResult};
 use crate::mesh::density::DensityField;
 use crate::mesh::derive::Rings;
 use crate::mesh::geom::{V3, add, cross, dot, scale, sub, unit};
-use crate::mesh::hull::{delaunay_triangulation, repair_or_rebuild};
+use crate::mesh::hull::{delaunay_triangulation, repair_rings};
 
 /// Which geometry the generator builds.
 ///
@@ -164,7 +164,7 @@ pub struct LocalReport {
 }
 
 /// The cells within `radius` ring steps of any seed.
-fn neighbourhood(rings: &Rings, seeds: &[usize], radius: usize) -> Vec<bool> {
+pub(crate) fn neighbourhood(rings: &Rings, seeds: &[usize], radius: usize) -> Vec<bool> {
     let mut active = vec![false; rings.n_cells()];
     let mut frontier: Vec<usize> = Vec::with_capacity(seeds.len());
     for &s in seeds {
@@ -260,8 +260,7 @@ pub fn finish_local<F: DensityField + Sync>(
             for (&i, (c, _)) in list.iter().zip(step.iter()) {
                 points[i] = *c;
             }
-            repair_or_rebuild(points, &mut tri)?;
-            rings = tri.rings()?;
+            repair_rings(points, &mut tri, &mut rings)?;
             sweeps += 1;
             largest = worst;
         }
@@ -363,7 +362,7 @@ fn largest_flat_angle(p: [V3; 3]) -> (f64, usize) {
 /// movement of its three corners that does it (to first order): the corner
 /// with the large angle steps back from the opposite edge, and the two ends of
 /// that edge step towards each other around it. Returns whether it moved them.
-fn close_angle(points: &mut [V3], t: [u32; 3], over: f64, goal: f64) -> bool {
+pub(crate) fn close_angle(points: &mut [V3], t: [u32; 3], over: f64, goal: f64) -> bool {
     let idx = [t[0] as usize, t[1] as usize, t[2] as usize];
     let p = [points[idx[0]], points[idx[1]], points[idx[2]]];
     let (theta, k) = largest_flat_angle(p);
@@ -401,7 +400,7 @@ fn close_angle(points: &mut [V3], t: [u32; 3], over: f64, goal: f64) -> bool {
 
 /// Every triangle whose largest angle is over `flag`, each once, in cell
 /// order.
-fn triangles_over(points: &[V3], rings: &Rings, flag: f64) -> Vec<[u32; 3]> {
+pub(crate) fn triangles_over(points: &[V3], rings: &Rings, flag: f64) -> Vec<[u32; 3]> {
     (0..points.len())
         .into_par_iter()
         .flat_map_iter(|i| {
@@ -557,8 +556,7 @@ pub fn finish_acute<F: DensityField + Sync>(
                 }
             }
         }
-        repair_or_rebuild(points, &mut tri)?;
-        rings = tri.rings()?;
+        repair_rings(points, &mut tri, &mut rings)?;
         if round < 5 || (round + 1) % 20 == 0 {
             let c = triangle_census(points, &rings);
             progress(&format!(
@@ -717,8 +715,7 @@ pub fn polish<F: DensityField + Sync>(
                     unit(add(*p, scale(d, opts.omega))).unwrap_or(*c)
                 };
             });
-        repair_or_rebuild(points, &mut tri)?;
-        rings = tri.rings()?;
+        repair_rings(points, &mut tri, &mut rings)?;
         let census = triangle_census(points, &rings);
         sweeps = sweep;
         let better = census.obtuse_triangles < best.obtuse_triangles

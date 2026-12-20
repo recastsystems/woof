@@ -728,6 +728,7 @@ def prepare_low_water(config_path: str, *, verbose=print):
         vegfra=vegfra, tmn=soil.deep_soil_temperature,
         xice=soil.xice, snow=soil.snow_water, snow_depth=soil.snow_depth,
         sst=soil_fields.get("SST", soil.tsk),
+        lake_input_skin=soil_fields.get("SKINTEMP"),
         radiation=radiation, radiation_start_time=start_time,
         radiation_latitude=lat, radiation_longitude=lon,
         **ruc_mosaic_physics_inputs(
@@ -1142,6 +1143,7 @@ def prepare_slabbed(config_path: str, *, rows_per_slab: int = 64,
         vegfra=vegfra, tmn=soil.deep_soil_temperature,
         xice=soil.xice, snow=soil.snow_water, snow_depth=soil.snow_depth,
         sst=soil_fields.get("SST", soil.tsk),
+        lake_input_skin=soil_fields.get("SKINTEMP"),
         radiation=radiation, radiation_start_time=start_time,
         radiation_latitude=lat, radiation_longitude=lon,
         **ruc_mosaic_physics_inputs(

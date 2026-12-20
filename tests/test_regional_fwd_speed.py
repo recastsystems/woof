@@ -593,6 +593,9 @@ def test_scratch_made_inside_a_graph_capture_outlives_the_call(monkeypatch):
     class _DeviceArray:
         __module__ = "cupy._core.core"
 
+        def fill(self, value):
+            self.filled = value
+
     stream = types.SimpleNamespace(ptr=7, is_capturing=lambda: True)
     fake_cuda = types.SimpleNamespace(get_current_stream=lambda: stream,
                                       runtime=types.SimpleNamespace(getDevice=lambda: 0))
@@ -610,6 +613,11 @@ def test_scratch_made_inside_a_graph_capture_outlives_the_call(monkeypatch):
             weakref.ref(dycore._cached_unit_msf((4, 5)))]
     gc.collect()
     assert all(ref() is not None for ref in refs)
+    # Bounded: every later call captured on the same stream takes the same array, so a capture
+    # of many steps (the DFI passes) holds one work space per shape, not one per call.
+    assert ysu._borrow_ysu_workspace(64) is refs[0]()
+    assert mynn_pbl_runtime._borrow_mynn_scalar_work(64) is refs[1]()
+    assert dycore._cached_unit_msf((4, 5)) is refs[2]() and refs[2]().filled == 1.0
     assert device_cache.release_capture_owned() == 3
     gc.collect()
     assert all(ref() is None for ref in refs)
@@ -644,6 +652,44 @@ def test_graph_replay_does_not_write_into_a_later_allocation():
     assert all(int(cp.count_nonzero(s)) == 0 for s in sentinels)
     device_cache.release_capture_owned()
 
+
+
+def test_a_capture_of_many_steps_holds_one_work_space_per_shape():
+    """On a card: a DFI pass is captured whole, and its 60 steps' YSU and MYNN calls hold one work space each.
+
+    Breakage it prevents: 3.0.10 kept every work space made inside a capture, so a digital-filter start on YSU or MYNN
+    grew the card's memory by one work space per captured step."""
+    cp = pytest.importorskip("cupy")
+    try:
+        cp.cuda.runtime.getDeviceCount()
+    except Exception:
+        pytest.skip("no CUDA device")
+    import numpy as np
+    from woof.core import device_cache, mynn_pbl_runtime, ysu
+
+    n, steps = 1 << 16, 60
+    words = np.dtype(ysu.DTYPE).itemsize * n + np.dtype(mynn_pbl_runtime.DTYPE).itemsize * n
+    pool = cp.get_default_memory_pool()
+    device_cache.release_capture_owned()
+    capture = cp.cuda.Stream(non_blocking=True)
+    with capture:
+        # Free blocks on this stream, so nothing is allocated from the device inside the capture.
+        warm = cp.empty(steps * words + (1 << 20), dtype=cp.uint8)
+        del warm
+        capture.synchronize()
+        before = pool.used_bytes()
+        capture.begin_capture()
+        try:
+            for _ in range(steps):
+                ysu._borrow_ysu_workspace(n).fill(7.0)
+                mynn_pbl_runtime._borrow_mynn_scalar_work(n).fill(7.0)
+        finally:
+            graph = capture.end_capture()
+    held = pool.used_bytes() - before
+    graph.launch(capture)
+    capture.synchronize()
+    assert held <= words + 1024, f"{steps} captured steps hold {held} bytes, one step's work is {words}"
+    assert device_cache.release_capture_owned() == 2
 
 def test_mode_split_cache_isolates_modes_in_both_orders_and_mid_call(monkeypatch):
     """The mode-split cache keeps the two modes apart, tested against the shipped _mode_split_cache.

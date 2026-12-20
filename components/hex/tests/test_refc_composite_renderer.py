@@ -1,7 +1,7 @@
 """A frame whose REFC holds more than its volume draws its composite reflectivity map from REFC: the real renderer.
 
 THE BREAKAGE THIS PREVENTS (hrrrv5 + storm scheme zoom globe, GFS 2026-10-31 06Z, f006, 2026-10-31; production
-run_c9412ffb836c65e3): rw_mpas_convert adds the cumulus scheme's rain to REFC and writes GPUWM_REFC_NOTE, and the map's
+the recorded run): rw_mpas_convert adds the cumulus scheme's rain to REFC and writes GPUWM_REFC_NOTE, and the map's
 title prints that note, but a frame that also has a REFL_10CM volume was drawn from the volume, which holds only the
 microphysics. The map read "incl. parameterised convection" with 1.2 % of a 2,700 km window above 10 dBZ against 27.4 %
 in the frame's own REFC, and a 3 km core read "No values to plot" under showers its rain map showed.

@@ -61,17 +61,30 @@ def test_one_inadmissible_domain_keeps_the_whole_tree_on_its_written_generation(
         dict(HRRR_SUITE), domains, "hrrr")
     assert omitted_generation_selectors(
         dict(HRRR_SUITE), [{}, {}], "hrrr")["bl_mynn_version"] == "gsd_41"
+    # Thompson's partial number mixing needs WRF 4.7.1. A full-family
+    # number or aerosol solve also precludes the fork, even on one nest.
+    for mp, key in ((8, "bl_mynn_mixscalars"), (8, "bl_mynn_mixnumcon"),
+                    (28, "bl_mynn_mixnumcon"), (28, "bl_mynn_mixaerosols")):
+        domains = [{}, {"mp_physics": mp, key: 1}]
+        assert "bl_mynn_version" not in omitted_generation_selectors(
+            dict(HRRR_SUITE), domains, "hrrr")
+    # A key with no matching species is a no-op, not a reason to drop GSD.
+    domains = [{}, {"mp_physics": 8, "bl_mynn_mixaerosols": 1}]
+    assert omitted_generation_selectors(
+        dict(HRRR_SUITE), domains, "hrrr")["bl_mynn_version"] == "gsd_41"
 
 
-def _validator_admits(settings) -> bool:
-    """Whether woof.config accepts the generation on these settings, given
-    that it accepts the same settings on the v4.6.1 MYNN."""
-    from woof.config import RunConfig, validate_run_config
+def _base_config(settings):
+    from woof.config import RunConfig
     grid = {"nx": 40, "ny": 40, "nz": 40, "dx": 3000.0, "dy": 3000.0,
             "ztop": 20000.0, "dt": 15.0, "run_seconds": 3600.0,
             "moist": True}
-    base = RunConfig(**grid, **settings)
-    validate_run_config(base)
+    return RunConfig(**grid, **settings)
+
+
+def _validator_admits(base) -> bool:
+    """Check the fork only after the WRF generation has been accepted."""
+    from woof.config import validate_run_config
     try:
         validate_run_config(replace(base, bl_mynn_version="gsd_41"))
     except ValueError as error:
@@ -99,10 +112,28 @@ def test_admission_is_the_validators_own_answer(pbl, radiation, spp,
                 "ra_physics": ra, "ra_rrtmg_variant": variant,
                 "spp_pbl": spp, "bl_mynn_mixscalars": mixscalars,
                 "mp_physics": mp}
-    try:
-        expected = _validator_admits(settings)
-    except (ValueError, NotImplementedError):
-        pytest.skip("the base settings are themselves refused")
+    from woof.config import ConfigurationRefused, validate_run_config
+    base = _base_config(settings)
+    # These combinations are invalid even for the WRF generation. A new
+    # refusal elsewhere in the matrix must fail the check, not skip it.
+    if mixscalars and pbl != 5:
+        with pytest.raises(NotImplementedError, match="bl_mynn_mixscalars=1 requires bl_pbl_physics=5"):
+            validate_run_config(base)
+        return
+    if spp and pbl != 5:
+        with pytest.raises(ConfigurationRefused, match="spp_pbl=1 requires bl_pbl_physics=5"):
+            validate_run_config(base)
+        return
+    validate_run_config(base)
+    if mixscalars and mp == 8:
+        # Partial number mixing promotes the base to WRF 4.7.1. Only the
+        # generation requested by the source lacks the qni solve here.
+        assert base.bl_mynn_version == "wrf_471"
+        with pytest.raises(NotImplementedError, match="bl_mynn_mixscalars=1 with mp_physics=8"):
+            validate_run_config(replace(base, bl_mynn_version="gsd_41"))
+        expected = False
+    else:
+        expected = _validator_admits(base)
     if pbl != 5:
         # Not read outside MYNN: admitted by the validator, never filled.
         assert gsd41_admitted(settings) is False

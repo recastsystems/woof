@@ -264,7 +264,8 @@ __device__ double refl_rayleigh_soak_wetgraupel(
 #define WDM6_RW_XBM_G  24
 #define WDM6_RW_XMU_G  25
 #define WDM6_RW_N0G    26
-#define WDM6_RW_COUNT  27
+#define WDM6_RW_NRMIN  27   // rain at or below this number has none
+#define WDM6_RW_COUNT  28
 // Binary64 words.
 #define WDM6_RD_K_W     0
 #define WDM6_RD_PI5     1
@@ -441,6 +442,15 @@ extern "C" __global__ void refl10cm_wdm6_column(
         if (qr[idx] > 1.0e-9f) {
             rr[k] = qr[idx] * rho;
             float nrk = nr_in[idx] * rho;
+            // Rain at or below nrmin: the scheme caps its slope at
+            // lamdarmax (slope_rain, wdm7:2548), so its number is
+            // den*qr*lamdarmax**3/pidnr, the limiter's expression
+            // (wdm7:2306).  nr = 0 made lamr 0 and the rain term 0*inf; the
+            // driver's max(-35., NaN) then wrote -35 over the cell's snow
+            // and graupel.  Strict numerics passes -inf here: WRF's words.
+            if (nr_in[idx] <= rw[WDM6_RW_NRMIN])
+                nrk = rr[k] * 5.0e4f * 5.0e4f * 5.0e4f
+                    / (4.0f * pi * 1000.0f) * rho;
             double lamr = (double)gfk_pow(xam_r * rw[WDM6_RW_XCRG3]
                                           * rw[WDM6_RW_XORG2] * nrk / rr[k],
                                           rw[WDM6_RW_XOBMR]);

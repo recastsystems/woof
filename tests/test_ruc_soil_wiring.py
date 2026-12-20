@@ -251,7 +251,9 @@ def test_wrfs_own_interpolation_is_not_exact_at_a_coinciding_node() -> None:
     fields = _hrrr_fields()
     state = preprocess_ruc_soil(
         fields, soil_type=_soil_type(fields["LANDSEA"].shape))
-    land = state.landmask >= 0.5
+    # An ice cell counts as land here but carries real.exe's RUC ice column
+    # (SMOIS 1, the TSK-to-TMN temperature column), not the interpolated nodes.
+    land = (state.landmask >= 0.5) & ~(np.asarray(state.xice) >= 0.5)
 
     depths = np.asarray(RUC_LEVEL_DEPTHS_M[9], dtype=np.float32)
     moved = 0

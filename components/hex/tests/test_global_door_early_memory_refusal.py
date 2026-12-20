@@ -38,7 +38,12 @@ def card16(monkeypatch):
     monkeypatch.setattr(cli, "run_stage", no_stage)
 
 
-def test_gfs_v17_on_a_16gb_card_is_refused_before_any_stage(tmp_path, card16):
+def test_gfs_v17_on_a_16gb_card_is_refused_before_any_stage(tmp_path, card16, monkeypatch):
+    # The binary64 path (the 0.7.5 default, kept by WOOF_HEX_GFS_V17_FAST_DEFAULT=0) is the one that does not fit.
+    # Under the binary32 default of a plain fast run the price fits this card (the next test); the run here held
+    # that default off only when an earlier test in the same process had bound strict numerics, so it passed or
+    # failed by test order (hex 0.7.7 fold, G0).
+    monkeypatch.setenv("WOOF_HEX_GFS_V17_FAST_DEFAULT", "0")
     args = _args(tmp_path)
     with pytest.raises(global_door.GlobalDoorError) as refused:
         global_door.run_global(args)
@@ -52,6 +57,18 @@ def test_gfs_v17_on_a_16gb_card_is_refused_before_any_stage(tmp_path, card16):
 def test_the_fast_switch_that_fits_is_not_refused_early(tmp_path, card16, monkeypatch):
     monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
     value = global_door.plan(_args(tmp_path))
+    assert global_door.forecast_memory_refusal(value) is None
+
+
+def test_the_plain_gfs_v17_fast_default_is_not_refused_early(tmp_path, card16, monkeypatch):
+    from woof.hex import numerics, turbo_controls
+    monkeypatch.setattr(numerics, "_mode", None)
+    monkeypatch.setattr(numerics, "_bound", False)
+    for name, _value in turbo_controls.GFS_V17_FAST_DEFAULT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(turbo_controls.GFS_V17_FAST_DEFAULT_MARK, raising=False)
+    value = global_door.plan(_args(tmp_path))
+    assert turbo_controls.apply_gfs_v17_fast_default("gfs_v17")
     assert global_door.forecast_memory_refusal(value) is None
 
 

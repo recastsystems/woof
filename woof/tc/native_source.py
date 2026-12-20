@@ -107,7 +107,8 @@ def apply(snapshots,request_path,*,valid_time,source_sha256):
             raise RuntimeError(lib.tc_frames_last_error().decode())
         output[native]=out;timing[native]=time.perf_counter()-tick
     initialized=Era5Snapshot(valid_time=prior.valid_time,levels_hpa=prior.levels_hpa,
-        latitude=prior.latitude,longitude=prior.longitude,fields=output)
+        latitude=prior.latitude,longitude=prior.longitude,fields=output,
+        snow_placement=prior.snow_placement)
     binding={'schema':'gpuwm-native-tc-source-init/1','mode':'relocate','valid_time':valid_time,
         'request_sha256':hashlib.sha256(request_bytes).hexdigest(),'before_sha256':request['before_sha256'],
         'after_sha256':request['after_sha256'],'library_sha256':request['library_sha256'],

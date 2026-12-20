@@ -19,7 +19,7 @@ def test_first_kernel_waits_once_per_stream_and_retains_the_stream():
             calls.append((self.ptr, event))
 
     current = [Stream(1)]
-    ready = object()
+    ready = SimpleNamespace(done=False)  # the upload still in flight
     engine = object.__new__(sw.CudaSW)
     engine.cp = SimpleNamespace(cuda=SimpleNamespace(get_current_stream=lambda: current[0]))
     engine.module = SimpleNamespace(get_function=lambda name: name)
@@ -32,6 +32,22 @@ def test_first_kernel_waits_once_per_stream_and_retains_the_stream():
     engine._k("rsw_setcoef_b")
     assert calls == [(1, ready), (2, ready)]
     assert engine._table_streams[2] is current[0]
+
+
+def test_a_finished_upload_is_not_waited_for():
+    """A stream being captured (the digital filter's passes) may not wait on
+    an event recorded outside its capture: the unconditional wait stopped
+    every DFI start on legacy RRTMG with cudaErrorStreamCaptureIsolation.
+    A finished upload needs no wait; the stream is still remembered."""
+    calls = []
+    stream = SimpleNamespace(ptr=7, wait_event=lambda event: calls.append(event))
+    engine = object.__new__(sw.CudaSW)
+    engine.cp = SimpleNamespace(cuda=SimpleNamespace(get_current_stream=lambda: stream))
+    engine.module = SimpleNamespace(get_function=lambda name: name)
+    engine._tables_ready = SimpleNamespace(done=True)
+    engine._table_streams = {}
+    assert engine._k("rsw_setcoef") == "rsw_setcoef"
+    assert calls == [] and engine._table_streams[7] is stream
 
 
 @pytest.mark.gpu

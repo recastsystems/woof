@@ -72,17 +72,36 @@ def configuration(mode=None, text=None):
     return result
 
 
-def argument_values(arguments):
-    mode, text = getattr(arguments, "waves", "off"), getattr(arguments, "waves_options", "{}")
+def _settings(arguments):
+    """Resolve the forecast aliases before validation or forwarding."""
+    mode = getattr(arguments, "waves", "off")
+    text = getattr(arguments, "waves_options", "{}")
+    alias = getattr(arguments, "wave_options", None)
+    path = getattr(arguments, "wave_input", None)
+    if alias is not None:
+        if text != "{}" and json.loads(text) != json.loads(alias):
+            raise ValueError("--wave-options and --waves-options disagree")
+        text = alias
+    if path is not None:
+        options = json.loads(text)
+        if not isinstance(options, dict):
+            raise ValueError("waves-options must be a JSON object")
+        if options.setdefault("prepared", str(path)) != str(path):
+            raise ValueError("--wave-input and the prepared wave path disagree")
+        text = json.dumps(options)
     configuration(mode, text)
+    return mode, text
+
+
+def argument_values(arguments):
+    mode, text = _settings(arguments)
     return ["--waves", mode, "--waves-options", text]
 
 
 @contextmanager
 def environment(arguments):
     """Preserve the caller's environment when multiple doors run in-process."""
-    mode, text = getattr(arguments, "waves", "off"), getattr(arguments, "waves_options", "{}")
-    configuration(mode, text)
+    mode, text = _settings(arguments)
     previous = {key: os.environ.get(key) for key in (MODE_ENV, OPTIONS_ENV)}
     os.environ[MODE_ENV], os.environ[OPTIONS_ENV] = mode, text
     try:

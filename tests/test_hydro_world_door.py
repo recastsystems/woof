@@ -223,7 +223,7 @@ def test_partial_cover_falls_through_to_next_row(tmp_path):
     rows = json.loads(table.read_text())
     rows["providers"][0]["min_covered_fraction"] = 1.0
     table.write_text(json.dumps(rows))
-    decision = door.decide(settings={}, requested="", table=table, geometry=box_geometry())
+    decision = door.decide(settings={}, requested="", table=table, geometry=box_geometry(), probe_row=_tools_missing)
     assert decision["enabled"] is False
     assert decision["candidates"][0]["covered_fraction"] == 0.6
     assert "covers 0.600" in decision["candidates"][0]["reasons"][0]
@@ -235,7 +235,8 @@ def test_unverified_licence_or_missing_realization_never_turns_on(tmp_path):
                            ({"realization": None}, "no admitted coupled realization"),
                            ({"realization": "no-such-row"}, "unknown realization")):
         table, _ = prepared_table(tmp_path, **kwargs)
-        decision = door.decide(settings={}, requested="", table=table, geometry=box_geometry())
+        decision = door.decide(settings={}, requested="", table=table, geometry=box_geometry(),
+                               probe_row=_tools_missing)
         assert decision["enabled"] is False
         assert needle in json.dumps(decision["candidates"][0]["reasons"])
 
@@ -264,7 +265,8 @@ def test_explicit_settings_pass_through_unchanged(tmp_path):
     assert decision["enabled"] is True and decision["fabric"] == "explicit settings"
 
 
-def test_bare_hydro_flag_without_fabric_refuses_with_gaps(tmp_path):
+def test_bare_hydro_flag_without_fabric_refuses_with_gaps(tmp_path, monkeypatch):
+    monkeypatch.setattr(door, "probe", _tools_missing)  # with the builders present this launch builds a fabric
     with pytest.raises(door.HydroDoorRefusal, match="no hydrofabric covers") as error:
         door.resolve_launch({"enabled": True, "activation_reason": "cli_enabled"},
                             requested="", config_path=conus_copy(tmp_path, 4))
@@ -522,6 +524,48 @@ def test_successful_renderer_does_not_hide_missing_gauge_binding(tmp_path, monke
     assert "no gauges.json" in block["products"][0]["gauge_gap"]
     assert "no gauge matched" in block["products"][0]["note"]
     assert "no gauges.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mask", ["lake", "other grid", "none"])
+def test_streamflow_map_gets_the_forecast_water_cells(tmp_path, monkeypatch, mask):
+    """The map step leaves out channel cells on a lake, so it needs the forecast's static
+    land mask. Breakage: diagonal channel lines across Lakes Michigan and Erie on the 3 km
+    Ohio map of 2025-12-10T15Z. XLAND is not the mask: it calls an ice-covered lake land."""
+    import numpy as np
+    from woof.hydro import output, provider
+
+    history_dir = tmp_path / "written" / "history"
+    history_dir.mkdir(parents=True)
+    (history_dir / "renderer-request.json").write_text(json.dumps({"node_ids": ["5"]}))
+    (tmp_path / "renderer-receipt.json").write_text(json.dumps({"outputs": []}))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"grid": {"nx": 3, "ny": 2}}))
+    monkeypatch.setattr(output, "prepare", lambda **kwargs: SimpleNamespace(
+        finish=lambda *args, **kw: {"output_directory": str(history_dir.parent)}))
+    monkeypatch.setattr(provider, "_tool", lambda spec: "rw_hydrofabric")
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps({"terrain": {}}))
+
+    monkeypatch.setattr(forecast_products.subprocess, "run", run)
+    land = np.array([[1, 0, 0], [1, 1, 0]], dtype="f4")
+    fields = {"lake": {"landmask": land, "xland": np.ones_like(land)},
+              "other grid": {"landmask": land.T}, "none": {}}[mask]
+    physics = SimpleNamespace(fields=fields, hydro=SimpleNamespace(
+        components={"history": object.__new__(output.History)}))
+    block = forecast_products.publish(
+        physics, {"settings_bindings": {"fabric_manifest": str(manifest)}},
+        outdir=tmp_path / "forecast", dx_m=3000.0,
+        renderer_runner=lambda path: tmp_path / "renderer-receipt.json")
+    assert block["status"] == "rendered", block
+    [argv] = calls
+    assert argv[1:3] == ["prepare-render-map", str(manifest)]
+    if mask == "lake":
+        assert Path(argv[4]).read_bytes() == bytes([0, 1, 1, 0, 0, 1])
+    else:  # no mask on this fabric's grid: every channel cell is drawn, as before
+        assert len(argv) == 4
 
 
 def test_shipped_global_provider_uses_dem_resolution_auto():

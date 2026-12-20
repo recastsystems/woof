@@ -63,14 +63,26 @@ impl Target {
             }
             return Ok(());
         }
+        // A regional window holds at most one full circle of columns (a
+        // full circle is nx * dx = 360 exactly: no meridian twice) and its
+        // rows stay on the sphere.  Neither a pole nor a window wider than
+        // a hemisphere is a singularity here: the donor search runs on unit
+        // vectors, and a wind pair is carried as one 3-D vector
+        // (`apply_vector`), so a row at or beside a pole is not one for a
+        // wind either.  (Until 18 Dec 2026 a regional window was held under
+        // 180 degrees of longitude and 88 degrees of latitude, because the
+        // winds were averaged as two scalars, which near a pole mixes
+        // components measured in donor frames turned up to 180 degrees from
+        // the target's; a 12 km Yukon domain reaching 87 N was refused.)
+        let tol = 1e-9;
         if self.nx.checked_mul(self.ny).is_none_or(|n| n > MAX_TARGET)
             || !(-180.0..180.0).contains(&self.west)
-            || (self.nx - 1) as f64 * self.dx >= 180.
-            || self.south < -88.
-            || self.south + (self.ny - 1) as f64 * self.dy > 88.
+            || self.nx as f64 * self.dx > 360. + tol
+            || self.south < -90. - tol
+            || self.south + (self.ny - 1) as f64 * self.dy > 90. + tol
         {
-            return Err("target exceeds the regional, non-polar or memory envelope, and is not \
-                        an exact whole-sphere window (nx * dx = 360, rows -90 to 90)".into());
+            return Err("target exceeds the memory envelope, holds a meridian twice (nx * dx over \
+                        360) or leaves the sphere (rows beyond -90 to 90)".into());
         }
         Ok(())
     }
@@ -110,13 +122,18 @@ mod global_target_tests {
         let global = Target { west: 0., south: -90., dx: 0.25, dy: 0.25, nx: 1440, ny: 721 };
         assert!(global.is_global());
         global.validate().unwrap();
-        // One column short of the circle: neither regional nor global.
+        // One column short of the circle, or stopping short of the north
+        // pole: not the whole sphere, and since 18 Dec 2026 a regional
+        // window like any other (the winds go as vectors, apply_vector).
         let short = Target { nx: 1439, ..global };
         assert!(!short.is_global());
-        assert!(short.validate().is_err());
-        // Stops short of the north pole.
         let no_pole = Target { ny: 720, ..global };
-        assert!(no_pole.validate().is_err());
+        assert!(!no_pole.is_global());
+        let short = Target { west: -180., ..short };
+        short.validate().unwrap();
+        Target { west: -180., ..no_pole }.validate().unwrap();
+        // One column past the circle holds a meridian twice.
+        assert!(Target { west: -180., nx: 1441, ..global }.validate().is_err());
     }
     #[test]
     fn every_global_target_row_including_the_poles_finds_four_donors() {
@@ -140,6 +157,110 @@ mod global_target_tests {
         assert!((out[0] - -87.5).abs() < 1e-9);
         // and the north pole row the northernmost ring's.
         assert!((out[out.len() - 1] - 87.5).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod polar_window_tests {
+    use super::*;
+    /// A synthetic polar cap with no pole point and no rings: the Fibonacci
+    /// lattice of `n` points on the sphere (nearly equal spacing, like an
+    /// icosahedral mesh), north of 60 N.
+    fn cap(n: usize) -> (Vec<f64>, Vec<f64>) {
+        let golden = std::f64::consts::PI * (3. - 5f64.sqrt());
+        let (mut lat, mut lon) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let z = 1. - (2 * i + 1) as f64 / n as f64;
+            let a = z.asin().to_degrees();
+            if a < 60. { break; }
+            lat.push(a);
+            lon.push(((i as f64 * golden).to_degrees() + 180.).rem_euclid(360.) - 180.);
+        }
+        (lat, lon)
+    }
+    fn grid(n: usize) -> Vec<u8> {
+        let mut g = vec![0u8; 35];
+        g[..4].copy_from_slice(&35u32.to_be_bytes());
+        g[4] = 3;
+        g[6..10].copy_from_slice(&(n as u32).to_be_bytes());
+        g[12..14].copy_from_slice(&101u16.to_be_bytes());
+        g
+    }
+    /// One wind blowing straight across the pole toward 0 E (a constant
+    /// 3-D vector), stated at each point in that point's own east/north.
+    fn across_the_pole(lat: f64, lon: f64) -> (f64, f64) {
+        let w = [1., 0., 0.];
+        let (e, n) = east_north(lat, lon);
+        (w[0] * e[0] + w[1] * e[1], w[0] * n[0] + w[1] * n[1] + w[2] * n[2])
+    }
+    #[test]
+    fn a_window_wider_than_a_hemisphere_and_reaching_a_pole_is_admitted() {
+        // The 18 Dec 2026 Yukon window: west of the dateline to east of 100 W, up to the pole.
+        Target { west: -176.0, south: 26.0, dx: 0.125, dy: 0.125, nx: 1601, ny: 513 }.validate().unwrap();
+        // A full circle, no meridian twice, rows to the pole.
+        Target { west: -180., south: 80., dx: 0.125, dy: 0.125, nx: 2880, ny: 81 }.validate().unwrap();
+        // One column more holds a meridian twice.
+        assert!(Target { west: -180., south: 80., dx: 0.125, dy: 0.125, nx: 2881, ny: 81 }.validate().is_err());
+        // A row past the pole is off the sphere.
+        assert!(Target { west: -180., south: 80., dx: 0.125, dy: 0.125, nx: 2880, ny: 82 }.validate().is_err());
+    }
+    #[test]
+    fn a_wind_across_the_pole_is_carried_as_a_vector_and_the_scalar_average_is_not_one() {
+        // About 100 km between centres.
+        let (lat, lon) = cap(51_000);
+        let land = vec![0.; lat.len()];
+        let target = Target { west: -180., south: 80., dx: 0.5, dy: 0.5, nx: 720, ny: 21 };
+        let plan = build_plan(&lat, &lon, &land, grid(lat.len()), 78, target, 1_000_000.).unwrap();
+        let (u, v): (Vec<f64>, Vec<f64>) = lat.iter().zip(&lon).map(|(&a, &b)| across_the_pole(a, b)).unzip();
+        let (vu, vv) = apply_vector(&plan, &lat, &lon, &u, &v, Method::Idw4).unwrap();
+        let su = apply(&plan, &u, Method::Idw4).unwrap();
+        let sv = apply(&plan, &v, Method::Idw4).unwrap();
+        let (mut worst_vector, mut worst_scalar_pole) = (0f64, 0f64);
+        for j in 0..target.ny {
+            for i in 0..target.nx {
+                let k = j * target.nx + i;
+                let (tu, tv) = across_the_pole(target.south + j as f64 * target.dy, target.west + i as f64 * target.dx);
+                worst_vector = worst_vector.max(((vu[k] - tu).powi(2) + (vv[k] - tv).powi(2)).sqrt());
+                if j == target.ny - 1 {
+                    worst_scalar_pole = worst_scalar_pole.max(((su[k] - tu).powi(2) + (sv[k] - tv).powi(2)).sqrt());
+                }
+            }
+        }
+        // A unit wind: the vector route is within the 100 km mesh's own
+        // smoothing of it everywhere, the pole row included.
+        assert!(worst_vector < 0.02, "vector route error {worst_vector}");
+        // Averaged as two scalars, the pole row is a different wind in most columns.
+        assert!(worst_scalar_pole > 0.5, "scalar route error at the pole {worst_scalar_pole}");
+    }
+    #[test]
+    fn away_from_the_poles_the_vector_route_agrees_with_the_scalar_one() {
+        let (mut lat, mut lon) = (Vec::new(), Vec::new());
+        for j in 0..40 { for i in 0..40 { lat.push(40. + 0.11 * j as f64); lon.push(10. + 0.13 * i as f64); } }
+        let land = vec![1.; lat.len()];
+        let target = Target { west: 11., south: 41., dx: 0.125, dy: 0.125, nx: 20, ny: 20 };
+        let plan = build_plan(&lat, &lon, &land, grid(lat.len()), 78, target, 80_000.).unwrap();
+        let u: Vec<f64> = lat.iter().map(|a| 10. + a.to_radians().sin()).collect();
+        let v: Vec<f64> = lon.iter().map(|b| -5. + b.to_radians().cos()).collect();
+        let (vu, vv) = apply_vector(&plan, &lat, &lon, &u, &v, Method::SurfaceIdw4).unwrap();
+        let su = apply(&plan, &u, Method::SurfaceIdw4).unwrap();
+        let sv = apply(&plan, &v, Method::SurfaceIdw4).unwrap();
+        for k in 0..vu.len() {
+            // Donors 0.1 degree apart at 45 N: frames turn by about 0.1 degree.
+            assert!((vu[k] - su[k]).abs() < 0.02 && (vv[k] - sv[k]).abs() < 0.02, "{k}: {} {} {} {}", vu[k], su[k], vv[k], sv[k]);
+        }
+    }
+    #[test]
+    fn a_donor_on_the_target_point_gives_its_own_wind() {
+        let lat = [70., 70., 70.125, 70.125];
+        let lon = [0., 0.125, 0., 0.125];
+        let target = Target { west: 0., south: 70., dx: 0.125, dy: 0.125, nx: 2, ny: 2 };
+        let plan = build_plan(&lat, &lon, &[0.; 4], grid(4), 78, target, 80_000.).unwrap();
+        let (u, v) = ([1., 2., 3., 4.], [-1., -2., -3., -4.]);
+        let (ou, ov) = apply_vector(&plan, &lat, &lon, &u, &v, Method::Idw4).unwrap();
+        for k in 0..4 { assert!((ou[k] - u[k]).abs() < 1e-12 && (ov[k] - v[k]).abs() < 1e-12); }
+        assert!(apply_vector(&plan, &lat, &lon, &u, &v, Method::SoilNearest).is_err());
+        let mut gap = u; gap[0] = f64::NAN;
+        assert!(apply_vector(&plan, &lat, &lon, &gap, &v, Method::Idw4).is_err());
     }
 }
 
@@ -486,6 +607,77 @@ pub fn apply(plan: &Plan, field: &[f64], method: Method) -> Result<Vec<f64>> {
     Ok(out)
 }
 
+/// The local east and north unit vectors at a point of the sphere, in the
+/// same Earth-centred frame as `xyz`.  At a pole the pair is the one the
+/// meridian `lon` gives, which is how a regular latitude/longitude grid
+/// states a wind in its pole row: each column in its own meridian's frame.
+pub fn east_north(lat: f64, lon: f64) -> ([f64; 3], [f64; 3]) {
+    let (s, c) = lat.to_radians().sin_cos();
+    let (sl, cl) = lon.to_radians().sin_cos();
+    ([-sl, cl, 0.], [-s * cl, -s * sl, c])
+}
+
+/// Remap one Earth-relative wind: the (u, v) pair of each donor is taken
+/// into 3-D in its own cell's east/north frame, the four are averaged with
+/// the plan's weights (and the same land/water donor rule as the scalar
+/// method), and the mean is stated in the target point's east/north frame.
+/// Averaging u and v as two scalars is the same only where every donor's
+/// frame is the target's; near a pole the four donors' frames turn up to
+/// 180 degrees apart and the scalar average is not a wind at all.
+/// `lat` and `lon` are the mesh's own cell centres (the plan's coordinate
+/// records), one per native cell.
+pub fn apply_vector(plan: &Plan, lat: &[f64], lon: &[f64], u: &[f64], v: &[f64],
+                    method: Method) -> Result<(Vec<f64>, Vec<f64>)> {
+    plan.validate()?;
+    let n = plan.source_count;
+    if lat.len() != n || lon.len() != n || u.len() != n || v.len() != n {
+        return Err("wind pair, coordinates and plan differ in point count".into());
+    }
+    if !matches!(method, Method::Idw4 | Method::SurfaceIdw4 | Method::Nearest) {
+        return Err("a wind pair is interpolated (idw4, surface-idw4) or taken from the nearest cell".into());
+    }
+    for field in [u, v] {
+        if let Some(&id) = plan.unpublished.iter().find(|&&id| field[id as usize].is_finite()) {
+            return Err(format!(
+                "field publishes native cell {id}, which the land-fraction record leaves missing; \
+                 the plan has no land/water class for it"));
+        }
+    }
+    let t = plan.target;
+    let mut out_u = Vec::with_capacity(t.len());
+    let mut out_v = Vec::with_capacity(t.len());
+    for (index, s) in plan.stencils.iter().enumerate() {
+        let (j, i) = (index / t.nx, index % t.nx);
+        let (et, nt) = east_north(t.south + j as f64 * t.dy, t.west + i as f64 * t.dx);
+        let target_land = s.land_bits & 1 != 0;
+        let mut w = [0.; 3];
+        let mut mass = 0.;
+        for k in 0..4 {
+            let weight = if method == Method::Nearest { if k == 0 { 1. } else { 0. } } else { s.weights[k] };
+            if weight == 0. { continue; }
+            if method == Method::SurfaceIdw4 && ((s.land_bits & (1 << k)) != 0) != target_land {
+                continue;
+            }
+            let id = s.ids[k] as usize;
+            let (a, b) = (u[id], v[id]);
+            // Missing positive-weight donors are not silently dropped.
+            if !a.is_finite() || !b.is_finite() {
+                return Err(format!("missing positive-weight wind donor at target {index}"));
+            }
+            let (e, nn) = east_north(lat[id], lon[id]);
+            for c in 0..3 { w[c] += weight * (a * e[c] + b * nn[c]); }
+            mass += weight;
+        }
+        if mass <= 0. || !mass.is_finite() { return Err("empty remap support".into()); }
+        let x = (w[0] * et[0] + w[1] * et[1] + w[2] * et[2]) / mass;
+        let y = (w[0] * nt[0] + w[1] * nt[1] + w[2] * nt[2]) / mass;
+        if !x.is_finite() || !y.is_finite() { return Err("nonfinite remapped wind".into()); }
+        out_u.push(x);
+        out_v.push(y);
+    }
+    Ok((out_u, out_v))
+}
+
 /// A strict single-field GRIB2 envelope view. Multi-field or concatenated
 /// objects are refused here because each source object promises one field.
 pub struct Envelope<'a> { pub discipline: u8, pub sections: [Option<&'a [u8]>; 8] }
@@ -623,7 +815,8 @@ mod tests {
     #[test] fn bad_geometry_is_refused() {
         assert!(xyz(f64::NAN,0.).is_err()); assert!(xyz(91.,0.).is_err());
         assert!(Target { nx: usize::MAX, ..target() }.validate().is_err());
-        assert!(Target { south: 88., ..target() }.validate().is_err());
+        assert!(Target { south: 90., ..target() }.validate().is_err());
+        assert!(Target { south: -90.125, ..target() }.validate().is_err());
         assert!(Target { dx: 0., ..target() }.validate().is_err());
         assert!(Target { dy: 1.5, ..target() }.validate().is_err());
     }

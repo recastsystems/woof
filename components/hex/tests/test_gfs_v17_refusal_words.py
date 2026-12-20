@@ -20,6 +20,13 @@ FREE32, TOTAL32 = int(31_642.6 * MIB), int(32_149.8 * MIB)
 
 
 @pytest.fixture(autouse=True)
+def _measured_rows_alone(monkeypatch):
+    """The measured rows' own prices: gpuwm 3.0.18 reads the drag coordinate without the step-1 copy gpuwm 3.0.14 to
+    3.0.17 make, which test_gfs_v17_step_one_copy_price.py prices."""
+    monkeypatch.setattr("woof.hex.gfs_v17_drag_coordinate.installed_gpuwm", lambda: "3.0.18")
+
+
+@pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     for name in ("WOOF_GFS_V17_FP32_POOL", "GPUWM_FWD_SPEED", "WOOF_HEX_NUMERICS", "GPUWM_NUMERICS"):
         monkeypatch.delenv(name, raising=False)

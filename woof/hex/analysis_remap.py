@@ -76,6 +76,15 @@ def load_geometry(grid, static, init):
     return SimpleNamespace(mesh=mesh, vertical=native.vertical_grid, terrain_metrics=native.terrain_metrics)
 
 
+def with_zero_planes(scalars, present, species):
+    """The scalar block in ``species`` order, with a zero plane for every species not in ``present``."""
+    full = np.zeros((len(species), *scalars.shape[1:]), dtype=scalars.dtype)
+    for index, name in enumerate(species):
+        if name in present:
+            full[index] = scalars[present.index(name)]
+    return full
+
+
 def load(grid, static, init, species):
     from woof.hex.driver import load_mpas_initial_state
     from netCDF4 import Dataset
@@ -92,11 +101,7 @@ def load(grid, static, init, species):
         terrain_metrics=result.terrain_metrics, return_saved_diagnostics=True,
         cold_start=True, allow_regional_sentinels=bool(result.mesh.is_regional))
     if absent:
-        full = np.zeros((len(species), *state.scalars.shape[1:]), dtype=state.scalars.dtype)
-        for index, name in enumerate(species):
-            if name in present:
-                full[index] = state.scalars[present.index(name)]
-        state.scalars = full
+        state.scalars = with_zero_planes(state.scalars, present, species)
     result.state, result.reference, result.saved_diagnostics = state, reference, saved
     result.zero_species = tuple(absent)
     return result

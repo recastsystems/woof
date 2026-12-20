@@ -250,7 +250,11 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # default PTX is byte-identical to 3.0.2: tools/kernel_ptx_identity/
             # receipts/mynn-boulac-down-sign-ml1-default.json). Previously
             # cf667898.
-            "mynn_pbl": '1c66fd271e6cafa52fb949daf70a03afd62a26dc66add9a8fcb062003686d132',
+            # RE-PINNED for 3.0.16: correct-mode MY2 is under MYNN_COLUMN_MASS only, off in the
+            # default string (the PTX receipt is named in test_mp8_frozen).  Was 1c66fd27.
+            # RE-PINNED for 3.0.18: correct-mode MY3 is under MYNN_FILL_HEAT_ONCE only, off in the
+            # default string (the PTX receipt is named in test_mp8_frozen).  Was fcd2342f.
+            "mynn_pbl": 'be6497c7a130b11789f9e13edcf089cc13d40eff485dd52241598011ab3f8337',
             # Match test_mp8_frozen's accepted staging source: selectable
             # GSL WRF 3.9 stability solver plus explicitly rounded ordinary
             # mynn_table interpolation. The SPP construction remains inert
@@ -260,7 +264,12 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # test_mp8_frozen.FROZEN_MODULE_DIGESTS.
             # RE-PINNED for 3.0.0: 51bb93111ee reworded one comment.
             # Previously 5b294157.
-            "mynn_surface": "a9abd5020db8a204e3f538e9af69ebb903c2b329c56c258d5286bfdf18cc5ddf"}
+            # RE-PINNED for 3.0.16: gsl_wrf39's give-up value is spelled through
+            # MYNN_ZOLRI_GIVEUP, the same value unless MYNN_ZOLRI_SOLVE is
+            # defined (a fast ArWen door); synchronized with
+            # test_mp8_frozen.FROZEN_MODULE_DIGESTS.  Previously a9abd502.
+            # With pbl3d_opt's anisotropic branch, compiled in only under MYNN_SFCLAY_ANISO.
+            "mynn_surface": "4675ce1b40e497753318f966af9780b944ef2047f281e4a7471f30c5b73bf38e"}
     for name, pin in pins.items():
         baseline = module_source(name)
         assert hashlib.sha256(baseline.encode()).hexdigest() == pin

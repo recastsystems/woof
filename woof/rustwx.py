@@ -392,6 +392,62 @@ def canonical_radar_scene(source_path: Path, *, outdir: Path) -> Path:
     return target
 
 
+#: NEXRAD Level II stores a ray's date as a 16-bit day count from 1970-01-01 (1970-01-01 to 2149-06-06), so a radar
+#: volume valid outside it cannot be written as Level II. The bounds keep a day's margin for a volume's own scan time.
+#: THE BREAKAGE THIS PREVENTS: a regional forecast from an ERA5 start of 1944-09-14 12Z with radar in the formats
+#: level2 and cfradial2 stopped at its first volume (rw_simradar: "time -798292800000 ms since 1970 is outside the
+#: Level II dates"), twice, with no map written.
+LEVEL2_FIRST_VALID = (1970, 1, 2)
+LEVEL2_LAST_VALID = (2149, 6, 5)
+_LEVEL2_NOTED: set = set()
+
+
+def level2_dates_config(config: dict, history_paths) -> dict:
+    """``config`` without ``level2`` when a history is valid outside Level II's dates.
+
+    The valid time is read from the history's name (``wrfout_dNN_YYYY-MM-DD_HH:MM:SS``, the name every writer of this
+    package gives, private radar snapshots included). The volumes are written in the other formats asked for, or as
+    CfRadial2 when Level II was the only one, and the change is said once per process on stderr. A name that carries
+    no time is left to the native command, which still refuses such a date by name.
+    """
+    import re
+    from datetime import datetime, timezone
+
+    formats = list(config.get("formats") or ())
+    if "level2" not in formats:
+        return config
+    first = datetime(*LEVEL2_FIRST_VALID, tzinfo=timezone.utc)
+    last = datetime(*LEVEL2_LAST_VALID, tzinfo=timezone.utc)
+    outside = []
+    for path in history_paths:
+        match = re.search(r"_(\d{4})-(\d{2})-(\d{2})_(\d{2})[:_](\d{2})[:_](\d{2})", Path(path).name)
+        if match:
+            valid = datetime(*map(int, match.groups()), tzinfo=timezone.utc)
+            if not first <= valid <= last:
+                outside.append(valid)
+    if not outside:
+        return config
+    kept = [name for name in formats if name != "level2"] or ["cfradial2"]
+    key = (tuple(formats), tuple(kept))
+    if key not in _LEVEL2_NOTED:
+        _LEVEL2_NOTED.add(key)
+        print(f"note: simulated radar: NEXRAD Level II carries dates from 1970 to 2149 only, so the radar volumes "
+              f"valid {min(outside):%Y-%m-%d %H:%MZ} are written as {', '.join(kept)} without Level II",
+              file=sys.stderr, flush=True)
+    return {**config, "formats": kept}
+
+
+def native_failure_text(stderr: str | None) -> str:
+    """A native command's failure lines: its stderr without the warning lines :func:`relay_native_warnings` prints.
+
+    THE BREAKAGE THIS PREVENTS: a radar refusal read "simulated radar: warning: the right subtitle does not fit the
+    plot width ..." because the refusal quoted the whole stderr, a layout warning first; the cause (the Level II date)
+    sat on the second line, and the failure was read as caused by the warning.
+    """
+    return "\n".join(line for line in (stderr or "").splitlines()
+                     if not line.startswith(NATIVE_WARNING_PREFIXES)).strip()
+
+
 def simulate_radar(history_paths, *, outdir: Path, config: dict, volume_paths=None,
                    binary: Path | None = None, started=None, events=None) -> dict:
     """Pass durable histories to Rust and return its committed run inventory.
@@ -417,6 +473,7 @@ def simulate_radar(history_paths, *, outdir: Path, config: dict, volume_paths=No
         raise ValueError("simulated radar needs at least one durable history file")
     outdir = Path(outdir).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
+    config = level2_dates_config(config, [*paths, *(volume_paths or ())])
     request = {"schema": "simulated-radar.request/v1", "history_paths": paths,
                "outdir": str(outdir), "config": config}
     if volume_paths is not None:
@@ -440,7 +497,7 @@ def simulate_radar(history_paths, *, outdir: Path, config: dict, volume_paths=No
     relay_native_warnings(stderr)
     if process.returncode:
         raise SimulatedRadarRefusal(
-            "simulated radar: " + (stderr.strip() or
+            "simulated radar: " + (native_failure_text(stderr) or
             f"native command exited {process.returncode}") + "\n" + SIMULATED_RADAR_NEXT)
     manifest_path = outdir / "radar" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -554,12 +611,52 @@ RENDERER_ABI_MARKER = (
     "mesh:\tmeshdiff:\tselectable_slugs\t"
     "gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t"
     "--size-class\t--scale\t--pair-sheet\t"
+    "gpuwm-rw-wrfbatch-wind-arrows-v1\t--quivers\t--curved-quivers\t"
+    "--quiver-reference\t"
     "gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t"
     "--diff-label-a\t--diff-label-b\t--diff-labels\t"
     "--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t"
+    "difference-composite-fill\t"
     "gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder\t"
     "gpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\t"
     "obs_radar_lowest_tilt\tobs_radar_composite")
+
+#: Speed-scaled wind arrows a map can draw at its barb points in place of
+#: barbs, by the renderer flag that asks for them: straight, or bent along
+#: the flow through each point.  Off unless asked.
+WIND_ARROW_STYLES = ("quivers", "curved-quivers")
+
+
+def wind_arrow_arguments(quivers: str | None,
+                         quiver_reference: float | None = None) -> list[str]:
+    """The renderer flags for wind arrows; ``[]`` when none were asked for.
+
+    ``quivers`` is one of :data:`WIND_ARROW_STYLES`; ``quiver_reference`` is
+    the key arrow's speed in knots (absent, the renderer takes the level's own,
+    one speed for every hour of a run).  A key with no arrows, an unknown style
+    or a speed that is not positive is refused here, with the words the renderer
+    would use.
+    """
+
+    if quivers is None:
+        if quiver_reference is not None:
+            raise ValueError(
+                "--quiver-reference sets the key of --quivers or "
+                "--curved-quivers; name one of them")
+        return []
+    if quivers not in WIND_ARROW_STYLES:
+        raise ValueError(
+            f"wind arrows {quivers!r} are not one of "
+            f"{', '.join(WIND_ARROW_STYLES)}")
+    arguments = ["--" + quivers]
+    if quiver_reference is not None:
+        speed = float(quiver_reference)
+        if not (speed > 0.0 and speed != float("inf")):
+            raise ValueError(
+                f"--quiver-reference {quiver_reference!r} is not a positive "
+                "speed in knots")
+        arguments.extend(("--quiver-reference", f"{speed:g}"))
+    return arguments
 
 #: The generic product families, read OUT of the pinned marker rather
 #: than listed again beside it.  The marker is the contract a built
@@ -603,7 +700,29 @@ GENERIC_VAR_PREFIX = "var:"
 #: NAMED slug is a promise, and a door that forwards one the catalog
 #: has just refused gets the renderer's whole-invocation failure.
 GROUP_KEYWORDS = frozenset(
-    {"all", "direct", "derived", "heavy", "windowed", "variables"})
+    {"all", "direct", "derived", "heavy", "windowed", "variables", "experimental", "percentile"})
+
+#: The keyword that draws the experimental products (3.0.15, opt-in): the renderer's experimental rows
+#: (rustwx-products plot_design::EXPERIMENTAL_ROWS: the single run's winter maps by precipitation type, the 24 h
+#: snowfalls, the NBM-ratio snowfall) and the ensemble's winter types (batch_products.EXPERIMENTAL_THRESHOLDS).
+#: ``all`` draws none of them; ``all,experimental`` draws both sets.
+EXPERIMENTAL_KEYWORD = "experimental"
+
+#: The keyword that draws the ensemble percentile maps (experimental, opt-in): the 10th, 25th, 50th, 75th and 90th
+#: percentiles across members (batch_products.PERCENTILE_LEVELS), ``ens_pct<NN>_<field>``. It names no single-run
+#: product: :func:`single_run_products` takes it out of what the single-run renderer is given, so
+#: ``--products all,percentile`` draws the single run's ``all`` with any renderer build.
+PERCENTILE_KEYWORD = "percentile"
+
+
+def single_run_products(products: str) -> str:
+    """``products`` without the ensemble-only ``percentile`` keyword (the spelling unchanged when it has none)."""
+
+    terms = product_spec_terms(products or "")
+    kept = [term for term in terms if term.strip().casefold() != PERCENTILE_KEYWORD]
+    if len(kept) == len(terms) or not kept:
+        return products
+    return ",".join(kept)
 
 #: The keyword that draws every stored 2-D variable no named product
 #: draws.  ``all`` is the NAMED products the frames can draw and nothing
@@ -1375,7 +1494,7 @@ def _catalog_listing(renderer: Path, wrfouts, *, store_root: Path,
     if heavy:
         command.append("--heavy")
     if products is not None:
-        command.extend(["--products", products])
+        command.extend(["--products", single_run_products(products)])
     if save_import is not None:
         command.extend(["--save-import", str(save_import)])
     command.extend(str(path) for path in inputs)
@@ -1981,7 +2100,7 @@ PRESSURE_LEVEL_FAMILY = "pressure-level products"
 #: them vanished from the pictures with nothing in the render summary
 #: naming the frame they needed; the engine's note names it.
 SNOWFALL_WINDOW_SLUGS = frozenset((
-    "snowfall_window", "snow_10to1_window", "snow_kuchera_window",
+    "snowfall_window", "snow_10to1_window", "snow_kuchera_window", "snow_nbm_window",
     "snowfall_liquid_equivalent", "snow_depth_total", "snow_depth_change"))
 SNOWFALL_UNAVAILABLE_CLAUSE = " unavailable: "
 
@@ -2060,6 +2179,9 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
                  bounds: str | None = None,
                  scales=None,
                  scale_hold: Path | None = None,
+                 layout_scale: float | None = None,
+                 quivers: str | None = None,
+                 quiver_reference: float | None = None,
                  ) -> tuple[list[Path], list[str],
                             list[tuple[str, str]]]:
     """Render one wrfout file into ``out_dir``; (written, failures, skipped).
@@ -2094,7 +2216,9 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
         section=section, isotherms=isotherms,
         section_across_km=section_across_km, section_size=section_size,
         section_top_km=section_top_km, fills=fills, from_import=from_import,
-        bounds=bounds, scales=scales, scale_hold=scale_hold)
+        bounds=bounds, scales=scales, scale_hold=scale_hold,
+        layout_scale=layout_scale,
+        quivers=quivers, quiver_reference=quiver_reference)
 
 
 RESIDENT_ENSEMBLE_ABI = (
@@ -2102,6 +2226,45 @@ RESIDENT_ENSEMBLE_ABI = (
 
 CPU_ENSEMBLE_REDUCTION_ABI = (
     "gpuwm-ensemble-diagnostic-reduce.v1\tf32-words\tf64-two-pass\tmember-order\tsha256\tmember-weights-v1")
+
+
+#: The capability token rw_ensbatch's --ensemble-products-abi line carries when its build reduces (the CPU reducer's
+#: optional ``percentile_bits``) and draws (``ens_pct<NN>_<field>``) ensemble percentiles. Neither ABI line above
+#: changes: an older Python accepts a newer binary, and a newer Python asks for percentiles only from a binary that
+#: lists this token (ensemble_percentile_unavailable).
+ENSEMBLE_PERCENTILE_TOKEN = "percentile"
+
+_PERCENTILE_PROBES: dict = {}
+
+
+def ensemble_percentile_unavailable(renderer: Path | None = None) -> str | None:
+    """None when the resolved rw_ensbatch reduces and draws ensemble percentiles, else the reason it does not.
+
+    Breakage it prevents: a newer Python sending ``percentile_bits`` to an older reducer (its request refuses unknown
+    fields) failed every hour's products; the percentiles are left out instead and listed unavailable.
+    """
+    try:
+        resolved = find_ensemble_product_renderer(renderer)
+    except (OSError, RuntimeError, ValueError) as error:
+        return f"no rw_ensbatch to ask: {error}"
+    if resolved is None:
+        return "no rw_ensbatch found; build it from this source tree"
+    try:
+        stat = Path(resolved).stat()
+        key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+    except OSError as error:
+        return f"rw_ensbatch {resolved} cannot be read: {error}"
+    if key not in _PERCENTILE_PROBES:
+        try:
+            probe = subprocess.run([str(resolved), "--ensemble-products-abi"], capture_output=True, text=True,
+                                   timeout=_PROBE_TIMEOUT_S, env=renderer_env())
+        except (OSError, subprocess.SubprocessError) as error:
+            return f"rw_ensbatch {resolved} did not answer --ensemble-products-abi: {error}"
+        tokens = probe.stdout.strip().split("\t")[1:] if probe.returncode == 0 else []
+        _PERCENTILE_PROBES[key] = (None if ENSEMBLE_PERCENTILE_TOKEN in tokens else
+            f"rw_ensbatch {resolved} has no ensemble percentiles (no '{ENSEMBLE_PERCENTILE_TOKEN}' in its "
+            "--ensemble-products-abi line); build rw_ensbatch and rw_wrfbatch from this source tree")
+    return _PERCENTILE_PROBES[key]
 
 
 def find_ensemble_product_renderer(renderer: Path | None = None) -> Path | None:
@@ -2181,6 +2344,22 @@ def require_ensemble_diagnostic_reducer(renderer: Path | None = None) -> Path:
     return renderer
 
 
+#: The credit a run's start data asks for on every map, set by the door that knows the data (``woof earth2``
+#: from its model row's ``map_credit``) or by the host. Unset, every label is what it was.
+SOURCE_CREDIT_ENV = "WOOF_SOURCE_CREDIT"
+
+
+def with_source_credit(label: str) -> str:
+    """``label`` followed by the credit this run's maps must carry, when one is set.
+
+    Breakage it prevents: every WOOF-ArWen map started from WeatherNext 2 said only "source: WOOF 3.0.18" (2026-12-18);
+    its weights and its ECMWF start are CC BY 4.0, which asks for the credit wherever the result is shown. ``|``
+    divides the map's metadata row, so it is printed as a comma.
+    """
+    credit = " ".join(os.environ.get(SOURCE_CREDIT_ENV, "").replace("|", ",").split())
+    return f"{label} · {credit}" if credit else label
+
+
 def product_source_label() -> str:
     """``WOOF <executing version>``, the stamp woof.render.default_source_label
     puts on a plot, built here without importing woof.render.
@@ -2196,10 +2375,10 @@ def product_source_label() -> str:
     try:
         version = executing_version()
     except Exception:                                   # noqa: BLE001
-        return "WOOF-ArWen"
+        return with_source_credit("WOOF-ArWen")
     if not version or version == UNKNOWN_VERSION:
-        return "WOOF-ArWen"
-    return f"WOOF-ArWen {version}"   # (WOOF 1.1.7) equal to woof.render.default_source_label
+        return with_source_credit("WOOF-ArWen")
+    return with_source_credit(f"WOOF-ArWen {version}")   # (WOOF 1.1.7) equal to woof.render.default_source_label
 
 
 def run_cyclone_product_renderer(renderer: Path, manifest: Path):
@@ -2219,12 +2398,18 @@ def run_cyclone_product_renderer(renderer: Path, manifest: Path):
 
 def run_ensemble_product_renderer(renderer: Path, product_frame: Path, *,
                                   out_dir: Path, fields=(), domain="d01",
-                                  width=1200, height=900, source_label=None,
+                                  width=None, height=None, source_label=None,
                                   products=("mean", "spread", "min", "max", "prob", "paintball", "postage")):
     """Draw pre-reduced resident probability planes without member histories.
 
     The native mode reads the ensemble CDF5 contract directly. It never
     imports a fabricated WRF frame or recalculates ensemble reductions.
+
+    With no ``width``/``height`` each map's canvas is planned from its domain,
+    as that domain's control maps are; a sheet that tiles maps names a size.
+    Breakage this prevents (a 10-member HRRR ensemble, 14 Dec 2026): every
+    site ensemble map was a fixed 1200 x 900 canvas, so its two domains sat as
+    boxes inside it beside their 968 x 796 and 978 x 786 control maps.
     """
     renderer = find_ensemble_product_renderer(renderer)
     if source_label is None:
@@ -2240,13 +2425,16 @@ def run_ensemble_product_renderer(renderer: Path, product_frame: Path, *,
     if (probe.returncode or advertised[0] != required[0]
             or not set(required[1:]).issubset(advertised[1:])):
         raise RuntimeError("the Rust renderer lacks the resident ensemble product contract; build rw_ensbatch from this source tree")
-    lacking = [kind for kind in ("nmep", "lpmm") if kind in products and kind not in advertised[1:]]
+    lacking = [kind for kind in ("nmep", "lpmm", "percentile") if kind in products and kind not in advertised[1:]]
     if lacking:
         raise RuntimeError(f"the Rust renderer has no {'/'.join(lacking)} ensemble maps; build rw_ensbatch from this source tree")
     command = [str(renderer), "--ensemble-products", str(product_frame),
                "--out-dir", str(out_dir), "--domain", str(domain),
-               "--width", str(width), "--height", str(height),
                "--source-label", str(source_label), "--products", ",".join(products)]
+    if width is not None:
+        command.extend(("--width", str(width)))
+    if height is not None:
+        command.extend(("--height", str(height)))
     if fields:
         command.extend(("--fields", ",".join(fields)))
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -2374,7 +2562,10 @@ def reduce_ensemble_diagnostics(renderer: Path, *, packs, member_order, shape,
             "fields": [{"field": item.field,
                 "threshold_bits": np.asarray(item.thresholds, np.float32).view(np.uint32).tolist(),
                 "comparison": item.comparison, "paintball": item.paintball,
-                "spaghetti": item.spaghetti, "postage_stamp": item.postage_stamp} for item in requests]}
+                "spaghetti": item.spaghetti, "postage_stamp": item.postage_stamp,
+                # Experimental percentiles: named only when asked, so a default request is byte-identical.
+                **({"percentile_bits": np.asarray(item.percentiles, np.float32).view(np.uint32).tolist()}
+                   if getattr(item, "percentiles", ()) else {})} for item in requests]}
         if member_weights is not None:
             from woof.ensemble.member_weights import validate_weights
             request["member_weights"] = list(validate_weights(member_weights, len(member_order)))
@@ -2407,7 +2598,9 @@ def reduce_ensemble_diagnostics(renderer: Path, *, packs, member_order, shape,
                     or row.get("bytes") != spec["payload_bytes"] or path.stat().st_size != spec["payload_bytes"]):
                 raise RuntimeError("Rust CPU ensemble reduction returned an incompatible typed product buffer")
             def revision(stat):
-                return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                # Not the change time: a hard link, chmod or attribute moves it without a byte changing
+                # (woof.output_identity._same_content), and the words are checked against their SHA-256 below.
+                return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
             with path.open("rb") as source:
                 before = revision(os.fstat(source.fileno()))
                 values = np.fromfile(source, dtype=dtype).reshape(spec["shape"])
@@ -2453,6 +2646,9 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
                         bounds: str | None = None,
                         scales=None,
                         scale_hold: Path | None = None,
+                        layout_scale: float | None = None,
+                        quivers: str | None = None,
+                        quiver_reference: float | None = None,
                         ) -> tuple[list[Path], list[str],
                                    list[tuple[str, str]]]:
     """One invocation over a whole wrfout SERIES, into ONE store.
@@ -2503,13 +2699,16 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
         str(renderer),
         "--store-root", str(store_root),
         "--out-dir", str(out_dir),
-        "--products", products,
+        "--products", single_run_products(products),
         "--frames", frames,
     ]
     if from_import is not None:
         command.extend(("--from-import", str(from_import)))
     # The default canvas follows the domain's shape. Pixel dimensions
-    # explicitly request a fixed canvas for callers that tile panels.
+    # request a canvas that wide and that tall for callers that tile
+    # panels; a header the canvas would cut is laid out whole on more rows,
+    # and the tilers (postage pages, comparison sheets) place such a
+    # taller panel with its map at the others' height.
     if (width is None) != (height is None):
         raise ValueError(
             "a render size is a width AND a height, or neither for the "
@@ -2517,6 +2716,9 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
     if width is not None:
         command.extend(("--layout", "fixed", "--width", str(width),
                         "--height", str(height)))
+    elif layout_scale is not None:
+        # The domain-shaped canvas, this many times its standard size.
+        command.extend(("--scale", repr(float(layout_scale))))
     if heavy:
         command.append("--heavy")
     if source_label:
@@ -2527,6 +2729,9 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
     # ``RUSTWX_WIND_STREAMLINES`` keeps its existing meaning.
     if streamlines is not None:
         command.append("--streamlines" if streamlines else "--barbs")
+    # Speed-scaled wind arrows in place of barbs, only when asked: ``None``
+    # adds no argument, so every other invocation is unchanged.
+    command.extend(wind_arrow_arguments(quivers, quiver_reference))
     # 2.5.0: map overlays in geographic degrees and panel annotations.
     # Absent, the renderer runs no overlay code and the PNGs are
     # byte-identical to every earlier build -- which is what
@@ -2651,7 +2856,9 @@ def parse_difference_line(line: str) -> dict | None:
     for item in fields[1:]:
         name, sep, value = item.partition("=")
         if sep:
-            row[name] = value
+            # A unit with a space rides as one token with a no-break space
+            # (`units=10\u00a0s-1`); it is read back with its space.
+            row[name] = value.replace("\u00a0", " ")
     return row
 
 
@@ -2701,6 +2908,8 @@ def run_renderer_difference(renderer: Path,
                             height: int | None = None,
                             difference_table: str | None = None,
                             bounds: str | None = None,
+                            quivers: str | None = None,
+                            quiver_reference: float | None = None,
                             ) -> tuple[list[Path], list[str],
                                        list[tuple[str, str]], list[dict]]:
     """Draw products as run A minus run B for one valid time.
@@ -2753,6 +2962,7 @@ def run_renderer_difference(renderer: Path,
         command.extend(("--annotate", str(annotate)))
     if streamlines is not None:
         command.append("--streamlines" if streamlines else "--barbs")
+    command.extend(wind_arrow_arguments(quivers, quiver_reference))
     env = renderer_env()
     if difference_table:
         env[DIFFERENCE_TABLE_ENV] = difference_table
@@ -2822,10 +3032,13 @@ __all__ = [
 ]
 
 
-def run_hubwind_renderer(renderer: Path, manifest: Path):
+def run_hubwind_renderer(renderer: Path, manifest: Path, *, theme: str | None = None):
     """Native WRF columns, table power, time statistics, tower verification and maps."""
+    env = renderer_env()
+    if theme is not None:
+        env["RUSTWX_THEME"] = theme
     result = subprocess.run([str(renderer), '--hubwind-request', str(manifest)],
-                            capture_output=True, text=True, env=renderer_env())
+                            capture_output=True, text=True, env=env)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or 'Rust hubwind products failed')
     maps = [line.split('\t', 1)[1] for line in result.stdout.splitlines()

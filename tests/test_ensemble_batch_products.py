@@ -73,3 +73,38 @@ def test_compound_event_ledger_includes_argument_tables():
     assert rows["compound:event"]["shape"] == (10, 3, 5)
     assert rows["compound:pointers"]["dtype"] == np.dtype("uint64").str
     assert rows["compound:thresholds"]["payload_bytes"] == 8
+
+
+def test_snow_windows_require_both_totals_and_the_six_hour_cadence():
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from woof.ensemble.precip_type import DAY_WINDOWS, DEPTH_CHANGE, SavedFramePrecipType
+
+    products = SavedFramePrecipType(SimpleNamespace(asnumpy=np.copy, asarray=np.asarray))
+    shape = (380, 518)
+    hour = 3_600_000_000
+
+    def at(member, lead, value):
+        row = {"snow_depth": np.full(shape, value), "snow_10to1_total": np.full(shape, value)}
+        products._day_windows(member, lead * hour, row)
+        return row
+
+    assert not DAY_WINDOWS.keys() & at("a", 0, 3).keys()
+    assert not DAY_WINDOWS.keys() & at("a", 1, 4).keys()
+    assert not DAY_WINDOWS.keys() & at("b", 24, 9).keys()
+    row = at("a", 24, 12)
+    assert DAY_WINDOWS.keys() & row.keys() == {"snow_10to1_24h"}
+    np.testing.assert_array_equal(row["snow_10to1_24h"], 9)
+    np.testing.assert_array_equal(row[DEPTH_CHANGE], 9)
+    assert not DAY_WINDOWS.keys() & at("a", 25, 15).keys()
+    missing_end = {}
+    products._day_windows("a", 48 * hour, missing_end)
+    assert not DAY_WINDOWS.keys() & missing_end.keys()
+
+    from _woof_snapshot import engine_note
+
+    note = engine_note("3.0.15")
+    if note is None:
+        pytest.skip("the code half is checked; Recast WOOF's CHANGELOG links to the engine's notes")
+    assert "both totals" in note and "six hours" in note

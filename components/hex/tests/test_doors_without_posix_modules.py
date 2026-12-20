@@ -42,7 +42,7 @@ def test_help_builds_without_posix_only_modules(door):
 
 
 def test_the_session_lock_names_what_it_needs_without_fcntl(monkeypatch):
-    sys.path.insert(0, str(ROOT / "src"))
+    monkeypatch.syspath_prepend(ROOT / "src")
     from woof.hex import ad_session
     monkeypatch.setattr(ad_session, "fcntl", None)
     with pytest.raises(RuntimeError, match="fcntl.flock"):

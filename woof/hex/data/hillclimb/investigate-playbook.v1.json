@@ -1,0 +1,858 @@
+{
+  "schema": "gpuwm-hex.investigate-playbook/v1",
+  "about": "Which experiment answers which kind of question about a forecast. A question is matched to a kind by the first kind whose pattern matches (case ignored, in this order); the kind names a template; the template's steps, alternatives, stated test and follow-up are expanded by woof.hex.hillclimb.investigate_plan. A new kind or template is a row here, not a code path. Every template states, before anything runs, the result that would confirm or reject the idea it tests; the report is judged against that test only.",
+  "kinds": [
+    {
+      "id": "start",
+      "template": "starts",
+      "about": "was it the start, or would another centre's start have caught it",
+      "patterns": [
+        "would (an? |the )?(\\w+[ -])?(start|analysis|initiali[sz]ation|init)s? (have )?(caught|got|done|fixed|helped)",
+        "(ifs|icon|gfs|aifs|era5|gefs|ecmwf|dwd|ncep)[ -](start|analysis|init)",
+        "(was|is) it the (start|analysis|initial)",
+        "another start",
+        "different start",
+        "other starts?",
+        "start(ing)? (from|with) (the )?(ifs|icon|aifs|ecmwf|era5)"
+      ]
+    },
+    {
+      "id": "physics",
+      "template": "physics",
+      "about": "was it the physics: a multiplier gradient, then one option changed",
+      "patterns": [
+        "(was|is) it the physics",
+        "\\bphysics\\b",
+        "convection|convective scheme|microphysics|boundary[- ]layer|cumulus|parameteri[sz]",
+        "multiplier",
+        "latent heat(ing)?"
+      ]
+    },
+    {
+      "id": "uncertainty",
+      "template": "spread",
+      "about": "how uncertain: a small set of starts and perturbed members",
+      "patterns": [
+        "how (un)?certain",
+        "how sure",
+        "uncertain",
+        "\\bspread\\b",
+        "confidence in",
+        "range of (outcomes|answers)",
+        "how likely",
+        "ensemble"
+      ]
+    },
+    {
+      "id": "bias",
+      "template": "bias",
+      "about": "is it a bias: the frozen dev controls scored against the field’s reference",
+      "patterns": [
+        "\\bbias(ed)?\\b",
+        "systematic",
+        "consistently",
+        "\\balways\\b",
+        "every run",
+        "\\busually\\b",
+        "in general",
+        "on average",
+        "(too|runs) (warm|cold|wet|dry|deep|windy) (in|over) "
+      ]
+    },
+    {
+      "id": "whatif",
+      "template": "whatif",
+      "about": "what if: a control and up to five edited starts",
+      "patterns": [
+        "what if",
+        "what would happen",
+        "\\b(warm|cool|heat|chill|dry|moisten)(en)? (the|up|down)\\b",
+        "(raise|lower|increase|decrease|add|remove|take away|insert|shift|move) (the )?(sst|sea[- ]surface|vapou?r|moisture|vortex|low|high|trough)",
+        "\\bsst\\b",
+        "sea[- ]surface",
+        "[+-]\\d+(\\.\\d+)? ?k\\b"
+      ]
+    },
+    {
+      "id": "cause",
+      "template": "cause",
+      "about": "what caused X at hour N: the adjoint over the trusted window ending at N, then targeted edits that confirm or reject it",
+      "patterns": [
+        "\\bwhy\\b",
+        "what (made|caused|drove|led|deepened|pushed|moved|shifted)",
+        "\\bcaus(e|ed|es|ing)\\b",
+        "because",
+        "responsible",
+        "explain",
+        "where did .* come from",
+        "what .* (sensitive|depend)"
+      ]
+    },
+    {
+      "id": "zoom",
+      "template": "zoom",
+      "about": "a zoom globe on a region (60 km outside, 15 km inside)",
+      "patterns": [
+        "\\bzoom",
+        "finer",
+        "refine",
+        "higher resolution",
+        "more resolution",
+        "\\b(15|20|30) ?km (globe|zoom|inside|over|on)"
+      ]
+    },
+    {
+      "id": "forecast",
+      "template": "forecast",
+      "about": "a forecast from a chosen start, measured against the analysis",
+      "patterns": [
+        "forecast",
+        "\\brun\\b",
+        "\\bshow\\b",
+        "from (an? )?(gfs|ifs|icon|aifs|era5)",
+        "start (from|with)"
+      ]
+    }
+  ],
+  "templates": {
+    "forecast": {
+      "title": "Forecast from a chosen start",
+      "front_door": true,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{hours}"
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "optional": true
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "field_at_lead",
+            "error_at_lead"
+          ]
+        }
+      ],
+      "test": {
+        "rule": "describe",
+        "confirm": "Nothing is confirmed: the forecast and its measure against the analysis are reported.",
+        "reject": "Nothing is rejected.",
+        "idea": "none: the forecast is described"
+      },
+      "alternatives": [
+        {
+          "id": "shorter",
+          "about": "only to the asked lead",
+          "set": {
+            "hours": "{lead_h}"
+          }
+        }
+      ],
+      "follow_up": null
+    },
+    "starts": {
+      "title": "Start comparison: was it the start, would another start have caught it",
+      "front_door": true,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "base",
+          "each": "other_sources",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "sources": [
+            "gfs",
+            "ifs"
+          ]
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "field_each_start",
+            "start_minus_start",
+            "error_each_start"
+          ]
+        }
+      ],
+      "defaults": {
+        "other_sources": [
+          "ifs"
+        ]
+      },
+      "test": {
+        "rule": "start_comparison",
+        "caught_fraction": 0.5,
+        "start_explains_fraction": 1.0,
+        "confirm": "Another start would have caught it if its error in the measure at the lead is at most half of this run's error, against every truth. The start is to blame if the spread between starts is at least as large as this run's error.",
+        "reject": "No start would have caught it if every start's error is more than half of this run's error against at least one truth; the start is not to blame if every start shows the error within half of it.",
+        "idea": "another centre's start would have caught the error (and the start is to blame)"
+      },
+      "alternatives": [
+        {
+          "id": "plus-aifs",
+          "about": "add the ECMWF AIFS start (cycle step 0)",
+          "set": {
+            "other_sources": [
+              "ifs",
+              "aifs"
+            ]
+          }
+        },
+        {
+          "id": "one-truth",
+          "about": "judge against the GFS analysis only (cheaper by one CPU init)",
+          "set": {
+            "truth_sources": [
+              "gfs"
+            ]
+          }
+        }
+      ],
+      "follow_up": {
+        "when": "start_not_to_blame",
+        "kind": "physics"
+      }
+    },
+    "cause": {
+      "title": "Sensitivity: what in the state caused X at hour N",
+      "front_door": true,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{lead_h}",
+          "checkpoint_at": "{window_start_h}",
+          "background": true
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "sources": [
+            "gfs"
+          ]
+        },
+        {
+          "kind": "gradient_run",
+          "hours": "{window_start_h}"
+        },
+        {
+          "kind": "midrun_start",
+          "at": "{window_start_h}"
+        },
+        {
+          "kind": "sensitivity",
+          "window_h": "{window_h}"
+        },
+        {
+          "kind": "aim_edits"
+        },
+        {
+          "kind": "confirm_edits",
+          "members": [
+            "target-plus",
+            "target-minus",
+            "decoy"
+          ]
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "sensitivity",
+            "member_minus_control",
+            "field_at_lead"
+          ]
+        }
+      ],
+      "defaults": {
+        "window_h": 3.0,
+        "edit_delta_k": 1.0
+      },
+      "test": {
+        "rule": "targeted_vs_decoy",
+        "min_ratio": 3.0,
+        "confirm": "The gradient names where a temperature change at the window's start moves the measure at the lead, and which way. Confirmed if warming there moves the measure the way the gradient says, cooling there moves it the other way, and that change moves the measure at least three times as much as the same change placed where the gradient is near zero.",
+        "reject": "Rejected if either signed member moves the measure against the gradient's sign, or the decoy moves it as much as a third of the targeted change.",
+        "idea": "the state where the gradient points, at the window's start, drives the measure at the lead"
+      },
+      "alternatives": [
+        {
+          "id": "no-decoy",
+          "about": "the two signed members only (cheaper; the test then reads sign agreement and the size against the gradient's prediction)",
+          "set": {
+            "members": [
+              "target-plus",
+              "target-minus"
+            ]
+          }
+        }
+      ],
+      "follow_up": {
+        "when": "always_beyond_window",
+        "kind": "start"
+      }
+    },
+    "physics": {
+      "title": "Physics: the multiplier gradient, then one option changed",
+      "front_door": false,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{lead_h}",
+          "checkpoint_at": "{window_start_h}",
+          "background": true
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "sources": [
+            "gfs"
+          ]
+        },
+        {
+          "kind": "gradient_run",
+          "hours": "{window_start_h}"
+        },
+        {
+          "kind": "midrun_start",
+          "at": "{window_start_h}"
+        },
+        {
+          "kind": "param_grad",
+          "window_h": "{window_h}"
+        },
+        {
+          "kind": "recipe_trial"
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "member_minus_control",
+            "field_at_lead"
+          ]
+        }
+      ],
+      "defaults": {
+        "window_h": 1.0,
+        "multiplier_step": 0.1
+      },
+      "test": {
+        "rule": "error_reduced",
+        "factor": 0.7,
+        "confirm": "A physics term is a candidate if changing its one multiplier by the step the gradient points to cuts this case's error in the measure by at least 30 %. It is then written as a recipe proposal for the bench's dev set: one case is never a verdict.",
+        "reject": "Not a candidate if the change cuts the error by less than 30 % or makes it worse.",
+        "idea": "one physics term, changed the way its gradient points, cuts this case's error"
+      },
+      "alternatives": [
+        {
+          "id": "half-step",
+          "about": "half the multiplier step",
+          "set": {
+            "multiplier_step": 0.05
+          }
+        }
+      ],
+      "follow_up": {
+        "when": "candidate",
+        "kind": "bias"
+      }
+    },
+    "spread": {
+      "title": "How uncertain: starts from several centres and perturbed members",
+      "front_door": false,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "base",
+          "each": "other_sources",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "sources": [
+            "gfs",
+            "ifs"
+          ]
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "field_each_start"
+          ]
+        }
+      ],
+      "defaults": {
+        "other_sources": [
+          "ifs",
+          "aifs",
+          "gefs:1",
+          "gefs:2"
+        ]
+      },
+      "test": {
+        "rule": "within_spread",
+        "confirm": "The run's error is start uncertainty if the truth lies within the set's range of the measure.",
+        "reject": "The error is beyond start uncertainty if the truth lies outside the whole set's range.",
+        "idea": "the error is within what the starts' uncertainty allows"
+      },
+      "alternatives": [
+        {
+          "id": "three",
+          "about": "three members only (GFS, IFS, AIFS)",
+          "set": {
+            "other_sources": [
+              "ifs",
+              "aifs"
+            ]
+          }
+        }
+      ],
+      "follow_up": null
+    },
+    "bias": {
+      "title": "Bias on available frozen dev controls",
+      "front_door": false,
+      "steps": [
+        {
+          "kind": "bench_score",
+          "split": "dev"
+        }
+      ],
+      "test": {
+        "rule": "ci_excludes_zero",
+        "confirm": "A bias is shown if the 90 % interval of the mean error (forecast minus truth) over the set's cases excludes zero.",
+        "reject": "No bias is shown if the interval includes zero.",
+        "idea": "the model has a bias in this field over the case set"
+      },
+      "alternatives": [],
+      "follow_up": {
+        "when": "bias_shown",
+        "kind": "physics"
+      }
+    },
+    "whatif": {
+      "title": "What if: a control and up to five edited starts",
+      "front_door": false,
+      "steps": [
+        {
+          "kind": "edit_set",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "member_minus_control"
+          ]
+        }
+      ],
+      "test": {
+        "rule": "detectable_change",
+        "min_abs": {
+          "hPa": 0.5,
+          "mm": 0.5,
+          "K": 0.2,
+          "deg": 0.5,
+          "m/s": 0.5
+        },
+        "confirm": "The edit changes the measure if the member differs from the control by at least the stated floor (0.5 hPa, 0.5 mm, 0.2 K, 0.5 degrees, 0.5 m/s).",
+        "reject": "No detectable change below that floor.",
+        "idea": "the asked change moves the measure"
+      },
+      "alternatives": [],
+      "follow_up": null
+    },
+    "zoom": {
+      "title": "Zoom globe on a region (60 km outside, 15 km inside)",
+      "front_door": false,
+      "steps": [
+        {
+          "kind": "base",
+          "source": "{source}",
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "zoom_run",
+          "fine_km": 15,
+          "background_km": 60,
+          "hours": "{lead_h}"
+        },
+        {
+          "kind": "truth",
+          "when": "lead",
+          "sources": [
+            "gfs"
+          ],
+          "optional": true
+        },
+        {
+          "kind": "measure"
+        },
+        {
+          "kind": "maps",
+          "maps": [
+            "field_each_start"
+          ]
+        }
+      ],
+      "defaults": {
+        "zoom_radius_km": 1500
+      },
+      "test": {
+        "rule": "detectable_change",
+        "min_abs": {
+          "hPa": 0.5,
+          "mm": 0.5,
+          "K": 0.2,
+          "deg": 0.5,
+          "m/s": 0.5
+        },
+        "confirm": "Resolution matters for this measure if the zoom globe differs from the uniform 60 km run by at least the floor.",
+        "reject": "Resolution does not change this measure below the floor.",
+        "idea": "resolution changes the measure"
+      },
+      "alternatives": [
+        {
+          "id": "30km",
+          "about": "30 km inside (a 32 GB card holds a larger region)",
+          "set": {
+            "fine_km": 30
+          }
+        }
+      ],
+      "follow_up": null
+    }
+  },
+  "measures": {
+    "about": "Which measure a question asks for, by its words (first match wins), and the measure's sign words.",
+    "rules": [
+      {
+        "patterns": [
+          "(?<!too )(?<!so )(?<!very )\\blow\\b(?!\\s+(temperature|wind|gust|rain|precip|level|cloud))",
+          "cyclone",
+          "depression",
+          "deepen",
+          "deeper",
+          "bomb",
+          "storm centre",
+          "storm center",
+          "central pressure"
+        ],
+        "kind": "low_depth",
+        "feature": "low"
+      },
+      {
+        "patterns": [
+          "(rain|precip|snow|qpf).*\\b(too far|farther|further|shift\\w*|mov\\w*|displac\\w*)( to the| to)? (north|south)\\b",
+          "\\b(shift\\w*|mov\\w*|displac\\w*) the (rain|precip|snow|qpf)\\w*( to the| to)? (north|south)\\b"
+        ],
+        "kind": "rain_centroid_lat",
+        "feature": "rain"
+      },
+      {
+        "patterns": [
+          "(rain|precip|snow|qpf).*\\b(too far|farther|further|shift\\w*|mov\\w*|displac\\w*)\\b",
+          "\\b(shift\\w*|mov\\w*|displac\\w*) the (rain|precip|snow|qpf)",
+          "\\bwhere\\b.*(rain|precip|snow|qpf).*\\b(fell|fall|falls|fallen)\\b",
+          "(rain|precip|snow|qpf).*\\b(fell|fall|fallen) where\\b",
+          "\\bplace of the (rain|precip|snow|qpf)"
+        ],
+        "kind": "rain_centroid_lon",
+        "feature": "rain"
+      },
+      {
+        "patterns": [
+          "rain",
+          "precip",
+          "snow",
+          "\\bqpf\\b",
+          "wet",
+          "dry"
+        ],
+        "kind": "rain_box",
+        "feature": "rain"
+      },
+      {
+        "patterns": [
+          "temperature",
+          "\\bwarm",
+          "\\bcold",
+          "\\bcool",
+          "\\bhot\\b",
+          "\\bt2m?\\b",
+          "2 ?m temp"
+        ],
+        "kind": "t2m_box",
+        "feature": "temperature"
+      },
+      {
+        "patterns": [
+          "wind",
+          "gust"
+        ],
+        "kind": "wind10_max",
+        "feature": "wind"
+      },
+      {
+        "patterns": [
+          "(?<!too )(?<!so )(?<!very )\\bhigh\\b(?!\\s+(temperature|wind|gust|rain|precip|level|cloud))",
+          "anticyclone",
+          "ridge",
+          "block"
+        ],
+        "kind": "high_strength",
+        "feature": "high"
+      },
+      {
+        "patterns": [
+          "pressure",
+          "mslp",
+          "\\bhpa\\b"
+        ],
+        "kind": "low_depth",
+        "feature": "low"
+      }
+    ],
+    "adjoint_metric": {
+      "low_depth": "ps",
+      "high_strength": "ps",
+      "ps_box": "ps",
+      "rain_box": "qv",
+      "rain_centroid_lon": "qv",
+      "rain_centroid_lat": "qv",
+      "t2m_box": "theta",
+      "wind10_max": "ps"
+    },
+    "adjoint_levels": {
+      "qv": "1-15",
+      "theta": "1-5"
+    }
+  },
+  "front_door_templates": [
+    "cause",
+    "starts",
+    "forecast"
+  ],
+  "outside": {
+    "about": "Questions the templates do not answer, and the nearest template offered instead.",
+    "rows": [
+      {
+        "patterns": [
+          "hurricane track",
+          "tropical cyclone track"
+        ],
+        "nearest": "starts",
+        "why": "storm-following moving nests are not an investigate template; a start comparison of the low's track is the nearest"
+      },
+      {
+        "patterns": [
+          "radar",
+          "reflectivity",
+          "thunderstorm",
+          "tornado",
+          "hail"
+        ],
+        "nearest": "zoom",
+        "why": "storm-scale questions need a 3 km run, which is not an investigate template; a 15 km zoom globe is the nearest"
+      },
+      {
+        "patterns": [
+          "climate",
+          "season",
+          "monthly",
+          "s2s"
+        ],
+        "nearest": "bias",
+        "why": "seasonal questions are not answered by a single forecast; the bias template over the case set is the nearest"
+      },
+      {
+        "patterns": [
+          "4d-?var",
+          "assimilat"
+        ],
+        "nearest": "starts",
+        "why": "data assimilation is not an investigate template; a start comparison is the nearest"
+      }
+    ]
+  },
+  "offered": {
+    "about": "The questions this release plans: a kind, and what it may be about, is here when one like it ran from start to finish and its report answered it. Every other is refused while planning (investigate_plan.refuse_a_question_not_run) in the words of not_run. The guide, the changelog, the help text and `investigate templates` say the same; a test holds them to it.",
+    "kinds": {
+      "cause": [
+        "low_depth",
+        "rain_box"
+      ],
+      "start": [
+        "low_depth"
+      ],
+      "forecast": [
+        "low_depth"
+      ]
+    },
+    "asks": {
+      "cause": "what caused this",
+      "start": "would another start have caught it",
+      "forecast": "a forecast"
+    },
+    "words": {
+      "low_depth": "a low",
+      "rain_box": "rain",
+      "wind10_max": "10 m wind",
+      "t2m_box": "2 m temperature"
+    }
+  },
+  "not_run": {
+    "about": "The first row that fits a question names it: kinds and measures it covers (all where absent), why (default: no question of this kind has been run from start to finish yet) and a command that works.",
+    "why": "no question of this kind has been run from start to finish yet",
+    "rows": [
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "rain_box"
+        ],
+        "asks": "would another start have caught the rain",
+        "why": "an analysis carries no rain to judge the starts by"
+      },
+      {
+        "kinds": [
+          "cause"
+        ],
+        "measures": [
+          "t2m_box"
+        ],
+        "asks": "what caused the temperature",
+        "why": "the 3 h gradient it needs missed its check (the model answered 0.66 of what it predicts, and 0.7 to 1.3 is needed)"
+      },
+      {
+        "kinds": [
+          "cause"
+        ],
+        "measures": [
+          "wind10_max"
+        ],
+        "asks": "what caused the wind",
+        "why": "the one that was run (20 Dec 2026) was judged by the strongest wind in the circle, which is one point of the map, and its answer did not say what the edits did to the wind around it",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "wind10_max"
+        ],
+        "asks": "would another start have caught the wind",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "start"
+        ],
+        "measures": [
+          "t2m_box"
+        ],
+        "asks": "would another start have caught the temperature",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "measures": [
+          "high_strength"
+        ],
+        "asks": "any question about a high",
+        "instead": "`woof hex sensitivity --suite gfs_v17` takes the gradient of the surface pressure in a named circle"
+      },
+      {
+        "measures": [
+          "rain_centroid_lon",
+          "rain_centroid_lat"
+        ],
+        "asks": "any question about where the rain fell",
+        "instead": "What caused the rain there can be asked: its amount is measured (`--measure rain_box`)"
+      },
+      {
+        "measures": [
+          "ps_box"
+        ],
+        "asks": "any question about a box's mean surface pressure",
+        "instead": "About a low it can be asked"
+      },
+      {
+        "kinds": [
+          "physics"
+        ],
+        "asks": "was it the physics",
+        "instead": "`woof hex param-grad --suite gfs_v17` gives the gradient of the physics multipliers by itself"
+      },
+      {
+        "kinds": [
+          "uncertainty"
+        ],
+        "asks": "how uncertain is it",
+        "instead": "`woof hex global --source gefs --members 1-5` runs an ensemble, and `woof hex products --ensemble RUN` draws its spread"
+      },
+      {
+        "kinds": [
+          "bias"
+        ],
+        "asks": "is it a bias",
+        "instead": "`woof hex hillclimb bench run default --cases dev --out RUN` and `hillclimb bench score` score the bench's cases"
+      },
+      {
+        "kinds": [
+          "whatif"
+        ],
+        "asks": "what if",
+        "instead": "`woof hex hillclimb edit --spec edits.json --out RUN` runs edited starts beside a control"
+      },
+      {
+        "kinds": [
+          "zoom"
+        ],
+        "asks": "zoom in",
+        "instead": "`woof hex mesh-plan --global-mesh --point LAT,LON --generate --run` runs a zoom globe about a place (docs/global-vr.md)"
+      },
+      {
+        "kinds": [
+          "forecast"
+        ],
+        "asks": "a forecast's rain, 10 m wind or 2 m temperature",
+        "instead": "`woof hex global --row global-60km --hours 72` runs the forecast and draws its maps"
+      }
+    ]
+  }
+}

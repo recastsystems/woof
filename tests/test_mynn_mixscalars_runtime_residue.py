@@ -50,8 +50,8 @@ def _run_capture():
         bl_pbl_physics=5, bldt=0.0, bl_mynn_mixscalars=1,
         # The CPU reference these tests replay is the WRF 4.6.1 unit, so the
         # capture runs WRF's own lines: correct-mode MY1 and ML1 (on by
-        # default from 3.0.3) are named off here.
-        mynn_fixes_v61=False, mynn_boulac_down_sign=False)
+        # default from 3.0.3) and MY3 (from 3.0.18) are named off here.
+        mynn_fixes_v61=False, mynn_boulac_down_sign=False, mynn_fill_heat_once=False)
     validate_run_config(cfg)
 
     def theta(z):

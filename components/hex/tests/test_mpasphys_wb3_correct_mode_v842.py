@@ -37,7 +37,7 @@ def test_WB3_is_requested_for_active_microphysics_and_settles_per_implementation
         assert 'WB3' in cuda.corrections and not any(g.finding == 'WB3' for g in cuda.gaps), scheme
     aerosols = resolve_namelist(deck('none', mode='correct', config_microp_scheme='mp_thompson_aerosols'),
                                 backends={'microphysics': 'hex-cuda'})
-    assert ('WB3', 'microphysics', 'mp_thompson_aerosols', 'hex-cuda', OWNERS['mp_thompson_aerosols']) in gap_keys(aerosols)
+    assert 'WB3' in aerosols.corrections and not any(g.finding == 'WB3' for g in aerosols.gaps)
     dry = resolve_namelist(deck('none', mode='correct'))
     assert dry.selectors['microphysics'] == 'off' and 'WB3' not in dry.corrections and not dry.gaps
     assert resolve_namelist(deck()).corrections == frozenset()

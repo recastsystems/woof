@@ -87,7 +87,23 @@ def _interrupt_soon(after=INTERRUPT_AFTER):
     return timer
 
 
-def _stepping_member(adapter, member, record, *, seconds=MEMBER_SECONDS, step=0.02, run_seconds=60.0):
+def _interrupt_when_stepping(record, members):
+    """Ctrl-C, once, when each of ``members`` has taken ten steps: on the members' own steps, not on a wall clock.
+
+    A 0.5 s timer let a loaded host send it before a member had started (see the session test below); the timer
+    stays only as a backstop.
+    """
+    once = threading.Lock()
+
+    def on_step():
+        if (all(record.get(member, {}).get("steps", 0) >= 10 for member in members)
+                and once.acquire(blocking=False)):
+            _send_interrupt()
+    return on_step
+
+
+def _stepping_member(adapter, member, record, *, seconds=MEMBER_SECONDS, step=0.02, run_seconds=60.0,
+                     on_step=None):
     """A member that reports every step, as the forecast runners do."""
     callback = adapter.callback_for_member(member)
     steps = int(seconds / step)
@@ -97,6 +113,8 @@ def _stepping_member(adapter, member, record, *, seconds=MEMBER_SECONDS, step=0.
             time.sleep(step)
             callback(model_elapsed_seconds=run_seconds * index / steps, outer_step=index)
             record[member]["steps"] = index
+            if on_step is not None:
+                on_step()
     finally:
         record[member]["ended"] = time.monotonic()
     return {"status": "PASS", "steps": steps}
@@ -111,11 +129,12 @@ def test_interrupt_stops_the_running_member_and_cancels_the_queued_one(live_sigi
     control = MemberRunControl()
     adapter = EnsembleProgressAdapter(None, member_ids=(0, 1), run_seconds=60.0, control=control)
     record = {}
-    timer = _interrupt_soon()
+    interrupt = _interrupt_when_stepping(record, (0,))
+    timer = _interrupt_soon(after=30.0)
     try:
         with pytest.raises(KeyboardInterrupt) as caught:
             execute_member_packing(plan, lambda batch: _stepping_member(
-                adapter, batch.member_indices[0], record), control=control)
+                adapter, batch.member_indices[0], record, on_step=interrupt), control=control)
     finally:
         timer.cancel()
     assert not isinstance(caught.value, MemberStopRequested), "the user's own interrupt is what surfaces"
@@ -133,11 +152,12 @@ def test_interrupt_stops_every_card_and_joins_before_it_returns(live_sigint):
     control = MemberRunControl()
     adapter = EnsembleProgressAdapter(None, member_ids=(0, 1), run_seconds=60.0, control=control)
     record = {}
-    timer = _interrupt_soon()
+    interrupt = _interrupt_when_stepping(record, (0, 1))
+    timer = _interrupt_soon(after=30.0)
     try:
         with pytest.raises(KeyboardInterrupt):
             execute_member_packing(plan, lambda batch: _stepping_member(
-                adapter, batch.member_indices[0], record), control=control)
+                adapter, batch.member_indices[0], record, on_step=interrupt), control=control)
     finally:
         timer.cancel()
     assert sorted(record) == [0, 1]
@@ -154,7 +174,10 @@ def test_a_stop_raised_by_one_member_stops_the_others_and_surfaces_unchanged(sto
 
     def member(batch):
         if batch.member_indices[0] == 0:
-            time.sleep(0.2)
+            # Once the other member is stepping, not after a fixed 0.2 s a loaded host can spend before it starts.
+            deadline = time.monotonic() + 60
+            while not record.get(1, {}).get("steps") and time.monotonic() < deadline:
+                time.sleep(0.01)
             raise stop
         return _stepping_member(adapter, 1, record)
 

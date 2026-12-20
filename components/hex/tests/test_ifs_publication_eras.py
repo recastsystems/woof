@@ -1,6 +1,6 @@
 """ECMWF open data as it was published, not only as it is today: a hex run from a past IFS cycle at a later hour.
 
-THE BREAKAGE THESE TESTS PREVENT (WOOF run_cd20e718a3bfea1a, 2026-11-13): a hex region from the 2024-05-14 12Z IFS run,
+THE BREAKAGE THESE TESTS PREVENT (a recorded run, 2026-11-13): a hex region from the 2024-05-14 12Z IFS run,
 started at f198, built its mesh and static on a rented box and then failed at its first boundary file with "no address
 has it": the row asked every lead for the surface geopotential z of the cycle's step-0 file, which ECMWF published only
 from the 2024-12-02 18Z run on. The same row also asked only for today's soil records (sot/vsw; the 2024 runs published
@@ -129,8 +129,8 @@ def test_a_past_run_ends_where_it_ended():
     assert beyond_source(row, old, 198, 72)["source_last_lead_hours"] == 240
 
 
-def test_the_customer_region_plans_five_boundary_files():
-    """run_cd20e718a3bfea1a: 2024-05-14 12Z from f198 for 24 h reads f198..f222 every 6 h (all posted)."""
+def test_the_example_region_plans_five_boundary_files():
+    """Recorded example: 2024-05-14 12Z from f198 for 24 h reads f198..f222 every 6 h (all posted)."""
     from woof.hex.lbc_producer import source_endpoint_commands
 
     commands = source_endpoint_commands(source="ifs", cycle="2024-05-14T12", hours=24, out_dir="/tmp/x",

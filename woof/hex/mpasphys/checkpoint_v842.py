@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from .moving_v842 import DYCORE_POOLS, MovingRoute, TIME_FORMAT, _write_sealed, load_carrier
+from .moving_v842 import DYCORE_POOLS, MovingRoute, TIME_FORMAT, _write_sealed, load_carrier, out_of_band_on
 
 #: Physics manager words a run sets once from its own start (manager.F physics_run_init): the start hour.
 CLOCK_START_WORDS = ('mpas_atmphys_manager.gmt',)
@@ -178,6 +178,12 @@ class CheckpointRoute(MovingRoute):
             return text
         return super().resume_namelist(text)
 
+    def begin(self, start):
+        if not self.fixed_mesh:
+            return super().begin(start)
+        if self.origin_time is None:
+            self.origin_time = start
+
     def resolve_schedule(self, duration, dt, streams):
         """CLI --hours is the original end, not another duration after resume."""
         dt, duration = Fraction(str(dt)), Fraction(str(duration))
@@ -211,7 +217,9 @@ class CheckpointRoute(MovingRoute):
             raise ValueError('--restart-from must precede the original forecast end')
         end = offset + duration
         for boundary in self.checkpoint_seconds:
-            if boundary > end or boundary % dt or boundary % Fraction(str(self.frame_seconds)):
+            if boundary > end or boundary % dt:
+                raise ValueError('--checkpoint-hours must name outer-step boundaries within the forecast')
+            if not self.fixed_mesh and boundary % Fraction(str(self.frame_seconds)):
                 raise ValueError('--checkpoint-hours must name outer-step history frames before the forecast end')
         self.restart_seals = {}
         if self.restart_output is not None:
@@ -471,7 +479,7 @@ class CheckpointRoute(MovingRoute):
     def _encode_checkpoint(path, payload, summary, metadata, capture_seconds):
         started = datetime.now(timezone.utc).isoformat()
         began = time.perf_counter()
-        receipt = _write_sealed(path, payload, summary, publish_receipt=False)
+        receipt = _write_sealed(path, payload, summary, publish_receipt=False, out_of_band=out_of_band_on())
         receipt['checkpoint'] = metadata
         receipt['checkpoint_export'] = dict(started_utc=started,
             finished_utc=datetime.now(timezone.utc).isoformat(), seconds=time.perf_counter()-began,
@@ -655,6 +663,10 @@ def resolve_route(arguments, text, config=None):
         if route.carrier_path and Path(route.carrier_path).resolve() != path:
             raise ValueError('CLI and moving environment name different native restart carriers')
         from .checkpoint_shards_v842 import direct_restore_for
+        if getattr(arguments, 'da_analysis', None) is not None:
+            # The analysis decode runs beside the carrier load (jedi_contract.prefetch_contract_fields).
+            from ..jedi_contract import prefetch_contract_fields
+            prefetch_contract_fields(Path(arguments.da_analysis))
         with direct_restore_for(arguments, route):
             route.carrier_path, route.carrier = str(path), load_carrier(path)
         route.origin_time = route.carrier['origin_time']

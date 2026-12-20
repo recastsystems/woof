@@ -236,13 +236,12 @@ def test_table_rows_keep_raw_pins():
 def test_selected_off_grid_tree_uses_sources_recipe_without_mesh_land_use():
     from woof.geog_assets import geography_for_run, datasets_required_by
     plan = geography_for_run(Path(__file__).parent / "fixtures/static_asset_configs/selected-tree.toml")
-    expected = (set(datasets_required_by("wrf")) - {"soilgrids", "lai_modis_10m"}
-                | {"bnu_soiltype_top", "bnu_soiltype_bot", "lai_modis_30s"})
+    expected = set(datasets_required_by("wrf")) - {"lai_modis_10m"} | {"lai_modis_30s"}
     assert set(plan["datasets"]) == expected
     assert plan["static_sources"] == []
-    # The source's off-grid recipe replaces default soil and LAI; the
-    # ERA5 read still builds the deep-soil temperature.
-    assert plan["archive_bytes"] == 2513156063
+    # The source's off-grid recipe replaces the default LAI. Its soil pair has no stated licence, so no plan
+    # stages it and the default soil stays; the ERA5 read still builds the deep-soil temperature.
+    assert plan["archive_bytes"] == 2513156063 - 8198836 - 8078617 + 864090244
 
 
 def test_selected_source_uses_its_identical_legend_metadata():

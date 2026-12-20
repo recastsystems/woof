@@ -64,10 +64,6 @@ def validate_passive_tracers(cfg) -> None:
             raise TypeError(f"{key} must be a bool")
     if type(cfg.tracer_pblmix) is not int or cfg.tracer_pblmix not in (0, 1):
         raise ValueError("tracer_pblmix must be 0 or 1")
-    if (active_tracers(cfg) and cfg.tracer_adv_opt == 1
-            and (cfg.open_x or cfg.open_y)):
-        raise ValueError("tracer_adv_opt=1 on radiative-open boundaries needs "
-                         "WRF's open-boundary PD flux blocks, which are not implemented")
     if active_tracers(cfg) and cfg.tracer_pblmix:
         from woof.config import scalar_pblmix_exchange
         row = scalar_pblmix_exchange(cfg)

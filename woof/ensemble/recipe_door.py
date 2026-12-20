@@ -64,6 +64,13 @@ class _PreparationAdmission:
     measured when admission opened; one preparation always runs, so a small
     host is slower, never refused.  Unreadable host memory leaves the CPU
     bound alone, as before.
+
+    Slots go in member (card) order: a freed slot goes to the lowest
+    waiting member, so the members the forecast binds first (card 0's pair,
+    then card 1's) finish first.  Before, any waiting thread took it, and on
+    a host that admits fewer preparations than members a member late in the
+    roster could hold the slot member 1 was waiting for while the runner
+    sat waiting on member 1.
     """
 
     def __init__(self, cpu_workers):
@@ -80,6 +87,7 @@ class _PreparationAdmission:
         self.peak_running = 0
         self.measured_peak = None
         self.condition = threading.Condition()
+        self._waiting = set()
 
     def estimate(self):
         if self.measured_peak:
@@ -103,11 +111,23 @@ class _PreparationAdmission:
             self.measured_peak = peak
 
     def __enter__(self):
+        return self.acquire()
+
+    def acquire(self, order=None):
+        """Wait for a slot; with ``order``, also for every lower waiting member to go first."""
         with self.condition:
-            while self.running >= self.limit():
-                self.condition.wait()
+            if order is not None:
+                self._waiting.add(order)
+            try:
+                while self.running >= self.limit() or (
+                        order is not None and order != min(self._waiting)):
+                    self.condition.wait()
+            finally:
+                if order is not None:
+                    self._waiting.discard(order)
             self.running += 1
             self.peak_running = max(self.peak_running, self.running)
+            self.condition.notify_all()
         return self
 
     def __exit__(self, *exc):
@@ -175,7 +195,7 @@ class _DownloadAdmission:
     The concrete breakages it prevents: a cold 36-member HRRR ensemble (box J,
     2026-10-24, 3,286 s) ran each leader's download inside its host-RAM slot
     (10 at once), so 10 of 20 downloads queued behind decodes while the link
-    sat idle.  And WOOF run_d69fe03b6b76beae (ICON-EU time-lagged x7, 26 Nov
+    sat idle.  And a recorded run (ICON-EU time-lagged x7, 26 Nov
     2026, 1,754 s of preparation, first map at 2,095 s): downloads started 5 s
     apart sized their pools from the sockets free at that instant less the
     reserve, so five of the seven members fetched their 879 DWD objects one at
@@ -268,6 +288,22 @@ class _DownloadAdmission:
                 "basis": "outside the host-RAM preparation slots; each download sized from its assigned even share of the box budget"}
 
 
+def _composes_companion(source) -> bool:
+    """Does SOURCE's preparation compose a companion run with each member (REFS: the whole CONUS RRFS)?
+
+    Read from the source's packaged composition (a binding that declares a
+    ``companion``), never from its name.
+    """
+    from woof.mapped_direct import _companion_roles
+    from woof.source_adapters import get_source_adapter
+    from woof.source_authorities import packaged_authorities
+    try:
+        profile = get_source_adapter(str(source)).packaged_profile
+        return profile is not None and bool(_companion_roles(packaged_authorities(profile)["composition"]))
+    except (ValueError, KeyError, OSError):
+        return False
+
+
 class _MemberStages:
     """Which bound one member preparation is under, from the stages it enters.
 
@@ -337,7 +373,7 @@ class _MemberStages:
             return
         self._leave_download()
         waited = self._clock()
-        self.admission.__enter__()
+        self.admission.acquire(self.order)
         self.slot_held = True
         self.timings["preparation_slot_wait_seconds"] = round(self._clock() - waited, 3)
 
@@ -902,7 +938,9 @@ def review_members(raw, config, wps, recipe, *, scratch, options=None, original=
         try:
             require_distinct_variants(raw, recipe.member_variants,
                                      experiments=[plan.experiment for plan in plans],
-                                     trajectories=tuple(member.trajectory for member in recipe.members))
+                                     trajectories=tuple(member.trajectory for member in recipe.members),
+                                     fetches=tuple(plan.fetch for plan in plans)
+                                     if (raw.get("ensemble") or {}).get("member_fetches") else ())
         except ValueError as error:
             raise RecipeRefusal(str(error)) from error
     return tuple(plans)
@@ -1009,10 +1047,68 @@ class _SharedDownloads:
             return True, row
 
 
+#: The preparation stages after which a chained head is on disk: the head
+#: is published, then the remaining forcing times start.
+_HEAD_STAGES = frozenset({("prepared_head", "finished"), ("root_boundaries", "started")})
+
+
+class _HeadWatch:
+    """Find a member preparation's chained head once it is published.
+
+    Called with every event the preparation relays.  After the head stage
+    it looks for ``boundary-stream/head.json`` under the member's
+    ``prepare`` folder (downloads skipped), takes it only when this
+    preparation wrote it (created at or after ``since``) and it is chained,
+    and hands ``(prepared_root, head_sha256)`` to ``on_head`` once.  A head
+    published at its seal, or none, leaves the door waiting for the seal as
+    before.
+
+    Only a published head is taken (:func:`woof.ingest.boundary_stream.
+    published_heads`): never one still in the route's ``.tmp-*`` staging
+    folder, which the route renames a moment later.  The watch also runs
+    on other members' head events (the preparation relay is process-wide),
+    so it can look while this member is between writing its head and that
+    rename; a staging head bound then failed the run (3.0.16).  One lock
+    keeps ``on_head`` to one call when several members' threads ask at once.
+    """
+
+    def __init__(self, folder, on_head, *, since):
+        import threading
+        self.folder, self.on_head, self.since = Path(folder), on_head, float(since)
+        self.found = None
+        self._lock = threading.Lock()
+
+    def __call__(self, event, fields):
+        if self.found is not None or event != "warning":
+            return
+        stage = fields.get("preparation") if fields.get("code") == "preparation_progress" else None
+        if not isinstance(stage, dict) or (stage.get("stage"), stage.get("event")) not in _HEAD_STAGES:
+            return
+        from woof.ingest.boundary_stream import fresh_chained_head
+        with self._lock:
+            if self.found is not None:
+                return
+            for path in self._head_documents():
+                root = path.parent.parent
+                head = fresh_chained_head(root, since=self.since)
+                if head is not None:
+                    self.found = (root, str(head["head_sha256"]))
+                    break
+            else:
+                return
+        self.on_head(*self.found)
+
+    def _head_documents(self):
+        from woof.ingest.boundary_stream import published_heads
+        if not self.folder.is_dir():
+            return []
+        return published_heads(self.folder, skip=("downloads",))
+
+
 def prepare_member(config, experiment, *, source, directory, downloads, geog_root,
                    recipe_sha256, options=None, composition_bank=None,
                    composition_source_key=None, member_id=None, download_dir=None,
-                   stage_gate=None):
+                   stage_gate=None, on_head=None):
     """Prepare every domain from one trajectory through its ordinary source chain.
 
     The chain consumes this member's complete experiment, including its
@@ -1021,8 +1117,14 @@ def prepare_member(config, experiment, *, source, directory, downloads, geog_roo
     ``download_dir`` is the folder the door chose for this request (see
     :class:`_SharedDownloads`); ``stage_gate(event, fields)`` sees every
     event before it is written and may block there (:class:`_MemberStages`
-    holds a stage until its admission lets it start).
+    holds a stage until its admission lets it start).  ``on_head(root,
+    head_sha256)`` is called once, from this thread, when the preparation
+    publishes a chained head (its start state; the boundary intervals are
+    then written one by one until the seal), so the door can start the
+    member's forecast on the head as plain ``woof go`` does.
     """
+    import time
+
     from woof import regional_preparation, runplan
     from woof.go_cli import managed_download_dir
 
@@ -1046,6 +1148,9 @@ def prepare_member(config, experiment, *, source, directory, downloads, geog_roo
     if canaries is not None:
         check, stop_watch = canaries.watch(directory, source=source, config=config,
                                           namelist=(options or {}).get("_canary_namelist"))
+    head_watch = (None if on_head is None else
+                  _HeadWatch(directory / "prepare", on_head, since=time.time()))
+
     class _CanaryEvents(runplan.EventStream):
         def emit(self, event, **fields):
             # A deterministic canary refusal stops the producer at its next
@@ -1053,7 +1158,10 @@ def prepare_member(config, experiment, *, source, directory, downloads, geog_roo
             check()
             if stage_gate is not None:
                 stage_gate(event, fields)
-            return super().emit(event, **fields)
+            written = super().emit(event, **fields)
+            if head_watch is not None:
+                head_watch(event, fields)
+            return written
     events = _CanaryEvents(directory / "prepare-events.jsonl", mirror=None)
     observer = runplan.RunObserver(events)
     if member_id is not None:
@@ -1079,14 +1187,26 @@ def prepare_member(config, experiment, *, source, directory, downloads, geog_roo
     return {key: result[key] for key in ("prepared_root", "experiment_config", "wps_namelist")}
 
 
-def member_inputs(shared_inputs, prepared):
-    """The ordinary preflight, applied to another member's prepared bundle."""
+def member_inputs(shared_inputs, prepared, *, runtime_run_overrides=None):
+    """The ordinary preflight, applied to another member's prepared bundle.
+
+    ``runtime_run_overrides``: the member's selectors no preparation reads
+    (member_variants.start_overrides), applied to the shared prepared state
+    by the forecast door's own validated route.
+    """
     from woof import stage_cli
 
     root = Path(prepared["prepared_root"]).resolve()
+    head = prepared.get("prepared_head_sha256")
+    if head is not None:
+        return _member_head_inputs(shared_inputs, prepared, root, head)
     bundle = stage_cli.resolve_bundle(root)
     arguments = dict(shared_inputs.preflight_arguments)
     config = Path(prepared["experiment_config"])
+    if runtime_run_overrides:
+        if bundle.get("layout") == "tree":
+            raise ValueError("start overrides are applied on a single domain only")
+        arguments["runtime_run_overrides"] = dict(runtime_run_overrides)
     if bundle.get("layout") == "tree":
         from woof.prepared_domain_tree_forecast import preflight_prepared_tree
 
@@ -1111,8 +1231,154 @@ def member_inputs(shared_inputs, prepared):
     return preflight_prepared_forecast(**arguments)
 
 
+def member_tiles(experiment, bundle):
+    """The configuration's ``[tiles]`` for the members' forecast runner, or None.
+
+    The single-run door hands a native preparation's forecast its ``[tiles]``
+    as ``--tiles`` (runplan ``_staged_forecast_stage``): the preparation
+    renders its own experiment document, which has no ``[tiles]`` table
+    (:func:`woof.prepared_single_domain_forecast.preflight_prepared_forecast`).
+    The base member's preflight applies it and every other member's preflight
+    inherits it (:func:`member_inputs`), so each member streams as the single
+    run would and is refused where the single run is.  Breakage it prevents:
+    ``[tiles] mode = "on"`` in an ensemble configuration was priced at
+    admission and then not used; every member stepped whole on the card, and a
+    tile the single run refuses (tile plus two halos wider than the domain) was
+    accepted.  A prepared tree reads ``[tiles]`` from its own experiment, as
+    the single run's tree does.
+    """
+    tiles = getattr(experiment, "tiles", None)
+    if tiles is None or not tiles.enabled or bundle.get("layout") != "single":
+        return None
+    return tiles
+
+
+def _member_head_inputs(shared_inputs, prepared, root, head_sha256):
+    """The ordinary preflight bound to a member's chained head, not its seal.
+
+    The member's forecast then reads its boundary intervals as the
+    preparation writes them and binds the seal at its end
+    (:func:`woof.prepared_single_domain_forecast._seal_bound_inputs`), as a
+    plain ``woof go`` forecast does.  Only single-domain members stream.
+    """
+    from woof import stage_cli
+    from woof.prepared_single_domain_forecast import preflight_prepared_forecast
+
+    bundle = stage_cli.resolve_head_bundle(root, head_sha256)
+    if bundle.get("layout") == "tree":
+        raise ValueError(f"{root} is a tree head; a recipe member streams only a single domain")
+    arguments = dict(shared_inputs.preflight_arguments)
+    arguments.update(source=bundle["source"], prepared_root=root,
+                     prepared_head_sha256=head_sha256,
+                     source_manifest_sha256=bundle["source_manifest_sha256"],
+                     experiment_config=Path(prepared["experiment_config"]),
+                     wps_namelist=Path(prepared["wps_namelist"]))
+    return preflight_prepared_forecast(**arguments)
+
+
+def _stop_streamed_preparations(prepared, seals, reason):
+    """Ask every streamed member preparation that has not sealed to stop."""
+    from woof.ingest.boundary_stream import request_stop
+    for member_id, future in seals:
+        row = prepared.get(member_id) or {}
+        if not future.done() and "prepared_head_sha256" in row:
+            request_stop(Path(row["prepared_root"]), reason)
+
+
 def _say(text):
     print(f"ensemble: {text}", flush=True)
+
+
+def _member_edge_notes(plans):
+    """Summarize each distinct edge treatment after expanding the member configs."""
+    from woof.boundary_fields import source_boundary_species
+    from woof.ingest.lateral_bc import hydrometeor_ring_plan, ring_envelope_km
+
+    groups = {}
+    for plan in plans:
+        source = plan.member.trajectory.source
+        cfg = plan.experiment.root.run
+        ring = hydrometeor_ring_plan(cfg, source_boundary_species(source))
+        note = (ring["sentence"] if ring else
+                f"boundary hydrometeor hold inactive ({ring_envelope_km(cfg):g} km requested, "
+                "no specified mass tables declared)")
+        groups.setdefault((source, note), []).append(str(plan.member.index))
+    return [f"members {', '.join(ids)} ({source}) {note}"
+            for (source, note), ids in groups.items()]
+
+
+def _prepared_arrays(prepared_root):
+    """``{array name: (sha256, bytes)}`` of a single-domain prepared cache, or None."""
+    header = Path(prepared_root) / "prepared-cache" / "header.json"
+    try:
+        arrays = json.loads(header.read_text(encoding="utf-8"))["arrays"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {name: (row.get("sha256"), int(row.get("nbytes") or 0)) for name, row in arrays.items()}
+
+
+def _overlay(reference, arrays):
+    """What a prepared set holds beyond its start's reference set, by array bytes."""
+    differ = sorted(name for name, row in arrays.items() if reference.get(name) != row)
+    groups = {}
+    for name in differ:
+        groups[name.split("/", 1)[0]] = groups.get(name.split("/", 1)[0], 0) + 1
+    # The field names, without boundary times: what an overlay would carry.
+    named = sorted({name.rsplit("/", 1)[-1] for name in differ if not name.startswith("lbc/")}
+                   | {name.split("/")[-1] for name in differ if name.startswith("lbc/")})
+    return {"arrays": len(differ), "bytes": sum(arrays[name][1] for name in differ),
+            "of_arrays": len(arrays), "of_bytes": sum(row[1] for row in arrays.values()),
+            "groups": groups, "fields": named[:200],
+            "missing_from_reference": len([name for name in arrays if name not in reference])}
+
+
+def _shared_preparation_receipt(members, horizontal_banks, decode_shared=frozenset()):
+    """Per start: its preparations, what they share, and each set's overlay.
+
+    A start is one source binding (the source half of
+    member_variants.preparation_binding_parts): one download, one decode
+    and, with more than one preparation, one horizontal step per forcing
+    time.  Each further preparation of the start is listed with its
+    overlay: the prepared arrays whose bytes differ from the start's first
+    set (its own column stages: anomaly, physics-arm species), read off
+    the two caches' headers.
+    """
+    starts = {}
+    for row in members:
+        start = starts.setdefault(row["source_binding_sha256"], {
+            "members": [], "preparations": {}, "reference_member": None})
+        start["members"].append(row["member_id"])
+        if "preparation_reused_from_member" in row:
+            continue
+        start["preparations"][row["member_id"]] = row.get("prepared_root")
+    report = {}
+    for key, start in starts.items():
+        entries = []
+        reference = None
+        for member_id, root in start["preparations"].items():
+            arrays = None if root is None else _prepared_arrays(root)
+            if reference is None:
+                reference = (member_id, arrays)
+                entries.append({"member_id": member_id, "role": "start"})
+                continue
+            entry = {"member_id": member_id, "role": "derived"}
+            if arrays is not None and reference[1] is not None:
+                entry["overlay"] = _overlay(reference[1], arrays)
+            entries.append(entry)
+        bank = horizontal_banks.get(key)
+        report[key] = {"members": start["members"], "prepared_sets": len(start["preparations"]),
+                       "reference_member": None if reference is None else reference[0],
+                       "sets": entries,
+                       "shared": ["download"] + (["decode"] if key in decode_shared else [])
+                                 + (["horizontal"] if bank is not None else []),
+                       **({} if bank is None else {"horizontal": bank.receipt()})}
+    return {"policy": "one download and one decode per start (one horizontal step too with "
+                      "WOOF_SHARED_HORIZONTAL=1); each member's own column stages (anomaly, "
+                      "physics-arm selectors); selectors no preparation reads applied when the member "
+                      "starts",
+            "starts": len(report),
+            "prepared_sets": sum(row["prepared_sets"] for row in report.values()),
+            "by_start": report}
 
 
 def disk_refusal(plans, *, case_root, request, options=None) -> str | None:
@@ -1222,7 +1488,9 @@ def admit(plans, *, config, geog_root, case_root, request, options=None,
         for member_config in configs:
             geography = go_cli.geography_refusal(geog_root, config=member_config)
             if geography is not None:
-                raise RecipeRefusal(geography)
+                raise RecipeRefusal(go_cli.geography_refusal(
+                    geog_root, config=member_config,
+                    remedy=go_cli.geography_fetch_command(geog_root, configs)))
     if options.get("prepare_only"):
         # Preparation needs geography and disk space, but no forecast card
         # or renderer. Forecast admission still runs on the launch route.
@@ -1344,6 +1612,21 @@ def _notify(observer, event, **fields):
     notify(observer, event, **fields)
 
 
+def recipe_geog_root(args, raw, config):
+    """The geography root a recipe or roster ensemble prepares with: ``--geog-root``, else the config's own saved
+    ``[case_data]``/``[static]`` ``geog_root`` (as ``woof go`` without a recipe reads it), else the default.
+
+    THE BREAKAGE THIS PREVENTS (rel/3.0.15 fold, 11 Dec 2026, ``woof go CONFIG --roster storm-scale-8`` on a config
+    written by ``woof domain --geog-root DIR``): every member was refused for missing geography indexes under the
+    default root, although the config named the staged tree; the plain door read it, the recipe door did not.
+    """
+    named = getattr(args, "geog_root", None)
+    if named is not None:
+        return Path(named).resolve()
+    from woof.geog_assets import geog_root_from_tables
+    return geog_root_from_tables(raw, base_dir=Path(config).resolve().parent)
+
+
 def _preparation_context_sha256(wps, geog_root, options):
     """Bind relaunch reuse to the same preparation code, geography and fetch policy."""
     repo = Path(__file__).resolve().parents[2]
@@ -1417,6 +1700,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     ``options`` is what the calling door carries into every member's
     fetch: ``transport``, ``as_posted`` and ``late_after_minutes``.  The
     doors refuse, by name, the flags of theirs this door does not consume.
+    The configuration's ``[tiles]`` is every member's forecast mode
+    (:func:`member_tiles`).
     """
     import sys
     import tempfile
@@ -1427,12 +1712,16 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     from woof.ensemble.door import production_run_scope
     from woof.experiment import load_experiment
     from woof.explain import explain_enabled
-    from woof.geog_assets import default_geog_root
     from woof.stage_timing import LedgerObserver, bind_ledger
 
     door_started = time.monotonic()
     options = dict(options or {})
     options["prepare_only"] = bool(getattr(args, "prepare_only", False))
+    from woof.ensemble import prepared_store
+    try:
+        prepared_store.check_arguments(args)
+    except prepared_store.StoreRefusal as refusal:
+        raise RecipeRefusal(str(refusal)) from None
     options.setdefault("render_products", getattr(args, "render_products", None))
     options.setdefault("no_memory_gate", bool(getattr(args, "no_memory_gate", False)))
     command = getattr(args, "command", None) or "ensemble"
@@ -1469,8 +1758,7 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         except ValueError as error:
             raise RecipeRefusal(str(error)) from None
 
-    geog_root = getattr(args, "geog_root", None)
-    geog_root = Path(geog_root).resolve() if geog_root is not None else default_geog_root()
+    geog_root = recipe_geog_root(args, raw, config)
     case_root = Path(args.outdir) if getattr(args, "outdir", None) is not None else (
         config.parent / f"{config.stem}-go")
     with tempfile.TemporaryDirectory(prefix="gpuwm-recipe-") as scratch:
@@ -1479,6 +1767,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                                original=experiment)
         _say(f"{recipe.kind} recipe, {len(recipe.members)} members, valid "
              f"{recipe.start:%Y-%m-%dT%H:%M}Z to {recipe.end:%Y-%m-%dT%H:%M}Z")
+        for note in _member_edge_notes(plans):
+            _say(note)
         for plan in plans:
             _say(plan.line)
             if recipe.selection_roster:
@@ -1515,16 +1805,25 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     wps = companion_wps(root / "route-inputs")
     context = _preparation_context_sha256(wps, geog_root, options)
     reusable = _relaunch_preparations(case_root, root, recipe, context)
+    # EXPERIMENTAL --prepared-store: members prepared ahead (prepared_store.py).
+    store = prepared_store.open_store(args, context, log=_say)
     receipt = {"schema": RECEIPT_SCHEMA, "status": "preparing", "config": str(config),
                "preparation_status": "preparing", "preparation_context_sha256": context,
                "recipe": recipe.describe(), "recipe_sha256": recipe.sha256,
                "request": request.receipt(), "members": []}
 
+    import threading
+    # Member rows are written by the preparation threads as each finishes
+    # (start-first) while the forecast runs on this thread; one lock orders
+    # every change to the receipt and every write of it.
+    receipt_lock = threading.RLock()
+
     def publish():
-        temporary = root / (RECEIPT_NAME + ".pending")
-        temporary.write_text(json.dumps(receipt, indent=2, sort_keys=True, default=str) + "\n",
-                             encoding="utf-8")
-        temporary.replace(root / RECEIPT_NAME)
+        with receipt_lock:
+            temporary = root / (RECEIPT_NAME + ".pending")
+            temporary.write_text(json.dumps(receipt, indent=2, sort_keys=True, default=str) + "\n",
+                                 encoding="utf-8")
+            temporary.replace(root / RECEIPT_NAME)
 
     #: Where the run is, for the failure record: the stage and its member.
     where = {"stage": "prepare", "member_id": None, "started": time.monotonic()}
@@ -1585,12 +1884,30 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     # spent and removed immediately after its last distinct tail is sealed.
     composition_banks = {key: tempfile.TemporaryDirectory(prefix="source-bank-", dir=root)
                          for key, tails in source_bindings.items() if len(tails) > 1}
+    # Opt-in (WOOF_SHARED_HORIZONTAL=1, experimental): the same sources
+    # map each forcing time once for all their tails
+    # (woof.ensemble.shared_horizontal); a member's anomaly and column
+    # stages stay its own.
+    from woof.ensemble.shared_horizontal import (
+        HorizontalBank, bound as bound_horizontal, enabled as horizontal_enabled)
+    horizontal_folders = {key: tempfile.TemporaryDirectory(prefix="horizontal-bank-", dir=root)
+                          for key, tails in source_bindings.items()
+                          if len(tails) > 1 and horizontal_enabled()}
+    horizontal_banks = {key: HorizontalBank(folder.name, len(source_bindings[key]), label=key[:12])
+                        for key, folder in horizontal_folders.items()}
+    #: Each preparation's leader experiment, and each sharing member's
+    #: runtime overrides over it (member_variants.start_overrides).
+    leader_experiments, start_overrides_by_member = {}, {}
     # The caller may supply a qualified source-head diagnostic. Automatic
     # installation belongs to the preparation integrator: the delivered
     # fixed-clock canary cannot certify ordinary adaptive-clock requests.
     canaries = options.get("_head_canaries")
+    # Each distinct member configuration's kernels compile beside the
+    # preparation and are joined before the runner starts (kernel_warm).
+    from woof.ensemble.kernel_warm import EnsembleKernelWarm
+    kernel_warm = EnsembleKernelWarm(root)
     try:
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import InvalidStateError, ThreadPoolExecutor
         from contextvars import copy_context
         try:
             cpu_workers = len(os.sched_getaffinity(0))
@@ -1605,6 +1922,18 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
             if not worker_cap.isdecimal() or int(worker_cap) < 1:
                 raise ValueError("WOOF_ENSEMBLE_PREPARATION_WORKERS must be a positive integer")
             workers = min(workers, int(worker_cap))
+        # A member that composes a companion run (REFS: its start and each boundary
+        # time decode the whole CONUS RRFS beside the member, 8 to 22 GB an engine)
+        # sizes its decodes to the host's headroom; two such members side by side
+        # each take that headroom.  They prepare one after another; their downloads
+        # still run side by side.  Breakage it prevents: five REFS members of one
+        # wofs order (14 Dec 2026 12Z, 1000 x 1000 km) were admitted three at a
+        # time at the 16 GiB a member is priced before one is measured, and the
+        # kernel killed their engines (exit -9), on two runs (a 24-core, 123 GB host, 17 Dec 2026).
+        companions = sorted({str(plan.member.trajectory.source) for plan in plans
+                             if _composes_companion(plan.member.trajectory.source)})
+        if companions:
+            workers = 1
         preparation_started = time.monotonic()
         preparation_started_unix = time.time()
         admission = _PreparationAdmission(workers)
@@ -1614,22 +1943,70 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         receipt["preparation_execution"] = {"backend": "independent_member_workers",
             "workers": workers, "available_cpu_workers": cpu_workers,
             "requested_worker_cap": worker_cap,
+            **({"one_at_a_time_for_companion_sources": companions} if companions else {}),
             "host_admission": admission.receipt(),
             "shared_binding_policy": "one preparation per exact source and physics binding"}
         jobs, by_binding = [], {}
         shared_downloads = _SharedDownloads()
+        #: Each preparation's start and end, seconds after the door began.
+        preparation_clock = {}
 
-        def prepare_job(member, member_config, member_wps, member_experiment, binding, directory):
+        def prepare_job(member, member_config, member_wps, member_experiment, binding, directory,
+                        head_future=None):
+            # ``head_future`` (streaming members only) is answered as soon as
+            # the preparation publishes its chained head: the member's start
+            # state, with interval 0 next.  The door publishes the member and
+            # its forecast starts on the head while this thread goes on
+            # writing the 48 h of boundary intervals to the seal, as plain
+            # ``woof go`` does.  Named breakage: the roster door built every
+            # member's whole boundary before step 1, 84.4-369.5 s per member
+            # (a 16-member storm-scale run, 2026-12-10, "Initialize remaining forcing
+            # states" in each member's prepare-events.jsonl).
             started = time.monotonic()
+            preparation_clock[binding.key] = {"started_seconds": round(started - door_started, 3)}
             download = None
             leader = False
+            def answer(value=None, error=None):
+                if head_future is None or head_future.done():
+                    return
+                try:
+                    if error is None:
+                        head_future.set_result(value)
+                    else:
+                        head_future.set_exception(error)
+                except InvalidStateError:
+                    pass            # cancelled by the door's own failure
+
+            def on_head(prepared_root, head_sha256):
+                if member_wps is None:
+                    return          # the seal names the namelist; wait for it
+                _say(f"member {member.index} streams from its prepared head; its later "
+                     "boundary intervals are written beside its forecast")
+                preparation_clock[binding.key]["head_seconds"] = round(
+                    time.monotonic() - door_started, 3)
+                answer(({"prepared_root": str(prepared_root),
+                         "experiment_config": str(member_config),
+                         "wps_namelist": str(member_wps),
+                         "prepared_head_sha256": head_sha256},
+                        None, time.monotonic() - started, download))
             try:
-                reused_run = None
+                reused_run = stored = None
+                if store is not None:
+                    store_key = prepared_store.store_key(member.trajectory.identity, member_config,
+                                                         member_experiment, context)
+                    if binding.key not in reusable:
+                        stored = (store.find(store_key) if options["prepare_only"]
+                                  else store.restore(store_key, directory))
                 if binding.key in reusable:
                     result, reused_run = reusable[binding.key]
                     _say(f"member {member.index} reuses its ready preparation from {reused_run}")
                     if canaries is not None:
                         canaries.submit({"source": member.trajectory.source, **result})
+                elif stored is not None:
+                    result, reused_run = stored, f"prepared store {store.root}"
+                    restored = stored["prepared_store"]
+                    _say(f"member {member.index} takes its preparation from the prepared store "
+                         f"({restored['mode']}, {restored['bytes'] / 1e9:.2f} GB in {restored['seconds']:.1f} s)")
                 else:
                     from woof.go_cli import managed_download_dir
                     request, key = member_download_request(member_config, member_experiment, options)
@@ -1650,24 +2027,53 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                                          order=member.index, leader=leader, folder=row["folder"],
                                          fetched=row["fetched"] if leader else None)
                     try:
-                        result = prepare_member(
-                            member_config, member_experiment, source=member.trajectory.source,
-                            directory=directory, downloads=case_root, geog_root=geog_root,
-                            composition_bank=(composition_banks[binding.source_key].name
-                                              if binding.source_key in composition_banks else None),
-                            composition_source_key=binding.source_key,
-                            recipe_sha256=recipe.sha256, member_id=member.index, options={**options,
-                            "_head_canaries": canaries, "_canary_namelist": member_wps},
-                            download_dir=row["folder"], stage_gate=gate)
+                        with bound_horizontal(horizontal_banks.get(binding.source_key)):
+                            result = prepare_member(
+                                member_config, member_experiment, source=member.trajectory.source,
+                                directory=directory, downloads=case_root, geog_root=geog_root,
+                                composition_bank=(composition_banks[binding.source_key].name
+                                                  if binding.source_key in composition_banks else None),
+                                composition_source_key=binding.source_key,
+                                recipe_sha256=recipe.sha256, member_id=member.index, options={**options,
+                                "_head_canaries": canaries, "_canary_namelist": member_wps},
+                                download_dir=row["folder"], stage_gate=gate,
+                                on_head=None if head_future is None else on_head)
                     finally:
                         gate.close()
                         download.update(gate.timings)
-                return result, reused_run, time.monotonic() - started, download
+                if store is not None and options["prepare_only"] and stored is None:
+                    entry = store.publish(store_key, result, elapsed=time.monotonic() - started, member={
+                        "member_id": member.index, "source": member.trajectory.source,
+                        "cycle": member.trajectory.cycle.isoformat(), "trajectory_sha256": member.trajectory.identity,
+                        "preparation_binding_sha256": binding.key})
+                    result = {**result, "prepared_store": {"key": store_key, "store": str(store.root),
+                              "mode": "published", "bytes": entry["bytes"], "files": len(entry["files"]),
+                              "seconds": entry.get("publish_seconds")}}
+                    _say(f"member {member.index} published to the prepared store as {store_key[:12]} "
+                         f"({entry['bytes'] / 1e9:.2f} GB)")
+                if head_future is not None and head_future.done() and not head_future.cancelled():
+                    streamed = head_future.result()[0]
+                    if any(Path(streamed[key]).resolve() != Path(result[key]).resolve()
+                           for key in ("prepared_root", "experiment_config", "wps_namelist")):
+                        raise RuntimeError(
+                            f"member {member.index}'s seal names other files than the head its "
+                            f"forecast started on: {dict(result)} against {streamed}")
+                sealed = (result, reused_run, time.monotonic() - started, download)
+                # The member's row may be written the moment its future is
+                # answered, so its clock is complete first.
+                preparation_clock[binding.key]["finished_seconds"] = round(
+                    time.monotonic() - door_started, 3)
+                answer(sealed)
+                return sealed
             except BaseException as error:
                 from woof.ensemble.execution import name_failing_members
                 name_failing_members(error, (member.index,))
+                answer(error=error)
                 raise
+
             finally:
+                preparation_clock[binding.key].setdefault("finished_seconds", round(
+                    time.monotonic() - door_started, 3))
                 if leader:
                     # A failed or fetch-less downloader still releases its
                     # followers; each one's own fetch then resumes the folder.
@@ -1679,180 +2085,430 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         # could not start their downloads until an earlier decode ended.
         pool = ThreadPoolExecutor(max_workers=max(workers, min(len(plans), 512)),
                                   thread_name_prefix="ensemble-prepare")
+        # START-FIRST.  The forecast runner starts the moment member ``base``
+        # is prepared, and asks for every other member through ``provider``,
+        # which waits on that member's own preparation and nothing else.
+        # Before this, the door waited for every preparation in roster order
+        # before the runner started: the runner's own start (engine, base
+        # preflight, session, collector) and each member's preflight came
+        # after the last preparation instead of beside the others (an
+        # 8-member ensemble, 10 Dec 2026: prepare 751.6 s, then 44.5 s of
+        # runner start before the first step).  The session still binds every
+        # member's own prepared inputs before it prices a card or steps a
+        # member, so each forecast is the barrier path's, byte for byte.
+        # WOOF_ENSEMBLE_START_FIRST=0 runs the barrier path (the proof's A/B).
+        start_first = (not options["prepare_only"] and canaries is None
+                       and os.environ.get("WOOF_ENSEMBLE_START_FIRST", "1").strip() != "0")
+        receipt["preparation_execution"]["start_first"] = start_first
+        recorded, announced = set(), set()
+        completion = {"done": False}
+        preparation_failure = {}
+        stage_clock = {"started": door_started}
+        roster_position = {member.index: position for position, member in enumerate(recipe.members)}
+        provenance_rows = {}
+        #: Set once the receipt's sealing step exists; a stop after the runner
+        #: started still seals a preparation that every member finished.
+        late = {}
+        # A single-domain member's forecast starts on its preparation's
+        # chained head; its thread goes on to the seal beside the forecast
+        # (prepare_job).  Prepare-only runs and head canaries keep the sealed
+        # hand-off.
+        from concurrent.futures import Future
+        stream_heads = not options["prepare_only"] and canaries is None
+        seals = []
         try:
             for plan in plans:
                 member = plan.member
                 directory = root / "members" / f"member-{member.index:03d}"
                 member_config, member_wps, member_experiment = member_configuration(
                     raw, config, wps, recipe, member, directory / "source", original=experiment)
+                kernel_warm.offer(member.index, member_config, member_experiment)
                 from woof.ensemble.member_variants import preparation_binding_parts
                 member_document = tomllib.loads(Path(member_config).read_text(encoding="utf-8"))
                 lineage_fetches[member.index] = member_document["fetch"]
                 binding = preparation_binding_parts(member.trajectory.identity, member_document,
-                                                     experiment=member_experiment)
+                                                     experiment=member_experiment,
+                                                     base_dir=Path(member_config).parent)
                 original_member = prepared_banks.setdefault(binding.source_key, {}).get(binding.physics_tail)
+                if binding.key in leader_experiments:
+                    # Selectors no preparation reads are this member's own,
+                    # applied when it starts (runtime run overrides).
+                    from woof.ensemble.member_variants import start_overrides
+                    extra = start_overrides(leader_experiments[binding.key], member_experiment)
+                    if extra:
+                        start_overrides_by_member[member.index] = extra
+                else:
+                    leader_experiments[binding.key] = member_experiment
                 if binding.key not in by_binding:
                     _say(f"preparing member {member.index} ({member.trajectory.source} "
                          f"{member.trajectory.cycle:%Y-%m-%dT%H}Z)")
                     _notify(observer, "stage_begin", label="prepare", command=[
                         "woof", command, str(config), "#", member_label(member)])
+                    head_future = (Future() if stream_heads and len(member_experiment.domains) == 1
+                                   else None)
                     future = pool.submit(copy_context().run, prepare_job, member,
-                        member_config, member_wps, member_experiment, binding, directory)
-                    by_binding[binding.key] = future
+                        member_config, member_wps, member_experiment, binding, directory,
+                        head_future)
+                    seals.append((member.index, future))
+                    by_binding[binding.key] = future if head_future is None else head_future
                     prepared_banks[binding.source_key][binding.physics_tail] = member.index
                 jobs.append((plan, binding, original_member, by_binding[binding.key]))
-            # Publish in roster order. Workers own separate directories and
-            # event streams; only this thread replaces the run receipt.
-            for plan, binding, original_member, future in jobs:
+            kernel_warm.start()
+            entries = {entry[0].member.index: entry for entry in jobs}
+
+            # The request's lineage reads only the plan and each member's own
+            # fetch table, never a prepared file, so it is sealed here, before
+            # any member row is written.
+            from woof.ensemble.lineage import enrich_request, trajectory_records
+            from dataclasses import replace
+            if not request.provenance:
+                records, weights = trajectory_records([
+                    {"source": member.trajectory.source, "cycle": member.trajectory.cycle.isoformat(),
+                     **({"member": member.trajectory.member} if member.trajectory.member is not None else {})}
+                    for member in recipe.members], base_seed=request.base_seed,
+                    variants=request.member_variants, stochastic=request.stochastic, weights=request.family_weights)
+                request = replace(request, provenance=records, family_weights=weights)
+            request = enrich_request(request, [lineage_fetches[member.index] for member in recipe.members])
+            with receipt_lock:
+                receipt["request"] = request.receipt()
+            provenance_rows.update({member.index: request.provenance[member.index] for member in recipe.members})
+
+            def record(entry):
+                """Write one member's row once, as soon as its own preparation is known done."""
+                plan, binding, original_member, future = entry
                 member = plan.member
-                where.update(stage="prepare", member_id=member.index)
                 result, reused_run, elapsed, download = future.result()
-                prepared[member.index] = dict(result)
-                if original_member is not None:
-                    _say(f"member {member.index} reuses member {original_member}'s prepared source; "
-                         "its seeded surface state is applied at initialization")
-                receipt["members"].append({
-                    "member_id": member.index, "seed": member.seed,
-                    "source": member.trajectory.source, "cycle": member.trajectory.cycle.isoformat(),
-                    "source_member": member.trajectory.member,
-                    "trajectory_sha256": member.trajectory.identity,
-                    "preparation_binding_sha256": binding.key,
-                    "source_binding_sha256": binding.source_key,
-                    "physics_tail_sha256": binding.physics_tail,
-                    "start_lead_hours": plan.start_lead,
-                    "preparation_elapsed_seconds": elapsed,
-                    **({} if download is None else {"download": download}),
-                    **({} if not recipe.member_variants else
-                       {"variant": recipe.member_variants[member.index]}),
-                    **({} if original_member is None else
-                       {"preparation_reused_from_member": original_member}),
-                    **({} if reused_run is None else {"preparation_reused_from_run": reused_run}),
-                    **prepared[member.index]})
-                publish()
-                if original_member is None:
+                with receipt_lock:
+                    if member.index in recorded:
+                        return
+                    prepared[member.index] = dict(result)
+                    if original_member is not None:
+                        extra = start_overrides_by_member.get(member.index)
+                        _say(f"member {member.index} reuses member {original_member}'s prepared source; "
+                             "its seeded surface state is applied at initialization"
+                             + ("" if not extra else
+                                f", and its start selectors {sorted(extra)} when it starts"))
+                    clock = dict(preparation_clock.get(binding.key) or {})
+                    receipt["members"].append({
+                        "member_id": member.index, "seed": member.seed,
+                        "source": member.trajectory.source, "cycle": member.trajectory.cycle.isoformat(),
+                        "source_member": member.trajectory.member,
+                        "trajectory_sha256": member.trajectory.identity,
+                        "preparation_binding_sha256": binding.key,
+                        "source_binding_sha256": binding.source_key,
+                        "physics_tail_sha256": binding.physics_tail,
+                        "start_lead_hours": plan.start_lead,
+                        "preparation_elapsed_seconds": elapsed,
+                        # Door clock: when this member's preparation began and
+                        # ended, and when its row was written, so a run says from
+                        # its own numbers how soon each card could have started.
+                        **({} if "started_seconds" not in clock else
+                           {"preparation_started_seconds": clock["started_seconds"]}),
+                        **({} if "finished_seconds" not in clock else
+                           {"preparation_finished_seconds": clock["finished_seconds"]}),
+                        "recorded_seconds": round(time.monotonic() - door_started, 3),
+                        **({} if download is None else {"download": download}),
+                        **({} if not recipe.member_variants else
+                           {"variant": recipe.member_variants[member.index]}),
+                        **({} if original_member is None else
+                           {"preparation_reused_from_member": original_member}),
+                        **({} if member.index not in start_overrides_by_member else
+                           {"start_overrides": start_overrides_by_member[member.index]}),
+                        **({} if reused_run is None else {"preparation_reused_from_run": reused_run}),
+                        **({} if member.index not in provenance_rows else
+                           {"provenance": provenance_rows[member.index]}),
+                        **prepared[member.index]})
+                    recorded.add(member.index)
+                    publish()
+
+            def record_when_done(entry, future):
+                # A preparation thread writes its own row; a failed one writes
+                # none (the waiting side reports it, by member, in roster order).
+                try:
+                    if not future.cancelled() and future.exception() is None:
+                        record(entry)
+                except BaseException:  # noqa: BLE001 - reported where the member is waited on
+                    pass
+
+            def announce(entry):
+                # The observer hears a preparation's end on this (the door's)
+                # thread only, once per prepared source.
+                plan, binding, original_member, future = entry
+                if original_member is None and plan.member.index not in announced:
+                    announced.add(plan.member.index)
                     _notify(observer, "stage_end", label="prepare", exit_code=0, ok=True,
-                            elapsed_seconds=elapsed, progress=None)
+                            elapsed_seconds=future.result()[2], progress=None)
+
+            def preparations_complete():
+                """Every member is prepared: seal the preparation's receipt and clocks, once."""
+                if completion["done"]:
+                    return
+                completion["done"] = True
+                elapsed = time.monotonic() - preparation_started
+                fetched = _fetch_seconds(
+                    [root / "members" / f"member-{plan.member.index:03d}"
+                     for plan, binding, original_member, future in jobs
+                     if original_member is None and future.result()[1] is None],
+                    preparation_started_unix, time.time())
+                # The door's stage clocks, handed to the session so
+                # ensemble-run.json names where the whole run's wall went
+                # (fetch, prepare, forecast, products).  The session reads
+                # them when it ends; start-first fills them here, while the
+                # runner is already up.
+                stage_clock.update(plan=preparation_started - door_started, fetch=fetched,
+                                   prepare=elapsed - fetched)
+                if start_first:
+                    stage_clock["forecast_started"] = time.monotonic()
+                if all(future.done() for _, future in seals):
+                    # A streamed preparation still reads its bank until it
+                    # seals; the door's last step removes the banks then.
+                    for bank in composition_banks.values():
+                        bank.cleanup()
+                    for folder in horizontal_folders.values():
+                        folder.cleanup()
+                with receipt_lock:
+                    receipt["preparation_execution"]["elapsed_seconds"] = elapsed
+                    receipt["preparation_execution"]["streamed_members"] = sorted(
+                        member_id for member_id, row in prepared.items() if "prepared_head_sha256" in row)
+                    receipt["preparation_execution"]["complete_seconds"] = round(
+                        time.monotonic() - door_started, 3)
+                    receipt["preparation_execution"]["host_admission"] = admission.receipt()
+                    receipt["preparation_execution"]["download_admission"] = download_admission.receipt()
+                    receipt["members"].sort(key=lambda row: roster_position[row["member_id"]])
+                    receipt["preparation_execution"]["shared_preparation"] = _shared_preparation_receipt(
+                        receipt["members"], horizontal_banks, decode_shared=set(composition_banks))
+                if canaries is not None:
+                    canaries.close()
+                    receipt["canary_sources"] = list(canaries.bindings)
+                with receipt_lock:
+                    receipt["preparation_status"] = "ready"
+                    publish()
+
+            def first_failed_preparation():
+                """The first failed member preparation in roster order, after every one has ended."""
+                if "member" in preparation_failure:
+                    return preparation_failure["member"], preparation_failure["error"]
+                from concurrent.futures import wait as wait_all
+                wait_all({future for _, _, _, future in jobs})
+                for plan, binding, original_member, future in jobs:
+                    if future.cancelled():
+                        continue
+                    error = future.exception()
+                    if error is not None:
+                        return plan.member.index, error
+                return None
+
+            def seal_if_every_member_prepared():
+                # After a stop or a forecast failure: preparations still
+                # running were joined above; if every one finished, the
+                # receipt says ready, so a relaunch reuses them (as the
+                # barrier path's receipt did).
+                if completion["done"] or not jobs or any(
+                        not future.done() or future.cancelled() or future.exception() is not None
+                        for _, _, _, future in jobs):
+                    return
+                for entry in jobs:
+                    record(entry)
+                preparations_complete()
+            late["seal"] = seal_if_every_member_prepared
+
+            base = recipe.members[0].index
+            if start_first:
+                for entry in jobs:
+                    entry[3].add_done_callback(lambda future, entry=entry: record_when_done(entry, future))
+                where.update(stage="prepare", member_id=base)
+                record(entries[base])
+                announce(entries[base])
+                if all(future.done() for _, _, _, future in jobs) and first_failed_preparation() is None:
+                    for entry in jobs:
+                        record(entry)
+                        announce(entry)
+                    preparations_complete()
+            else:
+                # The barrier: every member in roster order before the runner.
+                for entry in jobs:
+                    where.update(stage="prepare", member_id=entry[0].member.index)
+                    record(entry)
+                    announce(entry)
+                pool.shutdown(wait=True)
+                preparations_complete()
+                if options["prepare_only"]:
+                    with receipt_lock:
+                        receipt["status"] = "prepared"
+                        receipt["kernel_prewarm"] = kernel_warm.join()
+                    publish()
+                    _say(f"prepare-only: {len(recipe.members)} members prepared under {root / 'members'}; "
+                         f"launch without --prepare-only and with --outdir {root}")
+                    return 0
+            publish()
+            where.update(stage="forecast", member_id=None, started=time.monotonic())
+            if not start_first:
+                stage_clock["forecast_started"] = where["started"]
+            bundle = (stage_cli.resolve_bundle(Path(prepared[base]["prepared_root"]))
+                      if "prepared_head_sha256" not in prepared[base] else
+                      stage_cli.resolve_head_bundle(Path(prepared[base]["prepared_root"]),
+                                                    prepared[base]["prepared_head_sha256"]))
+            forecast_dir = root / "run"
+            # Relaunching an explicit failed run folder must not mix its old
+            # forecast outputs into this attempt or trip the create-only runner.
+            if forecast_dir.exists():
+                forecast_dir = root / "forecast-attempts" / "run-001"
+                attempt = 1
+                while forecast_dir.exists():
+                    attempt += 1
+                    forecast_dir = root / "forecast-attempts" / f"run-{attempt:03d}"
+            cache = {}
+
+            def provider(*, shared_inputs, member_id, request):
+                # This member's own preparation, waited on alone: a card's pair
+                # is bound as soon as its two members are ready, whatever the
+                # other members are still doing.
+                entry = entries[member_id]
+                if member_id not in recorded:
+                    try:
+                        entry[3].result()
+                    except BaseException as error:
+                        preparation_failure.setdefault("member", member_id)
+                        preparation_failure.setdefault("error", error)
+                        raise
+                    record(entry)
+                announce(entry)
+                if not completion["done"] and len(recorded) == len(jobs):
+                    preparations_complete()
+                # Member ``base`` IS the bundle the runner preflighted; every other
+                # member is the same preflight applied to its own prepared bundle.
+                extra = start_overrides_by_member.get(member_id)
+                if not extra and (member_id == base or prepared[member_id] == prepared[base]):
+                    return shared_inputs
+                binding = tuple(prepared[member_id][name] for name in
+                                ("prepared_root", "experiment_config", "wps_namelist"))
+                if extra:
+                    binding += (json.dumps(extra, sort_keys=True, default=str),)
+                if binding not in cache:
+                    # A member whose bundle the preflight refuses is that
+                    # member's forecast failure, and the receipt says which.
+                    where["member_id"] = member_id
+                    cache[binding] = (member_inputs(shared_inputs, prepared[member_id],
+                                                    runtime_run_overrides=extra) if extra else
+                                      member_inputs(shared_inputs, prepared[member_id]))
+                    where["member_id"] = None
+                return cache[binding]
+
+            def raise_preparation_failure(stop=None):
+                # A member's preparation failed while the runner was up: it is
+                # that preparation's failure, as on the barrier path (its own
+                # exit code and sentence), not the forecast's.
+                if not start_first or (stop is not None and "member" not in preparation_failure):
+                    return
+                failure = first_failed_preparation()
+                if failure is not None:
+                    where.update(stage="prepare", member_id=failure[0])
+                    raise failure[1]
+
+            sim = stage_cli.sim_command(
+                bundle, experiment_config=Path(prepared[base]["experiment_config"]),
+                wps_namelist=(None if prepared[base]["wps_namelist"] is None else
+                              Path(prepared[base]["wps_namelist"])), outdir=forecast_dir,
+                physics_profile=None, progress_format="jsonl",
+                render_products=options.get("render_products"),
+                **({"devices": args.devices} if getattr(args, "devices", None) is not None else {}),
+                tiles=member_tiles(experiment, bundle),
+                memory_gate=not options.get("no_memory_gate"))
+            with receipt_lock:
+                receipt["status"] = "forecasting"
+                receipt["forecast_directory"] = str(forecast_dir)
+                receipt["preparation_execution"]["forecast_started_seconds"] = round(
+                    time.monotonic() - door_started, 3)
+            publish()
+            _say(f"running {len(recipe.members)} members in {forecast_dir}"
+                 + ("" if completion["done"] else
+                    f" ({len(recorded)} of {len(recipe.members)} prepared; each member is bound "
+                    "as its own preparation ends)"))
+            # The pre-warm is joined (at most its own wait) right before the
+            # runner, which start-first opens once member 0 is prepared.
+            prewarm = kernel_warm.join()
+            with receipt_lock:
+                receipt["kernel_prewarm"] = prewarm
+            publish()
+            _notify(observer, "stage_begin", label="forecast", command=list(sim))
+            from woof.timeline.ledger import emit as _clock, span as _clocked
+            with _clocked("boot.forecast.runner_import"):
+                if bundle["layout"] == "tree":
+                    from woof import prepared_domain_tree_forecast as runner
+                else:
+                    from woof import prepared_single_domain_forecast as runner
+            _clock("boot.forecast.session_open", "begin")
+            # Bind the prepared authority before the real session constructor
+            # validates member_variants and active surface controls. Binding it
+            # after entering the scope refused a fully prepared named roster.
+            with production_run_scope(request, output_directory=forecast_dir,
+                                      input_provider=provider, render_products=options.get("render_products"),
+                                      **({"restart_roster": args.restart_roster}
+                                         if getattr(args, "restart_roster", None) is not None else {})) as session:
+                _clock("boot.forecast.session_open", "end")
+                if session is not None:
+                    # The same dict: start-first fills its preparation clocks
+                    # when the last member is prepared, before any step.
+                    session.door_stage_clock = stage_clock
+                try:
+                    code = runner.main(sim[3:], observer=hosted_observer)
+                except BaseException as error:
+                    raise_preparation_failure(
+                        stop=error if isinstance(error, (KeyboardInterrupt, SystemExit)) else None)
+                    raise
+                raise_preparation_failure()
+                if start_first and not completion["done"]:
+                    # A runner that finished without asking for a member
+                    # (only a stand-in does) still leaves a complete receipt.
+                    for entry in jobs:
+                        record(entry)
+                        announce(entry)
+                    preparations_complete()
+                if code:
+                    # The runner said why on its own line (a refusal, or a
+                    # source lead later than its budget) and returned its code.
+                    # The session's run record keeps the real error and its
+                    # members; the receipt takes them from there.
+                    code = int(code)
+                    forecast_record = _forecast_record(forecast_dir)
+                    rows = list(forecast_record.get("failed_members") or ())
+                    failed(None, code, stopped=forecast_record.get("status") == "interrupted",
+                           error_class=forecast_record.get("error_type"),
+                           message=forecast_record.get("error") or f"the forecast stage exited {code}",
+                           rows=rows)
+                    print(f"ensemble: stopped during {subject(forecast_members(rows))} "
+                          f"(exit {code}). No later member or stage ran; "
+                          f"{root / RECEIPT_NAME} records it.", file=sys.stderr, flush=True)
+                    return code
+                if stream_heads and seals:
+                    # Written on every streamed run (0.0 when every boundary
+                    # sealed before the forecast ended), not only when a seal
+                    # was still running: the receipt always says it.
+                    waited = time.monotonic()
+                    for _, future in seals:
+                        future.result()
+                    with receipt_lock:
+                        receipt["preparation_execution"]["sealed_after_forecast_seconds"] = round(
+                            time.monotonic() - waited, 3)
+                products_receipt = session.completed_products()
+                timing_seconds = (getattr(session, "last_manifest", None) or {}).get("timing_seconds")
         finally:
-            for _, _, _, future in jobs:
+            # A forecast that ended early stops the preparations it started
+            # on, so the run ends with its own error, not after every later
+            # boundary time is built (boundary_stream.run_chained does the
+            # same for plain go).
+            _stop_streamed_preparations(prepared, seals, "the ensemble forecast ended")
+            # The pool's own futures: a member's head future is answered by
+            # its preparation thread, at its head or at its end.
+            for _, future in seals:
                 future.cancel()
             # No worker can still read a shared bank when it is removed.
             pool.shutdown(wait=True, cancel_futures=True)
-        receipt["preparation_execution"]["elapsed_seconds"] = time.monotonic() - preparation_started
-        fetched = _fetch_seconds(
-            [root / "members" / f"member-{plan.member.index:03d}"
-             for plan, binding, original_member, future in jobs
-             if original_member is None and future.result()[1] is None],
-            preparation_started_unix, time.time())
-        #: The door's stage clocks, handed to the session so ensemble-run.json
-        #: names where the whole run's wall went (fetch, prepare, forecast,
-        #: products), not only the forecast session's own wall.
-        stage_clock = {"started": door_started,
-                       "plan": preparation_started - door_started,
-                       "fetch": fetched,
-                       "prepare": receipt["preparation_execution"]["elapsed_seconds"] - fetched}
-        receipt["preparation_execution"]["host_admission"] = admission.receipt()
-        receipt["preparation_execution"]["download_admission"] = download_admission.receipt()
-
-        for bank in composition_banks.values():
-            bank.cleanup()
-        if canaries is not None:
-            canaries.close()
-            receipt["canary_sources"] = list(canaries.bindings)
-        from woof.ensemble.lineage import enrich_request, trajectory_records
-        from dataclasses import replace
-        if not request.provenance:
-            records, weights = trajectory_records([
-                {"source": member.trajectory.source, "cycle": member.trajectory.cycle.isoformat(),
-                 **({"member": member.trajectory.member} if member.trajectory.member is not None else {})}
-                for member in recipe.members], base_seed=request.base_seed,
-                variants=request.member_variants, stochastic=request.stochastic, weights=request.family_weights)
-            request = replace(request, provenance=records, family_weights=weights)
-        request = enrich_request(request, [lineage_fetches[member.index] for member in recipe.members])
-        receipt["request"] = request.receipt()
-        for member in receipt["members"]:
-            member["provenance"] = request.provenance[member["member_id"]]
-        base = recipe.members[0].index
-        receipt["preparation_status"] = "ready"
-        if options["prepare_only"]:
-            receipt["status"] = "prepared"
-            publish()
-            _say(f"prepare-only: {len(recipe.members)} members prepared under {root / 'members'}; "
-                 f"launch without --prepare-only and with --outdir {root}")
-            return 0
-        publish()
-        where.update(stage="forecast", member_id=None, started=time.monotonic())
-        bundle = stage_cli.resolve_bundle(Path(prepared[base]["prepared_root"]))
-        forecast_dir = root / "run"
-        # Relaunching an explicit failed run folder must not mix its old
-        # forecast outputs into this attempt or trip the create-only runner.
-        if forecast_dir.exists():
-            forecast_dir = root / "forecast-attempts" / "run-001"
-            attempt = 1
-            while forecast_dir.exists():
-                attempt += 1
-                forecast_dir = root / "forecast-attempts" / f"run-{attempt:03d}"
-        cache = {}
-
-        def provider(*, shared_inputs, member_id, request):
-            # Member ``base`` IS the bundle the runner preflighted; every other
-            # member is the same preflight applied to its own prepared bundle.
-            if member_id == base or prepared[member_id] == prepared[base]:
-                return shared_inputs
-            binding = tuple(prepared[member_id][name] for name in
-                            ("prepared_root", "experiment_config", "wps_namelist"))
-            if binding not in cache:
-                # A member whose bundle the preflight refuses is that
-                # member's forecast failure, and the receipt says which.
-                where["member_id"] = member_id
-                cache[binding] = member_inputs(shared_inputs, prepared[member_id])
-                where["member_id"] = None
-            return cache[binding]
-
-        sim = stage_cli.sim_command(
-            bundle, experiment_config=Path(prepared[base]["experiment_config"]),
-            wps_namelist=(None if prepared[base]["wps_namelist"] is None else
-                          Path(prepared[base]["wps_namelist"])), outdir=forecast_dir,
-            physics_profile=None, progress_format="jsonl",
-            render_products=options.get("render_products"),
-            **({"devices": args.devices} if getattr(args, "devices", None) is not None else {}),
-            memory_gate=not options.get("no_memory_gate"))
-        receipt["status"] = "forecasting"
-        receipt["forecast_directory"] = str(forecast_dir)
-        publish()
-        _say(f"running {len(recipe.members)} members in {forecast_dir}")
-        _notify(observer, "stage_begin", label="forecast", command=list(sim))
-        if bundle["layout"] == "tree":
-            from woof import prepared_domain_tree_forecast as runner
-        else:
-            from woof import prepared_single_domain_forecast as runner
-        # Bind the prepared authority before the real session constructor
-        # validates member_variants and active surface controls. Binding it
-        # after entering the scope refused a fully prepared named roster.
-        with production_run_scope(request, output_directory=forecast_dir,
-                                  input_provider=provider,
-                                  **({"restart_roster": args.restart_roster}
-                                     if getattr(args, "restart_roster", None) is not None else {})) as session:
-            if session is not None:
-                session.door_stage_clock = {**stage_clock, "forecast_started": where["started"]}
-            code = runner.main(sim[3:], observer=hosted_observer)
-            if code:
-                # The runner said why on its own line (a refusal, or a
-                # source lead later than its budget) and returned its code.
-                # The session's run record keeps the real error and its
-                # members; the receipt takes them from there.
-                code = int(code)
-                record = _forecast_record(forecast_dir)
-                rows = list(record.get("failed_members") or ())
-                failed(None, code, stopped=record.get("status") == "interrupted",
-                       error_class=record.get("error_type"),
-                       message=record.get("error") or f"the forecast stage exited {code}",
-                       rows=rows)
-                print(f"ensemble: stopped during {subject(forecast_members(rows))} "
-                      f"(exit {code}). No later member or stage ran; "
-                      f"{root / RECEIPT_NAME} records it.", file=sys.stderr, flush=True)
-                return code
-            products_receipt = session.completed_products()
-            timing_seconds = (getattr(session, "last_manifest", None) or {}).get("timing_seconds")
+            if start_first and "seal" in late:
+                try:
+                    late["seal"]()
+                except Exception:  # noqa: BLE001 - the run's own failure is what is reported
+                    pass
         _notify(observer, "stage_end", label="forecast", exit_code=0, ok=True,
                 elapsed_seconds=time.monotonic() - where["started"], progress=None)
     except BaseException as error:  # noqa: BLE001 - every exit is recorded in the receipt
@@ -1903,6 +2559,10 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
     finally:
         for bank in composition_banks.values():
             bank.cleanup()
+        for folder in horizontal_folders.values():
+            folder.cleanup()
+        # A failed or stopped run leaves no pre-warm child behind.
+        kernel_warm.join(0)
     receipt["status"] = "complete"
     receipt["products"] = products_receipt
     if timing_seconds is not None:

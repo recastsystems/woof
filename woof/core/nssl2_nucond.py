@@ -78,7 +78,9 @@ def launch_nucond(
     qvolg, qvolh)`` the tail also cleans and density-bounds; the production
     hook always passes it.  It requires ``concentration_space=True``: the
     graupel minimum-intercept check reads number concentration (#/m3).
-    Omitting it skips only the graupel and hail arms.  By default
+    Strict and non-default shape kernels already apply the full frozen
+    tail. The fast default shape kernel applies the graupel intercept
+    bound whenever frozen fields are supplied. By default
     number/CCN fields use Registry #/kg dry air.  Set
     ``concentration_space=True`` for production slab views already held in
     NSSL's internal #/m3 convention; that path performs no density round-trip.
@@ -189,7 +191,13 @@ def launch_nucond(
     else:
         frozen_args = frozen
     from woof.wrf_exact import ENABLED
-    frozen_kernel_args = (*frozen_args, np.int32(0 if frozen is None else 1)) if ENABLED or shapes != DEFAULT_SHAPES else ()
+    defines = ()
+    frozen_kernel_args = ()
+    if ENABLED or shapes != DEFAULT_SHAPES:
+        frozen_kernel_args = (*frozen_args, np.int32(frozen is not None))
+    elif frozen is not None:
+        defines = (("NSSL2_GRAUPEL_INTERCEPT", 1),)
+        frozen_kernel_args = (frozen_args[0], frozen_args[2], frozen_args[4])
     blocks = (size + _TPB - 1) // _TPB
     shape_kernel("nssl2_nucond", "nssl2_nucond_supersaturation", shapes)(
         (blocks,), (_TPB,),
@@ -199,13 +207,11 @@ def launch_nucond(
     # The default ABI keeps literal constants so fast CUDA retains its
     # established contraction and rounding. Only an override takes scalars.
     coefficient_args = ()
-    if coefficient == np.float32(0.5e9):
-        kernel = shape_kernel("nssl2_nucond", "nssl2_nucond_default", shapes)
-    else:
-        kernel = shape_kernel(
-            "nssl2_nucond", "nssl2_nucond_default", shapes,
-            (("NSSL2_VARIABLE_CCCN", 1),))
+    if coefficient != np.float32(0.5e9):
+        defines += (("NSSL2_VARIABLE_CCCN", 1),)
         coefficient_args = (background_ccn_per_kg, coefficient)
+    kernel = shape_kernel(
+        "nssl2_nucond", "nssl2_nucond_default", shapes, defines)
     kernel(
         (blocks,), (_TPB,),
         (full_theta, air_density, pressure_pa, exner, w_interface,

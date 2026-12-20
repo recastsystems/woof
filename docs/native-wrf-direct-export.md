@@ -156,8 +156,8 @@ Hydrometeor arrays (QCLOUD QRAIN QICE QSNOW QGRAUP and the paired number
 moments the contract declares) carry what a forecast's ring is fed when the
 prepared boundary carries them: the same function the forecast holds them with
 (`woof.ingest.lateral_bc.hold_ring_tables`), at the cache's own
-`lbc_hydrometeor_envelope_km` (default 25: the smaller of the two bracketing
-frames, eroded along the edge, zero tendency; 0: the linear table).  The key
+`lbc_hydrometeor_envelope_km` (default 25: each bracketing frame capped at its
+stretch's median along the edge, linear between them; 0: the linear table).  The key
 does not bind the prepared cache, so a forecast run against the same cache at
 another value is fed differently from this file; its run record
 (`lateral_boundary_hydrometeors`) states its own envelope.  The file's

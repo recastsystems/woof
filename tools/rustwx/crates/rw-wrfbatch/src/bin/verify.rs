@@ -13,7 +13,7 @@ pub static GPUWM_BRIDGE_SOURCE_REV_STAMP: &str =
     concat!("GPUWM_BRIDGE_SOURCE_REV=", env!("GPUWM_BRIDGE_SOURCE_REV"));
 
 use crate::cli_contracts::VERIFY as ABI;
-const USAGE:&str="rw_verify --request REQUEST.json --json RECEIPT.json [--image CARD.png]\nrw_verify --inventory REQUEST.json\nrw_verify --prepare REQUEST.json --json PREPARED_REQUEST.json\nrw_verify --request LIGHTNING_REQUEST.json --json COUNTS.json\nrw_verify --help | --abi";
+const USAGE:&str="rw_verify --request REQUEST.json --json RECEIPT.json [--image CARD.png]\nrw_verify --inventory REQUEST.json\nrw_verify --prepare REQUEST.json --json PREPARED_REQUEST.json\nrw_verify --request LIGHTNING_REQUEST.json --json COUNTS.json\nrw_verify --ensemble-score locate|regrid|bin|columns|score|version ARGS...  (gpuwm verify-ensemble, experimental)\nrw_verify --help | --abi";
 
 fn prepare(request: &VerificationRequest) -> Result<Value, String> {
     let root = request
@@ -317,6 +317,16 @@ fn score(
 pub(crate) fn main() -> ExitCode {
     let _ = std::hint::black_box(GPUWM_BRIDGE_SOURCE_REV_STAMP);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    // The ensemble scorer takes positional arguments (file paths), so it is dispatched before any flag is looked for.
+    if args.first().map(String::as_str) == Some("--ensemble-score") {
+        return match rw_wrfbatch::ens_score::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("rw_verify --ensemble-score: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if args.iter().any(|a| a == "--abi") {
         println!("{ABI}");
         return ExitCode::SUCCESS;

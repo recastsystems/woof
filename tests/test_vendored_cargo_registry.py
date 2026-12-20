@@ -400,3 +400,33 @@ def test_zarr_notice_inventory_orders_versions_without_losing_lock_authority(tmp
     assert [item["version"] for item in first["packages"]] == ["0.10.1", "0.9.4"]
     assert {item["package_sha256"] for item in first["packages"]} == {"a" * 64, "b" * 64}
     assert first["lock_sha256"] != second["lock_sha256"]
+
+
+def test_notice_indexes_the_current_registry():
+    """The historical inventory missed later additions to the shared directory."""
+    from tools import registry_notices
+
+    notice = (_ROOT / "NOTICE").read_text(encoding="utf-8")
+    assert registry_notices.INDEX in notice
+    index = (_ROOT / registry_notices.INDEX).read_text(encoding="utf-8")
+    assert index == registry_notices.render(_ROOT)
+    listed = [line.split(" | ")[0] for line in index.splitlines()[9:]]
+    expected = sorted(p.name for p in (_ROOT / registry_notices.REGISTRY).iterdir() if p.is_dir())
+    assert listed == expected and listed
+
+
+def test_notice_names_the_path_packages_beside_the_registry():
+    """A directory outside the registry can still be linked as a path dependency."""
+    import tomllib
+
+    base = _ROOT / "tools/rustwx/vendor"
+    notice = (_ROOT / "NOTICE").read_text(encoding="utf-8")
+    packages = sorted(base.glob("*/Cargo.toml"))
+    assert packages
+    missing = []
+    for path in packages:
+        manifest = tomllib.loads(path.read_text(encoding="utf-8"))
+        package = manifest.get("package") or manifest["workspace"]["package"]
+        if f"{path.parent.name} | {package['license']}" not in notice:
+            missing.append(path.parent.name)
+    assert not missing

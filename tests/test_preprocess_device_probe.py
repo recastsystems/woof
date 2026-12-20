@@ -554,9 +554,18 @@ def test_on_a_card_the_workers_probe_is_its_own_reading(monkeypatch):
         return real_run(argv, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run)
-    payload = device_probe.device_memory_probe_subprocess(device=device)
-    free, total = cp.cuda.runtime.memGetInfo()
+    # The free figure is the whole card's, and other processes may share the card (the release gate runs several): one
+    # that took 384 MiB between the two readings failed this at 3.0.16's gate.  So the probe is read between two
+    # readings of our own, up to five times, and once it must lie within the bound of what they span.
+    slack = 256 * 1024 ** 2
+    for _attempt in range(5):
+        before, total = cp.cuda.runtime.memGetInfo()
+        payload = device_probe.device_memory_probe_subprocess(device=device)
+        after = cp.cuda.runtime.memGetInfo()[0]
+        read_in_place = min(before, after) - slack < payload["free_bytes_memgetinfo"] < max(before, after) + slack
+        if read_in_place:
+            break
     assert payload["total_bytes"] == total
-    assert abs(payload["free_bytes_memgetinfo"] - free) < 256 * 1024 ** 2
+    assert read_in_place, (before, payload["free_bytes_memgetinfo"], after)
     assert payload["profile"]["default_stack_limit_bytes"] > 0
     assert int(cp.cuda.runtime.getDevice()) == device

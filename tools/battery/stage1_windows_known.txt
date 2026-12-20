@@ -120,3 +120,74 @@ tests/test_soilgrids_refusal_remedy.py::test_a_copied_cache_prepares_with_no_net
 tests/test_soilgrids_refusal_remedy.py::test_the_downscale_door_prints_the_refusal_and_its_remedy | needs static-fields (without it the door takes the pure-Python fallback, which needs rasterio and pyproj), which the Windows cpu job does not build
 tests/test_recipe_designer_projection.py::test_the_designer_projects_every_shipped_row_with_its_pictures | needs rw_wrfbatch (the renderer's picture catalog prices the shipped rows), which the Windows cpu job does not build
 tests/test_recipe_designer_projection.py::test_saved_recipe_totals_match_the_current_picture_allowance | needs rw_wrfbatch (the renderer's picture catalog prices the shipped rows), which the Windows cpu job does not build
+tests/test_ensemble_contract_gaps.py::test_gap2_write_product_frame_carries_member_labels_and_families_only_when_present | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_ensemble_contract_gaps.py::test_gap2_a_gpuwm_ensemble_members_provenance_gives_readable_postage_titles | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_offline_child.py::test_wdm6_parent_is_read_through_its_own_ccn_row | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_conservative_parent_snapshot_and_streamed_lateral_intervals | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_parent_initial_state_builds_standalone_numpy_domain | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_mp28_transported_inventory_reaches_the_child_state | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_mp28_child_refuses_a_parent_without_surface_aerosol_emission | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_mp28_boundary_snapshot_carries_the_aerosol_scalars | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_mp28_streamed_lateral_intervals_include_the_aerosol_tracers | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_initial_state_clamps_sint_rounding_undershoot | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_initial_state_leaves_a_real_negative_for_the_gate | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_boundary_snapshot_clamps_coupled_undershoot | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_boundary_snapshot_leaves_a_real_negative_for_the_gate | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_p3_transported_inventory_reaches_the_child_state | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_p3_parent_reader_is_scheme_aware | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_p3_boundary_snapshot_carries_the_rime_pair_and_receipts_it | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_p3_streamed_lateral_intervals_include_the_rime_pair | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_p3_clamp_membership_matches_the_online_lane | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_surface_file_with_landusef_is_admitted | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_surface_file_without_landusef_is_refused_by_name | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_gpuwm_parent_history_without_landusef_is_refused_by_name | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_wrf_parent_history_with_landusef_is_admitted | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_gpuwm_parent_with_mosaic_checkpoint_is_admitted | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_gpuwm_parent_without_tiles_or_with_fewer_is_refused | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_child_of_a_gpuwm_mosaic_parent_runs_its_donor_cells_tiles | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_surface_file_takes_the_files_landusef_as_real_exe_left_it | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_parent_history_landusef_is_copied_from_the_donor_cell | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_parent_history_without_landusef_raises_the_refusal | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_landusef_on_another_grid_is_refused | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_read_file_landusef_reads_wrf_and_geogrid_axes[land_cat_stag] | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_read_file_landusef_reads_wrf_and_geogrid_axes[land_cat] | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_read_file_landusef_refuses_other_axes_and_says_absent | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_child_tiles_match_in_tree_initialization[False] | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_offline_child_mosaic.py::test_child_tiles_match_in_tree_initialization[True] | needs rw_netcdf (reads LANDUSEF from the surface file or parent history), which the Windows cpu job does not build
+tests/test_mynn_tke_advection.py::test_native_lateral_tables_transport_supplied_qke[qke_adv] | needs rw_netcdf (read_wrfinput and read_wrfbdy decode the fixture files), which the Windows cpu job does not build
+tests/test_mynn_tke_advection.py::test_native_lateral_tables_transport_supplied_qke[QKE_ADV] | needs rw_netcdf (read_wrfinput and read_wrfbdy decode the fixture files), which the Windows cpu job does not build
+tests/test_downscale_declared_budget.py::test_the_runner_decides_on_the_declared_card_not_the_whole_one | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_declared_budget.py::test_a_run_that_declares_nothing_reads_the_card_as_before | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_declared_budget.py::test_a_child_the_declared_card_cannot_hold_is_refused_with_the_number | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_declared_budget.py::test_the_door_hands_the_runner_only_a_capacity_the_user_declared | needs rw_wrfbatch (the door admits a drawn child only where a renderer can draw it), which the Windows cpu job does not build
+tests/test_hex_history_ruc9_soil.py::test_the_frames_choose_the_profile | needs rw_netcdf (the frames' soil layer coordinate is read through it; without it the profile stays as named), which the Windows cpu job does not build
+tests/test_cyclone_acquisition.py::test_track_cli_preserves_alias_model_through_review | needs static-fields (the following nest's domain is edited through it), which the Windows cpu job does not build
+tests/test_cyclone_tracks_setup.py::test_cli_review_acceptance_publishes_lineage | needs static-fields (the following nest's domain is edited through it), which the Windows cpu job does not build
+tests/test_run_stamp.py::test_go_refuses_to_run_a_second_time_into_one_run_folder | needs gfs_grib2_bridge (woof go refuses without it before it reaches the run folder), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_transport_full_parent_and_davies_seams[False] | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_offline_child.py::test_offline_transport_full_parent_and_davies_seams[True] | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_roster_storm_scale.py::test_an_earlier_start_counts_its_totals_from_the_product_start | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_storm_scale.py::test_the_pooled_products_are_drawn_hour_by_hour_once_every_run_has_the_hour | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[20.0-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[5.0-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[2.0-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[0.9-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[0.5-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_a_surface_mapped_onto_the_lowest_level_does_not_break_the_column[-30.0-cpu] | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_start_lowest_levels.py::test_the_native_cpu_bridge_assembles_alike | needs libgpuwm_preprocess_cpu (the CPU column assembly), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_each_member_gets_its_own_frames_and_index | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_a_changed_frame_is_refused | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_the_member_list_reads_folders_with_records_and_refuses_repeats | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_pooled_members_on_two_lattices_are_refused | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_an_hour_not_every_member_holds_is_refused_by_name | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_stamps_and_keys_name_a_member_by_its_id_and_label_not_its_place | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_neighbourhood_chances_are_refused_by_name_without_a_card | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_pool.py::test_the_family_door_reads_a_frames_own_reflectivity | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_roster_door.py::test_after_the_run_each_row_is_filed_with_its_pool_and_record | needs netcdf-writer (writes the members' frames), which the Windows cpu job does not build
+tests/test_resume.py::test_cli_resume_refuses_a_blown_up_child_that_recorded_no_config | needs CuPy (woof resume refuses without it before it reads the run folder), which the Windows cpu job does not install
+tests/test_cli_refusals_289.py::test_D13_prepared_resume_names_the_correct_door[True] | needs CuPy (woof resume refuses without it before it reads the configuration), which the Windows cpu job does not install
+tests/test_cli_refusals_289.py::test_D13_prepared_resume_names_the_correct_door[False] | needs CuPy (woof resume refuses without it before it reads the configuration), which the Windows cpu job does not install
+tests/test_single_domain_dfi.py::test_a_filter_phase_keeps_the_seeded_leaf_area[True] | needs CuPy (woof.core.dycore has no forward step without it), which the Windows cpu job does not install
+tests/test_single_domain_dfi.py::test_a_filter_phase_keeps_the_seeded_leaf_area[False] | needs CuPy (woof.core.dycore has no forward step without it), which the Windows cpu job does not install
+tests/test_dfi_selector_doors.py::test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes[run-2] | needs CuPy (woof run refuses without it before it reads the configuration), which the Windows cpu job does not install
+tests/test_dfi_selector_doors.py::test_each_command_refuses_the_vapour_transports_before_it_fetches_or_writes[run-3] | needs CuPy (woof run refuses without it before it reads the configuration), which the Windows cpu job does not install

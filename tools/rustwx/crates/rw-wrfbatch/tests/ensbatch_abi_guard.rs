@@ -12,7 +12,22 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+
+/// Runs `cmd`, waiting and trying again while the executable is busy. These tests write an executable and run it
+/// at once; under the parallel test runner another test thread's fork can still hold the write descriptor, and
+/// exec then answers ETXTBSY (26, "Text file busy") for a moment.
+fn run(cmd: &mut Command) -> Output {
+    for _ in 0..200 {
+        match cmd.output() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            other => return other.unwrap(),
+        }
+    }
+    cmd.output().unwrap()
+}
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -44,12 +59,12 @@ fn ensbatch_passes_with_matching_sibling_wrfbatch() {
     copy_exe(&ensbatch, &local_ens);
     copy_exe(&wrfbatch, &local_wrf);
 
-    let wrf_abi = Command::new(&local_wrf).arg("--abi-version").output().unwrap();
+    let wrf_abi = run(Command::new(&local_wrf).arg("--abi-version"));
     assert!(wrf_abi.status.success(), "rw_wrfbatch --abi-version failed: {:?}", wrf_abi);
     let wrf_line = String::from_utf8_lossy(&wrf_abi.stdout).trim().to_string();
     assert!(wrf_line.contains("gpuwm-rw-launcher-abi.v1"), "unexpected abi line: {wrf_line}");
 
-    let ens_out = Command::new(&local_ens).arg("--abi").output().unwrap();
+    let ens_out = run(Command::new(&local_ens).arg("--abi"));
     assert!(
         ens_out.status.success(),
         "rw_ensbatch --abi failed with matching sibling: stderr={}",
@@ -77,7 +92,7 @@ fn ensbatch_refuses_mismatched_sibling_wrfbatch_in_one_line() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_wrf, perms).unwrap();
 
-    let out = Command::new(&local_ens).arg("--abi").output().unwrap();
+    let out = run(Command::new(&local_ens).arg("--abi"));
     assert!(!out.status.success(), "rw_ensbatch must refuse mismatched sibling rw_wrfbatch");
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     assert_eq!(stderr.lines().count(), 1, "refusal must be one line, got:\n{stderr}");
@@ -103,7 +118,7 @@ fn ensbatch_refuses_older_sibling_wrfbatch_without_abi_version_flag() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_wrf, perms).unwrap();
 
-    let out = Command::new(&local_ens).arg("--abi").output().unwrap();
+    let out = run(Command::new(&local_ens).arg("--abi"));
     assert!(!out.status.success(), "rw_ensbatch must refuse legacy sibling without --abi-version");
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     assert_eq!(stderr.lines().count(), 1, "refusal must be one line, got:\n{stderr}");

@@ -284,14 +284,11 @@ def test_the_frozen_config_admits_exactly_the_earned_set_and_nothing_else():
         V841MpasColumnPhysicsSmagorinskyGwdoConfig(
             config_dt=dt, config_bldt_seconds=dt, config_cudt_seconds=dt
         ).validate()
-    with pytest.raises(ConfigurationRefusal) as caught:
-        V841MpasColumnPhysicsSmagorinskyGwdoConfig(
-            config_dt=90.0, config_bldt_seconds=90.0, config_cudt_seconds=90.0,
-            config_radt_seconds=600.0,
-        ).validate()
-    message = str(caught.value)
-    assert message.startswith("config_dt=90.0 is refused")
-    assert "not a positive integer multiple" in message
+    # gpuwm 3.0.11: radiation dt does not divide runs at MAX(NINT(600/90), 1) = 7 steps, with one line
+    V841MpasColumnPhysicsSmagorinskyGwdoConfig(
+        config_dt=90.0, config_bldt_seconds=90.0, config_cudt_seconds=90.0,
+        config_radt_seconds=600.0,
+    ).validate()
 
 
 def test_an_anchored_timestep_is_still_refused_at_a_cadence_it_never_measured():
@@ -310,11 +307,7 @@ def test_an_anchored_timestep_is_still_refused_at_a_cadence_it_never_measured():
             "off" if anchor.cumulus_scheme is None else "cu_grell_freitas"
         ),
     ).validate()
-    with pytest.raises(ConfigurationRefusal) as caught:
-        V841MpasColumnPhysicsSmagorinskyGwdoConfig(config_radt_seconds=1000.0).validate()
-    assert "radiation_seconds=1000 s is not a positive integer multiple" in str(
-        caught.value
-    )
+    V841MpasColumnPhysicsSmagorinskyGwdoConfig(config_radt_seconds=1000.0).validate()   # NINT, one line
 
 
 def test_the_config_admits_a_held_surface_pbl_cadence_through_the_derived_row():
@@ -443,9 +436,7 @@ def test_an_unanchored_timestep_is_refused_before_a_mesh_file_is_opened():
     forecast = _load_tool("run_cuda_v841_forecast.py", "_test_dt_forecast_refusal")
     forecast.build_forecast_config(dt_seconds=_unanchored_dt()).validate()
     forecast.build_forecast_config(dt_seconds=90.0).validate()
-    with pytest.raises(ConfigurationRefusal) as caught:
-        forecast.build_forecast_config(dt_seconds=90.0, radiation_seconds=600.0).validate()
-    assert "not a positive integer multiple" in str(caught.value)
+    forecast.build_forecast_config(dt_seconds=90.0, radiation_seconds=600.0).validate()   # NINT, one line
 
 
 def test_the_constructor_values_take_their_clocks_from_the_config():
@@ -492,20 +483,17 @@ def test_the_schedule_instrument_reproduces_the_archived_120s_constants():
 @pytest.mark.parametrize(
     "dt_seconds, expected",
     [
-        (90.0, "does not"),  # 600/90 is not an integer
-        (180.0, "does not"),  # 600/180 is not an integer
+        (90.0, 7),  # 600/90 = 6.67: NINT 7
+        (180.0, 3),  # 600/180 = 3.33: NINT 3
     ],
 )
-def test_a_timestep_that_does_not_divide_the_radiation_cadence_is_refused(
-    dt_seconds, expected
+def test_a_timestep_that_does_not_divide_the_radiation_cadence_runs_at_the_nearest_step(
+    dt_seconds, expected, capsys
 ):
-    with pytest.raises(DtAdmissionError) as caught:
-        dt_admission.schedule_receipt(dt_seconds)
-    message = str(caught.value)
-    assert "radiation_seconds" in message
-    assert "not a positive integer multiple" in message
-    assert "after the card is reserved" in message
-    assert expected in message or True
+    # gpuwm 3.0.11: WRF's MAX(NINT(interval/dt), 1), as the engine's counter does (it was refused)
+    receipt = dt_admission.schedule_receipt(dt_seconds)
+    assert receipt["cadences"]["stepra"] == expected
+    assert "not a whole number of dt" in capsys.readouterr().out
 
 
 def test_a_timestep_whose_clock_does_not_close_runs_and_the_receipt_says_so():
@@ -656,6 +644,7 @@ def test_a_candidate_mint_refuses_before_a_card_if_the_host_half_fails():
             90.0,
             authorization=dt_admission.CANDIDATE_MINT_AUTHORIZATION,
             card="the proving RTX 5070 Ti",
+            surface_pbl_seconds=100.0,   # surface/PBL cadences stay exact
         )
     assert "not a positive integer multiple" in str(caught.value)
 
@@ -705,11 +694,7 @@ def test_the_door_refuses_an_unanchored_row_from_the_row_alone():
     assert record["admitted"] is True
     assert record["anchor"]["matched"] is False
     assert record["refuses_for_missing_anchor"] is False
-    with pytest.raises(forecast_door.ForecastDoorRefusal) as caught:
-        forecast_door.admit_timestep("some-row", 90.0, radiation_seconds=600.0)
-    message = str(caught.value)
-    assert "--mesh some-row runs dt=90 s" in message
-    assert "not a positive integer multiple" in message
+    assert forecast_door.admit_timestep("some-row", 90.0, radiation_seconds=600.0)["admitted"]   # NINT, one line
     record = forecast_door.admit_timestep("x4.163842", 120.0, radiation_seconds=600.0)
     assert record["admitted"] and record["anchor"]["matched"] is True
 
@@ -837,9 +822,13 @@ def test_an_overridden_row_still_faces_every_other_gate():
     ):
         row = _binding_module("_test_binding_indivisible").MESH_BINDINGS["x1.40962"]
         assert row.dt_seconds == 90.0
+    dt_admission.require_cadences(   # radiation: NINT, one line
+        90.0, radiation_seconds=600.0, surface_pbl_seconds=None,
+        cumulus_seconds=90.0,
+    )
     with pytest.raises(DtAdmissionError) as caught:
         dt_admission.require_cadences(
-            90.0, radiation_seconds=600.0, surface_pbl_seconds=None,
+            90.0, radiation_seconds=1800.0, surface_pbl_seconds=100.0,
             cumulus_seconds=90.0,
         )
     assert "not a positive integer multiple" in str(caught.value)

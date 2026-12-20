@@ -103,7 +103,7 @@ CTX_DTYPE_325 = np.dtype(CTX_DTYPE_325.descr + _CLOSED)
 #:   leaves the snow and graupel parts of the same rain-snow collection whole,
 #:   and the ice and rain limiters each shrink one addend of the graupel
 #:   gained from rain-ice collection.  Breakage it ends: a T127 tempo_edmf
-#:   call created 36.8 kg m-2 of water in one column (woof global 0.5.0
+#:   call created 36.8 kg m-2 of water in one column (gpuwm-global 0.5.0
 #:   gates, 26 Nov 2026), and the run drained a land column for days.
 #: * ``"closed-reclosure"`` (experimental, opt-in): "closed" plus one more
 #:   pass after the re-closures: when shrinking a paired source (graupel

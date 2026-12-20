@@ -390,12 +390,21 @@ def fetch_url(name: str, url: str, sha256: str, target: Path, *, offline: bool =
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=".partial-")
     os.close(handle)
-    try:
+    # Tried again on a transient failure, as fetch_pinned's files are. THE BREAKAGE IT PREVENTS: a 0.7.10 release
+    # door's regional forecast (3 km, a development machine) stopped at "OZONE_PLEV.TBL: could not fetch ... Connection reset by peer"
+    # because this single-file path tried once.
+    def attempt():
         with urllib.request.urlopen(url, timeout=300) as response, open(temporary, "wb") as out:
             shutil.copyfileobj(response, out)
-    except OSError as error:
+            expected = response.headers.get("Content-Length")
+            if expected and expected.isdigit() and out.tell() != int(expected):
+                raise http.client.IncompleteRead(b"", int(expected) - out.tell())   # cut short: retried
+
+    try:
+        _retrying(name, url, attempt, remedy=remedy)
+    except PhysicsResourceError:
         os.unlink(temporary)
-        raise PhysicsResourceError(f"{name}: could not fetch {url} ({error}); {remedy}") from error
+        raise
     actual = sha256_file(Path(temporary))
     if actual != sha256:
         os.unlink(temporary)
@@ -437,7 +446,7 @@ class _RangesRefused(Exception):
     """The server answered a byte-range request with something other than that range (no range support)."""
 
 
-def _retrying(name: str, url: str, attempt: Callable[[], Any]) -> Any:
+def _retrying(name: str, url: str, attempt: Callable[[], Any], *, remedy: str = _FETCH_REMEDY) -> Any:
     """``attempt()``, repeated on a transient network failure (reset, timeout, short read, 408/429/5xx)."""
     import urllib.error
     for number in range(FETCH_ATTEMPTS):
@@ -447,7 +456,7 @@ def _retrying(name: str, url: str, attempt: Callable[[], Any]) -> Any:
             transient = (error.code in (408, 425, 429) or error.code >= 500
                          if isinstance(error, urllib.error.HTTPError) else True)
             if not transient or number + 1 == FETCH_ATTEMPTS:
-                raise PhysicsResourceError(f"{name}: could not fetch {url} ({error}); {_FETCH_REMEDY}") from error
+                raise PhysicsResourceError(f"{name}: could not fetch {url} ({error}); {remedy}") from error
             time.sleep(min(2 ** number, 15))
 
 

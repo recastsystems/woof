@@ -28,11 +28,15 @@ backends resume from the checkpoint -- the native DA restart's semantics.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+
+from woof.hex.checkpoint_io import checkpoint_time
+from woof.hex.uh_layers import checkpoint_words
 
 CHECKPOINT_SCHEMA = "gpuwm-hex.fullstep-lts-checkpoint/v1"
 
@@ -55,6 +59,68 @@ def plan_digest(plan: Any) -> str:
         digest.update(np.ascontiguousarray(layout.cell_l2g, dtype=np.int64).tobytes())
         digest.update(np.ascontiguousarray(layout.edge_l2g, dtype=np.int64).tobytes())
     return digest.hexdigest()
+
+
+def block_digest(bplan: Any) -> str:
+    """Bind each local forecast array to its block and each mailbox to its device."""
+    digest = hashlib.sha256()
+    digest.update(np.asarray(bplan.devices, dtype=np.int64).tobytes())
+    for block in bplan.blocks:
+        layout = block.layout
+        digest.update(np.asarray([block.gid, block.rank, block.device, block.index, block.rate,
+                                  layout.n_owned_cells, layout.n_owned_edges, layout.n_local_cells,
+                                  layout.n_local_edges], dtype=np.int64).tobytes())
+        for mapping in (layout.cell_l2g, layout.edge_l2g):
+            digest.update(np.asarray(mapping, dtype=np.int64).tobytes())
+    return digest.hexdigest()
+
+
+def _budget_arrays(owner):
+    # Unlike the rate registers these cumulative integrals are nonzero at a seal.
+    return ("budget_mass", "budget_theta") if getattr(owner, "budget_mass", None) is not None else ()
+
+
+def block_interface(active: Any) -> dict[str, Any]:
+    """Read accepted planes on their own devices after the last transfer of a macro."""
+    cp = active.cp
+    lanes, blocks = {}, []
+    for device, lane in active.lanes.items():
+        with cp.cuda.Device(device):
+            cp.cuda.get_current_stream().synchronize()
+            names = _ACTIVE_ARRAYS + (("G_s", "hold") if active.ntr else ())
+            lanes[int(device)] = {key: _host(cp, getattr(lane, key)) for key in names}
+    for block in active.blocks:
+        with cp.cuda.Device(block.device):
+            names = (_CLASS_SCALAR_ARRAYS if active.ntr else ()) + _budget_arrays(block)
+            blocks.append({key: _host(cp, getattr(block, key)) for key in names})
+    return {"lanes": lanes, "blocks": blocks}
+
+
+def _restore_blocks(active, saved, put):
+    if (not saved or set(saved["lanes"]) != set(active.lanes)
+            or len(saved["blocks"]) != len(active.blocks)):
+        raise ValueError("different devices or block count in the LTS checkpoint")
+    cp = active.cp
+    for device, lane in active.lanes.items():
+        with cp.cuda.Device(device):
+            values = saved["lanes"][device]
+            names = _ACTIVE_ARRAYS + (("G_s", "hold") if active.ntr else ())
+            if set(values) != set(names):
+                raise ValueError("incomplete LTS block mailbox or different scalar transport")
+            for key in names:
+                put(getattr(lane, key), values[key], key)
+            # The constructor first published cold-start planes. The sealed
+            # copies have already been routed at the end of the macro.
+            lane.dirty.clear()
+            cp.cuda.get_current_stream().synchronize()
+    for block, values in zip(active.blocks, saved["blocks"]):
+        with cp.cuda.Device(block.device):
+            names = (_CLASS_SCALAR_ARRAYS if active.ntr else ()) + _budget_arrays(block)
+            if set(values) != set(names):
+                raise ValueError("incomplete LTS block scalar or boundary state")
+            for key, value in values.items():
+                put(getattr(block, key), value, key)
+            cp.cuda.get_current_stream().synchronize()
 
 
 def _host(cp: Any, array: Any, extent: int | None = None) -> np.ndarray:
@@ -118,7 +184,7 @@ def slice_global_state(state: Any, saved: Any, layout: Any) -> tuple[Any, Any]:
 def download_checkpoint(*, active: Any, stacks: Sequence[Mapping[str, Any]], forcing: Sequence[Any],
                         class_calls: Sequence[Mapping[str, Any]], step: int, label: str, valid_time: str,
                         base_dt: float, top: int, rates: np.ndarray, n_cells: int, n_edges: int,
-                        global_state: Mapping[str, np.ndarray]) -> dict[str, Any]:
+                        global_state: Mapping[str, np.ndarray], physics_scope=None) -> dict[str, Any]:
     """The whole resumable state of a full-step LTS run at a macro boundary."""
 
     cp = active.cp
@@ -131,27 +197,36 @@ def download_checkpoint(*, active: Any, stacks: Sequence[Mapping[str, Any]], for
         raise RuntimeError("an LTS checkpoint was asked for while the classes stand at different ticks")
     expected = float(step) * float(base_dt)
     classes = []
-    for klass, stack, carrier, calls in zip(active.classes, stacks, forcing, class_calls):
-        driver = stack["driver"]
-        if float(driver.atmosphere.state.time_seconds) != expected:
-            raise RuntimeError(f"class {klass.index} stands at {driver.atmosphere.state.time_seconds} s, "
-                               f"not the checkpoint's {expected} s")
-        layout = klass.tables.layout
-        gf = None
-        if carrier is not None:
-            gf = {"rthdynten": _host(cp, carrier.rthdynten), "rqvdynten": _host(cp, carrier.rqvdynten),
-                  "time_seconds": float(carrier.time_seconds)}
-        classes.append({
-            "index": int(klass.index), "rate": int(klass.rate),
-            "state": download_class_state(driver, layout),
-            "backend_state": stack["backend"].restart_state(),
-            "gf_dynamics_tendencies": gf,
-            "class_calls": {key: (list(value) if isinstance(value, list) else value)
-                            for key, value in calls.items()},
-        })
-    interface: dict[str, Any] = {name: _host(cp, getattr(active, name)) for name in _ACTIVE_ARRAYS}
+    split = hasattr(active, "bplan")
+    members = active.blocks if split else active.classes
+    for klass, stack, carrier, calls in zip(members, stacks, forcing, class_calls, strict=True):
+        with ExitStack() as scope:
+            if split:
+                scope.enter_context(cp.cuda.Device(klass.device))
+                scope.enter_context(physics_scope.rank(klass.gid, klass.device))
+                cp.cuda.get_current_stream().synchronize()
+            driver = stack["driver"]
+            if float(driver.atmosphere.state.time_seconds) != expected:
+                raise RuntimeError(f"class {klass.index} stands at {driver.atmosphere.state.time_seconds} s, "
+                                   f"not the checkpoint's {expected} s")
+            layout = klass.tables.layout
+            gf = None
+            if carrier is not None:
+                gf = {"rthdynten": _host(cp, carrier.rthdynten), "rqvdynten": _host(cp, carrier.rqvdynten),
+                      "time_seconds": float(carrier.time_seconds)}
+            classes.append({
+                "index": int(klass.index), "rate": int(klass.rate),
+                "state": download_class_state(driver, layout),
+                "backend_state": stack["backend"].restart_state(),
+                "uh_layers": checkpoint_words(stack.get("uh_layers")),
+                "gf_dynamics_tendencies": gf,
+                "class_calls": {key: (list(value) if isinstance(value, list) else value)
+                                for key, value in calls.items()},
+            })
+    interface = (block_interface(active) if split else
+                 {name: _host(cp, getattr(active, name)) for name in _ACTIVE_ARRAYS + _budget_arrays(active)})
     scalars = None
-    if active.scalars is not None:
+    if not split and active.scalars is not None:
         owner = active.scalars
         scalars = {"G": _host(cp, owner.G), "hold": _host(cp, owner.hold),
                    "classes": [{name: _host(cp, getattr(mine, name)) for name in _CLASS_SCALAR_ARRAYS}
@@ -167,6 +242,7 @@ def download_checkpoint(*, active: Any, stacks: Sequence[Mapping[str, Any]], for
         "n_edges": int(n_edges),
         "rates_sha256": hashlib.sha256(np.ascontiguousarray(rates).tobytes()).hexdigest(),
         "plan_sha256": plan_digest(active.plan),
+        **({"blocks_sha256": block_digest(active.bplan)} if split else {}),
         "clock": {"start_seconds": float(active.start_seconds), "tick": int(active.tick),
                   "class_tick": [int(v) for v in active.class_tick]},
         "classes": classes,
@@ -179,7 +255,7 @@ def download_checkpoint(*, active: Any, stacks: Sequence[Mapping[str, Any]], for
 
 
 def validate_checkpoint(checkpoint: Mapping[str, Any], *, base_dt: float, top: int, rates: np.ndarray,
-                        plan: Any, n_cells: int, schedule: Mapping[str, Any]) -> int:
+                        plan: Any, n_cells: int, schedule: Mapping[str, Any], bplan=None) -> int:
     """Refuse a checkpoint this run cannot resume; return its step."""
 
     if not isinstance(checkpoint, Mapping) or checkpoint.get("schema") != CHECKPOINT_SCHEMA:
@@ -194,15 +270,24 @@ def validate_checkpoint(checkpoint: Mapping[str, Any], *, base_dt: float, top: i
             "the LTS checkpoint's rate classes differ from this run's: its local arrays are indexed "
             "by another class decomposition, so every class would resume on the wrong columns "
             "(the rates come from the --init file and the LTS options; resume with the original ones)")
+    if checkpoint.get("blocks_sha256") != (block_digest(bplan) if bplan is not None else None):
+        raise ValueError("the LTS checkpoint needs its original block partition and device order")
+    if bplan is not None:
+        entries = checkpoint["classes"]
+        if len(entries) != len(bplan.blocks) or any(
+                (entry["index"], entry["rate"]) != (block.index, block.rate)
+                or entry["state"]["time_seconds"] != int(checkpoint["step"]) * base_dt
+                for entry, block in zip(entries, bplan.blocks)):
+            raise ValueError("the LTS checkpoint blocks differ in count, order, rate or committed time")
     if int(checkpoint["top_rate"]) != int(top):
         raise ValueError("the LTS checkpoint was written with a different top rate (macro length)")
     step = int(checkpoint["step"])
-    if step not in schedule["capture_steps"] or step >= int(schedule["steps"]):
-        raise ValueError("the checkpoint step must be a history frame of this run and before its end; "
+    if not 0 <= step < int(schedule["steps"]):
+        raise ValueError("the checkpoint step must be within this run and before its end; "
                          "--start-time/--hours name the ORIGINAL run")
     if step % int(top):
         raise ValueError("the LTS checkpoint is not on a macro boundary")
-    if schedule["valid_times"][step] != checkpoint["valid_time"]:
+    if checkpoint_time(schedule, step) != checkpoint["valid_time"]:
         raise ValueError("the checkpoint valid time differs from this schedule's")
     return step
 
@@ -215,7 +300,10 @@ def restore_interface(active: Any, checkpoint: Mapping[str, Any], *, interface: 
     active.start_seconds = float(clock["start_seconds"])
     active.tick = int(clock["tick"])
     active.class_tick = [int(v) for v in clock["class_tick"]]
-    if len(active.class_tick) != len(active.classes):
+    split = hasattr(active, "lanes")
+    if split and any(tick != active.tick for tick in active.class_tick):
+        raise ValueError("the LTS checkpoint blocks do not share a committed clock")
+    if len(active.class_tick) != (active.n_classes if split else len(active.classes)):
         raise ValueError("the checkpoint holds a different number of rate classes")
     if not interface:
         return
@@ -226,7 +314,12 @@ def restore_interface(active: Any, checkpoint: Mapping[str, Any], *, interface: 
                              f"built {tuple(target.shape)} {target.dtype}")
         target.set(np.ascontiguousarray(value))
 
-    for name in _ACTIVE_ARRAYS:
+    if split:
+        _restore_blocks(active, checkpoint["interface"], put)
+        return
+    for name in _ACTIVE_ARRAYS + _budget_arrays(active):
+        if name not in checkpoint["interface"]:
+            raise ValueError(f"incomplete class checkpoint, missing {name}")
         put(getattr(active, name), checkpoint["interface"][name], name)
     for name in _REGISTERS:
         getattr(active, name).fill(0)

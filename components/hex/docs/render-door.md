@@ -47,7 +47,7 @@ measured accuracy and the per-variable table are in `products-door.md`.
 | `rw_mpas_convert` | `--convert-exe`, `$WOOF_HEX_RW_MPAS_CONVERT`, `$MPAS_PORT_RW_MPAS_CONVERT`, `PATH` |
 | `rw_wrfbatch` | `--renderer-exe`, `$WOOF_HEX_RW_WRFBATCH`, `$MPAS_PORT_RW_WRFBATCH`, `$WOOF_RW_WRFBATCH`, `PATH` |
 
-The `GPUWM_HEX_*` pair is the preferred spelling: the distribution is
+The `WOOF_HEX_*` pair is the preferred spelling: the distribution is
 `woof hex` and the names a user types carry its name. The `MPAS_PORT_*` pair
 is the import package's original name (`mpas_port` through 0.1.1, `woof.hex`
 from 0.2.0) and still works: an install line that already works is never

@@ -1,4 +1,4 @@
-"""``python -m hexcore`` -- the same front doors as the ``woof hex`` script.
+"""``python -m woof.hex`` -- the same front doors as the ``woof hex`` script.
 
 The console script is the supported spelling.  This module exists so that a
 user who has the package importable but not on PATH (a checkout with

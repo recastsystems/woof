@@ -1,9 +1,9 @@
 # Init sources: one table, one path
 
 `woof hex init-source` builds an initial condition from any row of
-`src/hexcore/data/init-sources.v1.json` or `src/hexcore/earth2_init_rows.json`.
+`woof/hex/data/init-sources.v1.json` or `woof/hex/earth2_init_rows.json`.
 Every row travels the same four
-stages; no line of `src/hexcore/init_sources.py` names a source, and
+stages; no line of `woof/hex/init_sources.py` names a source, and
 `tests/test_init_sources.py::test_the_path_names_no_source` holds that.
 
 ```
@@ -78,6 +78,22 @@ The `icon` row needs the engine at or after the commit that gives
 source and the soil-water-mass rule. Every other row runs on the unchanged
 writer.
 
+## Soil water from a source with other soils
+
+ECMWF's land model and the land models here hold water differently: one amount of water is a wetter soil in
+one than in the other. The init reads the source's soil model from the decoded file's own soil layers (ECMWF's
+are 7, 21, 72 and 189 cm thick) and, where that model is ECMWF's, moves the water to the soils of the land model
+that runs by the same place between wilting point and field capacity. A value above field capacity keeps its place between field
+capacity and saturation. This holds for every start from ECMWF fields, the AIFS family included, on Noah and on
+the WOOF-ArWen route's Noah-MP, both with Noah's soils, and on RUC with its own, before its nine levels are made
+(docs/rrfs-init.md). RUC needs four soil layers, which AIFS has only with the IFS soil (`aifs-ifs-soil`). Water from
+Noah's or RUC's own soils (GFS, GEFS, HRRR, RRFS) is not moved.
+
+`init.nc.provenance.json` records it under `source_soil`: the source's soil model, the target model, the soils
+the water was read on, and the mean water of each level over land before and after. A woof with a map of ECMWF's
+soils takes the source's soil class from that map; any other takes the class nearest in texture that can hold the
+water. `--soil-remap off` keeps the source's water as published.
+
 ## Blended starts
 
 A blend row names a regional analysis for inside its map and a global row for
@@ -98,6 +114,31 @@ HRRR is hourly, GFS six-hourly, so the deck builds its init from the last GFS
 cycle's forecast (for 15Z, 12Z f003) and the blend takes that init.
 
 The door refuses an `--outside-init` valid at another hour than the start.
+
+A zoom globe whose `mesh-plan --run` names no `--source` takes the automatic start: the first blend row whose
+inside map holds the refined core (its finest region and that region's transition) and whose two halves post the
+cycle (`--boundary-cycle` for the outside half), else that row's global row alone (`gfs`). The door prints
+`SOURCE <row> (automatic: ...)` with the reason, writes `source_choice` in the receipt, and runs the blend with
+`--blend-fallback outside`, so a failed inside half still starts the run from the global row and says so. A named
+`--source` wins. Rows over an ensemble are never chosen automatically.
+
+Members through a blend (experimental, opt-in): `refs-gfs` (one REFS member inside, GFS outside, 400 km taper),
+`refs-gefs` (a REFS member inside, a GEFS member outside) and `hrrr-gefs` (HRRR inside, a GEFS member outside, 300 km
+taper, 15-20 km lid taper). `--member N` names the inside row's member (REFS 1..5), `--outside-member N` the outside
+row's (GEFS 0..30, 0 the control); each is checked against its own row before the mesh, and a half that is an
+ensemble must be given its member. `--start-condensate companion` lends the deterministic RRFS's cloud and
+precipitation to a REFS member (it starts dry otherwise) and `--source-cache DIR` shares the companion's files between
+members of one cycle. The receipt's `member` is `{"inside": N, "outside": M}`.
+
+```sh
+woof hex mesh-plan --global-mesh --generate --run --point 35.5,-97.5 --radius-km 150 --fine-dx-m 3000 \
+  --background-km 96 --source refs-gfs --member 3 --cycle 2026-12-10T06 --boundary-cycle 2026-12-10T00 \
+  --hours 6 --physics-suite hrrrv5 --card 32gb --out-dir RUN
+woof hex mesh-plan ... --source hrrr-gefs --outside-member 5 ...
+```
+
+With `--outside-init` the outside half is the caller's file, so one GFS init serves every REFS member of a cycle; its
+`ugwp_oro_data.nc` (hrrrv5's GSL drag statistics) is linked beside each blended start.
 
 Which box the blend cuts by: the inside source's map is a Lambert grid, not a lat-lon box, and the cut is a lat-lon
 box inside it. The door takes the region the start is for (a limited-area mesh's interior, a zoom globe's refined
@@ -156,8 +197,10 @@ all members retain the common hex valid time. The inference receipt records
 both clocks. Surface and soil fields come from the physical donor at the
 inference cycle, broadcast in time by the shared engine composition.
 
-FCN3 and SFNO weights are Apache-2.0; Aurora weights are MIT. These are the
-default rows, with licence links in the table. Other verified weight grants
+FCN3 and SFNO weights are Apache-2.0; Aurora weights are MIT; WeatherNext 2's
+are CC BY 4.0, which allows sale with its credit, so its rows carry an
+`attribution` that every start receipt repeats. These are the default rows,
+with licence links in the table. Other verified weight grants
 require `--accept-licence 'EXACT NAME'` on the global, S2S or init-source door.
 Rows without a weight grant or a compatible global pressure-column contract
 refuse with the concrete missing requirement. A research opt-in does not
@@ -180,3 +223,89 @@ Rerunning the same work directory reuses the generated forecast only when
 its model contract, clocks, member, checkpoint revision and every output's
 size and SHA256 match the saved runner receipt. A mismatch refuses before
 inference instead of overwriting a forecast of different provenance.
+
+### One forecast, many starts: `--earth2-input`
+
+A forecast already made on a card starts hex with no second inference. Name the folder
+`woof fetch --source earth2-<model>` wrote (its `earth2-run.json`, global, any members and
+length) on any door:
+
+```sh
+woof fetch --source earth2-weathernext2 --cycle 2026-12-08T00 --hours 240 \
+  --member 0,1,2,3 --out wn2-0p25
+woof hex mesh-plan --global-mesh --point 44.92,-122.20 --background-km 96 \
+  --fine-dx-m 3000 --radius-km 400 --card 96gb --generate --run --source earth2-weathernext2 \
+  --cycle 2026-12-08T06 --hours 24 --earth2-input wn2-0p25 \
+  --forecast-arg=--physics-suite=hrrrv5 --out-dir wn2-zoom
+woof hex regional --source earth2-weathernext2 --cycle 2026-12-08T06 --hours 24 \
+  --earth2-input wn2-0p25 ...
+woof hex mesh-plan ... --members 0-3 --earth2-input wn2-0p25  # hex member k from model member k
+```
+
+`--card` names a measured card key (`docs/global-vr.md`); a global mesh is priced on it before it runs.
+`--members` names the members (`0-3`, `0,1`), not a count.
+`--cycle` is still the hex start; the folder must hold the inference cycle one model step
+earlier, the member, and every hour the run reads. The engine's own reuse check admits it by
+model row, initial-condition source, inference cycle, member, hours and each frame's SHA-256.
+A folder that does not hold the start is refused with what it holds against what the start
+needs; it never falls back to a new inference. A published row refuses the flag.
+
+Without the flag, a region (`regional`, `country`) from a generated row makes one forecast
+through its last boundary hour, and every hour reads it: before, each boundary hour ran an
+inference of its own, several at once on one card. Every start receipt names the generated
+member and its noise seed (`source_member`).
+
+A generated row may declare an `upper_air_donor`, as a published row does: its levels are
+appended above the model's top after the Rust export, at the model's own issue time. A ladder
+that stops at 50 hPa then starts the suites whose producer will not extrapolate above the
+first guess (hrrrv5 and the RRFS suites).
+
+### WeatherNext 2
+
+Google DeepMind's WeatherNext 2 is five rows: `earth2-weathernext2` (training run 1,
+0.25 degree), `earth2-weathernext2-model2`, `-model3`, `-model4` (runs 2 to 4) and
+`earth2-weathernext2-mini` (1 degree). The engine runs them through Hugging Face
+transformers from the pinned Hub revision, started from the ECMWF open-data IFS
+analysis and the analysis 6 h before it. Member k (0 to 999) draws its own noise from
+seed 333 + k, so hex member k of an ensemble is WeatherNext 2 member k, and every
+start receipt names both (`source_member`). The model's 13 levels stop at 50 hPa: the
+rows take the column above from NCEP GFS 0.25 degree, blended from 100 hPa
+(`upper_air_donor`, as `ifs-gfs-top`), so hrrrv5 and the RRFS suites start from them.
+Vertical velocity, 100 m wind, SST and 6 h precipitation are not read into the start;
+surface and soil come from the IFS analysis at the inference cycle. The model is experimental, a research
+model per its own card; a forecast started from it is ours, not Google's or ECMWF's.
+Every map of a run started from these rows ends its source line with the rows' `map_credit`
+("© Google LLC, © 2026 ECMWF, CC BY 4.0, modified"; "The credit a start asks for", below).
+The Cyclones checkpoints the earlier rows named are `earth2-weathernext-cyclones` and
+`-cyclones-mini` (ERA5 start, research opt-in).
+
+```sh
+woof hex mesh-plan --global-mesh --point 33.0,-91.0 --background-km 96 \
+  --fine-dx-m 3000 --radius-km 600 --card 96gb --generate --run \
+  --source earth2-weathernext2 --cycle 2026-12-08T06 --hours 24 \
+  --forecast-arg=--physics-suite=hrrrv5 --out-dir wn2-zoom
+```
+
+## The credit a start asks for
+
+Some start data and some model weights may be used freely if their owner is named where the result is shown: ECMWF open
+data, DWD's ICON, ECCC's GEM, ERA5, and the CC BY 4.0 weights (WeatherNext 2, GraphCast, GenCast, AIFS). Each such row
+carries the line for a map (`map_credit`) and the whole notice for a receipt (`attribution`). `woof hex` then puts the
+line on every picture of the run: the forecast's own maps, soundings and meteograms, ensemble maps, pictures drawn later
+by `products` or `render`, sensitivity maps and an edit set's difference maps. The notice is in the start's receipt (`init-source-receipt.json`),
+in `forecast-receipt.json` and in an export's `export-receipt.json`, under `source_credit`.
+
+A host that prints its own line sets `WOOF_HEX_SOURCE_CREDIT`; every map then carries that line instead. A start whose
+data asks for nothing (GFS, GEFS, HRRR, RRFS) adds nothing. Whoever publishes the exported numbers names the source as
+the receipt states it.
+
+| start | line on the map |
+|---|---|
+| `ifs`, `ifs-0p1`, `ifs-gfs-top`, `ifs-ens`, `aifs`, `aifs-ifs-soil`, `aifs-ens`, `hrrr-ifs` | © 2026 ECMWF, CC BY 4.0, modified |
+| `icon`, `icon-eu`, `icon-d2` | Source: Deutscher Wetterdienst, CC BY 4.0, modified |
+| `gem-hrdps`, `gem-rdps` | Data Source: Environment and Climate Change Canada |
+| `era5`, `era5-cds`, and generated starts from ERA5 whose weights ask for nothing | Contains modified Copernicus C3S information 2026 |
+| `gfs-gdex` | NCEP GFS, NSF NCAR GDEX d084001, CC BY 4.0, modified |
+| `earth2-weathernext2*` | © Google LLC, © 2026 ECMWF, CC BY 4.0, modified |
+| `earth2-graphcast-*`, `earth2-gencast-mini`, `earth2-weathernext-cyclones*` | © Google LLC, CC BY 4.0; Copernicus C3S 2026; modified |
+| `earth2-aifs*` | © ECMWF, CC BY 4.0; Copernicus C3S 2026; modified |

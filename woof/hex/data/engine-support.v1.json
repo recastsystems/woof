@@ -1,0 +1,65 @@
+{
+  "schema": "gpuwm-hex.engine-support/v1",
+  "about": "The gpuwm versions this gpuwm-hex release runs on: the installation minimum, the engines its tests and a forecast ran on (published false: a release candidate of that engine, true once it is on PyPI), and the features that need a newer engine than the minimum. hexcore.engine_pin reads this file; README.md and docs/manual/09-reference.md quote it (tests/test_engine_support.py).",
+  "install_minimum": "3.0.14",
+  "supported": [
+    {
+      "version": "3.0.14",
+      "published": true
+    },
+    {
+      "version": "3.0.15",
+      "published": true
+    },
+    {
+      "version": "3.0.16",
+      "published": true
+    },
+    {
+      "version": "3.0.17",
+      "published": true
+    },
+    {
+      "version": "3.0.18",
+      "published": true
+    }
+  ],
+  "features": [
+    {
+      "id": "weathernext2-start",
+      "feature": "WeatherNext 2 and WeatherNext 2 Cyclones starts (the `earth2-weathernext2` and `earth2-weathernext-cyclones` sources)",
+      "needs": "3.0.18",
+      "older": "is refused by name before any download"
+    },
+    {
+      "id": "p3-convective-number",
+      "feature": "P3 or ISHMAEL microphysics (`mp_p3`) with a convection scheme",
+      "needs": "3.0.16",
+      "older": "is refused by name before any download"
+    },
+    {
+      "id": "gfs-v17-land-heat",
+      "feature": "`gfs_v17` land in full sun: Noah-MP's canopy resistance on the air temperature",
+      "needs": "3.0.16",
+      "older": "runs NOAA's land code as written: short vegetation on dry afternoon land can reach 60 to 85 C skin (docs/gfs-v17.md)"
+    },
+    {
+      "id": "ensemble-percentiles",
+      "feature": "Ensemble percentile and gust maps (`--ensemble-percentiles`)",
+      "needs": "3.0.16",
+      "older": "draws the other ensemble maps, and the receipt says why the percentiles are absent; `--ensemble-percentiles-only` is refused"
+    },
+    {
+      "id": "icon-ruc-soil",
+      "feature": "ICON, ICON-EU and ICON-D2 starts on a suite with the RUC land surface (`rrfs_v2_dev`, `hrrrv5`)",
+      "needs": "3.0.15",
+      "older": "is refused by name before any download"
+    },
+    {
+      "id": "roster-patterns",
+      "feature": "`eofK` members in a zoom roster",
+      "needs": "3.0.15",
+      "older": "is refused by name; a member number works"
+    }
+  ]
+}

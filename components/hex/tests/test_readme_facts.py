@@ -94,7 +94,7 @@ def test_the_repository_front_page_states_this_version():
 
 @pytest.mark.parametrize("page", ["README.md", "docs/global-door.md", "docs/manual/10-whats-new-0.4.md"])
 def test_no_page_offers_the_retired_spectral_package(page):
-    assert "woof global" not in (ROOT / page).read_text(encoding="utf-8")
+    assert "gpuwm-global" not in (ROOT / page).read_text(encoding="utf-8")
 
 
 def _figures(text):
@@ -201,3 +201,44 @@ def test_the_repository_front_page_is_the_long_description():
     if not FRONT.is_file():
         pytest.skip("the repository front page is not part of an installed or sdist tree")
     assert FRONT.read_text(encoding="utf-8") == _as_front_page(README.read_text(encoding="utf-8"))
+
+
+def test_zoom_roster_documents_donor_and_selector_requirements():
+    guide = (ROOT / "docs/zoom-roster.md").read_text(encoding="utf-8")
+    assert "REFS cannot supply a global donor" in guide
+    assert "woof 3.0.14" in guide and "woof.ensemble.roster.select_members" in guide
+    assert "--from-last-hour" in guide
+
+
+def test_release_distinguishes_inside_and_outside_and_water_cells():
+    entry = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## 0.7.7\n", 1)[1].split("\n## ", 1)[0]
+    assert "hrrr-gefs --outside-member" in entry
+    assert "refs-gefs --member" in entry
+    assert "without an inside member" in entry
+    for page in (README, FRONT):
+        if page.is_file() and "New in 0.7.7:" in page.read_text(encoding="utf-8"):
+            line = next(x for x in page.read_text(encoding="utf-8").splitlines() if "New in 0.7.7:" in x)
+            assert "inland open water" in line and "ocean" in line
+            assert "anywhere" not in line
+
+
+def test_public_option_index_matches_parser():
+    import argparse
+    from woof.hex.cli import build_parser
+
+    def entries(parser, prefix):
+        flags = sorted(flag for a in parser._actions for flag in a.option_strings if flag not in ("-h", "--help"))
+        if flags:
+            yield prefix, flags
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for key, child in sorted(action.choices.items()):
+                    yield from entries(child, f"{prefix} {key}")
+
+    index = ROOT / "docs/cli-options.md"
+    assert index.is_file()
+    actual = {}
+    for block in index.read_text(encoding="utf-8").split("\n## ")[1:]:
+        name, flags = block.strip().split("\n", 1)
+        actual[name.strip("`")] = re.findall(r"`(-[^ `]+)`", flags)
+    assert actual == dict(entries(build_parser(), "woof hex"))

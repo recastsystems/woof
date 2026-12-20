@@ -1,4 +1,4 @@
-"""The MPAS route's tracker frame carries the setup targets' fields (owner run run_51882d2a2a758db6: "qv not found")."""
+"""The MPAS route's tracker frame carries the setup targets' fields (a recorded run: "qv not found")."""
 import numpy as np
 
 from woof.hex.mpasphys.moving_v842 import scalar_column

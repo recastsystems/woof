@@ -33,6 +33,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from conftest import requires_gpu
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = Path(os.environ.get("WOOF_TEST_WRF74_BUNDLE",
@@ -41,13 +42,6 @@ BUNDLE = Path(os.environ.get("WOOF_TEST_WRF74_BUNDLE",
 requires_bundle = pytest.mark.skipif(
     not (BUNDLE / "era5_grib/era5_19740403.grb").is_file(),
     reason="read-only 1974 reference bundle is absent")
-
-cp = pytest.importorskip("cupy")
-try:
-    _HAS_GPU = cp.cuda.runtime.getDeviceCount() > 0
-except Exception:                                    # pragma: no cover
-    _HAS_GPU = False
-requires_gpu = pytest.mark.skipif(not _HAS_GPU, reason="no CUDA GPU")
 
 LEGACY_TOML = REPO_ROOT / "configs" / "real74_d01_rrtmg_legacy.toml"
 

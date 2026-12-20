@@ -2,7 +2,7 @@
   "alignment_receipt": {
     "binding": "physical_analysis_surface",
     "broadcast_primary_valid_times": [
-      "2026-08-17T06:00:00"
+      "2026-12-19T18:00:00"
     ],
     "coordinate_match": "exact_equivalent_contiguous_subset",
     "donor_member": null,
@@ -11,22 +11,28 @@
       1440
     ],
     "donor_source_cycles": [
-      "2026-08-17T00:00:00"
+      "2026-12-19T12:00:00"
     ],
     "donor_valid_times": [
-      "2026-08-17T00:00:00"
+      "2026-12-19T12:00:00"
     ],
     "field_subset_sha256": {
       "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
-      "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
-      "soil_temperature": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
-      "specific_humidity_2m": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
+      "sea_ice_fraction": "9244001219cb06dbb78c03f6c85a8a120df56d30e611034eec833173f15109b3",
+      "skin_temperature": "9407a5e49d00fbe32f665df6455f06139c7d5729a3474578ac9a4bd9891dada1",
+      "snow_depth": "f4e5935295da29bb16d7dc6f0088f09faf839615a4b5fad307a185f08a3d7601",
+      "snow_water_equivalent": "c5f981de1a476c40fa95a11efab9310d825ac6f65496684fe9a5caa8e529d208",
+      "soil_temperature": "5316cdbf0da9f6a7e30ded3d01a459574d98640824f41df9f9bff7b36a7046e4",
+      "specific_humidity_2m": "569fdaa0136ae2b4e642f956ca372788b8bdda7ccf88fc0de08706ea43b9933b",
       "terrain_height": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd",
-      "volumetric_soil_moisture": "d80d5029d2ec35120417fd58b972c0102ffd77ca62f8488a5c0f9beb37c2dec0"
+      "volumetric_soil_moisture": "67c171dfdce54d4ba01bb0c83dce646aec231608bda80a70649f8c84b06f86f1"
     },
     "fields": [
       "land_fraction",
+      "sea_ice_fraction",
       "skin_temperature",
+      "snow_depth",
+      "snow_water_equivalent",
       "soil_temperature",
       "specific_humidity_2m",
       "terrain_height",
@@ -43,7 +49,7 @@
       1439
     ],
     "matched_primary_valid_times": [
-      "2026-08-17T00:00:00"
+      "2026-12-19T12:00:00"
     ],
     "primary_shape": [
       721,
@@ -56,14 +62,14 @@
   },
   "composition": {
     "name": "rw-wps-aigfs-gdas-hybrid-grib2.composition.json",
-    "sha256": "e11db42390a6b1f08b2edcd7d25e4574dc5be74021748e65c3c7b1115c34d07c"
+    "sha256": "ebdab1be2dca0ea0f071178bdabd180a20aa12fc2410bd1583e7eb7db7f822ae"
   },
   "contributing_sources": [
     {
       "alignment": {
         "binding": "physical_analysis_surface",
         "broadcast_primary_valid_times": [
-          "2026-08-17T06:00:00"
+          "2026-12-19T18:00:00"
         ],
         "coordinate_match": "exact_equivalent_contiguous_subset",
         "donor_member": null,
@@ -72,22 +78,28 @@
           1440
         ],
         "donor_source_cycles": [
-          "2026-08-17T00:00:00"
+          "2026-12-19T12:00:00"
         ],
         "donor_valid_times": [
-          "2026-08-17T00:00:00"
+          "2026-12-19T12:00:00"
         ],
         "field_subset_sha256": {
           "land_fraction": "95256feb77628bfefb5709d4930ce9a6cd8d9e3ac1488f730eaa6d1db1fdeede",
-          "skin_temperature": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
-          "soil_temperature": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
-          "specific_humidity_2m": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
+          "sea_ice_fraction": "9244001219cb06dbb78c03f6c85a8a120df56d30e611034eec833173f15109b3",
+          "skin_temperature": "9407a5e49d00fbe32f665df6455f06139c7d5729a3474578ac9a4bd9891dada1",
+          "snow_depth": "f4e5935295da29bb16d7dc6f0088f09faf839615a4b5fad307a185f08a3d7601",
+          "snow_water_equivalent": "c5f981de1a476c40fa95a11efab9310d825ac6f65496684fe9a5caa8e529d208",
+          "soil_temperature": "5316cdbf0da9f6a7e30ded3d01a459574d98640824f41df9f9bff7b36a7046e4",
+          "specific_humidity_2m": "569fdaa0136ae2b4e642f956ca372788b8bdda7ccf88fc0de08706ea43b9933b",
           "terrain_height": "c4d1b51b58194bef3b548ff90a06282303b76c69a36790b29e1ec97e0596aabd",
-          "volumetric_soil_moisture": "d80d5029d2ec35120417fd58b972c0102ffd77ca62f8488a5c0f9beb37c2dec0"
+          "volumetric_soil_moisture": "67c171dfdce54d4ba01bb0c83dce646aec231608bda80a70649f8c84b06f86f1"
         },
         "fields": [
           "land_fraction",
+          "sea_ice_fraction",
           "skin_temperature",
+          "snow_depth",
+          "snow_water_equivalent",
           "soil_temperature",
           "specific_humidity_2m",
           "terrain_height",
@@ -104,7 +116,7 @@
           1439
         ],
         "matched_primary_valid_times": [
-          "2026-08-17T00:00:00"
+          "2026-12-19T12:00:00"
         ],
         "primary_shape": [
           721,
@@ -118,13 +130,16 @@
       "binding": "physical_analysis_surface",
       "data": [
         {
-          "path": "gdas.t00z.pgrb2.0p25.f000",
-          "sha256": "ac6c46956358af5fa7e525761c4f36cdce3524f98e825f335ccfc81c779b9f52"
+          "path": "gdas.20261219.t12z.pgrb2.0p25.f000",
+          "sha256": "2fd13028361c84dbb98c3f85994ee001b9b499166d0d261ff050a3a45cdaecd8"
         }
       ],
       "fields": [
         "land_fraction",
+        "sea_ice_fraction",
         "skin_temperature",
+        "snow_depth",
+        "snow_water_equivalent",
         "soil_temperature",
         "specific_humidity_2m",
         "terrain_height",
@@ -132,11 +147,11 @@
       ],
       "mapping": {
         "path": "rw-wps-gdas-pgrb2-donor.mapping.json",
-        "sha256": "35e0d4e2895b38a2702952fabc97fb9f53594b41dbb2d511e39a13458f72f8cf"
+        "sha256": "588c943fa7ec42eddd823fdb82d23e6b06e44c07b9b51ef6300706b40b9e79dd"
       },
       "provenance": {
         "path": "rw-wps-aigfs-gdas-hybrid-grib2.provenance.json",
-        "sha256": "72299bca17576bce3a0bedfe846806dbde31d126781d4d3ebaafb9dbf78318ed"
+        "sha256": "2038194bd7f0b65f34cd0c9c8ef3d23c2103fd50a244aa5bcbcb3c3780c2134a"
       },
       "source_id": "gdas-pgrb2-0p25-analysis-donor-grib2-native"
     }
@@ -169,7 +184,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "6e9d1a1bd99d8985d472ab64be0df6fee2c879ed65623daf8d845b01df971ede",
+          "sha256": "957a7c1aa953b52faa8f254a91584c8873c67a97c712d5a9330633fa13b22342",
           "shape": [
             721,
             1440
@@ -185,7 +200,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "823edaa73823e61ae2b2e50ce8afeceaae029adb5f4d500da416deddb433aa33",
+          "sha256": "89febb1ec15ad9ca36655412cfe6368f7018eb061caffeb31caa53a5f32053d1",
           "shape": [
             13,
             721,
@@ -201,7 +216,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "dd86a4fca0bdd2327fc199acc63ef7a473745d69218cb803fffab3430e40eb56",
+          "sha256": "6bdffeb4e30ea3e5b982c623f641f6c2d29431e26ede8f6232fb6793b70d173c",
           "shape": [
             721,
             1440
@@ -217,7 +232,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "f194d770409d797ea0acf6aef32f01f33a8122f2d87decf98107d6062cc6f01a",
+          "sha256": "62ee09fe814622da2095424e612738666f43a7887d2177dc8cd8d2cbdc5ede63",
           "shape": [
             13,
             721,
@@ -233,7 +248,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "ebc3494ac8aec8e29f00aaab09fb09be3aa4713b8648b4d58c168f9e17b48d9b",
+          "sha256": "57b2e88e85ac4b2c5e843e6dfd996f7a8159d6144d11eea3b5ca82191b8fc9bb",
           "shape": [
             721,
             1440
@@ -249,7 +264,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "8d8e1ea4216846927689e1c97a20adba49dc99a248a9f806c114d6c822bdb3a0",
+          "sha256": "412f82ccacd233746673b91a4024772a92fc08a42bb77514d5b3131a05cefa90",
           "shape": [
             13,
             721,
@@ -281,7 +296,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "df44ea39cbd8aec601e183585a253c6d1d35f43dab9cfd276e70525e083c1144",
+          "sha256": "14a586354812ea6b8398d9c0b89035d21679c5da9b8ac1869bd66b11bf78f078",
           "shape": [
             13,
             721,
@@ -297,13 +312,28 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "dff8641d61c0416b4a8ae018d2c68a40853ba81faf62d1d24fed846b63a3ff89",
+          "sha256": "936f9149da4ae4cb6f0a9a66999229f8adae5803a79be259af87d01e13e881f8",
           "shape": [
             721,
             1440
           ],
           "staggering": "none",
           "units": "m s-1"
+        },
+        "sea_ice_fraction": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "9244001219cb06dbb78c03f6c85a8a120df56d30e611034eec833173f15109b3",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "1"
         },
         "skin_temperature": {
           "axes": [
@@ -312,13 +342,43 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
+          "sha256": "9407a5e49d00fbe32f665df6455f06139c7d5729a3474578ac9a4bd9891dada1",
           "shape": [
             721,
             1440
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "f4e5935295da29bb16d7dc6f0088f09faf839615a4b5fad307a185f08a3d7601",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "c5f981de1a476c40fa95a11efab9310d825ac6f65496684fe9a5caa8e529d208",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
         },
         "soil_temperature": {
           "axes": [
@@ -327,8 +387,8 @@
             "x"
           ],
           "location": "soil",
-          "missing_count": 2268556,
-          "sha256": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
+          "missing_count": 2257480,
+          "sha256": "5316cdbf0da9f6a7e30ded3d01a459574d98640824f41df9f9bff7b36a7046e4",
           "shape": [
             4,
             721,
@@ -345,7 +405,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "0305cea23f7da92f22fbbf9298b4508147d561bc810bdcf937ddfbb9a3d65366",
+          "sha256": "627b9b4bd592e4fdf3f0eef44211ca8ab2fff43fb01ed963321df76448e5da81",
           "shape": [
             13,
             721,
@@ -361,7 +421,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
+          "sha256": "569fdaa0136ae2b4e642f956ca372788b8bdda7ccf88fc0de08706ea43b9933b",
           "shape": [
             721,
             1440
@@ -376,7 +436,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "d5a8a12fbc89bbe924886eaa9224c238fda78c9dcb6118bf895d46f9fdf8a3f5",
+          "sha256": "8b61cb19a348de9d6adcc24d8226e3259a9ecc4e1d138b4139d1437ddd399baa",
           "shape": [
             721,
             1440
@@ -407,7 +467,7 @@
           ],
           "location": "soil",
           "missing_count": 2748980,
-          "sha256": "d80d5029d2ec35120417fd58b972c0102ffd77ca62f8488a5c0f9beb37c2dec0",
+          "sha256": "67c171dfdce54d4ba01bb0c83dce646aec231608bda80a70649f8c84b06f86f1",
           "shape": [
             4,
             721,
@@ -420,24 +480,24 @@
       "grid_fingerprint": "f391584a7d270a121a9f1b19cb91a2c521d995050945ad074a3cd716403d522e",
       "inputs": [
         {
-          "name": "NOMADS.aigfs.t00z.pres.f000.grib2",
-          "sha256": "392a523fdd53464cc260cfab849238a1a97addb71046f1c6c542ef1a0c8d1e0e"
+          "name": "aigfs.20261219.t12z.pres.f000.grib2",
+          "sha256": "9365348fffb3cb0528d7ac5d4d27cc743894666e30ebf07704773d6b2e1361cb"
         },
         {
-          "name": "NOMADS.aigfs.t00z.pres.f006.grib2",
-          "sha256": "7af5ae6c9c197153a294343a768a66dcd8b519a42f35e0d39daad9b6ac0f0529"
+          "name": "aigfs.20261219.t12z.pres.f006.grib2",
+          "sha256": "8cfa31d5a0267645622303cfd20a20f70fa10fa6e1fb59daa1b341160d42f616"
         },
         {
-          "name": "NOMADS.aigfs.t00z.sfc.f000.grib2",
-          "sha256": "5e265d53734faaa9787820c9a9b15046e1d64bef8ada23d819b7a833d621df31"
+          "name": "aigfs.20261219.t12z.sfc.f000.grib2",
+          "sha256": "cff53209441ddeca05d330bbc36df59a2dc38077b3b5ab1ff830f3e041848018"
         },
         {
-          "name": "NOMADS.aigfs.t00z.sfc.f006.grib2",
-          "sha256": "5f0a1d36da5d99c66059b3023dae86566ba10131c1c29c9b279599470b10ec46"
+          "name": "aigfs.20261219.t12z.sfc.f006.grib2",
+          "sha256": "883d7fdefee4f82be2a6a5d44770a5b42d4b4aac50f44d86420270ba724781cd"
         },
         {
-          "name": "gdas.t00z.pgrb2.0p25.f000",
-          "sha256": "ac6c46956358af5fa7e525761c4f36cdce3524f98e825f335ccfc81c779b9f52"
+          "name": "gdas.20261219.t12z.pgrb2.0p25.f000",
+          "sha256": "2fd13028361c84dbb98c3f85994ee001b9b499166d0d261ff050a3a45cdaecd8"
         }
       ],
       "latitude": {
@@ -449,9 +509,9 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "49b4ba6a91a5cb85a409bc96afd1c6d5c66a9e8d3cb38abcd342b4aea75661be",
-      "source_cycle": "2026-08-17T00:00:00",
-      "valid_time": "2026-08-17T00:00:00",
+      "portable_header_sha256": "e41f8c4b37f664b50a7a0f892e0c300a6dff6824eb01dc68c488454d7a9edc45",
+      "source_cycle": "2026-12-19T12:00:00",
+      "valid_time": "2026-12-19T12:00:00",
       "vertical": {
         "count": 13,
         "sha256": "fe917f7665f580addd44c7538b7a461cef67aa0564c17b5d8fe7e320740db913"
@@ -485,7 +545,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "7881b0cb798c3f2ac2bef0954ac905abb085767cfb70fc578f11958061ae593e",
+          "sha256": "751d172be8b00c04931d0fd21c64f5dc04b978d32f4386e401149aa18cc6c5bc",
           "shape": [
             721,
             1440
@@ -501,7 +561,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "ffbf75c4353cb919f3727d89901856ebd386c1afec0fa5ba5a92547fedc3a4f2",
+          "sha256": "67c2c204f41a0bf133763aa45874ea704326bcb395764f56af0a2c8284df8fac",
           "shape": [
             13,
             721,
@@ -517,7 +577,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "324bbceab8010b6714c9132b086cd111ef35853b5d40cadf4a51a6becb6ea645",
+          "sha256": "10e0f9868da59c389f066fb9bbcc1ae08b60a9cfccac8c208daa622d5aac0d9f",
           "shape": [
             721,
             1440
@@ -533,7 +593,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "02fa60346dac8d6221e07eff7089cb75eb76a6e4ddb86330f3a53b2d46e6ae08",
+          "sha256": "f6272ff2aab104156a54bf5518e6c19ea42ac0155b337aaed287aa096f4e375d",
           "shape": [
             13,
             721,
@@ -549,7 +609,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "038fff03edb6f5971239ae2b8acd6490baf6d7ac398c290724ca7722d8e6e66c",
+          "sha256": "c33572afe6f316c968ecfee63e8d84b03250f99d44563ac517ec716d8be74de0",
           "shape": [
             721,
             1440
@@ -565,7 +625,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "a46f24be20f38e4fa8a09f4a5638507406b9e864d6c95f075fcf159611c3b4f3",
+          "sha256": "98546a339c1a26e8054a235d21e77d9fa1b3166506c112b7bb6ec872dbbb4afb",
           "shape": [
             13,
             721,
@@ -597,7 +657,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "cb7a2bef3490ecb0f80d636f95b5b235c59f2fa954b01be829726fcf9872865a",
+          "sha256": "1c7d903a43a96de810b9ab520009c306501f7fd7d9543ef95f1dfac702077878",
           "shape": [
             13,
             721,
@@ -613,13 +673,28 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "cbd36941cea1f6a259f7783c3a385b6e399c7cea959ff8d2cba05b719de50c48",
+          "sha256": "e40c16439f1b6ecbaf544aa23a9caf42b323bd050ca008fd90ad6b12e19b7ed9",
           "shape": [
             721,
             1440
           ],
           "staggering": "none",
           "units": "m s-1"
+        },
+        "sea_ice_fraction": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "9244001219cb06dbb78c03f6c85a8a120df56d30e611034eec833173f15109b3",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "1"
         },
         "skin_temperature": {
           "axes": [
@@ -628,13 +703,43 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "43f47990a51cc2bc46b6db413abe65ce9fb6faa9d47f06743f90e4b526ffa367",
+          "sha256": "9407a5e49d00fbe32f665df6455f06139c7d5729a3474578ac9a4bd9891dada1",
           "shape": [
             721,
             1440
           ],
           "staggering": "none",
           "units": "K"
+        },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "f4e5935295da29bb16d7dc6f0088f09faf839615a4b5fad307a185f08a3d7601",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "c5f981de1a476c40fa95a11efab9310d825ac6f65496684fe9a5caa8e529d208",
+          "shape": [
+            721,
+            1440
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
         },
         "soil_temperature": {
           "axes": [
@@ -643,8 +748,8 @@
             "x"
           ],
           "location": "soil",
-          "missing_count": 2268556,
-          "sha256": "7e164708afce4c337a901c42f3742bddbcaea3ad2d687e02d0ebc8744ffad751",
+          "missing_count": 2257480,
+          "sha256": "5316cdbf0da9f6a7e30ded3d01a459574d98640824f41df9f9bff7b36a7046e4",
           "shape": [
             4,
             721,
@@ -661,7 +766,7 @@
           ],
           "location": "mass",
           "missing_count": 0,
-          "sha256": "831cc22bbf554a50ddffb0c3ed71464e9f3ec876658f15d36df143c209c141be",
+          "sha256": "3cbeda02fc395dff3e04733f65a722a2c197048222d30ec55773607119e693f5",
           "shape": [
             13,
             721,
@@ -677,7 +782,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "3cfee18143c941728fd3119441c1dcf39801af0021a766c920b9a70c8af056d9",
+          "sha256": "569fdaa0136ae2b4e642f956ca372788b8bdda7ccf88fc0de08706ea43b9933b",
           "shape": [
             721,
             1440
@@ -692,7 +797,7 @@
           ],
           "location": "surface",
           "missing_count": 0,
-          "sha256": "d9d1f1c9207ed24c1eaebc800931c448a1775c0e10cfcd7c3d70b55d33e631ab",
+          "sha256": "ecc01965c197aed1a8c8c33c9edef79b9028b58e6859a17e2a16678d6ffd24a9",
           "shape": [
             721,
             1440
@@ -723,7 +828,7 @@
           ],
           "location": "soil",
           "missing_count": 2748980,
-          "sha256": "d80d5029d2ec35120417fd58b972c0102ffd77ca62f8488a5c0f9beb37c2dec0",
+          "sha256": "67c171dfdce54d4ba01bb0c83dce646aec231608bda80a70649f8c84b06f86f1",
           "shape": [
             4,
             721,
@@ -736,24 +841,24 @@
       "grid_fingerprint": "f391584a7d270a121a9f1b19cb91a2c521d995050945ad074a3cd716403d522e",
       "inputs": [
         {
-          "name": "NOMADS.aigfs.t00z.pres.f000.grib2",
-          "sha256": "392a523fdd53464cc260cfab849238a1a97addb71046f1c6c542ef1a0c8d1e0e"
+          "name": "aigfs.20261219.t12z.pres.f000.grib2",
+          "sha256": "9365348fffb3cb0528d7ac5d4d27cc743894666e30ebf07704773d6b2e1361cb"
         },
         {
-          "name": "NOMADS.aigfs.t00z.pres.f006.grib2",
-          "sha256": "7af5ae6c9c197153a294343a768a66dcd8b519a42f35e0d39daad9b6ac0f0529"
+          "name": "aigfs.20261219.t12z.pres.f006.grib2",
+          "sha256": "8cfa31d5a0267645622303cfd20a20f70fa10fa6e1fb59daa1b341160d42f616"
         },
         {
-          "name": "NOMADS.aigfs.t00z.sfc.f000.grib2",
-          "sha256": "5e265d53734faaa9787820c9a9b15046e1d64bef8ada23d819b7a833d621df31"
+          "name": "aigfs.20261219.t12z.sfc.f000.grib2",
+          "sha256": "cff53209441ddeca05d330bbc36df59a2dc38077b3b5ab1ff830f3e041848018"
         },
         {
-          "name": "NOMADS.aigfs.t00z.sfc.f006.grib2",
-          "sha256": "5f0a1d36da5d99c66059b3023dae86566ba10131c1c29c9b279599470b10ec46"
+          "name": "aigfs.20261219.t12z.sfc.f006.grib2",
+          "sha256": "883d7fdefee4f82be2a6a5d44770a5b42d4b4aac50f44d86420270ba724781cd"
         },
         {
-          "name": "gdas.t00z.pgrb2.0p25.f000",
-          "sha256": "ac6c46956358af5fa7e525761c4f36cdce3524f98e825f335ccfc81c779b9f52"
+          "name": "gdas.20261219.t12z.pgrb2.0p25.f000",
+          "sha256": "2fd13028361c84dbb98c3f85994ee001b9b499166d0d261ff050a3a45cdaecd8"
         }
       ],
       "latitude": {
@@ -765,9 +870,9 @@
         "sha256": "71b86113b1a966c6fc5962ec9be7ee8c26cf759621bf1f424f5b0c79a7f8d5ea"
       },
       "member": null,
-      "portable_header_sha256": "7cb07f5104ee1cc29614be244887e3c23609529073aade845bedd7eea7973b49",
-      "source_cycle": "2026-08-17T00:00:00",
-      "valid_time": "2026-08-17T06:00:00",
+      "portable_header_sha256": "b4b7796651b64db79e4bdccb356e5625e4c421ba35a52aebc599995a5398a75d",
+      "source_cycle": "2026-12-19T12:00:00",
+      "valid_time": "2026-12-19T18:00:00",
       "vertical": {
         "count": 13,
         "sha256": "fe917f7665f580addd44c7538b7a461cef67aa0564c17b5d8fe7e320740db913"
@@ -779,7 +884,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-    "sha256": "64cab09660beffc3b4cd35a8fc7a711e35c3034bfe930362c72a3ef68581a320"
+    "sha256": "50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5"
   },
   "measured_on": {
     "machine": "x86_64",
@@ -948,13 +1053,13 @@
   "source": "aigfs",
   "terrain_data": [
     {
-      "name": "gdas.t00z.pgrb2.0p25.f000",
-      "sha256": "ac6c46956358af5fa7e525761c4f36cdce3524f98e825f335ccfc81c779b9f52"
+      "name": "gdas.20261219.t12z.pgrb2.0p25.f000",
+      "sha256": "2fd13028361c84dbb98c3f85994ee001b9b499166d0d261ff050a3a45cdaecd8"
     }
   ],
   "terrain_provenance": {
     "name": "rw-wps-aigfs-gdas-hybrid-grib2.provenance.json",
-    "sha256": "72299bca17576bce3a0bedfe846806dbde31d126781d4d3ebaafb9dbf78318ed"
+    "sha256": "2038194bd7f0b65f34cd0c9c8ef3d23c2103fd50a244aa5bcbcb3c3780c2134a"
   },
   "verdict": "COMPOSED"
 }

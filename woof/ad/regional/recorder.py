@@ -10,19 +10,23 @@ reverse sweep runs the closures last in, first out.
 
 Adjoint kernels run in float64 over the float32 forward (``AD_REAL=double``),
 so they linearise a float64 evaluation of each float32 kernel at the inputs
-the engine really used.
+the engine really used.  With ``precision="f32"`` (``woof.ad.regional.precision``;
+experimental, opt-in) the gradient buffers and the adjoint kernels are float32
+instead, except the kernels that module names.
 
 A kernel with no adjoint handler stops the window, naming the kernel
 (:class:`RefusedKernel`): nothing is run forward without its derivative.
 """
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from typing import Callable
 
 import numpy as np
 
+from woof.ad.regional import precision as _precision
 from woof.ad.regional.suite import RADIATION_CALL_PREFIX, no_handler_message
 
 try:  # the recorder runs on a card; its tables are read without one
@@ -354,7 +358,7 @@ class _DirectGradMap(dict):
     """A launch adjoint's ``grads_in``: each input's own gradient buffer, written in place.
 
     An input whose buffer no other argument of the launch shares, and whose gradient view is
-    C-contiguous, is handed the registry's float64 view of its buffer (``Recorder._gview``)
+    C-contiguous, is handed the registry's own view of its buffer (``Recorder._gview``)
     the first time the handler asks for it, so the handler's ``+=`` lands in the registry
     directly, with no zero-filled temporary and no add after the handler.  Any other input,
     and any entry the handler replaces, gets a zero-filled buffer added in by :meth:`flush`.
@@ -396,7 +400,7 @@ class _DirectGradMap(dict):
         if idx in self._direct_ok:
             g = self._direct_used[idx] = self._rec._gview(r)
             return g
-        g = self._fallback[idx] = cp.zeros(r.shape, dtype=cp.float64)
+        g = self._fallback[idx] = cp.zeros(r.shape, dtype=self._rec.grad_dtype)
         return g
 
     def __getitem__(self, idx):
@@ -439,14 +443,55 @@ extern "C" __global__ void det_sum_f64(const double* __restrict__ inp, double* _
 }
 """
 
+#: The float32 sum: the same fixed order, each addition's rounding error carried in a second word
+#: (Knuth's two-sum, no fused multiply-add), so a long sum loses no more than its last rounding.
+_DET_SUM_F32_SRC = r"""
+extern "C" __global__ void det_sum_f32(const float* __restrict__ inp, float* __restrict__ out,
+                                       int outer, int reduce_n, int inner)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    int total = outer * inner;
+    if (idx >= total) return;
+    int o = idx / inner;
+    int i = idx - o * inner;
+    const float* base = inp + (long long)o * reduce_n * inner + i;
+    float acc = 0.0f, err = 0.0f;
+    for (int r = 0; r < reduce_n; ++r) {
+        float x = base[(long long)r * inner];
+        float s = __fadd_rn(acc, x);
+        float bb = __fsub_rn(s, acc);
+        err = __fadd_rn(err, __fadd_rn(__fsub_rn(acc, __fsub_rn(s, bb)), __fsub_rn(x, bb)));
+        acc = s;
+    }
+    out[idx] = __fadd_rn(acc, err);
+}
+"""
 
-_DET_SUM_KERNEL = None
+
+_DET_SUM_KERNELS: dict = {}
+
+
+def _det_sum_kernel(single: bool):
+    name = "det_sum_f32" if single else "det_sum_f64"
+    fn = _DET_SUM_KERNELS.get(name)
+    if fn is None:
+        from woof.certify.kernel_manifest import record_module
+        src = _DET_SUM_F32_SRC if single else _DET_SUM_SRC
+        mod = cp.RawModule(code=src, options=())
+        mod.compile()
+        record_module("woof.ad.regional:det_sum" + (":f32" if single else ""), source=src, options=(), module=mod)
+        fn = _DET_SUM_KERNELS[name] = mod.get_function(name)
+    return fn
 
 
 def det_sum_axis(arr: cp.ndarray, axis: int, keepdims: bool = False) -> cp.ndarray:
-    """Float64 sum along one axis in a fixed order (one thread per output, no atomics)."""
-    global _DET_SUM_KERNEL
-    a = cp.ascontiguousarray(arr.astype(cp.float64, copy=False))
+    """Sum along one axis in a fixed order (one thread per output, no atomics).
+
+    The sum is float64, or float32 of a float32 array while the derivative runs
+    in single precision (``woof.ad.regional.precision``).
+    """
+    dtype = _precision.W.dtype
+    a = cp.ascontiguousarray(arr.astype(dtype, copy=False))
     ax = axis if axis >= 0 else a.ndim + axis
     outer = 1
     for s in a.shape[:ax]:
@@ -458,17 +503,11 @@ def det_sum_axis(arr: cp.ndarray, axis: int, keepdims: bool = False) -> cp.ndarr
     out_shape = (tuple(1 if i == ax else s for i, s in enumerate(a.shape)) if keepdims
                  else a.shape[:ax] + a.shape[ax + 1:])
     if outer * inner == 0:
-        return cp.zeros(out_shape, dtype=cp.float64)
-    if _DET_SUM_KERNEL is None:
-        from woof.certify.kernel_manifest import record_module
-        mod = cp.RawModule(code=_DET_SUM_SRC, options=())
-        mod.compile()
-        record_module("woof.ad.regional:det_sum", source=_DET_SUM_SRC, options=(), module=mod)
-        _DET_SUM_KERNEL = mod.get_function("det_sum_f64")
-    out = cp.empty(outer * inner, dtype=cp.float64)
+        return cp.zeros(out_shape, dtype=dtype)
+    out = cp.empty(outer * inner, dtype=dtype)
     total = outer * inner
-    _DET_SUM_KERNEL(((total + 255) // 256,), (256,),
-                    (a, out, np.int32(outer), np.int32(reduce_n), np.int32(inner)))
+    _det_sum_kernel(dtype == np.float32)(((total + 255) // 256,), (256,),
+                                         (a, out, np.int32(outer), np.int32(reduce_n), np.int32(inner)))
     return out.reshape(out_shape)
 
 
@@ -485,6 +524,43 @@ def _module_name(module_key: str) -> str:
     return key.split("+", 1)[0]
 
 
+# Module-qualified output-only launches.  Keep the arity and every writable
+# pointer together.  A new signature or a live output must fail closed.
+DIAGNOSTIC_OUTPUTS = {
+    "gsd_diagnostics::gsd_prepare": (22, (13, 14, 15, 16, 17)),
+    "gsd_diagnostics::gsd_columns": (58, tuple(range(28, 51))),
+    "gsd_diagnostics::gsd_lightning3": (6, (2,)),
+    "gsd_diagnostics::gsd_reflectivity": (12, (0, 5, 6, 7)),
+    "gsd_diagnostics::gsd_hail_probe": (3, (1,)),
+    "gsd_helicity::gsd_vorticity": (20, (16,)),
+    "gsd_helicity::gsd_uh_columns": (13, (6, 7)),
+    "gsd_helicity::gsd_uh_fold": (6, (2, 3)),
+    "gsd_helicity::gsd_vorticity_fold": (12, (5, 6, 7)),
+    "uh_diag::uh_columns": (23, (18, 19)),
+    "uh_diag::uh_smooth_max": (5, (2,)),
+    "output_diagnostics::precipitation_buckets": (11, (5, 6, 7, 8)),
+    "output_diagnostics::native_precipitation_buckets": (13, (5, 6, 7, 8)),
+    "refl::refl10cm_morrison_column": (20, (16,)),
+    "refl::refl10cm_thompson_column": (18, (14,)),
+    "refl::refl10cm_kessler_cell": (6, (4,)),
+    "refl::refl10cm_wsm6_column": (18, (14,)),
+    "nssl2_diagnostics::nssl2_radardd02": (17, (14,)),
+    "nssl2_diagnostics_default::nssl2_radardd02": (17, (14,)),
+    "lin_refl::refl10cm_lin_column": (18, (14,)),
+    "gsfcgce_refl::gsfcgce_refl_column": (30, (26,)),
+    "wdm6_refl::refl10cm_wdm6_column": (14, (10,)),
+    "morrison_aero_refl::refl10cm_morrison_aero_column": (20, (16,)),
+    "nwp_windows::nwp_windows": (20, (10,)),
+    "nwp_windows::nwp_window_resident": (30, tuple(range(12, 21))),
+    "nwp_windows::nwp_prepare": (13, (7, 8, 9)),
+    "nwp_windows::nwp_prepare_resident": (15, (9, 10, 11)),
+    "nwp_hail::nwp_hail": (28, (8, 9)),
+    "lightning::lightning_levels": (10, (9,)),
+    "lightning::lightning_patch": (15, (14,)),
+    "lightning::lightning_columns": (43, (37, 38, 39, 40, 41, 42)),
+}
+
+
 class Recorder:
     """Records a window of engine steps and runs its adjoint.
 
@@ -495,6 +571,9 @@ class Recorder:
 
     def __init__(self, handlers: dict[str, Callable], out_indices: dict[str, set[int]] | None = None):
         self.handlers = handlers
+        #: the arithmetic of this window's gradients ("f64", or "f32": woof.ad.regional.precision), set by the
+        #: session before it records; every gradient buffer has it
+        self.precision = "f64"
         self.out_indices = dict(DEFAULT_OUT_INDICES)
         if out_indices:
             self.out_indices.update(out_indices)
@@ -510,6 +589,8 @@ class Recorder:
         self._origin: dict[int, str] = {}
         self._cur_func = "state"
         self.reverse_profile: dict = {}
+        #: with ``precision="f32"``: launches whose adjoint ran in double (precision.DOUBLE_ONLY), by kernel
+        self.double_launches: dict[str, int] = {}
         self._sweep_blocked = False
         self.swept_roots = 0
         self.table_ptrs_deferred = 0
@@ -527,6 +608,10 @@ class Recorder:
         #: launch, the output indices) for the per-kernel dot test (G2)
         self.capture = False
         self.captures: dict[str, dict] = {}
+        #: keep the captured arguments in host memory (``gates.on_card`` brings a kernel's back when it is checked):
+        #: all of a 192 x 192 x 50 step's kernels at once took 24 GB of the card
+        self.capture_on_host = False
+        self._launched: dict[str, object] = {}
         #: a launch input whose bytes equal the copy kept for the same buffer at an earlier
         #: launch of this recording shares that copy instead of taking another.  Read-only
         #: fields (base state, coefficients, reference momenta, map factors) are otherwise
@@ -650,7 +735,7 @@ class Recorder:
         self._sweep_blocked = False
 
     # ------------------------------------------------------------------
-    # gradient registry (float64, one buffer per root array, views follow strides)
+    # gradient registry (one buffer per root array in the window's precision, views follow strides)
     #
     # Every root array a launch or seam names gets a buffer id the first time it is seen, and
     # its gradient is kept under that id.  The recorder holds the root itself only until the
@@ -818,31 +903,37 @@ class Recorder:
         """The static grid arrays (by root address) whose gradients no launch adjoint is handed."""
         self._const_bids = {self._bid_by_ptr[p] for p in ptrs if p in self._bid_by_ptr}
 
+    @property
+    def grad_dtype(self) -> np.dtype:
+        """The type of every gradient buffer of this window: float64, or float32 with ``precision="f32"``."""
+        return np.dtype(np.float32) if self.precision == "f32" else np.dtype(np.float64)
+
     def _gview(self, r, create: bool = True):
         g_flat = self._grad_by_id.get(r.bid)
         if g_flat is None:
             if not create:
                 return None
-            g_flat = cp.zeros(self._size_by_bid[r.bid], dtype=cp.float64)
+            g_flat = cp.zeros(self._size_by_bid[r.bid], dtype=self.grad_dtype)
             self._grad_by_id[r.bid] = g_flat
-        g_strides = tuple((st // r.itemsize) * 8 for st in r.strides)
-        return cp.ndarray(shape=r.shape, dtype=cp.float64, memptr=g_flat.data + r.elem_off * 8,
+        size = g_flat.dtype.itemsize
+        g_strides = tuple((st // r.itemsize) * size for st in r.strides)
+        return cp.ndarray(shape=r.shape, dtype=g_flat.dtype, memptr=g_flat.data + r.elem_off * size,
                           strides=g_strides)
 
     def grad_view(self, arr):
-        """The float64 gradient of ``arr``, a view with the shape, strides and offset of ``arr``."""
+        """The gradient of ``arr`` (``grad_dtype``), a view with the shape, strides and offset of ``arr``."""
         r = self.ref(arr)
         return None if r is None else self._gview(r)
 
     def grad_flat(self, root):
-        """The flat float64 gradient of a live root array, or None if it has none."""
+        """The flat gradient of a live root array, or None if it has none."""
         bid = self._bid_by_ptr.get(int(_root_array(root).data.ptr))
         return None if bid is None else self._grad_by_id.get(bid)
 
     def adopt_grad(self, root, g) -> bool:
-        """Make flat float64 ``g`` the gradient of live root array ``root`` without a copy, if
+        """Make flat ``g`` (``grad_dtype``) the gradient of live root array ``root`` without a copy, if
         ``root``'s buffer holds none yet (True) -- the gradient a checkpointed step carries back."""
-        if g.dtype != cp.float64 or not g.flags.c_contiguous:
+        if g.dtype != self.grad_dtype or not g.flags.c_contiguous:
             return False
         r = self.ref(root)
         if r is None or r.bid in self._grad_by_id or int(g.size) != self._size_by_bid[r.bid] or not r.full:
@@ -864,12 +955,12 @@ class Recorder:
         bid, elem_off, n_floats = info
         g_flat = self._grad_by_id.get(bid)
         if g_flat is None:
-            g_flat = cp.zeros(self._size_by_bid[bid], dtype=cp.float64)
+            g_flat = cp.zeros(self._size_by_bid[bid], dtype=self.grad_dtype)
             self._grad_by_id[bid] = g_flat
         return g_flat[elem_off:elem_off + n_floats]
 
     def grad_slice_by_ptr(self, ptr: int, n_floats: int):
-        """The float64 gradient words of a float32 device pointer (pointer-table kernels)."""
+        """The gradient words of a float32 device pointer (pointer-table kernels)."""
         info = self._resolve_ptr(ptr, n_floats)
         return None if info is None else self._slice(info)
 
@@ -880,7 +971,7 @@ class Recorder:
         r = self.ref(arr)
         if r is None:
             return
-        d = delta.astype(cp.float64, copy=False)
+        d = delta.astype(self.grad_dtype, copy=False)
         if (self.free_taken and r.bid not in self._grad_by_id and r.bid not in self._state_bids
                 and not bool(cp.any(d != 0.0).item())):
             # adding zeros (of either sign) to a buffer that holds none: +0.0 + 0 is +0.0, so
@@ -929,7 +1020,8 @@ class Recorder:
             # a view taken out of a temporary: once every word of the whole buffer is +0.0 it is
             # released too (a later read finds the same +0.0 words in a new buffer)
             g_flat = self._grad_by_id.get(r.bid)
-            if g_flat is not None and not bool(cp.any(g_flat.view(cp.uint64) != 0).item()):
+            if g_flat is not None and not bool(cp.any(
+                    g_flat.view(cp.uint64 if g_flat.dtype.itemsize == 8 else cp.uint32) != 0).item()):
                 del self._grad_by_id[r.bid]
         return cot
 
@@ -987,7 +1079,14 @@ class Recorder:
                 return
             self._in_hook = True
             try:
-                self._pending.append(self._before(kernel, args, kwargs))
+                module = _module_name(getattr(kernel, "module_key", ""))
+                name = f"{module}::{kernel.name}"
+                if name in DIAGNOSTIC_OUTPUTS and name not in self.handlers and kernel.name not in self.handlers:
+                    launch = args[2] if len(args) > 2 else kwargs.get("args", ())
+                    pending = self._diagnostic(kernel.name, name, launch)
+                else:
+                    pending = self._before(kernel, args, kwargs)
+                self._pending.append(pending)
             except BaseException:
                 self._in_hook = False
                 raise
@@ -996,9 +1095,45 @@ class Recorder:
         if pending is None:
             return
         try:
-            self._after(pending)
+            if pending[0] == "diagnostic":
+                _, name, outputs, guard = pending
+                for output in outputs:
+                    self.mark_written(output)
+                self.record_custom_op(name, guard)
+            else:
+                self._after(pending)
         finally:
             self._in_hook = False
+
+    def _diagnostic(self, func, name, launch):
+        arity, indices = DIAGNOSTIC_OUTPUTS[name]
+        if len(launch) != arity:
+            raise RefusedKernel(f"{name} expected {arity} arguments, got {len(launch)}")
+        self._cur_func = func
+        self.kernel_counts[func] = self.kernel_counts.get(func, 0) + 1
+        outputs = [launch[i] for i in indices]
+        refs = {i: self.ref(launch[i]) for i in indices}
+        # Integer health status and the optional packed pressure mask
+        # have no real-valued tangent. Keep invalidating their write versions.
+        for key, idx, dtype in (("lightning::lightning_columns", 42, cp.int32),
+                                ("nwp_windows::nwp_prepare_resident", 10, cp.uint32)):
+            if name == key and isinstance(launch[idx], cp.ndarray) and launch[idx].dtype == dtype:
+                del refs[idx]
+        if None in refs.values():
+            raise RefusedKernel(f"{name} requires floating point output arrays")
+
+        def guard():
+            # No input snapshots or gradient allocations. Check the specific
+            # view, including aliases and the in-place reflectivity update.
+            for i, ref in refs.items():
+                gradient = self._gview(ref, create=False)
+                if gradient is not None and bool(gradient.any()):
+                    raise RefusedKernel(
+                        f"{name} output {i} has a live derivative. "
+                        "A cost or state update using this diagnostic needs an adjoint."
+                    )
+
+        return ("diagnostic", name, outputs, guard)
 
     def _before(self, kernel, args, kwargs):
         func_name = kernel.name
@@ -1050,6 +1185,8 @@ class Recorder:
                 pre_copies[idx] = self._input_copy(a, func_name, idx=idx)
         meta = {"module_name": mod_name, "func_name": func_name, "grid": grid, "block": block,
                 "shared_mem": int(kwargs.get("shared_mem", 0))}
+        if self.capture:
+            self._launched[func_name] = kernel      # for the per-kernel checks, which launch it again
         return ("kernel", func_name, mod_name, handler, kargs_list, pre_copies, meta)
 
     def _before_held(self, func_name, mod_name, args, kwargs):
@@ -1213,6 +1350,8 @@ class Recorder:
                     pre_copies[idx] = self._input_copy(a, name, order="C", idx=idx)
         meta = {"module_name": "elementwise", "func_name": name, "in_params": in_params,
                 "out_params": out_params}
+        if self.capture:
+            self._launched[name] = functools.partial(kernel, **kwargs)      # its size, where no array says it
         return ("elementwise", name, handler, args_list, pre_copies, out_idxs, meta)
 
     def _after(self, pending):
@@ -1278,10 +1417,10 @@ class Recorder:
         mut_sorted = sorted(mut_idxs)
         if self.capture and func_name not in self.captures:
             self.captures[func_name] = {
-                "kind": "kernel", "module": mod_name, "meta": dict(meta), "outputs": mut_sorted,
+                "kind": "kernel", "launch": self._launched.get(func_name), "module": mod_name, "meta": dict(meta), "outputs": mut_sorted,
                 "floats": sorted(live_arrays), "handler": handler,
                 "keys": {i: (int(a.data.ptr), a.shape, a.strides) for i, a in live_arrays.items()},
-                "pre_args": tuple(a.copy() if isinstance(a, cp.ndarray) else a
+                "pre_args": tuple(self._captured(a) if isinstance(a, cp.ndarray) else a
                                   for a in _materialize(saved_pre_args, {}))}
         live = {idx: self.ref(a) for idx, a in live_arrays.items()}
         if unread:
@@ -1303,6 +1442,12 @@ class Recorder:
             del pre_args
 
         self.record_custom_op(f"{mod_name}::{func_name}", _bwd)
+
+    def _captured(self, a):
+        """A copy of a launch's argument for the per-kernel checks, in its own memory order."""
+        if not self.capture_on_host:
+            return a.copy(order="K")
+        return a.get(order="F" if a.flags.f_contiguous and not a.flags.c_contiguous else "C")
 
     def _take_cotangents(self, live: dict, outs) -> dict | None:
         """The cotangents of a launch's outputs, each taken (left zero), or None if none holds one.
@@ -1328,8 +1473,19 @@ class Recorder:
         return cot_out or None
 
     def _run_handler(self, handler, meta, pre_args, cot_out, live: dict, plain: bool) -> None:
+        if self.precision == "f32" and _precision.uses_double(meta["func_name"]):
+            # a kernel precision.DOUBLE_ONLY names: run in double, its cotangents and gradients converted here
+            with _precision.use("f64"):
+                grads64 = {idx: cp.zeros(r.shape, dtype=cp.float64) for idx, r in live.items()
+                           if r.bid not in self._const_bids}
+                handler(meta, pre_args, {i: c.astype(cp.float64) for i, c in cot_out.items()}, grads64)
+            self.double_launches[meta["func_name"]] = self.double_launches.get(meta["func_name"], 0) + 1
+            for idx, g in grads64.items():
+                if g is not None:
+                    self.add_grad(live[idx], g)
+            return
         if plain:
-            grads_in = {idx: cp.zeros(r.shape, dtype=cp.float64) for idx, r in live.items()}
+            grads_in = {idx: cp.zeros(r.shape, dtype=self.grad_dtype) for idx, r in live.items()}
             handler(meta, pre_args, cot_out, grads_in)
             for idx, g in grads_in.items():
                 if g is not None:
@@ -1348,9 +1504,9 @@ class Recorder:
                        if isinstance(a, cp.ndarray) and a.dtype in (cp.float32, cp.float64)}
         if self.capture and name not in self.captures:
             self.captures[name] = {
-                "kind": "elementwise", "module": "elementwise", "meta": dict(meta), "outputs": list(out_idxs),
+                "kind": "elementwise", "launch": self._launched.get(name), "module": "elementwise", "meta": dict(meta), "outputs": list(out_idxs),
                 "floats": sorted(live_arrays), "handler": handler,
-                "pre_args": tuple(a.copy() if isinstance(a, cp.ndarray) else a
+                "pre_args": tuple(self._captured(a) if isinstance(a, cp.ndarray) else a
                                   for a in _materialize(saved_pre_args, {}))}
         live = {idx: self.ref(a) for idx, a in live_arrays.items()}
         if not self.capture and name in _UNREAD_ELEMENTWISE_OUTPUTS:

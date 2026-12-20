@@ -44,8 +44,50 @@ def _prepare_model_graph(state, cfg):
         _device_tables(state.physics.noah_params, NOAH_LAYER_THICKNESS_M)
 
 
+_SELECTOR_NAMES = {1: 'DFL', 2: 'DDFI', 3: 'TDFI'}
+
+
 def initialize_tree(model, *, start_time, output_directory):
-    """Apply DFI before the forecast executor opens its initial history."""
+    """Apply DFI before the forecast executor opens its initial history.
+
+    Every forecast route that accepts ``dfi_opt`` calls this one function
+    (the domain-tree runner, the case-data route and the single-domain
+    runner).  It says what it did on stdout and, where the route publishes
+    its step log on the model (:func:`woof.progress_log.publish_step_log`),
+    as a ``dfi_initialization`` phase in ``progress.jsonl``: a filter that
+    ran is visible in the run's own record, not only in the start state.
+    """
+    import time
+    started = time.perf_counter()
+    receipts = _initialize_tree(model, start_time=start_time,
+                                output_directory=output_directory)
+    _announce(model, receipts, time.perf_counter() - started)
+    return receipts
+
+
+def _announce(model, receipts, seconds):
+    cfg = model.root.cfg.run
+    clock = model.root.clock
+    forecast_start = float(clock.ticks) / float(clock.tick_den)
+    passes = [dict(backward=bool(row.get('backward')), start=row.get('start'),
+                   stop=row.get('stop'), steps=row.get('steps'))
+              for row in receipts]
+    from woof.progress_log import model_step_log
+    model_step_log(model).phase(
+        'dfi_initialization', seconds, dfi_opt=int(cfg.dfi_opt),
+        dfi_nfilter=int(cfg.dfi_nfilter), passes=passes,
+        forecast_start_seconds=forecast_start)
+    windows = ', '.join(
+        f"{'backward' if row['backward'] else 'forward'} {row['start']} s to {row['stop']} s"
+        for row in passes)
+    print(f"digital-filter initialization: dfi_opt = {int(cfg.dfi_opt)} "
+          f"({_SELECTOR_NAMES.get(int(cfg.dfi_opt), '?')}), filter "
+          f"{int(cfg.dfi_nfilter)}, {len(passes)} pass(es): {windows}; the "
+          f"forecast starts from the filtered state at +{forecast_start:g} s; "
+          f"{seconds:.1f} s", flush=True)
+
+
+def _initialize_tree(model, *, start_time, output_directory):
     root = model.root
     cfg = root.cfg.run
     if root.children:
@@ -75,6 +117,34 @@ def initialize_tree(model, *, start_time, output_directory):
         selector=cfg.dfi_opt,filter=cfg.dfi_nfilter,forecast_start_seconds=epoch,
         passes=list(receipts)))
     return receipts
+
+
+_PASS_FIELDS = ('u', 'v', 'w', 'thp', 'php', 'mup')
+
+
+def _require_finite_pass(state, phase, selector, label='the domain'):
+    """Name a pass that left a non-finite model state, before the forecast.
+
+    Breakage this closes: TDFI on two real 3 km starts (rrfs-ens-hi m001
+    Hawaii, HRRR Ohio; dfi_bckstop -1200 s) grew without bound in the
+    backward pass (Hawaii: theta perturbation 20 K at -37.5 s, 323 K at
+    -232.5 s, then not-a-number) and the run stopped later, in RUC, with
+    "hfx must be finite", which names nothing the user set.
+    """
+    import cupy as cp
+    bad = [name for name in _PASS_FIELDS
+           if getattr(state, name, None) is not None
+           and not bool(cp.isfinite(getattr(state, name)).all())]
+    if not bad:
+        return
+    direction = 'backward' if phase.backward else 'forward'
+    raise FloatingPointError(
+        f"the digital filter's {direction} pass ({phase.start} s to {phase.stop} s, "
+        f"dfi_opt = {selector}) left a non-finite model state on {label} "
+        f"({', '.join(bad)}), so no filtered start can be formed"
+        + ("; the backward pass runs without diffusion, damping or physics "
+           "(WRF dfi_bck_init).  dfi_opt = 1 (DFL) integrates forward only."
+           if phase.backward else "."))
 
 
 def initialize_domain(state, cfg, *, selector, backward_stop, forward_stop,
@@ -112,6 +182,9 @@ def initialize_domain(state, cfg, *, selector, backward_stop, forward_stop,
     original_clock = None if resident is None else resident.clock
     positive_dt = float(time_step if time_step > 0 else cfg.dt)
     resources, receipts = [], []
+    # ModelDfiState fills its arrays and pointer tables on the caller's stream, after the wait above; the filter's own
+    # stream waits for nothing by itself. Breakage it prevents: a filter that copied through tables still on their way.
+    cp.cuda.get_current_stream().synchronize()
     with stream:
         for phase in plan:
             dt = -positive_dt if phase.backward else positive_dt
@@ -188,6 +261,7 @@ def initialize_domain(state, cfg, *, selector, backward_stop, forward_stop,
             error = int(binding.native.error.get()[0])
             if error:
                 raise FloatingPointError(f'DFI device filter failed ({error})')
+            _require_finite_pass(state, phase, selector)
             receipts.append(dict(backward=bool(phase.backward),start=phase.start,
                 stop=phase.stop,dt=dt,steps=interval.steps,reset=bool(phase.reset),
                 coefficient_count=coefficients.size,pool_bytes=compiled.pool.total_bytes(),
@@ -336,6 +410,9 @@ def initialize_nested_tree(model, *, start_time, output_directory):
                 error = int(binding.native.error.get()[0])
                 if error:
                     raise FloatingPointError(f'DFI d{gid:02d} failed ({error})')
+            for node in nodes:
+                _require_finite_pass(node.state, phase, cfg.dfi_opt,
+                                     label=f'd{node.cfg.grid_id:02d}')
             receipts.append(dict(backward=bool(phase.backward),start=phase.start,
                 stop=phase.stop,reset=bool(phase.reset),pool_bytes=compiled.pool.total_bytes(),
                 domains={str(n.cfg.grid_id):dict(steps=n.clock.step_count,

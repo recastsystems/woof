@@ -783,9 +783,14 @@ def regional_padded_context_v841(
 #: state array's garbage column after the health gate reads it would write
 #: the default pool over ``rho_zz``'s unit pool between the commit and the
 #: next ``begin_step`` -- the same breakage ``release_unit_pool`` records.
+#:
+#: The sixth member is ``woof.hex.cuda_winds_cell_v841``: the preparation's wind reconstruction with its
+#: sealed-geometry check made once per cell, launched in its place on the same arguments, so it is managed as
+#: the preparation is.
 SELF_MANAGED_GARBAGE_MODULES: frozenset[str] = frozenset(
     {
         "hexcore.cuda_physics_prep_v841",
+        "hexcore.cuda_winds_cell_v841",
         "hexcore.cuda_physics_v841",
         "hexcore.cuda_gwdo_v841",
         "hexcore.cuda_arwen_physics_v841",
@@ -1226,8 +1231,8 @@ class PaddedRegionalDrivingState(DeviceRegionalDrivingState):
         del state, scalars
         return compact, compact_scalars
 
-    def tendency(self, name: str) -> Any:
-        return self._expand(name, super().tendency(name))
+    def tendency(self, name: str, out: Any = None) -> Any:
+        return self._expand(name, super().tendency(name), out=out)
 
     def state_at(self, name: str, step_start: Any, delta_t: Any, out: Any = None) -> Any:
         return self._expand(name, super().state_at(name, step_start, delta_t), out=out)
@@ -1971,6 +1976,16 @@ class _StageOffsets:
     dynamics_substep: int = 1
 
 
+def _speczone_reuse_on() -> bool:
+    return os.environ.get("WOOF_HEX_SPECZONE_REUSE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _boundary_driving_reuse_on() -> bool:
+    if os.environ.get("WOOF_HEX_MEMBER_MEMORY", "compact").strip().lower() == "shared-card":
+        return False
+    return os.environ.get("WOOF_HEX_BOUNDARY_DRIVING_REUSE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
 class CudaRegionalRuntimeV841:
     """Everything ``_step_device_v841`` needs for the regional branch.
 
@@ -2098,6 +2113,8 @@ class CudaRegionalRuntimeV841:
         self._started = False
         self._offsets = _StageOffsets()
         self._u_scratch: Any = None
+        self._speczone_buffers: dict[Any, Any] = {}
+        self._speczone_support: Any = None
 
         self.discipline = RegionalGarbageDiscipline(
             n_cells_solve=padded.n_cells_solve,
@@ -2247,8 +2264,8 @@ class CudaRegionalRuntimeV841:
             (
                 np.int32(nlev), np.int32(ncells),
                 np.int32(masks.n_spec_cells), masks.spec_cells,
-                self.driving.tendency("rho_zz"),
-                self.driving.tendency("rtheta_m"),
+                self._driving_tendency("rho_zz"),
+                self._driving_tendency("rtheta_m"),
                 tend_rho, tend_rt, tend_omega,
             ),
         )
@@ -2258,7 +2275,7 @@ class CudaRegionalRuntimeV841:
             (
                 np.int32(nlev), np.int32(nedges),
                 np.int32(masks.n_spec_edges), masks.spec_edges,
-                self.driving.tendency("ru"), tend_ru,
+                self._driving_tendency("ru"), tend_ru,
             ),
         )
         if rt_diabatic_tend is not None:
@@ -2274,9 +2291,9 @@ class CudaRegionalRuntimeV841:
                     rt_diabatic_tend,
                 ),
             )
-        values_ru = self.driving_values("ru", rk_step)
-        values_rt = self.driving_values("rtheta_m", rk_step)
-        values_rho = self.driving_values("rho_zz", rk_step)
+        values_ru = self._speczone_values("ru", rk_step, key=("adjust", "ru"))
+        values_rt = self._speczone_values("rtheta_m", rk_step, key=("adjust", "rtheta_m"))
+        values_rho = self._speczone_values("rho_zz", rk_step, key=("adjust", "rho_zz"))
         fifty_dt = np.float32(np.float32(50.0) * np.float32(self.outer_dt))
         ten_dt = np.float32(np.float32(10.0) * np.float32(self.outer_dt))
         relax_zone = np.float32(N_RELAX_ZONE)
@@ -2349,8 +2366,8 @@ class CudaRegionalRuntimeV841:
         native pair split at the native point.
         """
 
-        values_u = self.driving_values("u", rk_step)
-        values_ru = self.driving_values("ru", rk_step)
+        values_u = self._speczone_values("u", rk_step)
+        values_ru = self._speczone_values("ru", rk_step)
         masks = self.masks
         self.kernels.launch(
             "regional_speczone_u_ru_v841",
@@ -2362,6 +2379,64 @@ class CudaRegionalRuntimeV841:
             ),
         )
         return values_u
+
+    def _speczone_values(self, name: str, rk_step: int, key: Any = None) -> Any:
+        """``driving_values`` into a buffer kept from call to call (one per ``key``, the field name by default).
+
+        THE WAIT THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB RTX 50-series card, 16 Dec
+        2026): every recover allocated two whole-mesh edge fields (u and ru, 91 MB each) and zero-filled them, only
+        to scatter the boundary support's values into them (PaddedRegionalDrivingState._expand) for a kernel that
+        reads the specified-zone edges alone: about 54 fills a step, 1.4 s of card time in the forecast.  The pair's
+        own buffer holds the same words: each call scatters every support element again, and the elements off the
+        support keep the zeros of the first fill, as nothing but this scatter writes the buffer (both kernels of the
+        pair only read it, and the u half reads it before the next recover's scatter, in stream order).  The
+        subcycle graphs' boundary scope (cuda_subcycle_graphs) replaces ``driving_values`` and ``driving``; under it
+        the hook is used as before.  WOOF_HEX_SPECZONE_REUSE=0 allocates and fills each call as before.
+
+        The boundary tendency adjust (adjust_dynamics_tendencies: three driving values and three driving tendencies
+        every RK stage, read by the relaxation-zone and specified-zone kernels as const inputs) and the end-of-step
+        reset (reset_speczone_values: two values) take their own kept buffers the same way.  At the same shape
+        (Nsight Systems at 163ecf5a6, 17 Dec 2026) those reads zero-filled 38 whole-mesh cell fields and 18 edge
+        fields a step, about 0.7 s of card time in the forecast.  A buffer set is dropped when the support set it
+        was filled on changes.  The kept set is six cell and two edge fields, about 0.37 GB at this shape, held for
+        the run, so members that share a card (WOOF_HEX_MEMBER_MEMORY=shared-card, priced on the bounded peak) fill
+        each call as before.  WOOF_HEX_BOUNDARY_DRIVING_REUSE=0 fills each call as before everywhere.
+        """
+        if not self._driving_kept(key is not None):
+            return self.driving_values(name, rk_step)
+        key = name if key is None else key
+        values = self.driving.state_at(name, self.clock, self._stage_offset(rk_step),
+                                       out=self._speczone_buffers.get(key))
+        self._speczone_buffers[key] = values
+        return values
+
+    def _driving_kept(self, boundary: bool = False) -> bool:
+        """Whether the driving reads go through kept buffers (see :meth:`_speczone_values`); ``boundary``: the
+        tendency adjust and reset reads."""
+        driving = self.driving
+        if ("driving_values" in vars(self) or not isinstance(driving, PaddedRegionalDrivingState)
+                or driving._support is None or not _speczone_reuse_on()
+                or (boundary and not _boundary_driving_reuse_on())):
+            return False
+        if self._speczone_support is not driving._support:
+            self._speczone_buffers.clear()
+            self._speczone_support = driving._support
+        return True
+
+    def _driving_tendency(self, name: str) -> Any:
+        if not self._driving_kept(True):
+            return self.driving.tendency(name)
+        key = ("tendency", name)
+        values = self.driving.tendency(name, out=self._speczone_buffers.get(key))
+        self._speczone_buffers[key] = values
+        return values
+
+    def _driving_state_kept(self, key: Any, name: str, delta_t: Any) -> Any:
+        if not self._driving_kept(True):
+            return self.driving.state_at(name, self.clock, delta_t)
+        values = self.driving.state_at(name, self.clock, delta_t, out=self._speczone_buffers.get(key))
+        self._speczone_buffers[key] = values
+        return values
 
     def _u_sink(self, like: Any) -> Any:
         sink = self._u_scratch
@@ -2632,8 +2707,8 @@ class CudaRegionalRuntimeV841:
         """``atm_srk3:2828-2878`` plus the F:8238 perturbation write."""
 
         dt_f32 = np.float32(self.outer_dt)
-        rt_values = self.driving.state_at("rtheta_m", self.clock, dt_f32)
-        rho_values = self.driving.state_at("rho_zz", self.clock, dt_f32)
+        rt_values = self._driving_state_kept(("reset", "rtheta_m"), "rtheta_m", dt_f32)
+        rho_values = self._driving_state_kept(("reset", "rho_zz"), "rho_zz", dt_f32)
         masks = self.masks
         ncells = int(theta_m.shape[-1])
         self.kernels.launch(

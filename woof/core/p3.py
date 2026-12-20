@@ -2267,6 +2267,10 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False):
 
     if refl_10cm_due:
         from woof.core.refl import stash_refl_10cm
+        if getattr(cfg, "p3_wet_ice_refl", 0):
+            # Output only: the state above is P3's (woof.core.p3_wet_ice).
+            from woof.core.p3_wet_ice import after_p3
+            after_p3(state, th_dev, diag)
         stash_refl_10cm(state, diag["zdbz"])
 
     moist_physics_finish(state, cfg, th_dev, dt)

@@ -116,47 +116,53 @@ def write_vertical_file(out: Path, *, init: Path, grid_source: Path | None = Non
 
     ``grid_source`` is the file the run read its vertical grid from (the native invariant file, else the init);
     ``history`` is a frame of the run, whose own ``zgrid`` and ``ter`` win when it carries them; ``static`` stands in
-    for a land field the init lacks."""
+    for a land field the init lacks.
+
+    Every netCDF call holds the process-wide netCDF lock (woof.hex.netcdf_lock): a resident moving process writes
+    this file as its segment closes, the second its next segment's preparation starts reading on its own thread."""
 
     from netCDF4 import Dataset
+
+    from .netcdf_lock import NETCDF
 
     target_path = vertical_file(out)
     target_path.parent.mkdir(parents=True, exist_ok=True)
     partial = target_path.with_name("." + target_path.name + ".partial")
     opened: dict[Path, object] = {}
 
-    def dataset(path: Path | None):
-        if path is None or not Path(path).is_file():
-            return None
-        key = Path(path)
-        if key not in opened:
-            opened[key] = Dataset(str(key))
-        return opened[key]
+    with NETCDF:
+        def dataset(path: Path | None):
+            if path is None or not Path(path).is_file():
+                return None
+            key = Path(path)
+            if key not in opened:
+                opened[key] = Dataset(str(key))
+            return opened[key]
 
-    frame, grid, start, land = dataset(history), dataset(grid_source or init), dataset(init), dataset(static)
-    if start is None:
-        raise FileNotFoundError(f"the run's init {init} is not there")
-    sources = {"zgrid": (frame, grid, start), "ter": (frame, start, grid), "landmask": (start, land),
-               "ivgtyp": (start, land), **{name: (frame, grid, start) for name in COLUMN_FIELDS}}
-    taken: dict[str, str] = {}
-    try:
-        with Dataset(str(partial), "w", format="NETCDF4_CLASSIC") as target:
-            for name in (*CELL_FIELDS, *COLUMN_FIELDS):
-                source = next((ds for ds in sources[name] if ds is not None and name in ds.variables), None)
-                if source is None:
-                    if name == "zgrid":
-                        raise ValueError(f"no zgrid in {history}, {grid_source or init} or {init}")
-                    continue
-                _copy(source, target, name)
-                taken[name] = Path(source.filepath()).name
-            target.setncattr("schema", SCHEMA)
-            target.setncattr("source_files", "; ".join(f"{name} from {where}" for name, where in taken.items()))
-            target.setncattr("about", "the run's vertical grid and land fields, copied (no value computed) from the "
-                                      "files the run read, for the converter's --init and the levels writer")
-        os.replace(partial, target_path)
-    finally:
-        for handle in opened.values():
-            handle.close()
-        if partial.exists():
-            partial.unlink()
+        try:
+            frame, grid, start, land = dataset(history), dataset(grid_source or init), dataset(init), dataset(static)
+            if start is None:
+                raise FileNotFoundError(f"the run's init {init} is not there")
+            sources = {"zgrid": (frame, grid, start), "ter": (frame, start, grid), "landmask": (start, land),
+                       "ivgtyp": (start, land), **{name: (frame, grid, start) for name in COLUMN_FIELDS}}
+            taken: dict[str, str] = {}
+            with Dataset(str(partial), "w", format="NETCDF4_CLASSIC") as target:
+                for name in (*CELL_FIELDS, *COLUMN_FIELDS):
+                    source = next((ds for ds in sources[name] if ds is not None and name in ds.variables), None)
+                    if source is None:
+                        if name == "zgrid":
+                            raise ValueError(f"no zgrid in {history}, {grid_source or init} or {init}")
+                        continue
+                    _copy(source, target, name)
+                    taken[name] = Path(source.filepath()).name
+                target.setncattr("schema", SCHEMA)
+                target.setncattr("source_files", "; ".join(f"{name} from {where}" for name, where in taken.items()))
+                target.setncattr("about", "the run's vertical grid and land fields, copied (no value computed) from "
+                                          "the files the run read, for the converter's --init and the levels writer")
+            os.replace(partial, target_path)
+        finally:
+            for handle in opened.values():
+                handle.close()
+            if partial.exists():
+                partial.unlink()
     return target_path

@@ -934,7 +934,15 @@ def cadence_steps(name: str, seconds: float, dt_seconds: float) -> int:
     if not math.isfinite(value) or value <= 0.0:
         raise DtAdmissionError(f"{name}={seconds!r} must be finite and positive")
     ratio = value / dt
-    rounded = int(round(ratio))
+    rounded = math.floor(ratio + 0.5)           # WRF's NINT, as the engine's counter: round() takes 2.5 steps to 2
+    if name == "radiation_seconds" and (rounded < 1 or abs(ratio - rounded) > 1.0e-9 * max(ratio, 1.0)):
+        # From gpuwm 3.0.11 the engine runs radiation an interval dt does not divide at WRF's MAX(NINT(interval/dt),
+        # 1) steps (before, it refused it after the card was reserved, so this mirror refused it first).  Surface/PBL
+        # and cumulus cadences stay exact: their receipts name the seconds they run.
+        print(f"woof hex: {name}={value:g} s is not a whole number of dt={dt:g} s steps; radiation runs every "
+              f"{max(rounded, 1)} step{'' if max(rounded, 1) == 1 else 's'} ({max(rounded, 1) * dt:g} s), WRF's "
+              "MAX(NINT(interval/dt), 1), as the engine's counter does from woof 3.0.11", flush=True)
+        return max(rounded, 1)
     if rounded < 1 or abs(ratio - rounded) > 1.0e-9 * max(ratio, 1.0):
         raise DtAdmissionError(
             f"{name}={value:g} s is not a positive integer multiple of "

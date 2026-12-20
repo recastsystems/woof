@@ -252,13 +252,18 @@ def test_boulac_constants_are_registered_literal_rows():
     from woof.physics_params import REGISTRY_PATH, registry_sha256
     table = json.loads(REGISTRY_PATH.read_text())
     rows = [r for r in table["constants"] if r["name"].startswith("boulac.")]
-    assert len(rows) == 8
+    # Six tunable constants with physical limits (0 or above, no upper
+    # bound) and the breakage past them named. The w* exponent 1/3 and the
+    # virtual-temperature 0.61 (Rv/Rd - 1) are not tunable and not rows.
+    assert {r["name"] for r in rows} == {
+        "boulac.ceps_b", "boulac.ck_b", "boulac.temin", "boulac.th0",
+        "boulac.dthv_min", "boulac.exch_min"}
     kernel = (ROOT / "woof/core/kernels/boulac.cu").read_text()
     for row in rows:
         assert row["requires"] == {"bl_pbl_physics": [8]}
-        assert row["lower"] < row["default"] < row["upper"]
-        import numpy as np
-        assert np.float32(row["lower"]) == np.float32(row["upper"])
+        assert row["lower"] == 0.0 < row["default"] and row["upper"] is None
+        assert row["limits"]
         site = row["sites"][0]
         assert kernel.count(site["anchor"]) == site["count"] == 1
+    assert kernel.count("#define BL_THIRD ") == kernel.count("#define BL_EP ") == 1
     assert len(registry_sha256()) == 64

@@ -47,24 +47,35 @@ def _bound_clock(cfg):
     return not WRF_EXACT and (not cfg.diurnal_diag or
                              (cfg.dt==int(cfg.dt) and 10800%cfg.dt==0))
 
+def _hold_dry_theta(state):
+    """Hold WRF's ``th_phy_m_t0`` of the lowest level: dry theta less 300 K at the start of the step.
+
+    ``rasm_pmsl`` adds 300 K to this word.  ``thp`` is theta less the run's own base profile, which is 300 K only on
+    the WRF-input doors, and it is moist theta under ``use_theta_m = 1``.
+    """
+    out=state.existing_scratch('rasm_theta')
+    theta=state.thb[0]+state.thp[0]
+    if getattr(state,'use_theta_m',0):
+        from woof.core.constants import RVOVRD
+        theta=theta/(np.float32(1)+np.float32(RVOVRD)*state.qv[0])
+    out[...]=theta-np.float32(300)
+    return out
+
 def prepare(state,cfg):
     if cfg.mean_diag:
         if _bound_clock(cfg):
-            # step() has already saved thp0. Nest feedback instead owns the
-            # preceding solve's pre-feedback snapshot. Both stay resident.
+            # Nest feedback owns the preceding solve's pre-feedback snapshot; otherwise the
+            # time-t level is held before the solve advances it.
             previous=getattr(state,'_wrf_th_phy_m_t0',None)
-            if previous is None:previous=getattr(state,'thp0',None)
-            if previous is not None:
-                state._rasm_theta_bound=previous[0]
-                return
-            # Standalone callers need the same hold when no dycore owns it.
-            state._rasm_theta_bound=state.existing_scratch('rasm_theta')
-            state._rasm_theta_bound[...] = state.thp[0]
+            state._rasm_theta_bound=_hold_dry_theta(state) if previous is None else previous[0]
             return
         # th_phy_m_t0 is the preceding solve's final potential temperature.
         # It is held while the current solve advances t_2.
-        previous=getattr(state,'_wrf_th_phy_m_t0',state.thp)
-        state.existing_scratch('rasm_theta')[...] = previous[0]
+        previous=getattr(state,'_wrf_th_phy_m_t0',None)
+        if previous is None and getattr(state,'use_theta_m',0):
+            _hold_dry_theta(state)
+        else:
+            state.existing_scratch('rasm_theta')[...] = (state.thp if previous is None else previous)[0]
 
 def _nint(x): return math.floor(float(np.float32(x))+.5)
 

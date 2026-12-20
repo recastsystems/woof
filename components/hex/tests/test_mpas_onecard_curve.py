@@ -59,9 +59,14 @@ def test_the_plan_door_prices_one_card_as_the_forecast_door_does():
     akey, _generator, nameplate = next(v for v in mesh_point.CARD_ALIASES.values() if v[0] == "96gib-188sm")
     card = {"admission_card": akey, "nameplate_mib": nameplate}
     plan = lambda cells: card_fit.predict(cells, card=card, levels=55, dt_seconds=150.0, hours=6.0)
-    for cells in (654_432, 700_362, 751_272, 942_432):
+    for cells in (654_432, 700_362):
         assert plan(cells)["fits"], cells
         assert plan(cells)["predicted_peak_mib"] == pytest.approx(need_mib(cells), rel=1e-6)
+    # Past the largest run the plan's one curve over every card's runs (card_fit.one_card_peak) may take a steeper
+    # chord than the door's own rows: never under the door, and within half a per cent of it.
+    for cells in (751_272, 942_432):
+        assert plan(cells)["fits"], cells
+        assert need_mib(cells) - 0.01 <= plan(cells)["predicted_peak_mib"] <= need_mib(cells) * 1.005
     assert not plan(1_022_592)["fits"] and not plan(1_216_922)["fits"]
 
 

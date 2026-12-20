@@ -67,6 +67,12 @@ ENV_STORE = "WOOF_HEX_PREP_STORE"
 ENV_OUTBOX = "WOOF_HEX_PREP_STORE_OUTBOX"
 ENV_ENGINES = "WOOF_HEX_PREP_STORE_ENGINES"
 ENV_STREAMS = "WOOF_HEX_PREP_STORE_STREAMS"
+#: The engines this release bundles, attested to the class whose stored entries they reproduce byte for byte.
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.8): a key names an unattested engine by its binary's SHA-256, so the faster
+#: rw_mpas_static of engine-bridges-v0.7.8 (the same statics as the 0.7.7 builder, measured) missed every static the
+#: image library and the shared stores hold, and each was built again on the box. Read after the stores and
+#: WOOF_HEX_PREP_STORE_ENGINES, which keep the final word.
+PACKAGED_ENGINES = Path(__file__).resolve().parent / "data" / "prep-store-engines.json"
 KINDS = ("mesh", "static", "order", "ugwp_oro")
 _CHUNK = 64 << 20
 
@@ -132,6 +138,9 @@ def engine_registry(stores: Sequence["Store"] | None = None) -> dict[str, Any]:
     if extra and not _disabled(extra):
         for sha, row in _load_registry_file(Path(extra)).items():
             merged.setdefault(sha, row)
+    # Last: the attestations this release ships for the engines it bundles (data/prep-store-engines.json).
+    for sha, row in _load_registry_file(PACKAGED_ENGINES).items():
+        merged.setdefault(sha, row)
     return merged
 
 
@@ -468,9 +477,16 @@ def stage_entry(kind: str, key: str, material: Mapping[str, Any], files: Mapping
     rows = {}
     for name, path in files.items():
         _link_or_copy(Path(path), where / name)
-        digest = sha256_file(Path(path))
-        _VERIFIED[_version(Path(path))] = digest
-        rows[name] = {"bytes": Path(path).stat().st_size, "sha256": digest}
+        # The entry describes the bytes the store holds. THE BREAKAGE THIS PREVENTS (a shared store filled
+        # ahead of time, 11 Dec 2026): the 400 km zoom template was staged twice under one key (its own template bake, then the
+        # zoom-default place); the second staging kept the first build's receipt.json (a file there is never replaced)
+        # but wrote the second build's digest, so every reader refused the entry ("receipt.json differ from the entry's
+        # SHA-256") and built the template again (15-22 s before every 400 km zoom globe's static).
+        stored = where / name
+        digest = sha256_file(stored)
+        if os.path.samefile(stored, path):
+            _VERIFIED[_version(Path(path))] = digest
+        rows[name] = {"bytes": stored.stat().st_size, "sha256": digest}
     entry = {"schema": ENTRY_SCHEMA, "kind": kind, "key": key, "material": dict(material), "files": rows,
              "built": {"host": socket.gethostname(),
                        "at": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -619,7 +635,7 @@ def _turned_when_refused(runner: Callable[[list[str]], Any]) -> Callable[[list[s
     depends on where the caps sit on its seed lattice, not only on the spec. Measured on 0.4.11's generator over 515 builds of
     the door's own ladder: a 468.75 m region of 60 km refused at Darwin and built at Oklahoma and Iceland; 3 km of 500 km
     refused at Iceland and built at Darwin; 937.5 m of 480 km refused at Darwin, Oklahoma and Iceland and built about
-    (0, 0). No check before the build can see it (`mesh-plan` passes them all), so a region a customer was quoted failed on
+    (0, 0). No check before the build can see it (`mesh-plan` passes them all), so a region that was planned failed on
     the box. A concentric cap family is the same mesh wherever its centre is (woof.hex.moving_mesh.rotate_grid keeps its
     topology and lengths), which is how zoom globes already get to their point, so the same family built about a centre
     that settles is the asked mesh. Nothing changes for a mesh that builds at its point, and every refusal still

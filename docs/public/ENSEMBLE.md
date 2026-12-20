@@ -20,6 +20,8 @@ The generated config and its `.ladder.json` explain the complete roster before a
 
 A config may request a fractional-hour duration, such as `run_seconds = 600`. The WoFS recipe preserves that end time and acquires source knots enclosing it for native temporal interpolation. Restart snapshots retain full byte-hash verification; independent files are checked concurrently within the host's CPU allocation.
 
+A `[tiles]` table in the configuration, or `woof go CONFIG --tiles on` (or `auto`), streams every member of a time-lagged, multi-model or roster ensemble the way it streams a single run: each member's forecast is planned with the same tiles and refused where the single run would be.
+
 Forecast-source members prepare concurrently across the host's available CPUs; exact source/physics bindings share one preparation. On each card, WoFS runs as many independent member streams together as live memory admission allows, with a separate queue for each card. An explicit `max_ordinary_members_per_device` still selects a smaller concurrency limit. Checkpointed runs use the same placement, holding diagnostic submissions while each durable restart snapshot seals. Snapshots hard-link member checkpoint sets (write-once, so a seal adds no checkpoint bytes), copy other new files without changing live output metadata, then reuse unchanged sealed copies between generations.
 
 ## Member ladder
@@ -83,10 +85,105 @@ For example, `StochasticModelProvider.from_mapping({"sppt": True, "skebs": True,
 
 These are not interchangeable one-shot callbacks: SPPT/SKEBS/SPP run at the model's stochastic timestep seams. Normal surface initialization skips advanced states, and normal stochastic resume validates the original member, seed, configuration and spectra. A warm-checkpoint launcher must explicitly own branch-time surface application and any new stochastic owner; relabelling a checkpoint does not re-key its saved stochastic state. This WoFS door's measured fill remains at model time zero.
 
+## Member rosters (experimental, opt-in)
+
+`woof go CONFIG --roster ROSTER.json` runs the regional rows of a `gpuwm.roster.v1` roster as this ensemble's members,
+on CONFIG's one domain. Without `--roster` nothing here runs.
+
+```sh
+woof domain --point 35.5,-97.5 --root-dx 3 --grid 518x380 --hours 3 --cycle 2026-11-18T06 --source gfs-pressure
+woof go domain.toml --roster storm-scale-8
+```
+
+`storm-scale-8` and `storm-scale-16` are the two tables shipped in `woof/data/roster-<name>.json`. A shipped table is
+stamped with CONFIG's start, area and length and written beside CONFIG (`CONFIG-STEM.storm-scale-8-YYYYMMDDHH.json`);
+a roster file is used as written. Each row names:
+
+- its start: `centre` (the roster's centre start, for the shipped tables an HRRR analysis blended into GFS outside
+  HRRR's grid), an `initialSource` row (`rrfs-gfs`, `hrrr-gfs`) or another model's start (`ifs`), at the cycle `C` or
+  6 or 12 h earlier (`C-6`, `C-12`); a row that starts earlier runs on to the same end;
+- its physics arm (`hrrr`, `thompson-ysu`, `thompson-myj`, `nssl2m-mynn`, `morrison-ysu`, ...), its lower boundary
+  (wetter soil, warmer sea) or stochastic physics;
+- or a perturbation: a plus or minus pattern of the GEFS spread (`eof1` to `eof3`) added to the start and to every
+  edge before real initialization, with humidity kept between zero and saturation.
+
+A row that repeats another under a new id is refused, since it would count one member twice; rows that differ in their
+stochastic seed or physics are different members. CONFIG's grid must be the roster's regional domain, because the donor's
+patterns are chosen over it.
+
+`--roster-rows m1,m2` runs only those rows; `--roster-donor donor.json` uses a prepared GEFS donor store instead of
+fetching one beside CONFIG. Rows at several starts, or with and without stochastic physics, run as one child run each,
+side by side on their own cards; `--cards` and `--members-per-card` (default two a card) place them. Every member keeps
+its fields in a pool folder (`members/<row>/pool/`), and one set of ensemble maps is drawn over every member:
+`woof ensemble-products --members LIST.json --out DIR` pools members of earlier runs by valid time.
+This experimental form accepts a list of pool folders or records with a `pool` path. Add
+`--lattice ROSTER.json` to set the start and length, `--remove-engine-bias BIAS.json` to subtract per-field offsets,
+or `--source-label WORDS` to label the maps. With no `--hour`, the collector processes the full window.
+Repeat `--hour` to select valid times. For example, to add an hour to existing output, run
+`woof ensemble-products --members LIST.json --out DIR --hour 2026-11-18T09:00:00`.
+
+Stamps and the paintball and spaghetti keys name each member by its `id` and `label` in LIST.json, or by its record's
+when the list names neither, so they read against the list whichever members a set holds:
+
+```json
+[{"pool": "run/members/m1", "id": "m1", "label": "HRRR start"}, {"pool": "run/members/m4", "id": "m4", "label": "RRFS start"}]
+```
+
+Two more sets are drawn when asked for (experimental; without them every file and map is the same):
+
+- `--neighbourhood` adds the chance of each reflectivity, rain and updraft-helicity event anywhere within 40 km of a
+  point (`ens_nmep_<field>_..._r40km`): the share of members that have it at any grid point inside that circle.
+  `--neighbourhood 20,40` draws those distances instead. It is reduced on the GPU and refused by name where no card is
+  visible.
+- `--heavy-rain` adds 2 in within an hour, 2 to 12 in since the start, and 24 h and 48 h rain (`qpf_24h`, `qpf_48h`)
+  at 1 to 8 in and 1 to 12 in, with their means, spreads, stamps and paintballs. A 24 h or 48 h map is drawn at each
+  hour whose window's first frame every member holds.
+
+Start-up: the forecast runner starts once member 0 is prepared, and each member waits only for its own preparation;
+each source object is downloaded once per machine; member kernels are compiled beside the preparation. With
+`--prepare-only --prepared-store DIR` each prepared member is published into DIR once per preparation binding, and an
+order with the same `--prepared-store DIR` restores its members from it (experimental, opt-in).
+`WOOF_SHARED_HORIZONTAL=1` lets the members of one start share each forcing time's horizontal step (experimental,
+opt-in; the prepared arrays are byte for byte each member's own).
+
 ## Products
 
 This door enables `nwp_diagnostics = 1` by default, retains member histories and diagnostics, and generates in-run mean/spread, exceedance probability, paintball, spaghetti and postage maps. Reflectivity and total precipitation also have a probability-matched mean (PMM), with equal mean ranks sharing their matched intensities. Reductions and plots run through the parallel Rust product engine. UH uses the model's `UP_HELI_MAX` diagnostic with the ensemble product threshold 75 m² s⁻². Explicit config settings remain selectable. A rolling QPF window appears once the run has accumulated that duration; unavailable fields are listed in the receipt. A postage stamp of a member whose grid has more points than the stamp has pixels (a 3 km CONUS member in a 480 x 360 stamp) still shows an echo of a few points: a lone point that takes a colour keeps one pixel. A stamp with nothing on its colour scale carries "No values to plot".
 
 These probabilities describe this roster's members; they are not an observation-calibrated probability forecast. Four-member validation maps therefore have probabilities in quarter-member increments.
+
+### Percentile maps (experimental, opt-in)
+
+`--products all,percentile` (or the `percentile` map kind given to the collector) adds the 10th, 25th, 50th, 75th and
+90th percentiles across members of the 1, 3 and 6 h rain windows, the rain total, 10 m wind speed and gust: the low and
+high cases beside the mean. Each level is a map `ens_pct10_<field>`, `ens_pct25_<field>`, ... titled "Ensemble 10th
+percentile 1 h precipitation (in)"; the 50th is "Ensemble median ...". They take the field's own colours, exactly as
+the mean does, and the header keeps the member count and valid time. The aggregate NetCDF carries them as
+`<field>_percentile` (level, south_north, west_east) with the levels in `<field>_percentiles` (percent). Off by
+default: without the keyword every ensemble map and NetCDF is as before. The single run draws nothing for the keyword.
+A host turns the same switch on with `WOOF_ENSEMBLE_PERCENTILES=on` (`on`, `1` or `true`, any case, or a comma list of
+the table levels; anything else is off), without touching the product list, as `WOOF_ENSEMBLE_MAPS=none` stands for
+`--products none`; no ensemble map asked (`none`) draws no percentile either. `WOOF_ENSEMBLE_PERCENTILES=on` draws
+all five levels; a comma list of them (for example `10,50,90`) draws those only. The pooled collector takes
+`--percentile` and the same variable.
+
+Definition, one arithmetic in the in-run Rust reducer and the CUDA kernel: at each cell and hour the p-th percentile
+of the n members is numpy's default (`numpy.percentile`, method "linear", Hyndman and Fan type 7): with the members
+sorted, x(0) <= ... <= x(n-1), h = (n - 1) p / 100, k = floor(h), and the percentile is x(k) + (h - k)(x(k+1) - x(k)).
+Ties are kept in member order. With unequal member weights w (members of zero weight take no part), x(i) sits at
+c(i) = (S(i) - w(i)/2 - w(0)/2) / (W - w(0)/2 - w(n-1)/2), S(i) the weight of x(0) to x(i) and W the total, and the
+percentile interpolates x linearly over c at p / 100; with equal weights c(i) = i / (n - 1), type 7 again. One member
+gives every level as that member. A cell where any member is not finite has no percentile (NaN), as the mean,
+minimum and maximum are; `finite_count` says how many members were finite there. A percentile of 8 or 16 members is
+read as a statement about those members, not a calibrated quantile of the weather.
+
+An hour with fewer than 5 members makes no percentiles (with fewer, a 10th percentile is an interpolation between two
+or three members); its mean, minimum and maximum stay. A percentile reduction or drawing that fails, and a members'
+gust that fails, take nothing else with them: every other product of the hour is written as without the switch, and
+the hour lists the percentiles (or the gust, for the rest of the run) unavailable with the reason. The percentile
+variables come after every other variable of the aggregate NetCDF, so its other variables keep their order.
+
+The maps need an `rw_ensbatch` built from this release (its `--ensemble-products-abi` line lists `percentile`); with
+an older one the percentiles are left out and each hour lists them unavailable with the reason.
 
 For saved analysis checkpoints and completion-driven placement across all cards, use the [checkpoint research ensemble door](MASS-ENSEMBLE.md).

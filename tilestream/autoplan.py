@@ -229,6 +229,7 @@ that configured ``host_budget_bytes`` precisely to say what the budget was.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import os
 import sys
 from typing import Any, NamedTuple, Sequence
@@ -663,6 +664,45 @@ def output_carrier_bytes_per_cell(cfg) -> float:
     return carried / cells if carried and cells else 0.0
 
 
+@lru_cache(maxsize=64)
+def _itemized_store_bytes(cfg) -> int:
+    from math import prod
+    from woof.core.device_inventory import state_array_shapes
+    from woof.core.devices_memory import inventory_shapes
+    from woof.core.output_diagnostics import PERSISTENT
+    from woof.core.physics_inventory import terrain_drag_array_shapes
+    from woof.state_serialization_contract import (
+        STATE_DERIVED_SETUP_ARRAYS, STATE_SETUP_ARRAYS)
+    state = state_array_shapes(cfg)
+    output = {f"scratch/{slot}" for slot in PERSISTENT}
+    shapes = {key: shape for key, shape in inventory_shapes(cfg).items()
+              if key not in output}
+    # The acoustic omega a tile hands to the next one, and the geography the
+    # store keeps beside its carriers.
+    for name in ("ww_pp", *STATE_SETUP_ARRAYS, *STATE_DERIVED_SETUP_ARRAYS):
+        if len(state.get(name, ())) >= 2:
+            shapes[f"state/{name}"] = state[name]
+    shapes.update(terrain_drag_array_shapes(cfg))
+    return 4 * sum(prod(shape) for shape in shapes.values())
+
+
+def itemized_store_bytes(cfg) -> int:
+    """Host bytes one whole-domain store of ``cfg`` holds, counted by name.
+
+    The carriers of :func:`woof.core.devices_memory.inventory_shapes`, the
+    acoustic omega and the geography. The operational output carriers are
+    :func:`output_carrier_bytes_per_cell`'s, and are left to it.
+
+    Breakage this prevents: the ladder of measured rungs has one store price
+    for every suite with a boundary layer and radiation, 233.3 B/cell, and
+    the dearest suites hold more. P3 with RUC needs 289 and MYJ with
+    Kain-Fritsch 297, so ``[tiles]`` stopped both after preparation with
+    "store needs 1.18 GiB but budget_bytes is 1.14 GiB" (294 x 296 x 49,
+    2026-12-20).
+    """
+    return _itemized_store_bytes(cfg)
+
+
 def footprint_for(cfg, *, rung: str | None = None, radiation_context=None,
                   follower_slots=()) -> Footprint:
     """The :class:`Footprint` to plan ``cfg`` with."""
@@ -672,6 +712,14 @@ def footprint_for(cfg, *, rung: str | None = None, radiation_context=None,
     from dataclasses import replace
     from woof.core.cfl_inventory import WRF_CFL_BYTES, wrf_cfl_recording_requested
     fp = FOOTPRINTS[key]
+    cells = int(cfg.nx) * int(cfg.ny) * int(cfg.nz)
+    if rung is None and cells > 0:
+        # A rung's store figure is one suite's. Never price a store under
+        # what this suite's own arrays add up to.
+        itemized = itemized_store_bytes(cfg) / cells
+        if itemized > fp.store_bytes_per_cell:
+            fp = replace(fp, store_bytes_per_cell=itemized,
+                         source=fp.source + "; store itemized by carrier")
     if follower_slots:
         # One independent FP32 horizontal window in each tile buffer and in
         # the canonical full-domain store. Window cells include nz; tracker
@@ -1416,7 +1464,27 @@ class Plan:
 
 def _prepared_memory_basis(fp: Footprint) -> str:
     """Describe the actual itemized costs in a prepared-buffer refusal."""
-    fixed = fp.prepared_memory.fixed_terms()
+    memory = fp.prepared_memory
+    fixed = memory.fixed_terms()
+    if getattr(memory, "snapshot_road", False):
+        # The offline child of `woof downscale`: its whole state and physics
+        # driver are built on the card first (woof.core.prepared_tile_memory).
+        whole = fixed["resident_snapshot_bytes"] / GIB
+        where = (
+            f"built on the card before its store is filled and given back "
+            f"before the tile buffers are built (that build costs "
+            f"{memory.build_bytes() / GIB:.2f} GiB with the fill slab, the CUDA "
+            f"context and the residual allowance, whatever the tiles)"
+            if getattr(memory, "snapshot_released", False) else
+            "kept on the card beside the tile buffers")
+        return (
+            f"The itemized envelope of this child includes {whole:.2f} GiB for "
+            f"its whole-domain state and physics driver, {where}; "
+            f"{fixed['cuda_context_bytes'] / GIB:.2f} GiB for the CUDA context, "
+            f"{(fixed['k_tables_bytes'] + fixed['physics_tables_bytes']) / GIB:.2f} "
+            f"GiB of shared lookup tables, each buffer's state, step workspace "
+            f"and column workspace, and {fixed['unmodelled_bytes'] / GIB:.2f} GiB "
+            f"of residual allowance.")
     return (
         f"The itemized envelope includes {fixed['template_resident_bytes'] / GIB:.2f} "
         f"GiB for the retained loader template, "
@@ -1677,11 +1745,17 @@ def plan(cfg, machine: Machine, *, footprint: Footprint | None = None,
                 f"from a forced edge or no more than the halo's {halo} "
                 f"cells from it, for the {band}-cell relaxation zone)"
                 if band > 0 else "")
+        memory = fp.prepared_memory
+        build = (memory.build_bytes()
+                 if getattr(memory, "snapshot_released", False) else None)
+        costs = (f"one buffer of it already costs {floor / GIB:.2f} GiB"
+                 if build is None or build < floor else
+                 f"building the child whole on the card, before any tile, "
+                 f"already costs {build / GIB:.2f} GiB")
         raise CannotPlan(
             f"no tile fits in {vram_budget / GIB:.2f} GiB of VRAM: the "
             f"smallest legal compute window at halo {halo}{zone} is "
-            f"{window} and one buffer of it already costs "
-            f"{floor / GIB:.2f} GiB"
+            f"{window} and {costs}"
             f"{cost_basis}",
             "vram", dict(vram_budget=vram_budget, floor_bytes=floor))
 

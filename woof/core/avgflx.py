@@ -51,6 +51,11 @@ def history_written(state):
     streamed = getattr(state, "_streamed_domain", None)
     arm = getattr(streamed, "arm_avgflx_reset", None)
     if arm is not None and arm():
+        # The slabs own the next interval. Only the ranked run may write
+        # the borrowed store, after waiting for any outstanding reader.
+        from woof.core.streamed_state import CanonicalStoreState
+        if isinstance(state, CanonicalStoreState):
+            return
         clock = state.existing_scratch("avgflx_clock")
         if clock is not None:
             clock[1, ...] = 1

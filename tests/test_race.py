@@ -73,7 +73,7 @@ def test_watch_observes_delayed_objects_without_blocking_forecast():
     try:
         # The forecast-side main thread continues while the poller is running.
         visible.set()
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 60
         work = 0
         while "cycle/f01" not in watch.snapshot()["objects"] and time.monotonic() < deadline:
             work += 1

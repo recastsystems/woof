@@ -26,7 +26,7 @@ def test_the_coupled_step_runs_the_step_after_the_microphysics_in_forward_tangen
     tl = inspect.getsource(C.CoupledGfsV17Adjoint.run_tl)
     ad = inspect.getsource(C.CoupledGfsV17Adjoint.run_ad)
     wad = inspect.getsource(W.Window.run_ad)
-    fwd = inspect.getsource(W.Window.forward_from)
+    fwd = inspect.getsource(W.Window._forward_from)
     assert rec.index("_phase2_forward") < rec.index("self._after_microphysics(k, rec2)")
     assert tl.index("_phase2_tl") < tl.index("after_microphysics_tl")
     for text in (ad, wad):

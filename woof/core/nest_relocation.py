@@ -1298,6 +1298,103 @@ PARENT_INTERPOLATED_STATICS_FALLBACK = (
     "requirement)")
 
 
+# ---------------------------------------------------------------------------
+# A move with no overlap: a new placement of the nest
+# ---------------------------------------------------------------------------
+
+#: The donor-alignment verdict of a move that shares no cell.  ``pass`` is
+#: ``None``, not ``True``: the instrument is defined only on shared cells,
+#: so it did not run, and a reader must not count it as having passed.
+NEW_PLACEMENT_ALIGNMENT = {
+    "pass": None,
+    "new_placement": True,
+    "reason": ("no overlap: the new placement shares no cell with the old "
+               "one, so there are no shared donor cells to align; the child "
+               "is re-initialised from its parent at the new placement"),
+}
+
+#: What fills a nest moved to a placement that shares no cell with its
+#: old one: all of it, from the live parent.
+NEW_PLACEMENT_FILL_SOURCE = (
+    "the whole child from the live parent at the new placement (nest-birth "
+    "lineage: SINT of the parent, own-grid statics, terrain blend, theta/qv "
+    "column-mass correction, press_adj); land surface by the parent's "
+    "masked surface interpolation; nothing carried from the outgoing child")
+
+
+def new_placement_line(grid_id) -> str:
+    """The one line a run prints when a move leaves no overlap."""
+    return (f"nest d{int(grid_id):02d} re-initialised from its parent at the "
+            "new placement (no overlap)")
+
+
+def announce_new_placement(grid_id) -> None:
+    print(new_placement_line(grid_id), flush=True)
+
+
+def new_placement_initializer(initializer):
+    """The build a no-overlap move uses: the initializer's nest-birth form.
+
+    A move's initializer skips the theta/qv column-mass correction on
+    purpose -- a moved child's columns are its own and already consistent
+    with its terrain (see :func:`woof.ingest.nest_init._adjust_and_rederive`).
+    With no overlap NONE of the columns are its own: every one is the
+    parent's, interpolated onto the child's terrain, which is the case the
+    correction exists for (WRF ``med_nest_initial``).  An initializer that
+    has that form publishes it as ``new_placement``; one that does not (the
+    parent-only SINT of the idealized trees, which applies no terrain
+    adjustment either way) is its own new-placement form.
+    """
+    return getattr(initializer, "new_placement", None) or initializer
+
+
+def new_placement_transplant_receipt() -> dict[str, object]:
+    """The transplant block of a move that carried nothing."""
+    return {
+        "contract": RELOCATION_CONTRACT,
+        "new_placement": True,
+        "attrs_considered": [],
+        "stamped": {},
+        "skipped": {},
+        "stamped_field_count": 0,
+        "reason": ("no overlap: nothing of the outgoing child's state is "
+                   "carried; the child is the parent's at the new placement"),
+    }
+
+
+def new_placement_receipt(plan, *, static_provenance=None,
+                          delta_parent_cells=None) -> dict[str, object]:
+    """The ``reinitialization`` block a no-overlap move's receipt carries.
+
+    A DESCENDANT's plan is built on synthetic placements (its placement
+    never changes; :func:`plan_descendant_reground`), so for one the
+    caller passes ``delta_parent_cells`` -- the ground displacement, which
+    is the record -- and no placement pair is written.
+    """
+    where = ({"placement_from": plan.placement_from.to_json(),
+              "placement_to": plan.placement_to.to_json()}
+             if delta_parent_cells is None else
+             {"ground_displacement_parent_cells": [
+                 int(v) for v in delta_parent_cells]})
+    return {
+        "reason": "no overlap",
+        "line": new_placement_line(plan.placement_to.grid_id),
+        **where,
+        "shift_child_cells": [int(plan.shift_i), int(plan.shift_j)],
+        "child_cells": int(plan.child_cells),
+        "overlap_cells": int(plan.overlap_cells),
+        "fill_source": NEW_PLACEMENT_FILL_SOURCE,
+        "static_fields": static_provenance,
+        "carried": [],
+        "skipped_as_undefined_without_overlap": [
+            "donor_alignment_check", "transplant_overlap",
+            "post_transplant re-split", "overlap_statics_equality",
+            "land-surface donor fill", "radiation-carrier shift"],
+        "spin_up": ("the nest spins up from its parent again from this "
+                    "instant, over the whole child"),
+    }
+
+
 def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
                    segment: RelocationSegment | None = None,
                    bounds=None, initializer=None, on_child_built=None,
@@ -1330,7 +1427,26 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     ``restoring_checkpoint`` rebuilds geometry before the caller restores
     the complete checkpoint tree. Its descendants need no overlap with
     their cold-start footprints: none of that temporary state is integrated.
-    Live moves retain the disjoint-descendant refusal.
+
+    A LIVE MOVE WITH NO OVERLAP IS A NEW PLACEMENT, NOT A REFUSAL.  A
+    followed storm that travels farther than the nest is wide between two
+    cadence points asks for a placement that shares no cell with the old
+    one.  Step 1 alone still answers it: the child is rebuilt from the live
+    parent at the new placement, and nothing of the outgoing child's state
+    is carried, because there is no ground to carry it on.  The overlap-
+    only steps are skipped by name (no donor-alignment check, which is
+    defined only on shared cells; no transplant; no post-transplant
+    re-split), the initializer is asked for its NEW-PLACEMENT form when it
+    has one (``initializer.new_placement``: the nest-birth lineage, whose
+    theta/qv column-mass correction a move skips because a moved child's
+    columns are its own -- here none are), and the route's preparer sees a
+    disjoint plan and fills the land state from the parent as a newborn
+    nest does.  The receipt carries ``new_placement`` and a
+    ``reinitialization`` block, and one line is printed.  The same holds
+    for each descendant whose ground the move carries entirely off its old
+    ground: it is re-initialised from its own parent.  The nest spins up
+    from its parent again at such a move, which is what WRF's own nest
+    initialisation does at a nest's birth.
 
     ``child_node`` must be at rest: relocation is a cycle-boundary
     operation, and calling it with the parent leading the child would leave
@@ -1469,12 +1585,10 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
         placement_from=placement_from, placement_to=placement_to,
         parent_grid_ratio=int(old_dc.parent_grid_ratio),
         child_nx=int(old_dc.run.nx), child_ny=int(old_dc.run.ny))
-    if plan.disjoint and not restoring_checkpoint:
-        raise RelocationRefusal(
-            f"the new placement {placement_to.position} shares no cell with "
-            f"the old one {placement_from.position}; that is a new domain, "
-            "not a relocation, and nothing of the child's integrated state "
-            "would survive it")
+    # No shared cell: a new placement of the nest (see the docstring).
+    # Everything below that is defined only on an overlap is skipped by
+    # this flag, and nothing else changes for a move that keeps ground.
+    new_placement = bool(plan.disjoint and not restoring_checkpoint)
     admissibility = (None if bounds is None
                      else check_admissible(plan, bounds))
     if static_provenance is None:
@@ -1506,11 +1620,17 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
         # The off-parent refusal, evaluated while the outgoing child is
         # still whole; everything after the release is committed.
         _prevalidate_placement(new_dc, parent_node)
-        source_state = (snapshot_state_to_host(
-            child_node.state,
-            tuple(relocatable_attrs(child_node.state))
-            + _DONOR_ALIGNMENT_FIELDS)
-            if reconstruction is None else reconstruction.capture_source(child_node))
+        if reconstruction is not None:
+            source_state = reconstruction.capture_source(child_node)
+        elif new_placement:
+            # A new placement carries nothing, so the resident child is
+            # not copied to the host only to be thrown away.
+            source_state = None
+        else:
+            source_state = snapshot_state_to_host(
+                child_node.state,
+                tuple(relocatable_attrs(child_node.state))
+                + _DONOR_ALIGNMENT_FIELDS)
         if on_before_release is not None:
             on_before_release()
         released = (release_state_arrays(child_node.state) if reconstruction is None
@@ -1525,8 +1645,15 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     # parent's +-2 SINT stencil, so on the in-device path an off-grid move
     # fails HERE, before the outgoing child has been touched (the host
     # path asked the same rule above, before the release).
-    initialized = (initializer(new_dc, parent_node, **extra) if reconstruction is None
-                   else reconstruction.initialize(new_dc, parent_node))
+    if reconstruction is not None:
+        initialized = (reconstruction.initialize(new_dc, parent_node,
+                                                 new_placement=True)
+                       if new_placement
+                       else reconstruction.initialize(new_dc, parent_node))
+    else:
+        build = (new_placement_initializer(initializer) if new_placement
+                 else initializer)
+        initialized = build(new_dc, parent_node, **extra)
     # The caller's per-domain seam: map policy, and the physics driver the
     # cold-start path does not attach.  It fires BEFORE the transplant, so
     # a driver is initialised from the parent-interpolated fields and the
@@ -1540,26 +1667,36 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     # instrument is scoped to where it IS defined and stays bitwise there.
     alignment_frame = int(
         getattr(initializer, "donor_alignment_frame_width", 0) or 0)
-    alignment = ({"pass": None, "reason": "checkpoint reconstruction; no state carried"}
-                 if restoring_checkpoint else donor_alignment_check(
-                     source_state=source_state, target_state=initialized.state,
-                     plan=plan, frame_width=alignment_frame))
-    if not restoring_checkpoint and not alignment["pass"]:
-        raise RelocationRefusal(
-            "the relocated child's SINT-derived base state does not match "
-            "the outgoing child's on the overlap, so the two placements do "
-            f"not share donor cells: {alignment}")
+    if restoring_checkpoint:
+        alignment = {"pass": None,
+                     "reason": "checkpoint reconstruction; no state carried"}
+    elif new_placement:
+        alignment = dict(NEW_PLACEMENT_ALIGNMENT)
+    else:
+        alignment = donor_alignment_check(
+            source_state=source_state, target_state=initialized.state,
+            plan=plan, frame_width=alignment_frame)
+        if not alignment["pass"]:
+            raise RelocationRefusal(
+                "the relocated child's SINT-derived base state does not "
+                "match the outgoing child's on the overlap, so the two "
+                f"placements do not share donor cells: {alignment}")
 
-    transplant = ({"checkpoint_reconstruction": True, "fields": {}}
-                  if restoring_checkpoint else transplant_overlap(
-                      source_state=source_state, target_state=initialized.state,
-                      plan=plan))
+    if restoring_checkpoint:
+        transplant = {"checkpoint_reconstruction": True, "fields": {}}
+    elif new_placement:
+        transplant = new_placement_transplant_receipt()
+    else:
+        transplant = transplant_overlap(
+            source_state=source_state, target_state=initialized.state,
+            plan=plan)
     # THE PROBE, in two halves (see overlap_prognostic_mismatches): the
     # stamp on its own, then the same check after the hook below.  A
     # field that is clean here and dirty there was perturbed by the hook,
     # which is the distinction no receipt could previously draw.
     probe = None
-    if not restoring_checkpoint and relocation_probe_enabled():
+    if (not restoring_checkpoint and not new_placement
+            and relocation_probe_enabled()):
         probe = {"after_transplant": overlap_prognostic_mismatches(
             source_state, initialized.state, plan)}
     # The initializer's post-transplant hook: the real-data route rebases
@@ -1567,12 +1704,16 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     # exactly where the base bytes differ, then re-derives the EOS
     # diagnostics.  It runs BEFORE the RK time-t reseed below, so the
     # seeds copy the corrected fields.
+    # A new placement stamped nothing, so there is nothing to re-split; the
+    # bounded streamed reconstruction still re-derives its store here (its
+    # RK seeds come from that call), exactly as on a checkpoint restore.
     post_transplant = getattr(initializer, "post_transplant", None)
     post_receipt = None
     if reconstruction is not None:
         post_receipt = reconstruction.post_transplant(
             source_state=source_state, target_state=initialized.state, plan=plan)
-    elif post_transplant is not None and not restoring_checkpoint:
+    elif (post_transplant is not None and not restoring_checkpoint
+            and not new_placement):
         post_receipt = post_transplant(
             source_state=source_state, target_state=initialized.state,
             plan=plan)
@@ -1590,7 +1731,14 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
             "after_rebuild_and_transplant": used_after_rebuild,
         },
     }
-    if staging == "host":
+    if staging == "host" and source_state is None:
+        staging_receipt.update({
+            "snapshot_fields": 0, "snapshot_bytes": 0,
+            "snapshot_pinned": False,
+            "snapshot": "none: a new placement carries no state",
+            "released": released,
+        })
+    elif staging == "host":
         staging_receipt.update({
             "snapshot_fields": len(source_state.field_names),
             "snapshot_bytes": int(source_state.nbytes),
@@ -1624,11 +1772,25 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
     child_node.cfg = new_dc
     child_node.grid = getattr(initialized, "grid", child_node.grid)
     child_node.state = initialized.state
+    # The statics the node now stands on, for anything below it rebuilt in
+    # this same event: the route's own record of them is refreshed only
+    # after the whole subtree is (the runner's after_move), and a
+    # descendant re-initialised from this parent reads its land-use
+    # categories as the source mask of the parent's surface interpolation.
+    child_node._footprint_static_fields = getattr(
+        initialized, "static_fields", None)
     child_node.state._nest_restart_classification = "REBUILT"
+    remember = getattr(child_node.coupler, "remember_rain_window", None)
+    if callable(remember) and not restoring_checkpoint:
+        # A live move: the next feedback records what it replaces in the
+        # parent's precipitation totals (woof.core.nest_rain_relocation).
+        remember()
     coupler_receipt = child_node.coupler.relocate()
     if reconstruction is not None:
         reconstruction.commit(child_node)
     bind_reconstructed_member_node(child_node, previous_owner=member_pattern_owner)
+    if new_placement:
+        announce_new_placement(new_dc.grid_id)
 
     # ---- the subtree: the ground moved under every descendant ----------
     # Ordered parent-first (descendant_regroundings appends before it
@@ -1694,18 +1856,12 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
             dplan = plan_descendant_reground(
                 node.cfg, delta_i, delta_j,
                 generation=placement_from.generation)
-            if dplan.disjoint and not restoring_checkpoint:
-                raise RelocationRefusal(
-                    f"the move carries descendant "
-                    f"d{int(node.cfg.grid_id):02d} entirely off its own "
-                    f"old ground (shift {dplan.shift_i},{dplan.shift_j} "
-                    f"cells of a {dplan.child_cells}-cell domain); nothing "
-                    "it integrated would survive, which is a new domain "
-                    "rather than a move.  Reduce max_move_parent_cells or "
-                    "raise min_overlap_fraction so the mover's step stays "
-                    "inside the FINEST descendant's overlap, not just its "
-                    "own -- the same move is a larger fraction of a finer "
-                    "domain.")
+            # The same move is a larger fraction of a finer domain, so a
+            # descendant can lose all its ground while the mover keeps
+            # some.  It is then a new placement of THAT descendant: the
+            # handler sees the disjoint plan and re-initialises it from its
+            # own parent (already standing on its new ground, parent-first).
+            descendant_new = bool(dplan.disjoint and not restoring_checkpoint)
             reground = (getattr(reground_descendant, "restore_checkpoint", reground_descendant)
                         if restoring_checkpoint else reground_descendant)
             receipt = reground(
@@ -1722,7 +1878,10 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
                 "plan": dplan.to_json(),
                 "coupler": node.coupler.relocate(),
                 "reground": receipt,
+                **({"new_placement": True} if descendant_new else {}),
             })
+            if descendant_new:
+                announce_new_placement(node.cfg.grid_id)
 
     record = RelocationRecord(
         placement_from=placement_from, placement_to=placement_to,
@@ -1758,6 +1917,13 @@ def relocate_child(child_node, *, i_parent_start: int, j_parent_start: int,
         **({"descendants": descendant_receipts}
            if descendant_receipts else {}),
         "transplant": transplant,
+        # Absent on a move that keeps ground, so its receipt is the shape
+        # it has always been; present, it says the move re-initialised the
+        # nest and from what.
+        **({"new_placement": True,
+            "reinitialization": new_placement_receipt(
+                plan, static_provenance=static_provenance)}
+           if new_placement else {}),
         "rk_seeds_refreshed": list(seeded),
         "donor_alignment": alignment,
         "parent_state_sha256_before": parent_sha_before,
@@ -1915,9 +2081,6 @@ def relocating_child_initializer(source_state, *, placement_from: Placement,
     receipts: list[dict] = []
 
     def initialize(child_dc, parent_node, **kwargs):
-        initialized = initializer(child_dc, parent_node, **kwargs)
-        if on_child_built is not None:
-            on_child_built(initialized, child_dc, parent_node)
         placement_to = Placement(
             grid_id=int(child_dc.grid_id),
             i_parent_start=int(child_dc.i_parent_start),
@@ -1928,9 +2091,26 @@ def relocating_child_initializer(source_state, *, placement_from: Placement,
             parent_grid_ratio=int(child_dc.parent_grid_ratio),
             child_nx=int(child_dc.run.nx), child_ny=int(child_dc.run.ny))
         if plan.disjoint:
-            raise RelocationRefusal(
-                f"placements {placement_from.position} and "
-                f"{placement_to.position} share no cell")
+            # No shared cell: the leg's child is the cold start itself, a
+            # new placement of the nest (see relocate_child).
+            initialized = new_placement_initializer(initializer)(
+                child_dc, parent_node, **kwargs)
+            if on_child_built is not None:
+                on_child_built(initialized, child_dc, parent_node)
+            announce_new_placement(child_dc.grid_id)
+            receipts.append({
+                "contract": RELOCATION_CONTRACT,
+                "plan": plan.to_json(),
+                "transplant": new_placement_transplant_receipt(),
+                "donor_alignment": dict(NEW_PLACEMENT_ALIGNMENT),
+                "new_placement": True,
+                "reinitialization": new_placement_receipt(plan),
+                "rk_seeds_refreshed": [],
+            })
+            return initialized
+        initialized = initializer(child_dc, parent_node, **kwargs)
+        if on_child_built is not None:
+            on_child_built(initialized, child_dc, parent_node)
         alignment = donor_alignment_check(
             source_state=source_state, target_state=initialized.state,
             plan=plan)
@@ -1955,8 +2135,11 @@ def relocating_child_initializer(source_state, *, placement_from: Placement,
 
 
 __all__ = [
-    "HostStateSnapshot", "PARENT_INTERPOLATED_STATICS_FALLBACK",
-    "PLACEMENT_FIELDS", "RELOCATION_CONTRACT",
+    "HostStateSnapshot", "NEW_PLACEMENT_ALIGNMENT",
+    "NEW_PLACEMENT_FILL_SOURCE", "PARENT_INTERPOLATED_STATICS_FALLBACK",
+    "PLACEMENT_FIELDS", "RELOCATION_CONTRACT", "announce_new_placement",
+    "new_placement_initializer", "new_placement_line",
+    "new_placement_receipt", "new_placement_transplant_receipt",
     "RESTART_ACROSS_MOVE_POSTURE", "Placement",
     "RelocationPlan", "RelocationRecord", "RelocationRefusal",
     "RelocationSegment", "base_segment", "check_admissible",

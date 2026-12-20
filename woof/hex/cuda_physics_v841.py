@@ -32,6 +32,7 @@ import time
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
+import os
 import numpy as np
 
 from .species_row import WSM6_SPECIES_ROW, species_row_for_names
@@ -1379,6 +1380,13 @@ def recover_post_rk_wsm6_state_v841(
     if np.dtype(state.dtype) != np.dtype(np.float32):
         raise TypeError("post-RK WSM6 recovery requires FP32 MPAS state")
     sr_upper, _, _ = _wsm6_sr_roundoff_limit_v841(phase2_dt_seconds)
+    # 0.7.3: under the default (fast) numerics the snow ratio's bound is a loose bug detector, 1.001, not the proved
+    # rounding-order envelope (a few ULPs over one), which once stopped a default forecast at 4590 s on SR=1.00000048
+    # and named no failure of the state; strict numerics, the proof mode, keeps the envelope.  Non-finite and negative
+    # values still stop the step.
+    from . import numerics as _numerics
+    if not _numerics.is_strict():
+        sr_upper = np.float32(max(float(sr_upper), 1.001))
     names = _scalar_names(scalar_names, int(state.scalars.shape[0]))
     # The update's own row when the backend named one: the names select
     # Kessler's row for microphysics off too (same three species), whose
@@ -2110,6 +2118,18 @@ def couple_mpas_physics_tendencies_v842(
          np.int32(cu_scheme in ("cu_tiedtke", "cu_ntiedtke")),
          np.int32(rk_step == 1 and dynamics_substep == 1), mass_edge,
          pbl_edge, convection_edge, outputs["tend_ru_physics"], tend_u_phys))
+    if os.getenv("WOOF_HEX_EXPERIMENTAL_BUDGET") and rk_step == 1 and dynamics_substep == 1:
+        from .mpasphys.budget_v842 import _transport
+        observer = _transport.get()
+        if observer is not None:
+            momenta = {}
+            if pbl:
+                momenta["pbl"] = pbl_edge
+            if cu_scheme in ("cu_tiedtke", "cu_ntiedtke"):
+                momenta["cu"] = convection_edge
+            observer.coupled(mass, mass_edge, theta_m, scalars[names.index("qv")],
+                             {k: tendencies[k] for k in required}, outputs,
+                             names.index("qv"), RV_OVER_RD_F32, n_edges_solve, momenta)
     return MappingProxyType(outputs)
 
 

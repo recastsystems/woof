@@ -46,14 +46,24 @@ def test_prepared_host_words_pack_into_exact_gpu_backings(members):
         BatchArraySpec("scratch:rk_ru", scratch_shape, "member"),)
     plan = BatchMemoryPlan(specs, reserved_bytes=0)
     # Warm the allocator/runtime before observing the admitted live array delta.
+    # The pool's used bytes are process-wide: cyclic garbage that earlier
+    # tests in the same process left holding device arrays was freed by a
+    # collection inside from_prepared (40 members: -20,605,440 bytes on the
+    # 3.0.15 gate box).  Collect first; no collection inside the window.
+    import gc
     warm = cp.zeros(1, cp.float32)
     del warm
+    gc.collect()
     cp.cuda.get_current_stream().synchronize()
-    before = cp.get_default_memory_pool().used_bytes()
-    batch = BatchedDomainState.from_prepared(
-        prepared, array_module=cp, available_bytes=plan.required_bytes(members),
-        shared_fields=shared)
-    after = cp.get_default_memory_pool().used_bytes()
+    gc.disable()
+    try:
+        before = cp.get_default_memory_pool().used_bytes()
+        batch = BatchedDomainState.from_prepared(
+            prepared, array_module=cp,
+            available_bytes=plan.required_bytes(members), shared_fields=shared)
+        after = cp.get_default_memory_pool().used_bytes()
+    finally:
+        gc.enable()
     assert after - before == plan.required_bytes(members)
     assert batch.storage.payload_bytes == sum(r["payload_bytes"] for r in plan.inventory(members))
     for name in shapes:

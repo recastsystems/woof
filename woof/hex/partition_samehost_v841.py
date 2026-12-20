@@ -42,6 +42,8 @@ class SameHostHaloExchanger(HaloExchanger):
         self._expected = (expected_round_sequence(skip_d1=skip_d1, skip_final_d=skip_final_d)
                           if expected_sequence is None
                           else tuple(expected_sequence))
+        self._one_pass = self._expected
+        self.scalar_comm = None
         self.fct_scale_parts = self._expected.count("E")
         self.skip_d1 = bool(skip_d1)
         self.skip_final_d = bool(skip_final_d)
@@ -125,8 +127,26 @@ class SameHostHaloExchanger(HaloExchanger):
         stats["seconds"] += time.perf_counter() - started
         self._observed.append(letter)
 
+    def agree_scalar_count(self, local, cap):
+        """Choose one count on every rank. Repeat only transport, never physics or dynamics."""
+        counts = self.scalar_comm.allgather(local)
+        if any(pair is None for pair in counts):
+            # Preserve the single-pass fallback if even one rank cannot measure this layout.
+            return 1, 1
+        vertical, donor = map(max, zip(*counts))
+        need = max(vertical, donor)
+        if need > 1:
+            block = ("D",) * 3 + ("E",) * self.fct_scale_parts + ("D",)
+            start = self._one_pass.index("D")
+            stop = start + len(block)
+            if self._one_pass[start:stop] != block:
+                raise ExecutorError("scalar sub-steps require the global three-stage exchange sequence")
+            self._expected = self._one_pass[:start] + block * min(need, cap) + self._one_pass[stop:]
+        return vertical, donor
+
     def end_step(self):
         super().end_step()
+        self._expected = self._one_pass
         # Address bindings of this step's temporaries are dropped once stale (SameHostTransport.retire_stale_bindings).
         retire = getattr(self.link, "retire_stale_bindings", None)
         if retire is not None:
@@ -366,6 +386,9 @@ class SameHostRanks:
 
     def _abort_failure(self, error: BaseException, reason: str, label: str) -> None:
         try:
+            barrier = getattr(self.transport, "scalar_barrier", None)
+            if barrier is not None:
+                barrier.abort(reason)
             self.transport.abort(reason)
         except BaseException as abort_error:
             BaseException.add_note(error, f"{label} transport abort also failed: {type(abort_error).__name__}: {abort_error}")

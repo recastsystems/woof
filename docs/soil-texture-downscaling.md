@@ -125,6 +125,37 @@ sea ice, and land cells whose soil category is water are untouched.
    exactly, wherever `SRATIO` is uniform in the cell. Measured on the
    reference European run, domain soil water moves by +0.034 %.
 
+## Soil water from another land model
+
+A start from ECMWF (IFS open data, ERA5, AIFS) carries HTESSEL's soil water, and the same wetness is a different
+volume of water in HTESSEL, in Noah and in RUC. So each layer is carried across as its place on a scale both models
+share, from `woof/data/soil/land-state.v1.json`:
+
+```
+below field capacity   theta_t = WP_t + (theta_s - WP_s)/(FC_s - WP_s) * (FC_t - WP_t)
+above field capacity   theta_t = FC_t + (theta_s - FC_s)/(SAT_s - FC_s) * (SAT_t - FC_t)
+```
+
+`WP`, `FC` and `SAT` are the wilting point, field capacity and saturation; `s` is HTESSEL's value for **its own** soil
+class at the point, `t` the target land model's for the target cell's texture. The result lies between the target's
+air-dry value and its saturation, so a column ECMWF holds below saturation does not start saturated.
+
+* ECMWF's open data does not carry its soil class, so two small static maps ship with the package: the 9 km land
+  surface's at 0.1 degree (sources read through a mapping: IFS, ENS, AIFS) and ERA5's at 0.25 degree (sources on ERA5's
+  field names). The class values are IFS Documentation Cy47r3 Part IV, Table 8.9. On the open data of 18 Dec 2026 06Z,
+  f024, 99.5 % of land points hold no more water than their class's porosity.
+* Between source points the class values are blended with the weights of those points, as the water was.
+* A class whose porosity is below the water found at the point is impossible there. It gives way to the class of
+  smallest porosity that can hold it. Where the map has no soil within reach, or a route passes no position, the
+  target's own texture names the class, under the same rule.
+* Moisture converted this way already stands on each target cell's texture, so the texture step above leaves it as it
+  is (`"applied": false` with the reason, under `soil_texture_downscale`). The deep soil temperature step still runs.
+
+GFS, HRRR, RRFS and every other source keep the conversion they had. Preparation prints one line, `soil moisture:
+htessel -> ruc soil-moisture index remap on ...`, with the top layer's mean before and after, the class map, the cells
+it covered and the cells whose class could not hold the water. `WOOF_SOIL_LAND_STATE=off` copies the source's
+volumetric water unchanged, as stock WRF does.
+
 ## The deep-soil-temperature analogue
 
 `TSLB` carries the same imprint, and for a layer-form source it is worse

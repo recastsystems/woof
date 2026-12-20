@@ -9,7 +9,7 @@ support preparation and export; there is no CPU forecast step.
 
 Forecast allocation and `woof.core.dycore.step` require an NVIDIA GPU and
 a driver supporting CUDA 12.x with `pip install 'recast-woof[gpu-cu12]'` (CuPy
->=14.0 and its CUDA toolkit). Use `recast-woof[gpu-cu13]` on a CUDA-13-only
+>=14.0,<14.3 and its CUDA toolkit). Use `recast-woof[gpu-cu13]` on a CUDA-13-only
 system. VRAM depends on the domain and physics; `woof check` sizes the
 configuration. `woof doctor` reports the detected runtime and matching
 extra, and explains this requirement when a device is unavailable.
@@ -267,13 +267,15 @@ cuFFT, cuRAND, cuSOLVER, cuSPARSE): about 1.6 GiB, and it is the
 difference between a GPU box that runs and one that cannot execute a
 kernel. The floor moved to CuPy 14.0 with it, because `[ctk]` is a
 CuPy 14 extra and pip only *warns* when a resolved version does not
-provide a requested extra.
+provide a requested extra. They stay below CuPy 14.3 until the `woof hex`
+kernel packs serve it: on 14.3 a hex run loads no pack and compiles every
+kernel before its first step.
 
 If this box already has a matching CUDA toolkit, install the two pieces
 separately and skip the 1.6 GiB:
 
 ```bash
-pip install recast-woof && pip install cupy-cuda13x    # or cupy-cuda12x
+pip install recast-woof && pip install 'cupy-cuda13x<14.3'    # or 'cupy-cuda12x<14.3'
 ```
 
 That is the smaller install, not the safer one: CuPy resolves the wheels

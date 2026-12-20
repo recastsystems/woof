@@ -8,6 +8,9 @@ checks a 6-call window with 1, 3 and 6 checkpoint slots: the release-cut size.
 ``--reach`` (experimental, opt-in) runs the derivative and transpose checks
 again on one offered kernel of each physics family that woof.ad's generator
 reaches among woof's own kernels (woof.ad.reach; docs/ad.md, "Reach").
+``--physics-options`` (experimental, opt-in) runs them on the kernels of the
+opt-in physics options pbl3d_opt, cloud_shadow_3d and p3_wet_ice_refl
+(woof.ad.physics_options; docs/physics-options.md).
 Every shipped derivative kernel names the card architectures its checks ran on
 ("proven_on" in MANIFEST.json and REACH.json); the command prints this card's
 architecture and, for a kernel not measured on it, one line saying so: this
@@ -47,6 +50,9 @@ def register_cli(subparsers):
     p.add_argument("--reach", action="store_true",
                    help="experimental: check one offered kernel of each physics family the generator "
                         "reaches among woof's own kernels (woof.ad.reach)")
+    p.add_argument("--physics-options", action="store_true",
+                   help="experimental: check the derivatives of the opt-in physics options pbl3d_opt, "
+                        "cloud_shadow_3d and p3_wet_ice_refl (woof.ad.physics_options)")
     p.add_argument("--grid", type=int, default=None, help="forecast grid points per side for --strict (default 48)")
     p.add_argument("--allow-unproven-arch", action="store_true",
                    help="accepted and changes nothing since 3.0.11: kernels whose checks were measured on other "
@@ -63,6 +69,7 @@ def register_cli(subparsers):
     p.add_argument("--workdir", type=Path, default=None, help="regional: keep the gate files here")
     p.add_argument("--json", type=Path, default=None, metavar="FILE", help="write the full receipt here")
     _wrfinput_arguments(p)
+    _precision_argument(p)
     _regularisation_arguments(p)
     _gfs_v17_arguments(p)
     p.set_defaults(func=adjoint_test_main)
@@ -94,6 +101,7 @@ def register_cli(subparsers):
                    help="accepted and changes nothing since 3.0.11 (except for a kernel whose own check failed "
                         "on this architecture, which it runs anyway): an architecture the derivative kernels "
                         "were not measured on runs with one log line; woof adjoint-test CASE is its check")
+    _precision_argument(s)
     _regularisation_arguments(s)
     s.add_argument("--suite", default=None, metavar="SUITE",
                    help="gfs_v17 (experimental): the GFS v17 physics step's derivative; refused with the slots that "
@@ -114,6 +122,16 @@ def register_cli(subparsers):
                      help="after each step, multiply the cotangents by exp(-dt / TAU_S)")
     s.set_defaults(func=sensitivity_main)
     return p
+
+
+def _precision_argument(p):
+    from woof.ad.regional.precision import CHOICES
+    p.add_argument("--ad-grad-prec", choices=CHOICES, default=None,
+                   help="regional, experimental: the arithmetic of the derivative. f64 (the default, also when the "
+                        "word is absent and WOOF_AD_GRAD_PREC is unset), f32 (single: less time and card memory on "
+                        "a card that is slow in double), or auto: f32 on a card whose double rate is 1/16 of its "
+                        "single rate or less, f64 elsewhere. The forecast is the same bytes in each "
+                        "(docs/adjoint.md, 'Single-precision derivative')")
 
 
 def _regularisation_arguments(p):
@@ -150,6 +168,12 @@ def _gfs_v17_door(args, door: str) -> int:
     if args.suite != "gfs_v17":
         print(f"woof {door}: --suite {args.suite!r}: only gfs_v17 is a suite this door takes (the regional "
               "adjoint takes a case name)")
+        return 2
+    from woof.core import noahmp_gfs
+    try:
+        noahmp_gfs.derivative_options()
+    except ValueError as refusal:     # another Noah-MP option set (or a malformed one) in this process
+        print(f"woof {door}: {refusal}")
         return 2
     cov = S.coverage()
     print(f"woof {door}: gfs_v17 step: twins for {len(cov['have'])} of {len(cov['have']) + len(cov['missing'])} "
@@ -243,6 +267,17 @@ def _regularisation(args, door: str):
         return None
 
 
+def _precision_word(args, door: str) -> bool:
+    """Whether the derivative's arithmetic asked for (--ad-grad-prec, else WOOF_AD_GRAD_PREC) is one; says so if not."""
+    from woof.ad.regional import precision
+    try:
+        precision.resolve(getattr(args, "ad_grad_prec", None), rate=1)       # the card is not asked here
+    except ValueError as exc:
+        print(f"woof {door}: {exc}")
+        return False
+    return True
+
+
 def _refuse_exact(door: str) -> int | None:
     from woof.ad.kernels import RefusedKernel, refuse_wrf_exact
     try:
@@ -268,6 +303,9 @@ def adjoint_test_main(args) -> int:
     refused = _refuse_exact("adjoint-test")
     if refused is not None:
         return refused
+    if getattr(args, "ad_grad_prec", None) is not None:
+        print("woof adjoint-test: --ad-grad-prec belongs to a regional case, not the kernel self-test")
+        return 2
     if args.diff6_limiter_width != 0.0 or args.cloud_fraction != "live":
         print("woof adjoint-test: --diff6-limiter-width and --cloud-fraction belong to a regional case, "
               "not the kernel self-test")
@@ -276,6 +314,9 @@ def adjoint_test_main(args) -> int:
     # command line is answered the same way on a host with no card.
     if args.reach and (args.strict or args.grid is not None):
         print("woof adjoint-test: --reach runs on its own; leave out --strict and --grid")
+        return 2
+    if args.physics_options and (args.reach or args.strict or args.grid is not None):
+        print("woof adjoint-test: --physics-options runs on its own; leave out --reach, --strict and --grid")
         return 2
     if args.grid is not None and not args.strict:
         print("woof adjoint-test: --grid applies to --strict only")
@@ -292,6 +333,16 @@ def adjoint_test_main(args) -> int:
             print(f"woof adjoint-test: REFUSED {refusal}")
             return 2
         for line in reach.summary_lines(receipt):
+            print(line)
+        if args.json is not None:
+            args.json.parent.mkdir(parents=True, exist_ok=True)
+            args.json.write_text(json.dumps(receipt, indent=1, default=float) + "\n", encoding="utf-8")
+            print(f"receipt: {args.json}")
+        return 0 if receipt["passed"] else 1
+    if args.physics_options:
+        from woof.ad import physics_options
+        receipt = physics_options.run(allow_unproven_arch=allow)
+        for line in physics_options.summary_lines(receipt):
             print(line)
         if args.json is not None:
             args.json.parent.mkdir(parents=True, exist_ok=True)
@@ -321,8 +372,8 @@ def _regional_test(args) -> int:
     if args.kernels or args.strict or args.grid is not None:
         print("woof adjoint-test: --kernels, --strict and --grid belong to the kernel self-test, not a case")
         return 2
-    if args.reach:
-        print("woof adjoint-test: --reach belongs to the kernel self-test, not a case")
+    if args.reach or args.physics_options:
+        print("woof adjoint-test: --reach and --physics-options belong to the kernel self-test, not a case")
         return 2
     refused = _refuse_exact("adjoint-test")
     if refused is not None:
@@ -335,7 +386,7 @@ def _regional_test(args) -> int:
     if rc is not None:
         return rc
     reg = _regularisation(args, "adjoint-test")
-    if reg is None:
+    if reg is None or not _precision_word(args, "adjoint-test"):
         return 2
     from woof.ad.kernels import RefusedKernel, card_arch
     from woof.ad.regional import gates, session
@@ -366,7 +417,8 @@ def _regional_test(args) -> int:
         receipt = gates.adjoint_test(case, steps, directions=directions,
                                      reference_python=args.reference_python,
                                      kernel_g2=not args.no_kernel_g2, workdir=args.workdir,
-                                     regularisation=reg, allow_unproven_arch=allow)
+                                     regularisation=reg, allow_unproven_arch=allow,
+                                     precision=getattr(args, "ad_grad_prec", None))
     except RefusedKernel as refusal:
         print(f"woof adjoint-test: REFUSED {refusal}")
         return 2
@@ -399,7 +451,7 @@ def sensitivity_main(args) -> int:
     if rc is not None:
         return rc
     reg = _regularisation(args, "sensitivity")
-    if reg is None:
+    if reg is None or not _precision_word(args, "sensitivity"):
         return 2
     from woof.ad.kernels import RefusedKernel
     from woof.ad.regional import door
@@ -414,7 +466,8 @@ def sensitivity_main(args) -> int:
         result = door.sensitivity(case, args.steps, args.measure, slots=args.slots, regularisation=reg,
                                   held=held, checkpoints=args.checkpoints,
                                   allow_unproven_arch=bool(getattr(args, "allow_unproven_arch", False)),
-                                  held_radiation=getattr(args, "held_radiation", "allow"), **stab)
+                                  held_radiation=getattr(args, "held_radiation", "allow"),
+                                  precision=getattr(args, "ad_grad_prec", None), **stab)
     except RefusedKernel as refusal:
         print(f"woof sensitivity: REFUSED {refusal}")
         return 2
@@ -425,7 +478,8 @@ def sensitivity_main(args) -> int:
     door.write(result, args.out)
     m = result["meta"]
     print(f"J = {m['J']:.6g} ({m['measure']} after {m['steps']} steps of {m['case']}); "
-          f"gradients of {len(result['gradients'])} fields written to {args.out} ({m['seconds']:.0f} s)")
+          f"gradients of {len(result['gradients'])} fields written to {args.out} ({m['seconds']:.0f} s)"
+          + ("; derivative in single precision (experimental)" if m.get("precision") == "f32" else ""))
     return 0
 
 

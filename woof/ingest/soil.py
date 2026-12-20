@@ -1921,10 +1921,14 @@ def preprocess_noah_soil(fields: Mapping[str, object], *, soil_type,
     else:
         downscale_receipt = {}
     if target_geometry is not None and downscale_receipt:
+        # The registered soil_ingest row cites WRF as wrf_source
+        # (share/module_soil_pre.F); it has no wrf_reference key, and reading
+        # one stopped every SSiB preparation on a route that declares a soil
+        # mesh (GFS, ERA5, any gridded source finer than its target).
         downscale_receipt = dict(downscale_receipt)
         downscale_receipt["selected_geometry_policy"] = (
             "Noah texture buckets are not applied to the registered node state; "
-            + target_geometry["wrf_reference"])
+            + target_geometry["wrf_source"])
     liquid_m = sh2o_init(soil_m, soil_t, soil_type, noah_params)
     liquid_m[:, sea_ice] = 0.0
 

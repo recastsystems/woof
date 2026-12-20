@@ -341,14 +341,14 @@ def test_conservation_gate_passes_zero_crossing_and_refuses_injected_loss():
 # Item 8: It never pretends (door guards before step 0)
 
 def _need_ocean_052():
-    """The rest of a test needs the ocean package the coupler calls (woof hex[ocean]: woof global 0.5.2 or later).
+    """The rest of a test needs the ocean package the coupler calls (woof hex[ocean]: gpuwm-global 0.5.2 or later).
     Without it, or with an older one, that part skips by name; the door's refusal of an older one is tested above."""
     pytest.importorskip("arwen_global")
     from woof.globe.ocean_dyn import exchange
     from woof.hex import ocean_coupled
     missing = ocean_coupled.exchange_api_missing(exchange)
     if missing:
-        pytest.skip("the installed woof global predates 0.5.2 (lacks " + ", ".join(missing) + ")")
+        pytest.skip("the installed gpuwm-global predates 0.5.2 (lacks " + ", ".join(missing) + ")")
 
 # ---------------------------------------------------------------------------
 def test_door_guards_stop_before_step_0(monkeypatch, tmp_path):
@@ -357,7 +357,7 @@ def test_door_guards_stop_before_step_0(monkeypatch, tmp_path):
 
     def _no_ocean(name, *args, **kwargs):
         if name.startswith("arwen_global"):
-            raise ImportError("simulated missing woof global")
+            raise ImportError("simulated missing gpuwm-global")
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr("builtins.__import__", _no_ocean)
@@ -500,7 +500,7 @@ def test_publish_gfs_v17_mevp_sea_ice_mask_transitions_and_invalidate():
 
 
 def test_door_names_the_ocean_it_needs_when_an_older_exchange_is_installed(monkeypatch, tmp_path):
-    """woof global 0.5.1's exchange has the coastline spread but not the sea-ice option, the vector rotation, the
+    """gpuwm-global 0.5.1's exchange has the coastline spread but not the sea-ice option, the vector rotation, the
     runoff routing or the gross-flux books: the door refuses before step 0 and names the release it needs."""
     from types import SimpleNamespace
 
@@ -516,7 +516,7 @@ def test_door_names_the_ocean_it_needs_when_an_older_exchange_is_installed(monke
 
     old = SimpleNamespace(Exchange=OldExchange, coupled_params=coupled_params, coupling_books=coupling_books)
     monkeypatch.setattr(OC, "_exchange_module", lambda: old)
-    with pytest.raises(OC.CoupledOceanRefusal, match="woof global 0.5.2 or later") as err:
+    with pytest.raises(OC.CoupledOceanRefusal, match="gpuwm-global 0.5.2 or later") as err:
         OC.door_preflight({"grid": str(tmp_path / "g.npz"), "init": str(tmp_path / "i.npz"),
                            "coupling_seconds": 900.0, "sea_ice": "held"}, dt_seconds=300.0)
     for name in ("coupled_params(sea_ice=)", "Exchange.route_runoff", "Exchange.to_ocean_vector",

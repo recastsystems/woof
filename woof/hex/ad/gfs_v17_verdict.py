@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The verdict of the gfs_v17 derivative doors: the house Taylor test on a centred ladder, the dot test in roundings,
-and four outcomes.
+and five outcomes.
 
 Each door's derivative is compared with the window's own forward run again from x0 + h d and from x0 - h d at a
 ladder of step sizes h, classified by the engine's house test (:func:`woof.ad.gates.taylor_test`, the G3 check
@@ -14,7 +14,7 @@ binary32: eight float32 roundings of the measure's terms, :func:`woof.ad.gates.n
 is read along the step the binary32 start really took (<g, x(h) - x0>), so the rounding of a small step into the
 start state is not counted as an error of the derivative.
 
-Four outcomes, never more:
+Five outcomes:
 
   PASS           the remainder falls at second order (slope >= 1.8) over at least two decades of h above the noise
                  floor, the centred ratio is within the door's bar at the smallest size of that range, and (for
@@ -30,6 +30,14 @@ Four outcomes, never more:
                  writes the agreement in receipt.json and exits 0: offered with that stated agreement, never
                  called PASS. With --proof (the exact path: a result is offered only on PASS) this outcome does
                  not exist and the two cases read NOT JUDGEABLE and FAIL, as below;
+  RIGHT DERIVATIVE, THE FORWARD BENDS
+                 sensitivity only: the forward meets the gradient at 1e-5 K and below, read in binary64, and answers a
+                 change of the size of an edit by another amount. Offered, exit 0, with the share of its prediction a 1 K
+                 edit gets (:func:`reach`), which decides whether it places one (:func:`places_edits`);
+  HOLDS AT THE SIZE OF AN EDIT
+                 sensitivity only: the small sizes cannot judge the derivative, and at the size of an edit the forward gives a
+                 share of the temperature gradient's prediction inside :data:`REACH_RANGE`, up and down. Offered, exit 0, for
+                 placing edits, with that share and what could not be judged beside it; it does not say the derivative is right;
   FAIL           a wrong derivative: the house test's fail (no agreement where the forward is smooth, and no run
                  inside the house's band that nothing resolved contradicts), a remainder
                  falling at slope near 1 with a steady centred ratio OUTSIDE the bar (or any such remainder under
@@ -43,6 +51,11 @@ Four outcomes, never more:
                  names no range only because ratios inside its 2 % band vary between sizes by more than its 2 % and
                  no resolved finer size contradicts them (:func:`agrees_in_band_unsettled`). The door says
                  why, keeps its files under NAME.NOT-JUDGEABLE.ext and exits 4: not offered, never a pass.
+
+Under woof's adjoint stabilisation (WOOF_AD_STABILIZE=1) adjoint-test has one more, STABILISED AGREES: its gradient
+is the derivative of the held and damped model, and the forward agrees with it, steady, inside the band its window's
+exact tangent sets (:func:`stabilised_band`); offered with that band and exit 0, never PASS. Outside the band it is a
+FAIL as above.
 
 THE BREAKAGE THIS PREVENTS: the doors judged one-sided differences at four or five sizes against a 1 % band. So
 adjoint-test printed PASS with ratios near 1.006 and remainder orders near 1 (a first-order remainder: the
@@ -68,10 +81,44 @@ PASS, AGREES, FAIL, NOT_JUDGEABLE = "PASS", "AGREES TO FIRST ORDER", "FAIL", "NO
 AGREES_SMOOTH_PREFIX = "AGREES ON "
 #: maximum share of a measure's columns that may change branch in the forward before reading NOT JUDGEABLE
 MAX_SET_ASIDE_FRACTION = 0.05
+#: adjoint-test's verdict under woof's adjoint stabilisation (WOOF_AD_STABILIZE=1): the gradient is the derivative
+#: of the held and damped model, and the forward agrees with it inside the band that the stabilisation's own change
+#: of the slope sets (:func:`stabilised_band`, :func:`stabilised_verdict`)
+STABILISED_AGREES = "STABILISED AGREES"
+#: the verdict of sensitivity, and of a multiplier of param-grad (:func:`multiplier_settled`), when the derivative is right
+#: (it meets the forward's own response at sizes small enough for that
+#: to be linear) and the forward answers a change of the size of an edit by another amount. Offered: it is the derivative.
+#: How much of its prediction such an edit gets is the receipt's ``check.reach`` (:func:`reach`), and whether an edit may be
+#: placed by it is :func:`places_edits`.
+#: THE BREAKAGE THIS PREVENTS (120 km, 19 Dec 2026): the forward gave 0.90 of the prediction at 0.1 to 1 K and the gradient read
+#: FAIL, a wrong derivative. It was right: GFS v17's boundary layer, run alone in quadruple precision on the worst columns,
+#: had the derivative the gradient gave to four digits, and answered 0.1 to 1 K by almost nothing.
+RIGHT = "RIGHT DERIVATIVE, THE FORWARD BENDS"
+#: sensitivity's verdict when the small sizes cannot judge the derivative and the forward, read at the size of an edit, gives a
+#: share of its prediction inside REACH_RANGE both ways (:func:`holds`; a multiplier of param-grad: :func:`multiplier_holds`).
+#: The temperature gradient is offered for placing edits,
+#: whose own reruns are the answer; the reading that could not be judged is said beside it.
+#: THE BREAKAGE THIS PREVENTS (120 km, 19 Dec 2026): the forward gave 0.933 and 0.936 of the prediction at 1 and 0.316 K, up and
+#: down within 0.7 %, and the gradient was withheld because switches in the microphysics moved J at every small size.
+HOLDS = "HOLDS AT THE SIZE OF AN EDIT"
+#: what the verdict line says of the policy when the stabilisation is on
+STABILISED_POLICY = ("WOOF_AD_STABILIZE=1: the gradient is the derivative of the held and damped model (mass fluxes "
+                     "and precipitation held, physics increments damped on the trajectory), not of the forward")
 #: the door's exit code by verdict (2 stays a refusal before anything runs)
-EXIT = {PASS: 0, AGREES: 0, FAIL: 3, NOT_JUDGEABLE: 4}
+EXIT = {PASS: 0, AGREES: 0, STABILISED_AGREES: 0, RIGHT: 0, HOLDS: 0, FAIL: 3, NOT_JUDGEABLE: 4}
 #: the verdicts whose result keeps its own name (AGREES with its stated agreement; never with --proof)
-OFFERED = (PASS, AGREES)
+OFFERED = (PASS, AGREES, STABILISED_AGREES, RIGHT, HOLDS)
+#: the share of the gradient's prediction the forward may give a 1 K change for the gradient to place an edit by it. The four
+#: windows read so far (2 steps, surface pressure, Dec 2026) gave 0.90 and 0.93 at 120 km and 0.95 and 1.00 at 240 km. The range
+#: is wider, because the gradient only says where the edit goes: its target has the largest gradient and the decoy the smallest,
+#: so 0.7 of a prediction does not turn their order round, and the edit's own rerun is the number anyone is told. Outside it the
+#: model answers by a third more or less than the gradient says, which none of those windows did, and nothing here has shown
+#: that an edit placed by such a gradient lands where the model is most sensitive.
+REACH_RANGE = (0.7, 1.3)
+#: the sizes of an edit :func:`holds` reads, from this many K up: the full check's ladder also has the small ones
+EDIT_SIZES_FROM = 0.3
+#: the sizes of a multiplier's change :func:`multiplier_holds` reads, from this up: ``hillclimb investigate`` changes one by 0.1
+MULTIPLIER_SIZES_FROM = 0.1
 #: what a field file is renamed to when its door's verdict is not PASS
 MARK = {FAIL: "FAILED-CHECK", NOT_JUDGEABLE: "NOT-JUDGEABLE"}
 
@@ -314,15 +361,21 @@ def contradicted(res, k_last: int, bar: float) -> tuple[str, str] | None:
     second-order range at h 1 to 0.003 while every resolved size from 3e-4 down read 0.971 to 0.974 (a floor of
     1e-15); with the change at h 3e-6 the same derivative was offered as AGREES (12 sizes inside the bar) over a
     finest size reading 0.974."""
+    return _finer_against(res.sizes, res.ratios, res.floor, res.derivative, k_last, bar)
+
+
+def _finer_against(sizes, ratios, floor, derivative, k_last: int, bar: float) -> tuple[str, str] | None:
+    """The rule of :func:`contradicted` on plain readings (``sizes`` largest first, ``ratios`` the centred
+    difference over ``derivative``), one rule for the ladder and for a multiplier checked alone."""
     from woof.ad import gates as G
-    deriv = abs(float(res.derivative))
-    floor = float(res.floor or 0.0)
+    deriv = abs(float(derivative))
+    floor = float(floor or 0.0)
     if not deriv:
         return None
     rows = []
-    for k in range(k_last + 1, len(res.sizes)):
-        r = res.ratios[k]
-        share = floor / (res.sizes[k] * deriv)
+    for k in range(k_last + 1, len(sizes)):
+        r = ratios[k]
+        share = floor / (sizes[k] * deriv)
         if math.isfinite(r) and share < bar:
             rows.append((k, float(r), share))
     tail = []
@@ -334,10 +387,10 @@ def contradicted(res, k_last: int, bar: float) -> tuple[str, str] | None:
     if not tail:
         return None
     rs = [r for _, r, _ in tail]
-    hs = [res.sizes[k] for k, _, _ in tail]
+    hs = [sizes[k] for k, _, _ in tail]
     said = (f"{len(tail)} finer size{'s' if len(tail) != 1 else ''} resolved above the noise floor (h {hs[0]:g} to "
             f"{hs[-1]:g}) read centred ratio {min(rs):.6f} to {max(rs):.6f}, outside {bar:g} by more than their "
-            f"rounding share; the range at h {res.sizes[0]:g} to {res.sizes[k_last]:g} is contradicted")
+            f"rounding share; the range at h {sizes[0]:g} to {sizes[k_last]:g} is contradicted")
     if len(tail) >= 2 and min(rs) > 0.0 and max(rs) / min(rs) - 1.0 < G.FIRST_ORDER_STEADY:
         return FAIL, (f"{said}: the centred difference converges outside the bar as h falls, so the derivative is off "
                       "by a steady fraction where the forward is resolved")
@@ -553,18 +606,22 @@ def dot_verdict(pairs: list[tuple[float, float]], table: dict) -> dict:
         return {"pass": False, "readings": [], "each_within_roundings": bar["each_within_roundings"],
                 "no_drift": None, "no_drift_why": "no pair was read", "bar_words": bar["words"],
                 "setting": bar["setting"]}
-    many =DB.judge_many([DB.roundings(a, b) for a, b in pairs], bar)
+    many = DB.judge_many([DB.roundings(a, b) for a, b in pairs], bar)
     return {"pass": bool(many["pass"]), "readings": many["readings"], "each_within_roundings":
             bar["each_within_roundings"], "no_drift": many["no_drift"], "no_drift_why": many["no_drift_why"],
             "bar_words": bar["words"], "setting": bar["setting"]}
 
 
-def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> dict:
+def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False, floor: float = 0.0) -> dict:
     """One tendency multiplier of param-grad checked alone. ``rows`` are its centred readings, largest size first,
     each with 'h', 'centred' (the centred difference of the measure) and 'ratio' (that over the gradient).
+    ``floor`` is the measure's noise floor: a size whose rounding share is over the bar does not speak against an
+    agreement (with no floor given every size speaks).
 
     AGREES TO FIRST ORDER  two or more consecutive sizes inside ``bar`` whose centred differences are steady (the
-                           house's FIRST_ORDER_STEADY);
+                           house's FIRST_ORDER_STEADY), and no finer size resolved outside the bar against them
+                           (the ladder's own rule, :func:`contradicted`; such a multiplier is NOT JUDGEABLE, or FAIL
+                           where two or more finer sizes settle outside the bar);
     FAIL                   the centred difference is steady over every size and outside the bar at every size: a
                            gradient off by a steady fraction (the gap it leaves shrinks with the size);
     NOT JUDGEABLE          anything else: the forward's own difference moves with the size (columns changing branch
@@ -574,7 +631,8 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
     With ``proof`` (the door's --proof) the rule before stands: the smallest size alone, PASS inside the bar, FAIL
     outside. THE BREAKAGE THIS PREVENTS: at 120 km over two steps the vapour multiplier read 0.950, 0.946 and 0.906 at
     1 +/- 1, 0.1 and 0.03 with the gradient right outside 30 of 596 columns, and the door, reading 0.03 alone,
-    printed FAIL for the gradient."""
+    printed FAIL for the gradient. THE BREAKAGE THE FINER SIZES PREVENT: readings of 1.000, 1.000 and 1.030 at 1 +/-
+    0.3, 0.1 and 0.03 were offered as AGREES, the two coarse sizes clearing the size nearest the derivative."""
     from woof.ad import gates as G
     ratios = [float(row["ratio"]) for row in rows]
     cen = [float(row["centred"]) for row in rows]
@@ -602,6 +660,9 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
                 if best is None or i1 - i0 > best[1] - best[0]:
                     best = (i0, i1)
     if best:
+        against = _finer_against(sizes, ratios, floor, cen[best[0]] / ratios[best[0]], best[1], bar)
+        if against:
+            return {"verdict": against[0], "rows": rows, "reason": f"centred ratio {said}: {against[1]}"}
         return {"verdict": AGREES, "rows": rows, "agreement": {"h_largest": sizes[best[0]],
                 "h_smallest": sizes[best[1]], "sizes": best[1] - best[0] + 1, "bar": bar,
                 "worst": max(abs(r - 1.0) for r in ratios[best[0]:best[1] + 1])},
@@ -616,10 +677,67 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
                       "these sizes, so its gradient cannot be judged here"}
 
 
+def multiplier_holds(doc: dict, predicted: float, *, at_least: int = 2) -> dict:
+    """``doc``, a multiplier's verdict (:func:`multiplier_verdict`) or that of the offered ones moved together, read at the size
+    of a change someone makes where its sizes could not judge the derivative: HOLDS when the forward gives a share of
+    ``predicted`` (the gradient) inside REACH_RANGE at every size from MULTIPLIER_SIZES_FROM up, the change up and the change
+    down each on its own, over ``at_least`` sizes. Every other verdict is returned as it is; a FAIL stays a refusal.
+    THE BREAKAGE THIS PREVENTS (240 km, 2 steps, 19 Dec 2026): theta's multiplier read 0.998, 1.038 and 1.021 at 1 +/- 0.3, 0.1 and
+    0.03 and was withheld, and u's, with a gradient eleven times smaller, was offered: a question about the physics would have
+    changed u and called it the term the measure depends on most."""
+    if doc.get("verdict") != NOT_JUDGEABLE or not predicted:
+        return doc
+    low, high = REACH_RANGE
+    seen, said = _multiplier_shares(doc, predicted)
+    if len(seen) < at_least or not all(low <= r[way] <= high for r in seen for way in ("up", "down")):
+        return doc
+    return {**doc, "verdict": HOLDS, "at_its_own_sizes": NOT_JUDGEABLE, "reach": seen,
+            "reason": f"{said}; whether it is the exact derivative could not be judged ({doc.get('reason')})"}
+
+
+def _multiplier_shares(doc: dict, predicted: float) -> tuple[list[dict], str]:
+    """What the forward gives of a multiplier's prediction at each size from MULTIPLIER_SIZES_FROM up, up and down, and in words."""
+    seen = [{"h": h, "up": float(r["dJ_plus"]) / (h * predicted), "down": -float(r["dJ_minus"]) / (h * predicted)}
+            for r in doc.get("rows") or [] for h in (float(r["h"]),) if h >= MULTIPLIER_SIZES_FROM * (1.0 - 1.0e-9)]
+    return seen, (", ".join(f"1 + {r['h']:g} gets {100.0 * r['up']:.0f} % and 1 - {r['h']:g} {100.0 * r['down']:.0f} %" for r in seen)
+                  + " of what this predicts")
+
+
+def multiplier_settled(doc: dict, small: dict, predicted: float) -> dict:
+    """A multiplier its own sizes could not judge (``doc``), with ``small``, its reading in binary64 with the model's switches held
+    (gfs_v17_door.multipliers_right): right there, RIGHT, with what a change someone makes gets beside it; wrong there, FAIL;
+    unjudged there too, :func:`multiplier_holds`.
+    THE BREAKAGE THIS PREVENTS (240 km, 2 steps, 19 Dec 2026): theta's multiplier read 0.998, 1.038 and 1.021 at 1 +/- 0.3, 0.1 and
+    0.03 and was withheld. Its derivative was right: 0.999962 at 1 +/- 1e-6. The switches of the microphysics moved the rest."""
+    if doc.get("verdict") != NOT_JUDGEABLE:
+        return doc
+    kept = {"at_its_own_sizes": NOT_JUDGEABLE, "small_sizes": small}
+    if small["verdict"] == FAIL:
+        return {**doc, **kept, "verdict": FAIL, "reason": small["reason"]}
+    if small["verdict"] == AGREES:
+        seen, said = _multiplier_shares(doc, predicted)
+        return {**doc, **kept, "verdict": RIGHT, "reach": seen, "reason": f"{small['reason']}" + (f"; {said}" if seen else "")}
+    read = multiplier_holds(doc, predicted)
+    return {**read, "small_sizes": small, "reason": f"{read['reason']}; {small['reason']}"}
+
+
+def follows_a_change(doc: dict) -> bool:
+    """Whether the model follows a multiplier when it is changed by as much as someone would change it: every share of the
+    prediction read at MULTIPLIER_SIZES_FROM and up (``doc["reach"]``), up and down, inside REACH_RANGE. A multiplier its own
+    sizes judged has no such reading and follows: it was read at 1 +/- 0.3, 0.1 and 0.03.
+    THE BREAKAGE THIS PREVENTS (120 km, 2 steps, 20 Dec 2026): the derivative of turbulence energy's multiplier was exact at
+    1 +/- 1e-6 and the second largest of all, and the model gave -4 % to 11 % of it at 0.1 and 0.3. It was offered, so a
+    question about the physics could have changed it."""
+    low, high = REACH_RANGE
+    return all(low <= r[way] <= high for r in doc.get("reach") or [] for way in ("up", "down"))
+
+
 def multipliers_overall(alone: dict) -> tuple[str, list[str], list[str]]:
     """From the multipliers checked alone ({name: {'verdict': ...}}): (their verdict together, the names offered, the
     names not offered because they could not be judged). FAIL if any failed; NOT JUDGEABLE if none can be offered,
-    none checked included (zero comparisons are not a check); PASS when all passed; else AGREES TO FIRST ORDER. When one or more offered
+    none checked included (zero comparisons are not a check); HOLDS if any offered one was read only at the size of a change
+    (:func:`multiplier_holds`); RIGHT if any was judged only at the small sizes (:func:`multiplier_settled`); PASS when all
+    passed; else AGREES TO FIRST ORDER. When one or more offered
     multipliers used smooth-columns judging (param-grad --branch-judge), takes the UNION of excluded columns across
     all offered multipliers (a union over 5 % reads NOT JUDGEABLE)."""
     failing = [f for f, doc in alone.items() if doc["verdict"] == FAIL]
@@ -640,7 +758,7 @@ def multipliers_overall(alone: dict) -> tuple[str, list[str], list[str]]:
             return smooth_docs[0]["verdict"], offered, withheld
         return NOT_JUDGEABLE, offered, withheld
     seen = {alone[f]["verdict"] for f in offered}
-    return (AGREES if AGREES in seen else PASS), offered, withheld
+    return next((word for word in (HOLDS, RIGHT, AGREES) if word in seen), PASS), offered, withheld
 
 
 def directional_field_verdict(rows: list[dict], bar: float) -> dict:
@@ -714,16 +832,138 @@ def directional_field_verdict(rows: list[dict], bar: float) -> dict:
                        "so neither agreement nor a steady miss is established")}
 
 
-_VALID_VERDICTS = frozenset((PASS, AGREES, FAIL, NOT_JUDGEABLE))
+def one_direction_verdict(rows: list[dict], bar: float, what: str = "one direction over every field") -> dict:
+    """Is the derivative right? One direction that moves every field, read at two sizes, largest first, and at a third
+    when the first two do not decide. The door reads it in binary64 at sizes small enough for the forward to be linear
+    (gfs_v17_door.RIGHT_SIZES); how the forward answers a change of the size of an edit is another question (:func:`reach`).
+
+    Each row carries ``h``, ``ratio``, ``asymmetry`` and ``q`` as :func:`directional_field_verdict`'s. Neighbouring
+    sizes are judged in the order they were run, and the first pair that decides gives the verdict:
+    - both readings must be even-free to FIRST_ORDER_STEADY (asymmetry) and within it of each other;
+    - both intervals ``[r - q, r + q]`` inside the bar -> ``AGREES TO FIRST ORDER``;
+    - both outside it on the same side, and the reading carried on to a step of nothing (in proportion to h) outside it
+      too -> ``FAIL``: a forward that only bends at these sizes comes back to the bar as h falls;
+    - otherwise the pair does not decide.
+    THE BREAKAGE THIS PREVENTS (120 km, 19 Dec 2026): read at 1, 0.316 and 0.1 K in binary32, this rule failed a right
+    derivative: the boundary layer bends below 0.1 K in some columns and below 0.00001 K in others, and two sizes past the
+    bend agree with each other (0.8967 and 0.8956)."""
+    from woof.ad import gates as G
+    steady = float(G.FIRST_ORDER_STEADY)
+    seen = [r for r in rows if r.get("resolved", True)
+            and all(r.get(k) is not None and math.isfinite(float(r[k])) for k in ("h", "ratio", "asymmetry", "q"))]
+    seen.sort(key=lambda r: -abs(float(r["h"])))
+    said = ", ".join(f"{float(r['ratio']):.6f} (+/-{float(r['q']):.4f}, asym {float(r['asymmetry']):.4f}) at h={float(r['h']):g}"
+                     for r in seen)
+    why = "fewer than two sizes resolved above the noise floor"
+    for big, small in zip(seen, seen[1:]):
+        pair = (big, small)
+        hs, rs, qs = ([float(r[k]) for r in pair] for k in ("h", "ratio", "q"))
+        if any(float(r["asymmetry"]) > steady for r in pair):
+            why = f"the runs up and down differ by more than {steady:g} of the change, so the forward is not smooth there"
+            continue
+        if abs(rs[0] - rs[1]) > steady:
+            why = f"the ratio moves by more than {steady:g} between sizes"
+            continue
+        if all(r - q >= 1.0 - bar and r + q <= 1.0 + bar for r, q in zip(rs, qs)):
+            return {"verdict": AGREES, "rows": rows, "judged_sizes": hs,
+                    "agreement": {"h_largest": hs[0], "h_smallest": hs[1], "sizes": 2, "ratio_min": min(rs),
+                                  "ratio_max": max(rs), "worst": max(abs(r - 1.0) for r in rs), "bar": bar},
+                    "reason": f"{what}, readings {said}: inside {bar:g} at two sizes"}
+        limit = rs[1] + (rs[1] - rs[0]) / (hs[0] / hs[1] - 1.0)
+        if (all(r + q < 1.0 - bar for r, q in zip(rs, qs)) and limit < 1.0 - bar) or (
+                all(r - q > 1.0 + bar for r, q in zip(rs, qs)) and limit > 1.0 + bar):
+            return {"verdict": FAIL, "rows": rows, "judged_sizes": hs, "ratio_at_zero_step": limit,
+                    "reason": (f"{what}, readings {said}: steady, outside {bar:g} at two sizes and "
+                               f"still outside it ({limit:.4f}) at a step of nothing: the gradient is off")}
+        why = f"the readings neither stay inside {bar:g} nor stay outside it"
+    stops = ", ".join(f"{float(r['h']):g}" for r in rows if r.get("stopped"))
+    if stops:
+        why += f"; the forward with its switches held stopped at h={stops}"
+    return {"verdict": NOT_JUDGEABLE, "rows": rows, "judged_sizes": [float(r["h"]) for r in seen],
+            "reason": f"{what}, readings {said or 'none'}: {why}"}
 
 
-def sensitivity_fields_overall(checks: dict, *, required=None, proof: bool = False) -> tuple[str, list[str], list[str]]:
+def reach(rows: list[dict], *, size: float = 1.0, where: dict | None = None) -> dict:
+    """How far does it hold? The share of the gradient's prediction the forward gives a change of ``size`` K (along the
+    gradient's own temperature pattern, ``size`` at its peak), from the ``rows`` that read it.
+
+    ``places_edits`` is true with the share inside :data:`REACH_RANGE` for the change up and for the change down (the reading's
+    asymmetry is half their difference): the edit then goes where the gradient points, and its own rerun is the answer. ``where`` (optional, gfs_v17_bends): the few columns that carry most
+    of the miss and the share without them. An edit is then placed with those columns left out, so that share decides."""
+    seen = [r for r in rows if r.get("ratio") is not None and math.isfinite(float(r["ratio"]))]
+    at = next((r for r in seen if math.isclose(float(r["h"]), size, rel_tol=1e-6)), None)
+    low, high = REACH_RANGE
+    doc = {"size_K": float(size), "range": [low, high], "share": None, "places_edits": False,
+           "rows": [{k: r.get(k) for k in ("h", "ratio", "asymmetry")} for r in seen]}
+    if at is None:
+        return {**doc, "words": f"how the forward answers a {size:g} K change could not be read, so it places no edit"}
+    share = float(at["ratio"])
+    where = where or {}
+    rest = where.get("share_without") if where.get("columns") else None
+    judged = share if rest is None else float(rest)
+    uneven = abs(float((at.get("asymmetry") if rest is None else where.get("asymmetry_without")) or 0.0))
+    doc["share"], doc["places_edits"] = share, bool(low <= judged - uneven and judged + uneven <= high)
+    said = (f"a {size:g} K edit gets under 1 % of what this predicts" if 0.0 < share < 0.01 else
+            f"a {size:g} K edit gets about {100.0 * share:.0f} % of what this predicts" if share > 0.0 else
+            f"a {size:g} K edit moves the measure the other way from what this predicts ({share:.2f} of it)")
+    if where:
+        doc["where"] = where
+        if where.get("columns"):
+            said += (f"; the physics of the first step bends, mostly in {len(where['columns']):,} of "
+                     f"{where['of_columns']:,} columns")
+            if rest is not None:
+                said += (f", and with those left out it gets about {100.0 * judged:.0f} %" if judged > 0.0 else
+                         ", and with those left out it still moves the other way")
+    if not doc["places_edits"]:
+        said += ("; the change up and the change down differ, and one of them is" if low <= judged <= high else ";")
+        said += f" outside {low:g} to {high:g}, so it places no edit"
+    return {**doc, "words": said}
+
+
+def holds(far: dict | None) -> bool:
+    """Whether the forward follows the temperature gradient at the size of an edit: every size :func:`reach` was read at (1 K
+    and a third of it), up and down, inside :data:`REACH_RANGE`."""
+    low, high = REACH_RANGE
+    rows = [r for r in (far or {}).get("rows") or [] if float(r["h"]) >= EDIT_SIZES_FROM]
+    return bool((far or {}).get("share") is not None and len(rows) > 1 and all(
+        low <= float(r["ratio"]) - abs(float(r.get("asymmetry") or 0.0))
+        and float(r["ratio"]) + abs(float(r.get("asymmetry") or 0.0)) <= high for r in rows))
+
+
+def places_edits(check: dict | None) -> tuple[bool, str]:
+    """Whether the gradient of a receipt's ``check`` may place an edit, and why not. One whose derivative is wrong may not.
+    Any other may where its reach is inside the range, as the edit's own rerun is the answer; with no reach read, only one
+    whose derivative was found right."""
+    check = check or {}
+    verdict, far = check.get("verdict"), check.get("reach")
+    if verdict == FAIL:
+        return False, f"the gradient failed its own check against the model{': ' + check['line'] if check.get('line') else ''}"
+    if far is not None:
+        return bool(far.get("places_edits")), ("" if far.get("places_edits") else
+                                               far.get("words") or "the gradient does not hold at the size of an edit")
+    if is_offered(verdict):
+        return True, ""
+    return False, (f"the gradient's own check read {verdict}, and how far it holds at the size of an edit was not read"
+                   if verdict else "the gradient has no check")
+
+
+_VALID_VERDICTS = frozenset((PASS, AGREES, RIGHT, HOLDS, FAIL, NOT_JUDGEABLE))
+
+
+def sensitivity_fields_overall(checks: dict, *, required=None, proof: bool = False,
+                               lead: str | None = None) -> tuple[str, list[str], list[str]]:
     """Aggregate over ALL required exported sensitivity fields in strict precedence order:
-    FAIL > NOT JUDGEABLE > AGREES TO FIRST ORDER > PASS.
+    FAIL > HOLDS > NOT JUDGEABLE > RIGHT > AGREES TO FIRST ORDER > PASS.
 
     Validates the requested field set (missing entries count as NOT JUDGEABLE) and strict verdict vocabulary
     (unknown/empty verdicts count as NOT JUDGEABLE). Under ``proof=True``, only ``PASS`` fields are offered
     (so ``AGREES`` fields are withheld and exit eligibility is not met). Returns ``(verdict, offered, withheld)``.
+
+    ``lead``: the field the command is asked for (the temperature's, whose map it draws). Where its own check offers it, a
+    field that could not be judged withholds itself alone and the verdict is that of the fields offered; where it does not,
+    the verdict is NOT JUDGEABLE whatever the others read. A field found wrong refuses them all: one reverse run gives every
+    field. THE BREAKAGE THIS PREVENTS (120 km, 2 steps, 20 Dec 2026): the temperature gradient agreed with the model to 1 %
+    and its map was saved as NOT-JUDGEABLE, because of the vapour, density and momentum nobody had asked for.
     """
     expected = list(required) if required is not None else list(checks)
     if not expected:
@@ -744,10 +984,17 @@ def sensitivity_fields_overall(checks: dict, *, required=None, proof: bool = Fal
             withheld.append(f)
     if FAIL in verdicts:
         return FAIL, offered, withheld
+    if lead is not None and not proof:
+        if lead not in offered:
+            return NOT_JUDGEABLE, offered, withheld
+        verdicts = [v for v in verdicts if v != NOT_JUDGEABLE]
+    if HOLDS in verdicts and not proof:
+        return HOLDS, offered, withheld             # the temperature gradient's; a field that could not be judged is withheld
     if NOT_JUDGEABLE in verdicts or (proof and any(v != PASS for v in verdicts)):
         return NOT_JUDGEABLE, offered, withheld
-    if AGREES in verdicts:
-        return AGREES, offered, withheld
+    for word in (HOLDS, RIGHT, AGREES):
+        if word in verdicts:
+            return word, offered, withheld
     return PASS, offered, withheld
 
 
@@ -801,9 +1048,84 @@ def overall(parts: dict, *, branch_records: list[dict] | None = None) -> str:
         if len(set(smooth_vs)) > 1 or branch_records is None:
             return NOT_JUDGEABLE
         return smooth_vs[0]
-    if AGREES in seen:
-        return AGREES
+    if STABILISED_AGREES in seen:
+        return STABILISED_AGREES
+    for word in (HOLDS, RIGHT, AGREES):
+        if word in seen:
+            return word
     return PASS
+
+
+def stabilised_band(exact: float, stabilised: float, bar: float) -> dict | None:
+    """The band the stabilised gradient's Taylor ratio is judged in: what the stabilisation changes is the derivative
+    alone (the forward it is checked against is the same model, so the forward's centred difference over the
+    stabilised slope reads ``exact / stabilised`` to first order, not 1), so the band is that factor within the
+    door's bar: ``factor * (1 - bar)`` to ``factor * (1 + bar)``.  ``exact`` is the slope <seed, M d> of the exact
+    tangent of the same window along the same direction, ``stabilised`` the stabilised one; None when either is zero
+    or not finite, or their signs differ (no band: the check cannot be judged).
+
+    THE BREAKAGE THIS PREVENTS: under the stabilisation adjoint-test read a steady 0.954 to 0.968 at all 9 sizes (240
+    km, 1 step) and printed FAIL, exit 3, for a gradient that is what the stabilisation makes it: the exact tangent's
+    slope there is 0.9638 of the stabilised one.  A fixed band would pass one window and fail the next (2 steps with
+    the lagged rate scaled to 0.25 read 0.993 to 0.997)."""
+    try:
+        e, s, b = float(exact), float(stabilised), float(bar)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(e) and math.isfinite(s)) or e == 0.0 or s == 0.0 or (e > 0.0) != (s > 0.0):
+        return None
+    c = e / s
+    return {"exact_slope": e, "stabilised_slope": s, "factor": c, "low": c * (1.0 - b), "high": c * (1.0 + b),
+            "bar": b}
+
+
+def stabilised_verdict(doc: dict, band: dict | None) -> dict:
+    """The Taylor part of adjoint-test under the stabilisation.  ``doc`` is the ladder judged against the exact slope
+    (:func:`centred_ladder` with ``derivative`` the band's ``exact_slope`` and the realised derivatives scaled by its
+    factor), which is the stabilised ratio judged against the band: each row's stabilised ratio is its ratio times
+    the factor.  A PASS or a first-order agreement there is STABILISED AGREES (offered, exit 0, never PASS: the
+    gradient is not the forward's derivative); a FAIL or NOT JUDGEABLE stays one (the door's line names the policy)."""
+    out = dict(doc)
+    if band is None:
+        out.update({"verdict": NOT_JUDGEABLE, "stabilised": None,
+                    "reason": "the exact tangent's slope along the direction could not be read "
+                              "against the stabilised one (zero, not finite or of the other sign), so the band the "
+                              "stabilised gradient is judged in is not known"})
+        return out
+    c = band["factor"]
+    rows = []
+    for row in doc.get("rows", []):
+        r = dict(row)
+        ratio = r.get("ratio")
+        if ratio is not None and math.isfinite(float(ratio)):
+            r["stabilised_ratio"] = float(ratio) * c
+        r["stabilised_predicted"] = r["h"] * band["stabilised_slope"]
+        rows.append(r)
+    out["rows"] = rows
+    out["stabilised"] = dict(band)
+    head = (f"the stabilised gradient's slope along the direction is {band['stabilised_slope']:.6e} and the exact "
+            f"tangent's {band['exact_slope']:.6e}, a factor {c:.6f}, so the forward's centred difference over the "
+            f"stabilised slope is judged in the band {band['low']:.6f} to {band['high']:.6f} (the factor within "
+            f"{band['bar']:g})")
+    verdict = doc.get("verdict")
+    if verdict in (PASS, AGREES):
+        a = doc.get("agreement") or {}
+        if a:
+            inside = [x["stabilised_ratio"] for x in rows
+                      if "stabilised_ratio" in x and a["h_smallest"] <= x["h"] <= a["h_largest"]]
+            said = (f": {a['sizes']} consecutive sizes inside it (h {a['h_largest']:g} to {a['h_smallest']:g}), "
+                    f"stabilised ratio {min(inside):.6f} to {max(inside):.6f}")
+            if a.get("outside"):
+                o = a["outside"]
+                said += (f"; outside it at {o['sizes']} other size{'s' if o['sizes'] != 1 else ''} above the noise "
+                         f"floor (h {o['h_largest']:g} to {o['h_smallest']:g}: {o['ratio_min'] * c:.6f} to "
+                         f"{o['ratio_max'] * c:.6f})")
+        else:
+            said = f": {doc.get('reason', '')}"
+        out.update({"verdict": STABILISED_AGREES, "reason": head + said, "judged_against_exact": doc.get("reason")})
+        return out
+    out["reason"] = f"{head}: not inside it: {doc.get('reason', '')} (ratios there over the exact tangent's slope)"
+    return out
 
 
 def line(door: str, verdict: str, parts: list[str]) -> str:
@@ -813,7 +1135,9 @@ def line(door: str, verdict: str, parts: list[str]) -> str:
     else:
         tail = {NOT_JUDGEABLE: "; not offered: the result is not a checked derivative",
                 AGREES: "; offered with this stated agreement, not as a second-order proof (--proof offers a result "
-                        "only on PASS)"}.get(verdict, "")
+                        "only on PASS)",
+                STABILISED_AGREES: "; offered as the derivative of the held and damped model with this stated band, "
+                                   "not as the forward's derivative"}.get(verdict, "")
     return f"woof hex {door}: gfs_v17 check {verdict}: " + "; ".join(parts) + tail
 
 
@@ -1137,9 +1461,10 @@ def branch_judged_multiplier(full_rows: list[dict], smooth_rows: list[dict], bra
                              measure_weight_share: float, deriv_full: float, deriv_smooth: float,
                              floor_smooth: float, bar: float, proof: bool = False,
                              measure_value_share: float | None = None,
-                             measure_value_set_aside: float | None = None) -> dict:
-    """Apply the same forward-branch-record judging rules to one param-grad tendency multiplier checked alone."""
-    full_doc = multiplier_verdict(full_rows, bar, proof=proof)
+                             measure_value_set_aside: float | None = None, floor_full: float = 0.0) -> dict:
+    """Apply the same forward-branch-record judging rules to one param-grad tendency multiplier checked alone.
+    ``floor_full`` is the noise floor of the whole measure, ``floor_smooth`` that of its smooth columns."""
+    full_doc = multiplier_verdict(full_rows, bar, proof=proof, floor=floor_full)
     m = int(branch_summary["total_columns"])
     n = int(branch_summary["smooth_count"])
     if n == 0 or not smooth_rows:
@@ -1147,7 +1472,7 @@ def branch_judged_multiplier(full_rows: list[dict], smooth_rows: list[dict], bra
     elif _is_zero_smooth_signal(smooth_rows, deriv_smooth, floor_smooth):
         smooth_doc = _zero_signal_smooth_doc(smooth_rows, n, m)
     else:
-        smooth_doc = multiplier_verdict(smooth_rows, bar, proof=proof)
+        smooth_doc = multiplier_verdict(smooth_rows, bar, proof=proof, floor=floor_smooth)
     return branch_judged_ladder(
         full_doc, smooth_doc, branch_summary,
         measure_weight_share=measure_weight_share, deriv_full=deriv_full, deriv_smooth=deriv_smooth,
@@ -1160,13 +1485,16 @@ def print_rows(door: str, ladder: dict, unit: str = "") -> None:
     if "smooth_columns" in ladder and "branch_record" in ladder:
         print_side_by_side(door, ladder, unit=unit)
         return
+    band = ladder.get("stabilised")
     for row in ladder.get("rows", []):
         order = row.get("order")
-        rat = row.get("ratio")
+        rat = row.get("stabilised_ratio", row.get("ratio")) if band else row.get("ratio")
         rat_s = f"{rat:.6f}" if rat is not None and math.isfinite(float(rat)) else "none"
+        pred = row["stabilised_predicted"] if band else row["predicted"]
         print(f"woof hex {door}: check h={row['h']:g}{unit}: dJ(+h)={row['dJ_plus']:.6e} dJ(-h)={row['dJ_minus']:.6e} "
-              f"centred={row['centred']:.6e} predicted/h={row['predicted'] / row['h']:.6e} "
-              f"ratio={rat_s}" + (f" order={order:.2f}" if order is not None else ""),
+              f"centred={row['centred']:.6e} predicted/h={pred / row['h']:.6e} "
+              f"ratio={rat_s}" + (f" (band {band['low']:.6f} to {band['high']:.6f})" if band else "")
+              + (f" order={order:.2f}" if order is not None else ""),
               flush=True)
 
 

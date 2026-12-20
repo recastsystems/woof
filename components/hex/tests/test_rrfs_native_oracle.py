@@ -22,7 +22,10 @@ from test_native_physics_oracle import transport, _build_command
 
 
 def test_oracle_registry_metadata_matches_audited_native_build(tmp_path):
-    from prepare_build import bind_reference_build_metadata
+    # rrfs/ has a prepare_build.py too, and a test file that ran earlier in this process can leave that one imported
+    spec=importlib.util.spec_from_file_location("oracle_prepare_build",ORACLE/"prepare_build.py")
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    bind_reference_build_metadata=module.bind_reference_build_metadata
     build=tmp_path/'build';build.mkdir()
     reference=tmp_path/'reference';reference.mkdir()
     makefile=build/'Makefile'
@@ -53,8 +56,8 @@ after
     assert makefile.read_text()==original
 
 
-def test_passivity_variant_restores_complete_native_bodies(tmp_path):
-    sys.path.insert(0, str(ORACLE/'replay'))
+def test_passivity_variant_restores_complete_native_bodies(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import restore_bodies
     native = tmp_path/'native.F90'
     generated = tmp_path/'instrumented.F90'
@@ -77,8 +80,8 @@ end subroutine compute
         restore_bodies(native, generated, {'physics'})
 
 
-def test_passivity_relink_uses_only_exact_sealed_parent_source_snapshots(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_passivity_relink_uses_only_exact_sealed_parent_source_snapshots(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import parent_dependencies
     original=tmp_path/'live.F90';original.write_text('native original source')
     digest=hashlib.sha256(original.read_bytes()).hexdigest()
@@ -98,8 +101,8 @@ def test_passivity_relink_uses_only_exact_sealed_parent_source_snapshots(tmp_pat
         parent_dependencies(parent,manifest)
 
 
-def test_passivity_bodyless_module_retains_active_caller_serializers(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_passivity_bodyless_module_retains_active_caller_serializers(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import restore_bodies
     original=tmp_path/'ESMF.F90';generated=tmp_path/'generated.F90'
     original.write_text('module ESMF\n use ESMF_TimeMod\nend module ESMF\n')
@@ -115,8 +118,8 @@ end module ESMF
     assert restored==generated.read_text() and rows==[]
 
 
-def test_passivity_variant_seals_complete_compiled_module(tmp_path):
-    sys.path.insert(0, str(ORACLE/'replay'))
+def test_passivity_variant_seals_complete_compiled_module(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import seal_variant
     from run_passivity_variant import authenticate_variant
     source = tmp_path/'physics.F90'
@@ -142,8 +145,8 @@ def test_passivity_variant_seals_complete_compiled_module(tmp_path):
         seal_variant(tmp_path)
 
 
-def test_passivity_variant_restores_native_private_procedures(tmp_path):
-    sys.path.insert(0, str(ORACLE/'replay'))
+def test_passivity_variant_restores_native_private_procedures(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import restore_private_procedures
     native = tmp_path/'native.F90'
     native.write_text('''module physics
@@ -165,8 +168,8 @@ end module
     assert result[result.index('contains'):]==generated[generated.index('contains'):]
 
 
-def test_passivity_variant_rejects_unbound_sources_and_wrong_library(tmp_path):
-    sys.path.insert(0, str(ORACLE/'replay'))
+def test_passivity_variant_rejects_unbound_sources_and_wrong_library(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_passivity_variant import prepare
     build=tmp_path/'build';build.mkdir()
     (build/'oracle-inventory.json').write_text(json.dumps(dict(
@@ -383,8 +386,8 @@ def test_initialized_native_arrays_remain_before_entry_hooks():
     assert first_executable(routine).start==2
 
 
-def test_standalone_native_access_preserves_private_initializer_body(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_standalone_native_access_preserves_private_initializer_body(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from prepare_standalone import expose_native_routines
     source='''module native_module
 private
@@ -410,8 +413,8 @@ end module
         expose_native_routines(contents,tmp_path,['native_module:absent'])
 
 
-def test_synthetic_capture_uses_fixture_storage_and_zero_argument_calls():
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_synthetic_capture_uses_fixture_storage_and_zero_argument_calls(monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from synthetic_capture import generate as synthetic
     site={'issues':[],'arguments':[{'name':'q','actual':'driver_q',
           'type':'real','dims':['ims:ime'],'optional':False,'intent':'inout'}],
@@ -434,8 +437,8 @@ def test_synthetic_capture_uses_fixture_storage_and_zero_argument_calls():
     assert 'call native()' in synthetic(site,{'dimensions':{},'values':{}})
 
 
-def test_synthetic_native_logging_initializes_before_logged_scheme(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_synthetic_native_logging_initializes_before_logged_scheme(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from synthetic_capture import generate as synthetic
     site={'issues':[], 'arguments':[], 'site':'logged_native', 'scheme':'native',
           'callee':{'module':'native_module','path':'native.F90','line':1,'end_line':10},
@@ -453,8 +456,8 @@ def test_synthetic_native_logging_initializes_before_logged_scheme(tmp_path):
     assert original['runtime_modules']==[]
 
 
-def test_synthetic_totals_authenticate_shards_and_preserve_missing_counts(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_synthetic_totals_authenticate_shards_and_preserve_missing_counts(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from run_synthetic import comparison_totals
     spec=importlib.util.spec_from_file_location('synthetic_receipts',ORACLE.parents[1]/'column_oracle_replay.py')
     harness=importlib.util.module_from_spec(spec);spec.loader.exec_module(harness)
@@ -472,8 +475,8 @@ def test_synthetic_totals_authenticate_shards_and_preserve_missing_counts(tmp_pa
         harness.read_replay_receipt(receipt)
 
 
-def test_archived_native_reproduction_refuses_partial_or_unbound_authority(tmp_path):
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_archived_native_reproduction_refuses_partial_or_unbound_authority(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from reproduce_archived_replay import authority
     def put(name,data):
         path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True)
@@ -546,8 +549,8 @@ def test_archived_native_reproduction_refuses_partial_or_unbound_authority(tmp_p
     with pytest.raises(ValueError,match='empty or duplicated'):authority(Path(put('authority.json',data)))
 
 
-def test_synthetic_derived_storage_and_absent_optional_arguments():
-    sys.path.insert(0,str(ORACLE/'replay'))
+def test_synthetic_derived_storage_and_absent_optional_arguments(monkeypatch):
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     from synthetic_capture import generate as synthetic
     field={'name':'cfg.weight','actual':'caller_cfg%weight','replay_expr':'cfg%weight',
            'type':'real','dims':[':'],'optional':True,'intent':'inout',
@@ -1249,7 +1252,7 @@ def test_legacy_reference_binding_rejects_unearned_labels(mutation):
     'wrong-reference', 'changed-receipt', 'changed-counter', 'escaped-counter',
     'wrong-source', 'wrong-pin'])
 def test_column_coverage_requires_complete_real_comparison_inventory(tmp_path, monkeypatch, mutation):
-    sys.path.insert(0, str(ORACLE/'replay'))
+    monkeypatch.syspath_prepend(ORACLE/'replay')
     import collect_column_coverage as collector
     def put(name, value):
         p=tmp_path/name;p.parent.mkdir(parents=True,exist_ok=True)

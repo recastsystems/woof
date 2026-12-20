@@ -972,6 +972,19 @@ def _one_checkpoint(path: Path) -> None:
 # -- A136: each lead as it posts, and each wait, on `go`'s own stream -------
 
 
+def _written_after_the_open(path: Path) -> None:
+    """Date a fixture's file after the stream opens, as the fetch loop's are.
+
+    The relay skips a file more than ``POSTING_FRESH_SLACK_MS`` (2 s) older
+    than its opening, as an earlier run's.  On a loaded host the fixture's
+    write and the opening were further apart than that, and nothing was
+    relayed.
+    """
+
+    later = time.time() + 3600.0
+    os.utime(path, (later, later))
+
+
 def _posting_fixture(data: Path) -> dict:
     """The fetch loop's files (A136 3.5): a schedule and one lead marker."""
 
@@ -1001,6 +1014,7 @@ def _posting_fixture(data: Path) -> dict:
         ]}
     (posting / chain_events.POSTING_SCHEDULE_NAME).write_text(
         json.dumps(schedule), encoding="utf-8")
+    _written_after_the_open(posting / chain_events.POSTING_SCHEDULE_NAME)
     marker = {"schema": "gpuwm.posted-lead.v1", "lead": 0,
               "valid_time": "2026-09-30T12:00:00Z",
               "objects": [{"role": "a", "name": "x", "url": "u",
@@ -1013,6 +1027,7 @@ def _posting_fixture(data: Path) -> dict:
               "first_seen_at": "2026-09-30T15:42:30Z",
               "fetched_at": "2026-09-30T15:42:41Z"}
     (posting / "f000.json").write_text(json.dumps(marker), encoding="utf-8")
+    _written_after_the_open(posting / "f000.json")
     return schedule
 
 
@@ -1058,6 +1073,7 @@ def test_a_lead_already_up_at_its_first_ask_is_relayed_as_a_bound(tmp_path):
     schedule["leads"][0]["posted_when_first_asked"] = True
     path = data / chain_events.POSTING_DIRNAME / chain_events.POSTING_SCHEDULE_NAME
     path.write_text(json.dumps(schedule), encoding="utf-8")
+    _written_after_the_open(path)
     chain = GoChainEvents()
     chain.open(tmp_path / CHAIN_EVENTS_FILENAME,
                plan={"data": data, "run": run, "render": None})

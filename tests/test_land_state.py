@@ -22,13 +22,14 @@ def test_era5_moisture_reaching_ruc_is_index_remapped_not_copied():
         fields, sf_surface_physics=3, soil_type=soil_type)
     assert receipt["source_soil_model"] == "htessel" and receipt["target_soil_model"] == "ruc"
     assert out is not fields and receipt["land_cells_converted"] == 6
-    # at HTESSEL's medium field capacity (0.347) a loam sits at RUC's own
-    # field capacity, not at the HTESSEL number
+    # No position on this call, so the target texture names HTESSEL's class
+    # (medium).  Its water stands a little above field capacity (0.347) and
+    # keeps that place between field capacity and saturation on RUC's side.
     loam = out["SM000007"][0, 0]
     from woof.core.noah import load_tables
     ruc = load_tables(mminsl="STAS-RUC")
-    wp, fc = ruc.wltsmc[3], ruc.refsmc[3]
-    expected = wp + (0.36 - 0.151) / (0.347 - 0.151) * (fc - wp)
+    fc, sat = ruc.refsmc[3], ruc.maxsmc[3]
+    expected = fc + (0.36 - 0.347) / (0.439 - 0.347) * (sat - fc)
     assert np.isclose(loam, expected)
 
 

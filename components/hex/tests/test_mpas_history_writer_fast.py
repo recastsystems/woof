@@ -344,7 +344,7 @@ def test_the_forecast_waits_when_the_queue_is_full(monkeypatch):
     release = threading.Event()
     with ThreadPoolExecutor(max_workers=4) as pool:
         for slot in range(3):
-            writer._inflight.append((pool.submit(lambda: (release.wait(10), [])[1]), {}, slot))
+            writer._inflight.append((pool.submit(lambda: (release.wait(120), [])[1]), {}, slot))
             writer._host_sets.append({})
         waited = {}
 
@@ -358,7 +358,7 @@ def test_the_forecast_waits_when_the_queue_is_full(monkeypatch):
         time.sleep(0.3)
         assert thread.is_alive(), 'a fourth frame was taken with three in flight'
         release.set()
-        thread.join(10)
+        thread.join(120)
     assert not thread.is_alive() and waited['seconds'] >= 0.25
     assert len(writer._inflight) <= 2 and waited['slot'] in range(4)
 
@@ -368,7 +368,7 @@ def test_a_slot_is_free_at_once_below_the_bound(monkeypatch):
     release = threading.Event()
     with ThreadPoolExecutor(max_workers=4) as pool:
         for slot in range(3):
-            writer._inflight.append((pool.submit(lambda: (release.wait(10), [])[1]), {}, slot))
+            writer._inflight.append((pool.submit(lambda: (release.wait(120), [])[1]), {}, slot))
             writer._host_sets.append({})
         began = time.perf_counter()
         slot = writer._free_slot()

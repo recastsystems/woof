@@ -22,8 +22,7 @@ from woof.gui.queue import MARKER_SCHEMA
 from woof.gui.server import build_server, serve_in_thread
 from test_gui_create_draft import PORT, PORT_TRIES, Page, PageRunner
 
-playwright_api = pytest.importorskip("playwright.sync_api")
-expect = playwright_api.expect
+from gui_test_browser import browser_api, launch_chromium
 
 
 class BusyCard(PageRunner):
@@ -59,16 +58,8 @@ def served(tmp_path):
 
 @pytest.fixture()
 def browser():
-    with playwright_api.sync_playwright() as p:
-        launched = None
-        for channel in ("chrome", "msedge", None):
-            try:
-                launched = p.chromium.launch(channel=channel, headless=True) if channel else p.chromium.launch(headless=True)
-                break
-            except Exception:  # noqa: BLE001 - try the next browser this computer has
-                continue
-        if launched is None:
-            pytest.skip("No Chromium-family browser is installed")
+    with browser_api().sync_playwright() as p:
+        launched = launch_chromium(p)
         yield launched
         launched.close()
 
@@ -79,7 +70,7 @@ def test_a_reply_read_before_move_up_cannot_put_the_old_order_back(browser, serv
         page = tab.page
         page.goto(f"http://127.0.0.1:{served.port}/#/runs")
         names = page.locator("table.queuelist tbody tr td.name")
-        expect(names).to_have_text(["first", "second"])
+        browser_api().expect(names).to_have_text(["first", "second"])
         held = []
 
         def hold_first(route):
@@ -95,7 +86,7 @@ def test_a_reply_read_before_move_up_cannot_put_the_old_order_back(browser, serv
             page.wait_for_timeout(100)
         assert held, "the page did not read its list again"
         page.locator("table.queuelist tbody tr").nth(1).get_by_role("button", name="Move up", exact=True).click()
-        expect(names).to_have_text(["second", "first"])
+        browser_api().expect(names).to_have_text(["second", "first"])
         assert served.api.queue.order() == ["second", "first"]
         route, reply = held[0]
         route.fulfill(response=reply)

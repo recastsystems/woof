@@ -662,7 +662,7 @@ def test_doctor_gives_every_radar_gap_a_next_command(monkeypatch, tmp_path):
     assert stale.status == "missing" and stale.action
 
 
-# --- A run directory of full frames and 2D quick-look frames (WOOF run_19793057ff2979e3, 2026-10-29) ---
+# --- A run directory of full frames and 2D quick-look frames (a recorded run, 2026-10-29) ---
 
 _FULL_FRAME = ("XLAT", "XLONG", "HGT", "T", "PH", "PHB", "W", "U", "V", "REFL_10CM", "T2", "U10", "V10")
 #: A gpuwm 2.9.9 quick-look frame (quicklook = { every_s = 300 }, the default history_vars): the surface
@@ -729,7 +729,7 @@ def test_history_missing_columns_reads_the_frame_header(tmp_path):
 
 
 def test_live_radar_scans_full_frames_and_skips_quick_look_frames(tmp_path, capsys):
-    """run_19793057ff2979e3: the first 5-min quick-look frame reached the radar, which refused it, and the
+    """Recorded example: the first 5-min quick-look frame reached the radar, which refused it, and the
     stored refusal stopped the whole forecast. Committed in the forecast's own order, full and quick-look frames
     interleaved, only the full frames are scanned and the run's radar completes."""
     full, quick = _mixed_run(tmp_path)

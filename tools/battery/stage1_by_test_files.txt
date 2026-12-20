@@ -1,0 +1,13 @@
+# Stage 1 files both public cpu legs schedule test by test (--dist worksteal) in a pass of their own: file # why.
+# By file (--dist loadfile) each of these held one worker for the length of the file, so the legs ended on them:
+# public ci 48102746724 (3.0.13) cancelled the Linux cpu job at its 300-minute limit at [ 96%] and the Windows job
+# took 262 minutes. Seconds are the file's summed test time on one host (24 cores, 8 workers, Linux, natives built,
+# 579f90fb0f); a hosted runner is slower. tools/battery/run_stage1.py runs this pass first.
+tests/test_wrf461_compatibility.py # 3,665 s in 36 independent mp cases (its shard_mp_axis docstring)
+tests/test_authority_agreement.py # 1,932 s in 108 tests
+tests/test_physics_default_agreement.py # 1,073 s in 67 tests
+tests/test_companion_physics.py # 969 s in 18 tests
+tests/test_companion_domains_route_companions.py # 900 s in 65 tests
+tests/test_domain_wizard.py # 733 s in 428 tests
+tests/test_wizard_sources.py # 431 s in 455 tests
+tests/test_physics_combination_matrix.py # 937 to 1,048 s in 162 tests (one worker, no natives, 15 Dec 2026)

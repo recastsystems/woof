@@ -81,3 +81,29 @@ def test_a_cuda_caller_hands_its_card_to_the_job(monkeypatch):
     job = real._start_receipt_job(lambda: 7)
     assert job.result(timeout=30) == 7
     assert used == [0]
+
+
+def test_the_receipt_thread_is_joined_when_its_result_is_taken(monkeypatch):
+    """Joined, not dropped: a thread released on another thread as it exits is
+    detached there, and glibc before 2.40 (BZ #19951, the live image's 2.39)
+    can read freed memory in that pthread_detach.  On the free-threaded
+    CPython of the live image the receipt thread was released on another
+    thread three times per member preparation (2026-12-15, a development machine audit)."""
+    import threading
+
+    monkeypatch.delitem(sys.modules, "cupy", raising=False)
+    joined = []
+    real_join = threading.Thread.join
+
+    def join(self, *args, **kwargs):
+        joined.append(self.name)
+        return real_join(self, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+    job = real._start_receipt_job(lambda: 7)
+    assert job.result(timeout=30) == 7
+    assert joined == ["gpuwm-receipt"]
+    failed = real._start_receipt_job(lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        failed.result(timeout=30)
+    assert joined == ["gpuwm-receipt", "gpuwm-receipt"]

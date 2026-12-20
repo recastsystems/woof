@@ -64,3 +64,31 @@ def test_no_card_reads_the_start_and_passes_on_it_alone(tmp_path, host_without_c
 def test_no_card_without_preflight_is_refused_by_name(tmp_path):
     with pytest.raises(door.ForecastDoorRefusal, match="only with --preflight"):
         door.resolve_request(_namespace(tmp_path, no_card=True), registry=_registry())
+
+
+@pytest.mark.parametrize("devices", ["0,0", "0,1"])
+def test_split_no_card_checks_the_layout_and_start_without_opening_cards(
+        tmp_path, host_without_card, monkeypatch, devices):
+    from woof.hex import engine_per_card
+    from woof.hex.drivers import samehost_forecast_v841 as samehost
+
+    path = tmp_path / "receipt.json"
+    args = _namespace(tmp_path, preflight=True, no_card=True, receipt=path,
+                      physics_suite="arwen_mpas_column", samehost_devices=devices)
+    request = _request(args)
+    layouts = []
+
+    def options(arguments, req):
+        layouts.append(req)
+        return dict(devices=list(map(int, arguments.samehost_devices.split(","))))
+
+    monkeypatch.setattr(door, "resolve_request", lambda arguments: request)
+    monkeypatch.setattr(door, "load_registry", lambda repo: _registry())
+    monkeypatch.setattr(samehost, "request_options", options)
+    monkeypatch.setattr(samehost, "admit_request", lambda *a: pytest.fail("card memory queried"))
+    monkeypatch.setattr(engine_per_card, "bind_engine_modules_per_card", lambda *a: pytest.fail("card binding"))
+    assert door._run_forecast(args) == 0
+    assert layouts == [request]
+    assert host_without_card and "--preflight-only" in host_without_card[0]
+    receipt = json.loads(path.read_text())
+    assert receipt["preflight_no_card"] and receipt["preflight_start_read"] == "read"

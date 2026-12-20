@@ -99,6 +99,19 @@ def test_production_evidence_manifest_pins_every_tracked_input():
             **oracle_inputs, **evidence["implementation"]}.items():
         assert digest(relative) == expected
 
+    for name, item in evidence["fixtures"].items():
+        assert digest(f"woof/data/nssl2/oracle/{name}") == item["sha256"]
+        assert len(_rows(name)) == item["rows"]
+
+    if not (root / ".git").exists():
+        # A release tree (a git archive, an sdist, a box's source copy) has
+        # no history: every file this manifest pins by content was checked
+        # above; the base commit's ancestry and its blob digests are history
+        # and can only be read in a checkout, where they are still checked.
+        pytest.skip("not a git checkout (no .git beside tests/): tracked "
+                    "inputs and fixtures matched their pinned digests; "
+                    "base-commit ancestry and frozen blob digests need "
+                    "git history")
     base_commit = evidence["base_commit"]
     frozen = evidence["frozen_low_level_kernel"]
     assert frozen["hash_scope"] == "base_commit_git_blob"
@@ -107,10 +120,6 @@ def test_production_evidence_manifest_pins_every_tracked_input():
     for relative, expected in frozen.items():
         if relative.startswith("woof/"):
             assert _git_blob_digest(root, base_commit, relative) == expected
-
-    for name, item in evidence["fixtures"].items():
-        assert digest(f"woof/data/nssl2/oracle/{name}") == item["sha256"]
-        assert len(_rows(name)) == item["rows"]
 
 
 def test_frozen_blob_pins_survive_legitimate_descendant_core_commit(tmp_path):

@@ -6,9 +6,11 @@ import numpy as np
 def fixture(nlay,col):
     n=nlay+1
     z=np.arange(n,dtype=np.float32)/np.float32(nlay)
-    p8=np.float32(100000)-np.float32(30000 if nlay==8 else 95000)*z
+    # The top is 50 hPa at both depths: with one near 400 hPa or lower WRF itself
+    # reads a level it never sets, so its words are no reference there.
+    p8=np.float32(100000)-np.float32(95000)*z
     p=(p8+np.r_[p8[1:],np.float32(2000)])/np.float32(2)
-    t=np.float32(296)-np.float32(35 if nlay==8 else 85)*z
+    t=np.float32(296)-np.float32(85)*z
     ex=(p/np.float32(100000))**np.float32(287/1004.5)
     qv=np.float32(0.016)*(np.float32(1)-z)**np.float32(3)
     qc=np.zeros(n,'f4'); qi=qc.copy(); cf=qc.copy(); qn=qc.copy()
@@ -37,7 +39,7 @@ def main():
         for col in range(64):
             a,w,qi,qn=fixture(nlay,col); b=np.zeros(3*(nlay+1)+2,'f4')
             latitude=[-75.,-45.,-15.,0.,15.,45.,60.,75.][col%8];day=[1,80,81,172,265,266,355,366][col//8];solar=np.float32(1310+14*(col//8))
-            if previous is not None:
+            if previous is not None and f'in_{nlay}' in previous:
                 # Rebuilding an oracle changes only native output words.
                 # NumPy/libm upgrades must not change the archived inputs.
                 a=previous[f'in_{nlay}'][col].copy()

@@ -231,7 +231,7 @@ pub fn render_derived_recipes_from_store_grids(
             .map(render_one)
             .collect::<Result<Vec<_>, _>>()
     } else {
-        rayon::ThreadPoolBuilder::new()
+        rustwx_render::threads::pool_builder()
             .num_threads(worker_count)
             .thread_name(|index| format!("rustwx-derived-render-{index}"))
             .build()

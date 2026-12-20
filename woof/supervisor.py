@@ -2834,7 +2834,23 @@ def priced_reservation_bytes(configuration, *, source=None,
             card_from_device_probe, card_supplied)
         with card_supplied(card_from_device_probe(probe)):
             estimate = admission_estimate(experiment, **pricing)
-        value = int(estimate.peak_envelope_bytes)
+            value = int(estimate.peak_envelope_bytes)
+            # A configuration that streams holds its tile buffers on the
+            # card, not the resident envelope: the reservation is the
+            # streamed peak plan review prices (estimate_phases takes the
+            # same number).  Breakage it prevents: `woof run --met-em DIR
+            # --tiles auto` on a 3 km 1000x800x45 domain was refused at the
+            # door against its 28.5 GiB RESIDENT envelope on a 24 GiB card
+            # whose streamed plan needs about 11 GiB.
+            tiles = getattr(experiment, "tiles", None)
+            if (tiles is not None and getattr(tiles, "enabled", False)
+                    and "machine" in pricing):
+                from woof.core.preflight import streamed_forecast_envelope
+                streamed = streamed_forecast_envelope(
+                    experiment, machine=pricing["machine"],
+                    resident_estimate=estimate, source=source)
+                if streamed is not None:
+                    value = int(streamed.peak_vram_bytes)
     except Exception:  # noqa: BLE001 - pricing is advisory, never a gate
         return None
     return value if value > 0 else None
@@ -3495,6 +3511,11 @@ def register_cli(subparsers: argparse._SubParsersAction,
         # copies of that trajectory under a command line asking for a
         # time-lagged or multi-model ensemble.
         add_recipe_arguments(run)
+        # EXPERIMENTAL, read only by the --wrfinput branch of the run door (cli.py), which refuses it elsewhere.
+        run.add_argument(
+            "--member-pool", action="store_true", default=None,
+            help="EXPERIMENTAL, with --wrfinput: run this one forecast as a one-member ensemble that keeps its "
+                 "collector fields as a member pool (OUT/member-pool/) for woof ensemble-products")
     run.add_argument(
         "--no-supervise", action="store_true",
         help="run the experiment in this process (escape hatch; disables "

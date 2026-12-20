@@ -15,6 +15,7 @@
   "meshes": {
     "x1.40962": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.40962.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.40962.tar.gz",
       "archive_sha256": "37a423f0bbb1cfdfdc22bc0ef2fab41218ae9453932f89603a1d18bcbec7675e",
       "archive_bytes": 25720699,
       "grid_member": "x1.40962.grid.nc",
@@ -25,6 +26,7 @@
     },
     "x1.163842": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.163842.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.163842.tar.gz",
       "archive_sha256": "31a811b5b3c4bf11092993de7f0060d0430e0ef5bf00d1f43db29d6ac9736e87",
       "archive_bytes": 106099154,
       "grid_member": "x1.163842.grid.nc",
@@ -35,6 +37,7 @@
     },
     "x1.655362": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.655362.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.655362.tar.gz",
       "archive_sha256": "57845db683df6df2934226cad0c6bbc72c28f3484eb6439b37bb6098ebe694d3",
       "archive_bytes": 435565379,
       "grid_member": "x1.655362.grid.nc",
@@ -45,6 +48,7 @@
     },
     "x1.2621442": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.2621442.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.2621442.tar.gz",
       "archive_sha256": "386f5a3aa2268474c794ed17f0d4ffba20a845033f27f99ba90f2fe99b92e0a4",
       "archive_bytes": 1659416265,
       "grid_member": "x1.2621442.grid.nc",
@@ -55,6 +59,7 @@
     },
     "x1.5898242": {
       "url": "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes/x1.5898242.tar.gz",
+      "mirror_url": "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/mpas_meshes/x1.5898242.tar.gz",
       "archive_sha256": "b0e8ce6ac831e7b2aed385c887f5e4090e7db58a2985154266600baa7bf0a3ba",
       "archive_bytes": 3915686766,
       "grid_member": "x1.5898242.grid.nc",
@@ -113,7 +118,7 @@
         "why": "TEMPO's semi-Lagrangian sedimentation (gpuwm.core.tempo_substep, on by default above above_seconds; the forward semi-Lagrangian, mass-conserving fall scheme of Juang and Hong 2010, Mon. Wea. Rev. 138, 1778-1791, which TEMPO carries for rain and graupel and the GFS v17 physics runs as sedi_semi = .true., decfl = 10, dt_inner = 300 at a 360 s step; here for rain, graupel, hail, snow and cloud ice). With it a model step makes max(nint(dt / inner_step_seconds), 1) TEMPO calls, as the GFS physics driver counts them: one call at 360 s, two at 720 s. The cause it removes, measured 1 Dec 2026 by replaying one dumped TEMPO call of the 120 km globe at 720 s: the explicit sedimentation holds its fall speeds over the whole call, and in one 720 s call rain water rose from 0.20 to 20.95 g/kg in the second level of one column with 0.32 mm reaching the ground; the same call with this scheme holds 2.61 g/kg at most and delivers 3.14 mm there (five 144 s explicit calls: 3.20 g/kg). The door hands the engine tempo_sedi_semi=1, tempo_decfl=decfl and tempo_inner_seconds=inner_step_seconds when a step is above above_seconds; --physics tempo_sedi_semi=0 keeps the explicit sedimentation and its ceil(dt / 150) calls (the inner-step workaround), and a step at or under above_seconds passes nothing (byte-identical)."
       },
       "max_dt_seconds": 150,
-      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo; WOOF-OPS hex-mp-picks-fix-2026-11-09 receipts tempo-long-step-RESULT.txt and matrix-RESULT.txt): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On the customer's 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
+      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On a 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
       "max_dt_retired_by_engine": [
         "tempo-arwen-column-long-step-v1"
       ]
@@ -132,7 +137,7 @@
         "why": "TEMPO's semi-Lagrangian sedimentation (gpuwm.core.tempo_substep, on by default above above_seconds; the forward semi-Lagrangian, mass-conserving fall scheme of Juang and Hong 2010, Mon. Wea. Rev. 138, 1778-1791, which TEMPO carries for rain and graupel and the GFS v17 physics runs as sedi_semi = .true., decfl = 10, dt_inner = 300 at a 360 s step; here for rain, graupel, hail, snow and cloud ice). With it a model step makes max(nint(dt / inner_step_seconds), 1) TEMPO calls, as the GFS physics driver counts them: one call at 360 s, two at 720 s. The cause it removes, measured 1 Dec 2026 by replaying one dumped TEMPO call of the 120 km globe at 720 s: the explicit sedimentation holds its fall speeds over the whole call, and in one 720 s call rain water rose from 0.20 to 20.95 g/kg in the second level of one column with 0.32 mm reaching the ground; the same call with this scheme holds 2.61 g/kg at most and delivers 3.14 mm there (five 144 s explicit calls: 3.20 g/kg). The door hands the engine tempo_sedi_semi=1, tempo_decfl=decfl and tempo_inner_seconds=inner_step_seconds when a step is above above_seconds; --physics tempo_sedi_semi=0 keeps the explicit sedimentation and its ceil(dt / 150) calls (the inner-step workaround), and a step at or under above_seconds passes nothing (byte-identical)."
       },
       "max_dt_seconds": 150,
-      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo; WOOF-OPS hex-mp-picks-fix-2026-11-09 receipts tempo-long-step-RESULT.txt and matrix-RESULT.txt): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On the customer's 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
+      "max_dt_why": "TEMPO picked over an ArWen-route column suite goes non-physical when the model step is long. Measured on the 120 km globe (x1.40962, GFS 2026-11-09 00Z, 1 h, gpuwm 2.9.13 with the hex-mp-picks engine commits, arwen_mpas_column with config_microp_scheme=mp_tempo): at the mesh's own 600 s step the +30 min frame held rain water up to 0.90 kg/kg and 74 dBZ and the dycore refused a non-finite density at 2400 s (arwen_thompson_column the same); at 300 s the hour ended with rain water 0.16 kg/kg and 71 dBZ, still growing; at 150 s it stayed bounded (rain water at most 4.8e-4 kg/kg, 38 dBZ at +1 h). On a 9 km zoom globe at a 50 s step TEMPO ran 12 h. rrfs_v2_dev (MYNN) ran the hour at 600 s but has no longer run; it takes the cap until one proves it. Likely cause, read from the code and not measured: the ArWen column steps TEMPO once over the whole model step, where MPAS-A sub-steps its microphysics (n_microp) on a long step. MPAS-A's own suites run TEMPO on the MPAS route and are not capped. The cap goes when an engine publishes every identity in max_dt_retired_by_engine.",
       "max_dt_retired_by_engine": [
         "tempo-arwen-column-long-step-v1"
       ]

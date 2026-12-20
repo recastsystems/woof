@@ -32,7 +32,20 @@ forecast accumulations. Sub-zero SSRD packing noise down to -0.5 J m-2
 is clamped to zero and counted in the receipt; larger negatives are rejected. `time` is interval-end seconds since
 1970-01-01 00:00:00. Regular geographic axes use longitude -180..180. Initial
 interval ends one hour after standard noon; all subsequent hours must be
-contiguous across files and runs. Daily valid time is standard noon. FWI uses
+contiguous across files and runs. Daily valid time is standard noon.
+
+Maps leave open water blank by a land mask on the same grid (land fraction 0 to 1;
+under 0.5 is water, lakes included). An input may carry its own: a variable with the
+standard name `land_binary_mask` or `land_area_fraction`, or named `LANDMASK`,
+`land_sea_mask` or `lsm`, with or without the time axis. The run writes it to the
+output as `land_sea_mask` and to the state, so a run continued from that state has it
+too. `run REQUEST.json --land-mask FILE.nc` names another file that holds one. Without
+any mask the run goes on, its maps colour the water and one line says so. No index
+uses the mask: every value is the same with it and without it. A finished run asked
+for again without its mask in the output gains it there, and its index values and its
+state stay as they were.
+
+FWI uses
 noon weather and 24-hour rain; KBDI uses noon-to-noon maximum temperature/rain.
 NFDRS uses hourly Nelson moisture and updates live fuels/GSI at that same noon.
 A 13:00 station service therefore has a different sampling hour.
@@ -64,6 +77,13 @@ solver; full monolithic/chained runs check every state and daily field.
 through the generic Rust ERA5 Zarr route. It requires start/days/area/out,
 member/time/rain/startup settings and explicit
 `research_era5_license: "CC-BY-4.0"`. Acquisition hashes bind reusable inputs.
+It fetches into `out`: one `forcing-NNNN.nc` a day (T2, D2, U10, V10, TP, SSRD, 24
+hours) and, once, ERA5's `land_sea_mask` at the first hour as `land-mask.nc` (about
+0.2 MB; it does not change with time). Forcing kept from an earlier version is used as
+it is and only the mask is fetched, also for a spin-up that had finished. Where the
+store cannot be reached for the mask, the run goes on without it and one line says so;
+the same command later fetches it. Then draw the maps:
+`python -m woof.fire_danger_state run OUT/run.json --render` (to `OUT/maps`).
 This active-season implementation does not implement snow shutdown, snow cover
 or overwinter DC. Weeks of spin-up do not establish deep drought equilibrium.
 These limitations must accompany interpretation of fire danger.

@@ -540,6 +540,11 @@ def test_regional_source_refuses_out_of_coverage_at_plan_time(
     assert not out.exists(), "a refused plan must write nothing"
     assert "Traceback" not in err
     assert source in err or source.upper() in err
+    if "look swapped" in err:
+        # RDPS reaches over the pole, so this point read the other way round
+        # (83 N 56 E) is inside its grid, and the refusal says that instead.
+        assert "is outside" in err and source == "gem-rdps", err
+        return
     # The substance the battery's preparation-stage message got right and
     # the wizard could not say at all: where the target lands in the
     # SOURCE's own index space, and what the source covers.  HRRR's

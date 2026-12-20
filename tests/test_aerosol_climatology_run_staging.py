@@ -311,3 +311,27 @@ def test_prep_refuses_at_once_when_it_cannot_stage_it(empty_cache, mp28_gfs_conf
     assert source_cli._stage_configuration_wif(argparse.Namespace(
         experiment_config=str(mp28_gfs_config), source="gfs")) is None
     assert calls == [empty_cache]
+
+
+def test_a_prep_dry_run_stages_nothing_and_says_the_run_will(empty_cache, mp28_gfs_config,
+                                                             monkeypatch, capsys):
+    """`woof prep --dry-run` downloads nothing and refuses nothing, as go's dry run.
+
+    It downloaded the dataset and, offline, stopped with exit 78, so the
+    `woof prep ... --dry-run` lines the HRRR wizard prints failed
+    (tests/test_hrrr_wizard_door.py, 3.0.16 run of 15 Dec 2026).
+    """
+    import argparse
+
+    from woof import source_cli
+
+    calls = []
+    monkeypatch.setattr(wif_climatology, "_download_wif_dataset",
+                        lambda root: calls.append(root) or 2)
+    capsys.readouterr()
+    assert source_cli._stage_configuration_wif(argparse.Namespace(
+        experiment_config=str(mp28_gfs_config), source="gfs", dry_run=True)) is None
+    assert calls == []
+    said = capsys.readouterr().err
+    assert "prep: note:" in said and "the run stages it into" in said
+    assert "prep: staging" not in said

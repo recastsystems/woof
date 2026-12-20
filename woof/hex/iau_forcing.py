@@ -31,11 +31,16 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 #: Mass species that load the column (surface pressure); number concentrations and
 #: rime volumes are not mass.
 MASS_SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "qh")
 GRAVITY = 9.80616
+#: --balance-series also samples named cell sets when this names an .npz of 0-based cell-index arrays (one array per
+#: name; experimental, off by default: woof hex hillclimb edit sets it so each edited member's jolt is read over the
+#: cells its edits touched, beside the control's over the same cells). Unset, the sampler is as before.
+REGIONS_ENV = "WOOF_HEX_BALANCE_REGIONS"
 
 
 def _load(path: Path, prepared: Any, scalar_names: Sequence[str]):
@@ -44,7 +49,7 @@ def _load(path: Path, prepared: Any, scalar_names: Sequence[str]):
     from woof.hex.driver import load_mpas_initial_state
     from woof.hex.drivers.run_cuda_v841_forecast import select_initial_scalar_names
 
-    with Dataset(path, "r") as dataset:
+    with NETCDF, Dataset(path, "r") as dataset:
         source = select_initial_scalar_names(dataset.variables, tuple(scalar_names))
     state, _reference = load_mpas_initial_state(
         path, prepared.mesh, prepared.vertical, scalar_names=source,
@@ -201,11 +206,18 @@ class BalanceSeries:
     previous: list[Any] = field(default_factory=list)
     previous_time: float | None = None
     rows: list[dict[str, Any]] = field(default_factory=list)
+    regions: dict[str, np.ndarray] = field(default_factory=dict)
 
     @classmethod
     def build(cls, path: Path, scalar_names: Sequence[str], dzw: np.ndarray, cp: Any) -> "BalanceSeries":
         index = tuple(i for i, n in enumerate(scalar_names) if n in MASS_SPECIES)
-        return cls(Path(path), index, cp.asarray(np.asarray(dzw, dtype=np.float64))[:, None])
+        import os
+        named = os.environ.get(REGIONS_ENV)
+        regions = {}
+        if named:
+            with np.load(named) as held:
+                regions = {str(k): np.asarray(held[k], dtype=np.int64) for k in held.files}
+        return cls(Path(path), index, cp.asarray(np.asarray(dzw, dtype=np.float64))[:, None], regions=regions)
 
     def sample(self, active: Any, time_seconds: float, cp: Any) -> dict[str, Any] | None:
         masses, rates = [], []
@@ -234,6 +246,18 @@ class BalanceSeries:
                    "fine_p99_abs_dps_dt_hpa_per_h": float(np.percentile(finev, 99)),
                    "fine_max_abs_dps_dt_hpa_per_h": float(finev.max()),
                    "fine_cells": int(finev.size), "cells": int(allv.size)}
+            if self.regions:
+                # Named cell sets index the run's global cell order: one class holding every cell (a one-card run).
+                row["regions"] = {}
+                if len(values) != 1:
+                    row["regions_not_sampled"] = (f"{REGIONS_ENV} names a one-card run's global cells; this run "
+                                                  f"steps {len(values)} classes")
+                for name, cells in (self.regions.items() if len(values) == 1 else ()):
+                    d = values[0][cells[cells < values[0].size]]
+                    row["regions"][name] = ({"mean_abs_dps_dt_hpa_per_h": float(d.mean()),
+                                             "p99_abs_dps_dt_hpa_per_h": float(np.percentile(d, 99)),
+                                             "max_abs_dps_dt_hpa_per_h": float(d.max()), "cells": int(d.size)}
+                                            if d.size else {"cells": 0})
             self.rows.append(row)
             with self.path.open("a", encoding="utf-8") as stream:
                 import json

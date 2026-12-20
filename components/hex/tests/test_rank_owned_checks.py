@@ -1,7 +1,7 @@
 """A rank of a split mesh checks the columns it owns; its outermost halo ring is not its to refuse.
 
 THE BREAKAGE THIS PREVENTS (hex 1 km, 300 km core, Oklahoma, 399,875 cells, four cards, GFS 2026-10-31 12Z,
-run_37b3a1671fb8a034, 5 of 5): every bad word of rank 3 at the refused step sat in ring 3 of its halo, columns it does
+the recorded run, 5 of 5): every bad word of rank 3 at the refused step sat in ring 3 of its halo, columns it does
 not own and whose words its neighbours' are about to replace, while one card ran the same mesh clean. The forecast
 stopped at step 1 on "CUDA validation flag".
 """

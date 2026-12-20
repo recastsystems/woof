@@ -14,7 +14,7 @@ STATIC = {'fields/xland', 'fields/xice', 'fields/landmask', 'fields/lakemask',
           # The surface albedo and emissivity are blended over the sea-ice fraction, and xice above is the new
           # member's own: carrying them from the old mesh pairs one cell's blended albedo with another's ice fraction,
           # and RUC's de-blend then returns an ice albedo above 1. THE BREAKAGE THIS PREVENTS (HRRR-shape setup run,
-          # a check of run_2bfb0e1e82195f53, 2026-10-25): the first move stopped with "RUC CUDA snow preparation
+          # a check of the recorded run, 2026-10-25): the first move stopped with "RUC CUDA snow preparation
           # alb must be below 1". The previous-step ice fraction follows xice for the same reason.
           'fields/albedo', 'fields/emiss', 'fields/xicem'}
 # Noah-MP's stores and layer geometry form one column state. Independently
@@ -49,7 +49,7 @@ def field_intensive(values, weights, key):
             values.shape[0] not in (len(weights.source_dzw), len(weights.source_dzw) + 1):
         # A column seam (the RUC/MYNN suites) carries its surface and soil state under seam/ too: a leading axis that
         # is neither the mass levels nor their interfaces (1 for a surface field, 9 RUC soil levels) is not
-        # atmospheric, and maps across the cells only. THE BREAKAGE THIS PREVENTS (owner run run_2bfb0e1e82195f53,
+        # atmospheric, and maps across the cells only. THE BREAKAGE THIS PREVENTS (a recorded run,
         # HRRR-shape setup-following 3 km, 2026-10-25): the first move stopped with "height map layer field has
         # invalid source dimensions".
         return weights.intensive(values)
@@ -261,7 +261,7 @@ def sea_ice_threshold(identity):
     if 'xice_threshold' in identity:
         # The column seams of the RUC suites (HRRR shape) seal the key with no value: they run fractional sea ice
         # (config_frac_seaice), whose MPAS threshold is 0.02, the value the hex driver passes every column seam.
-        # Breakage it fixes: the HRRR-shape setup run run_f3e336fa8500473d died at its first move with
+        # Breakage it fixes: the HRRR-shape setup run died at its first move with
         # "float() argument must be ... not 'NoneType'".
         fractional = identity.get('fractional_seaice')
         if fractional in (0, 1):
@@ -438,7 +438,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
     keys=set().union(*(set(source['seam']['arrays']) for source in sources))
     # A local-time-step class with no ocean column carries no sea-ice state (fields/ice_*): those fields exist only in
     # the classes that hold water cells. Such a class's columns are land, which holds no ice, so its share of an ice
-    # field is zero. THE BREAKAGE THIS PREVENTS (owner run run_1227117932ed36db, HRRR-shape setup-following 3 km, GFS
+    # field is zero. THE BREAKAGE THIS PREVENTS (a recorded run, HRRR-shape setup-following 3 km, GFS
     # 2026-10-23 18Z f354, 2026-10-24): the first move stopped with 'source physics classes have different persistent
     # fields' (4 classes; 16 fields/ice_* present in 2). Any other missing field is still refused.
     for source in sources:
@@ -574,7 +574,8 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
         donor_cell=(getattr(target_mesh,'attrs',{}) or {}).get('regional_garbage_donor_cell',len(weights.target_area)-1)
         scalars['gfs_v17_host'],gfs_receipt=carry_gfs(
             gfs_sources,fresh_gfs,payload_layouts=payload['layouts'],weights=weights,layout=layout,
-            donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}))
+            donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}),
+            source_mesh=payload.get('mesh'),target_mesh=target_mesh)
     fresh['seam']=dict(identity=fresh['seam']['identity'],arrays=result,scalars=scalars)
     fresh['adapter']=deepcopy(sources[0]['adapter'])
     backend.restore_restart_state(fresh)

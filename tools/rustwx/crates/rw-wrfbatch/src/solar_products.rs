@@ -37,10 +37,11 @@ struct Request {
     max_gap_seconds: i64,
     #[serde(default = "domain")]
     domain: String,
-    #[serde(default = "width")]
-    width: u32,
-    #[serde(default = "height")]
-    height: u32,
+    /// The maps' pixels; neither named plans each canvas from its map (`panel::PLANNED`).
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
 }
 #[derive(Clone, Deserialize)]
 struct Frame {
@@ -92,12 +93,6 @@ fn gap() -> i64 {
 }
 fn domain() -> String {
     "d01".into()
-}
-fn width() -> u32 {
-    1200
-}
-fn height() -> u32 {
-    900
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,6 +362,7 @@ fn draw(
     } else {
         1.0
     };
+    let (width, height) = crate::panel::canvas_size(r.width, r.height, (1200, 900));
     render_panel_bounds(
         PanelRequest {
             lat_deg: &grid.lat,
@@ -385,8 +381,8 @@ fn draw(
             subtitle_left: format!("Valid {time}"),
             subtitle_center: None,
             subtitle_right: note.into(),
-            width: r.width,
-            height: r.height,
+            width,
+            height,
             contours: vec![],
             colorbar: true,
             overlays: None,
@@ -415,8 +411,8 @@ fn run(path: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if r.frames.is_empty()
         || r.max_gap_seconds <= 0
-        || r.width < 200
-        || r.height < 200
+        || r.width.is_some_and(|width| width < 200)
+        || r.height.is_some_and(|height| height < 200)
         || r.domain.is_empty()
         || !r
             .domain

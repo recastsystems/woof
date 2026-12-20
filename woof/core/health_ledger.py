@@ -251,8 +251,9 @@ class HealthLedger:
                 except FloatingPointError as error:
                     # The site's own text, typed, so the nested health
                     # recovery answers a non-finite state found here as it
-                    # answers the step gate (see DeferredHealthError).
-                    raise DeferredHealthError(str(error), site=site) from error
+                    # answers the step gate (see DeferredHealthError).  A
+                    # site's own refusal type is kept too (deferred_error).
+                    raise deferred_error(error, site) from error
                 raise FloatingPointError(
                     f"{site} reported health flags {flags:#x} but its "
                     "description did not raise; a health site must refuse")
@@ -477,6 +478,52 @@ class DeferredHealthError(FloatingPointError):
         self.site = None if site is None else str(site)
         self.phase = self.site or ""
         self.variable = None
+
+    def __reduce__(self):
+        return (_rebuild_deferred, (_refusal_kind(type(self)), str(self), self.site))
+
+
+_DEFERRED_KINDS: dict[type, type] = {}
+
+
+def _refusal_kind(cls) -> type:
+    for kind in cls.__mro__[1:]:
+        if kind is not DeferredHealthError and issubclass(kind, FloatingPointError):
+            return kind
+    return FloatingPointError
+
+
+def _deferred_class(kind: type) -> type:
+    """DeferredHealthError that is also ``kind``, one class per kind.
+
+    THE BREAKAGE: a site may refuse with a type of its own, documented as
+    what a caller catches; ACM2's AcmFatal is WRF's wrf_error_fatal
+    ('RIBX never exceeds RIC', module_bl_acm.F:464-470).  Since 3.0.5 the
+    drain replaced it with a bare DeferredHealthError, so on every default
+    run (the ledger is on) ``except AcmFatal`` caught nothing.  The class is
+    both: the recovery still answers it, the site's type still matches, and
+    its name, text and recovery receipt row are DeferredHealthError's as
+    before.  A kind with its own constructor (HealthCheckError takes a
+    report) keeps the bare DeferredHealthError.
+    """
+    if (kind is FloatingPointError or issubclass(kind, DeferredHealthError)
+            or kind.__init__ is not FloatingPointError.__init__):
+        return DeferredHealthError
+    cls = _DEFERRED_KINDS.get(kind)
+    if cls is None:
+        cls = _DEFERRED_KINDS[kind] = type(
+            "DeferredHealthError", (DeferredHealthError, kind),
+            {"__module__": __name__, "__doc__": DeferredHealthError.__doc__})
+    return cls
+
+
+def _rebuild_deferred(kind: type, message: str, site):
+    return _deferred_class(kind)(message, site=site)
+
+
+def deferred_error(error: FloatingPointError, site=None) -> DeferredHealthError:
+    """The DeferredHealthError a drain raises for ``error``, keeping its type."""
+    return _deferred_class(type(error))(str(error), site=site)
 
 
 def deferred_note(ledger: "HealthLedger | None" = None) -> str:

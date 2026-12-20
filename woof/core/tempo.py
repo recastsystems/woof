@@ -46,6 +46,48 @@ _RUNTIME = {}
 _FIRST_CALL = True
 
 
+def keep_checkpoint_boundary(experiment, restart):
+    """The experiment a resume runs: the boundary its checkpoint ran on.
+
+    A checkpoint without ``hydrometeor_handover_numbers`` was written before
+    3.0.16 put its scheme under that key, on a boundary that carries the
+    masses without numbers; a resume of it (``woof run``, whose checkpoints
+    do not bind the build) keeps the key off, the boundary it ran on.
+    """
+    from woof.boundary_fields import HANDOVER_SEEDED_NUMBERS
+    from woof.ingest.handover_numbers import HANDOVER_NUMBERS_KEY
+
+    def closes(run) -> bool:
+        return (int(getattr(run, "mp_physics", 0) or 0) in HANDOVER_SEEDED_NUMBERS
+                and bool(getattr(run, HANDOVER_NUMBERS_KEY, False)))
+
+    if restart is None or not any(closes(dc.run) for dc in experiment.domains):
+        return experiment
+    from dataclasses import replace
+    from pathlib import Path
+    from woof.io.restart import read_restart_header
+    try:
+        stored = read_restart_header(Path(restart)).get("config") or {}
+    except (OSError, ValueError, KeyError):
+        # The restart guard reads the same file and names what is wrong.
+        return experiment
+    scheme = int(stored.get("mp_physics", 0) or 0)
+    if scheme not in HANDOVER_SEEDED_NUMBERS or stored.get(HANDOVER_NUMBERS_KEY, False):
+        return experiment
+    domains = []
+    for dc in experiment.domains:
+        if closes(dc.run) and int(dc.run.mp_physics) == scheme:
+            from woof.explain import warn as _warn
+            _warn(f"BOUNDARY KEPT FROM THE CHECKPOINT: {restart} ran on a "
+                  "boundary that brings cloud and precipitation in with no "
+                  f"number concentration (mp_physics = {scheme}), and the resumed "
+                  "run keeps it; prepare a new forecast for the boundary that "
+                  "carries them.")
+            dc = replace(dc, run=replace(dc.run, **{HANDOVER_NUMBERS_KEY: False}))
+        domains.append(dc)
+    return replace(experiment, domains=tuple(domains))
+
+
 def adopt_checkpoint_generation(experiment, restart):
     """The experiment a resume runs: TEMPO keeps its checkpoint's generation.
 
@@ -60,7 +102,11 @@ def adopt_checkpoint_generation(experiment, restart):
     when the configuration asks for another.  The keys are forecast-only
     (woof.ingest.prepared_cache excludes them from the prepared identity),
     so the prepared inputs stay bound.
+
+    The boundary the checkpoint ran on is kept as well, for every scheme it
+    concerns (:func:`keep_checkpoint_boundary`).
     """
+    experiment = keep_checkpoint_boundary(experiment, restart)
     if restart is None or not any(
             int(getattr(dc.run, "mp_physics", 0) or 0) == 900
             for dc in experiment.domains):
@@ -117,6 +163,13 @@ def _runtime(cfg, nz: int):
     mixed = use_mixed(precision)
     from woof.core.tempo_profile import is_gfs_v17
     gfs = is_gfs_v17(cfg)
+    # WOOF_MICRO_W30=1 (experimental, opt-in): v3.2.5 compiled from the wave-30 headers
+    # (woof.core.micro_w30.tempo_headers).  Unset, the key and the runtime are the published ones.
+    from woof.core import micro_w30
+    w30 = ("micro-w30",) if micro_w30.enabled() else ()
+    if w30 and gfs:
+        raise ValueError(f"{micro_w30.ENV}=1 does not cover tempo_profile = \"gfs_v17\": that profile runs "
+                         "NOAA's TEMPO and its own fused kernel; unset one of them")
     blob_path = os.environ.get("WOOF_TEMPO_BLOB", "").strip()
     if gfs:
         # tempo_profile = "gfs_v17": tempo_init without hail awareness, then the GFS physical constants
@@ -129,10 +182,11 @@ def _runtime(cfg, nz: int):
                                          version=version, precision=precision, host_constants="gfs")
         return _RUNTIME[key]
     if blob_path:
-        key = ("blob", blob_path, nz, version, mixed)
+        key = ("blob", blob_path, nz, version, mixed) + w30
         if key not in _RUNTIME:
-            _RUNTIME[key] = TempoRuntime(blob_path, nz_max=nz, max_work_bytes=work,
-                                         version=version, precision=precision)
+            with micro_w30.tempo_headers(version):
+                _RUNTIME[key] = TempoRuntime(blob_path, nz_max=nz, max_work_bytes=work,
+                                             version=version, precision=precision)
         return _RUNTIME[key]
     from woof.tempo_assets import ensure_tempo_tables, tempo_table_root
 
@@ -141,15 +195,22 @@ def _runtime(cfg, nz: int):
     from woof.core import tempo_regional_dry
     dry = ("regional-dry",) if tempo_regional_dry.enabled() else ()
     runtime_class = tempo_regional_dry.RegionalDryTempoRuntime if dry else TempoRuntime
-    default_key = ("tables", str(tempo_table_root()), nz, version, mixed) + dry
+    from woof.core import arwen_plus
+    if arwen_plus.on("ARWEN_PLUS_TEMPO"):
+        # ARWEN_PLUS (experimental, opt-in): v3.2.5 in binary32, dry columns skipped.
+        from woof.core import arwen_plus_tempo
+        if arwen_plus_tempo.enabled(version, mixed) and not w30:
+            dry, runtime_class = ("arwen-plus",), arwen_plus_tempo.ArwenPlusTempoRuntime
+    default_key = ("tables", str(tempo_table_root()), nz, version, mixed) + dry + w30
     cached = _RUNTIME.get(default_key)
     if cached is not None:
         return cached
     root = ensure_tempo_tables()
-    key = ("tables", str(root), nz, version, mixed) + dry
+    key = ("tables", str(root), nz, version, mixed) + dry + w30
     if key not in _RUNTIME:
-        _RUNTIME[key] = runtime_class(table_dir=root, nz_max=nz, max_work_bytes=work,
-                                      version=version, precision=precision)
+        with micro_w30.tempo_headers(version):
+            _RUNTIME[key] = runtime_class(table_dir=root, nz_max=nz, max_work_bytes=work,
+                                          version=version, precision=precision)
     return _RUNTIME[key]
 
 
@@ -217,14 +278,19 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False) -> Microphysics
     th = state.scratch((nz, ny, nx), "mp_th")
     pii = state.scratch((nz, ny, nx), "mp_pii")
     dz = state.scratch((nz, ny, nx), "mp_dz8w")
-    z8w = state.scratch((nz + 1, ny, nx), "mp_z8w")
-    w_mass = state.scratch((nz, ny, nx), "mp_tempo_w")
-    th[...] = (state.total_theta() if getattr(state, "use_theta_m", 0)
-               else thb + state.thp)
-    rt.exner(state.p, pii)
-    z8w[...] = (phb + state.php) / DTYPE(c.G)
-    dz[...] = z8w[1:] - z8w[:-1]
-    w_mass[...] = state.w[:-1]
+    fused = getattr(rt, "fused_io", None)
+    if fused is not None:
+        fused.fused_prep(state, th, pii, dz, c.P0, c.RCP, c.G)
+        w_mass = state.w[:-1]
+    else:
+        z8w = state.scratch((nz + 1, ny, nx), "mp_z8w")
+        w_mass = state.scratch((nz, ny, nx), "mp_tempo_w")
+        th[...] = (state.total_theta() if getattr(state, "use_theta_m", 0)
+                   else thb + state.thp)
+        rt.exner(state.p, pii)
+        z8w[...] = (phb + state.php) / DTYPE(c.G)
+        dz[...] = z8w[1:] - z8w[:-1]
+        w_mass[...] = state.w[:-1]
 
     save_pre_mp_theta(state)
     fields = {"t": th, "p": state.p, "w": w_mass, "dz": dz, "qv": state.qv,
@@ -302,6 +368,8 @@ def apply(state, cfg, dt: float, *, refl_10cm_due: bool = False) -> Microphysics
         step_kwargs["eff_out"] = (state.effc, state.effi, state.effs)
         step_kwargs["refl_out"] = direct_refl
         step_kwargs["skip_coldiag"] = True
+    if fused is not None:
+        step_kwargs["transient_block"] = state.transient_block()
     # The inner TEMPO step (woof.core.tempo_substep, experimental, opt-in): with the semi-Lagrangian
     # sedimentation max(nint(dt / inner), 1) calls (inner 300 s: one call up to 449 s); with the explicit
     # one, only RunConfig tempo_inner_seconds above 0 makes a longer step call TEMPO ceil(dt / inner)

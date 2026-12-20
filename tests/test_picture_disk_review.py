@@ -52,6 +52,9 @@ def test_every_product_price_rebuilds_from_recorded_bracket_maxima():
 
 
 def test_collector_rebuild_needs_only_the_committed_record(tmp_path):
+    from _woof_snapshot import left_out
+    if left_out("tools/wiki_seed/collect_picture_sizes.py"):
+        pytest.skip("runs tools/wiki_seed, which the Recast WOOF tree leaves out; this case runs in the engine's tree")
     table = tmp_path / "table.json"
     result = subprocess.run([sys.executable, str(ROOT / "tools/wiki_seed/collect_picture_sizes.py"),
                              "--rebuild", "--record", str(RECORD), "--table", str(table)],

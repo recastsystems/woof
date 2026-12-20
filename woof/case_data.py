@@ -997,7 +997,9 @@ def build_case_data(raw: dict, *, source: str, base_dir: Path,
         if not geog_root.is_dir():
             raise ValueError(
                 f"geog_root directory {geog_root} declared in [case_data] of "
-                f"{source} does not exist.")
+                f"{source} does not exist.\n"
+                f"  remedy: woof fetch-geog --config {source}\n"
+                "  # stages only the datasets this configuration reads there")
 
     sfcp = raw["sfcp_to_sfcp"]
     if not isinstance(sfcp, bool):

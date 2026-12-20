@@ -128,11 +128,55 @@ def retain_if_capturing(array):
     return array
 
 
-def release_capture_owned() -> int:
-    """Drop every array kept by :func:`retain_if_capturing`; returns how many."""
+#: One retained array per (kind, device, capturing stream, shape, dtype): every call captured on
+#: that stream gets the same array.  A capture of many model steps (the DFI passes capture each
+#: pass whole, in their own pool) then holds one work space per shape instead of one per call;
+#: before this, a call's scratch went back to the pool at its end and the next captured call took
+#: the same block, so retention per call would have grown the capture by one work space a step.
+#: Reuse is in stream order, as for the eager per-stream work spaces.
+_CAPTURE_SCRATCH: dict = {}
+
+
+def stream_capturing() -> bool:
+    """True while the current CuPy stream is capturing a CUDA graph."""
+    try:
+        import cupy as cp
+    except ImportError:
+        return False
+    stream = cp.cuda.get_current_stream()
+    return bool(stream.ptr) and bool(stream.is_capturing())
+
+
+def capture_scratch(kind: str, shape, dtype):
+    """``(key, kept)`` inside a graph capture, ``(None, None)`` outside one.
+
+    ``kept`` is the array retained for (kind, device, capturing stream, shape, dtype), or None the
+    first time; the caller then allocates it where its allocation is recorded and hands it to
+    :func:`keep_capture_scratch`."""
+    import cupy as cp
+    import numpy as np
+    stream = cp.cuda.get_current_stream()
+    if not (stream.ptr and stream.is_capturing()):
+        return None, None
+    dims = (int(shape),) if isinstance(shape, (int, np.integer)) else tuple(int(n) for n in shape)
+    key = (kind, int(cp.cuda.runtime.getDevice()), int(stream.ptr), dims, np.dtype(dtype).str)
     with _CAPTURE_LOCK:
-        count = len(_CAPTURE_OWNED)
+        return key, _CAPTURE_SCRATCH.get(key)
+
+
+def keep_capture_scratch(key, array):
+    """Retain ``array`` for the process under ``key`` (from :func:`capture_scratch`); returns the kept one."""
+    with _CAPTURE_LOCK:
+        return _CAPTURE_SCRATCH.setdefault(key, array)
+
+
+def release_capture_owned() -> int:
+    """Drop every array kept by :func:`retain_if_capturing` and :func:`keep_capture_scratch`;
+    returns how many."""
+    with _CAPTURE_LOCK:
+        count = len(_CAPTURE_OWNED) + len(_CAPTURE_SCRATCH)
         _CAPTURE_OWNED.clear()
+        _CAPTURE_SCRATCH.clear()
     return count
 
 

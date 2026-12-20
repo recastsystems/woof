@@ -127,6 +127,100 @@ def _accepted(stage):
     return bool(valid_stage(stage))
 
 
+# THE WAIT THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB card, 16 Dec 2026):
+# every stage boundary opened, locked, appended to and closed timeline.jsonl on the thread that issues the card's work,
+# about five a step.  On a disk busy with history frames one append waited up to 0.85 s (3.4 s of the forecast, in
+# pauses the card sat out).  A boundary is still stamped where it happens (its clocks and cpu_s, as before); one
+# background writer appends the records in the order they were stamped, and the exit handlers drain it before the
+# process ends (cli.run_exit_handlers runs them on a device command's exit).  Same records, same order; no forecast word
+# depends on them.  WOOF_HEX_LEDGER_BACKGROUND=0 appends on the calling thread as before.
+_writer_lock = threading.Lock()
+_writer = {"queue": None, "thread": None, "pid": None, "closed": False, "registered": False}
+
+
+def _background_on():
+    return os.environ.get("WOOF_HEX_LEDGER_BACKGROUND", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _write_queued(work):
+    from woof.timeline.ledger import Ledger
+    while True:
+        item = work.get()
+        if item is None:
+            return
+        if isinstance(item, threading.Event):
+            item.set()                  # flush(): every row queued before it is appended
+            continue
+        path, product, card, run_id, rental_id, events = item
+        try:
+            ledger = Ledger(path, product=product, card=card, run_id=run_id, rental_id=rental_id)
+            # The destination and ids are the ones in force when the rows were stamped (_append_later), not when
+            # this thread writes them: Ledger reads WOOF_TIME_LEDGER, WOOF_RUN_ID and WOOF_RENTAL_ID at construction.
+            ledger.path, ledger.run_id, ledger.rental_id = path, run_id, rental_id
+            for name, boundary, detail, mono, wall in events:
+                ledger.emit(name, boundary, attrs=detail, t_mono=mono, t_unix=wall)
+        except Exception:  # noqa: BLE001 -- Ledger.emit never throws and warns once itself; a failed constructor drops its rows
+            pass
+
+
+def _append_later(path, product, card, run_id, events):
+    """Queue stamped events for the background writer; False when the caller must append them itself."""
+    if not _background_on():
+        return False
+    import queue
+    with _writer_lock:
+        if _writer["closed"] and _writer["pid"] == os.getpid():
+            return False
+        if _writer["pid"] != os.getpid():
+            work = queue.SimpleQueue()
+            thread = threading.Thread(target=_write_queued, args=(work,), name="hex-time-ledger", daemon=True)
+            _writer.update(queue=work, thread=thread, pid=os.getpid(), closed=False)
+            thread.start()
+            if not _writer["registered"]:
+                import atexit
+                atexit.register(close_writer)
+                _writer["registered"] = True
+        _writer["queue"].put((os.environ.get("WOOF_TIME_LEDGER") or path, product, card,
+                              run_id if run_id is not None else os.environ.get("WOOF_RUN_ID"),
+                              os.environ.get("WOOF_RENTAL_ID"), tuple(events)))
+    return True
+
+
+def flush(timeout=60.0):
+    """Wait until every row queued so far is appended (a reader of the ledger in this process calls it first).
+
+    True once they are (at once when no writer runs here), False if ``timeout`` seconds pass first."""
+    with _writer_lock:
+        work, thread = _writer["queue"], _writer["thread"]
+        mine = _writer["pid"] == os.getpid() and not _writer["closed"]
+    if work is None or thread is None or not mine or not thread.is_alive():
+        return True
+    done = threading.Event()
+    work.put(done)
+    return done.wait(timeout)
+
+
+def close_writer(timeout=120.0):
+    """Append everything queued, then append on the calling thread from here on (an exit handler)."""
+    with _writer_lock:
+        work, thread = _writer["queue"], _writer["thread"]
+        mine = _writer["pid"] == os.getpid()
+        _writer["closed"] = True
+    if work is not None and thread is not None and mine:
+        work.put(None)
+        thread.join(timeout)
+
+
+def _after_fork_in_child():
+    global _writer_lock
+    _writer_lock = threading.Lock()
+    _writer.update(queue=None, thread=None, pid=None, closed=False)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
 def emit(stage, phase="mark", *, attrs=None, root=None, t_mono=None, t_unix=None):
     """Retain early clocks until the driver's exclusive destination exists."""
     global _root
@@ -152,6 +246,9 @@ def emit(stage, phase="mark", *, attrs=None, root=None, t_mono=None, t_unix=None
             except ModuleNotFoundError:
                 # An engine without woof.timeline (gpuwm 2.8.7 and earlier)
                 # has no ledger to append to; the forecast runs unrecorded.
+                state["pending"].clear()
+                return
+            if _append_later(path, "hex", state["card"], state["run_id"], [*state["pending"], event]):
                 state["pending"].clear()
                 return
             ledger = Ledger(path, product="hex", card=state["card"], run_id=state["run_id"])
@@ -186,6 +283,9 @@ def emit(stage, phase="mark", *, attrs=None, root=None, t_mono=None, t_unix=None
                  time.time() if t_unix is None else t_unix)
         if not os.environ.get("WOOF_TIME_LEDGER") and not destination.is_dir():
             _pending.append(event)
+            return
+        if _append_later(path, "hex", card_index(), None, [*_pending, event]):
+            _pending.clear()
             return
         if not _pending and t_mono is None and t_unix is None:
             append(stage, phase, path=path, attrs=attrs, product="hex", card=card_index())

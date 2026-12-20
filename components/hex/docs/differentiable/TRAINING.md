@@ -67,7 +67,7 @@ The tested profile also uses the reduced TEMPO, MYNN, scratch and tape budgets r
 
 ## 5. Bounded low-level theta and water-vapour tendencies
 
-This optional correction reads the initial atmospheric column, terrain and skin temperature. Its two heads predict potential-temperature and water-vapor mixing-ratio tendencies in the lowest ten model levels. The absolute limits are 0.003 K/s and 0.000002 kg/kg/s. The forecast applies the same rates at each dynamics step. In woof hex 0.7.4 the table names its step count (`--steps`, at least the forecast's steps): the external-tendency slot is a file gpuwm 3.0.9 pins byte for byte, and it reads per-step tables only. For the same reason `native_column_gradient` stops with a named refusal in 0.7.4: the slot's receipt names the station diagnostic addresses only from the slot's next re-pin. Applying a trained checkpoint works; fitting new column weights waits for that release.
+This optional correction reads the initial atmospheric column, terrain and skin temperature. Its two heads predict potential-temperature and water-vapor mixing-ratio tendencies in the lowest ten model levels. The absolute limits are 0.003 K/s and 0.000002 kg/kg/s. The forecast applies the same rates at each dynamics step.
 
 ### Apply a checkpoint
 
@@ -75,12 +75,35 @@ Encode the weights separately for each initialization and grid. Pass the table t
 
 ```sh
 python -m woof.hex.torch_bridge.column_tendency encode \
-  --weights column-tendency.npz --grid GRID.nc --init INIT.nc --steps NSTEPS --out rates.npz
+  --weights column-tendency.npz --grid GRID.nc --init INIT.nc --out rates.npz
 WOOF_HEX_EXTERNAL_TENDENCY="$PWD/rates.npz" python -m hexcore forecast "$@"
 ```
 
 ### Fit the weights
 
-Start with `python -m woof.hex.torch_bridge.column_tendency init --out initial.npz` to reproduce the seeded near-zero heads. For a recorded training window, give the encoder `--steps` with enough slices for the recording, and set `WOOF_HEX_EXTERNAL_TENDENCY_RECEIPT` for the native address receipt. Run `python -m woof.hex.torch_bridge.training.native_column_gradient --help` for the plan, address, terminal station seed, kernel and manifest arguments. Its output includes the theta and water-vapor rate gradients summed over the window. The verifier checks each replay boundary and the station endpoint before extracting these gradients.
+After an ordinary forecast, write its terminal station loss and derivatives on the CPU.
+
+```sh
+python -m woof.hex.torch_bridge.training.station_seed \
+  --init INIT.nc --history HISTORY.nc --obs stations.json \
+  --weights initial.npz --out station-seed.npz
+```
+
+Use the column weights that produced the forecast and the same cold start.
+HISTORY.nc is a single time with native t2m, q2 and surface_pressure.
+The command reads the verification lead from the two files' xtime values.
+The station JSON uses the same stations and by_lead entries as train_case.
+The optional unit key is hours (default), minutes or seconds. An optional
+`--station-mask` is a boolean NPY vector in native cell order. The file
+contains the original FP32 values, three FP64 gradients, the matched counts
+and hashes of the inputs and matched rows. This is an experiment input.
+Membership in a benchmark training set needs separate provenance checks.
+
+Pass `--seed station-seed.npz` to native_column_gradient. That reader uses the
+complete one-hour, 20-step, 30 km training window and compares the initial
+hash, start time and replayed terminal fields. A seed from another lead can
+be inspected independently. It cannot be used to reverse this window.
+
+Start with `python -m woof.hex.torch_bridge.column_tendency init --out initial.npz` to reproduce the seeded near-zero heads. For a recorded training window, give the encoder `--steps` with enough slices for the recording, and set `WOOF_HEX_EXTERNAL_TENDENCY_RECEIPT` for the native address receipt and `WOOF_HEX_EXTERNAL_STATION_BINDING=1`, which adds the addresses of the station diagnostics (2 m temperature, 2 m humidity, surface pressure) to it. Run `python -m woof.hex.torch_bridge.training.native_column_gradient --help` for the plan, address, terminal station seed, kernel and manifest arguments. Its output includes the theta and water-vapor rate gradients summed over the window. The verifier checks each replay boundary and the station endpoint before extracting these gradients.
 
 Give the dated rate-gradient files and their initial column features to `python -m woof.hex.torch_bridge.column_optimizer`. Supply the last accepted checkpoint and, after the first step, its accepted optimizer moments. This computes the equal-day PyTorch gradient and writes the full AdamW proposal and three half-sized alternatives. Score each proposal in order on all training dates with fresh ordinary forecasts. Keep the first lower mean daily station loss and its moments. Stop the search when the third halving also fails. The next gradient uses newly recorded trajectories at the accepted weights.

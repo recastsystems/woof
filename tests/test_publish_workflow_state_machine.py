@@ -239,7 +239,7 @@ def test_nightly_builds_the_fetcher_before_the_files_that_need_it(workflow):
     # resolution ladder or to whatever a runner image happens to carry.
     target = build["env"]["CARGO_TARGET_DIR"]
     assert target.startswith("${{ runner.temp }}/"), target
-    assert tests["env"]["WOOF_RW_FETCH"] == target + "/release/rw_fetch"
+    assert tests["env"]["GPUWM_RW_FETCH"] == target + "/release/rw_fetch"
     # The same toolchain pin and cargo flags as ci.yml's fetcher-only leg.
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     for line in build["run"].splitlines():

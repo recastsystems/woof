@@ -87,6 +87,11 @@ def _run(rt, base):
 
 @gpu
 def test_dry_skip_equals_published_compact_route_word_for_word(monkeypatch):
+    # The battery binds strict numerics (tests/conftest.py); the dry skip is a fast-route
+    # opt-in, so this test selects fast as tests/test_gfs_v17_pbl_conv_gwd_fast_gpu.py does.
+    from woof import numerics
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    monkeypatch.setattr(numerics, "_mode", "fast")
     monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
     monkeypatch.setenv("WOOF_TEMPO_REGIONAL_DRY", "1")
     report = compare()

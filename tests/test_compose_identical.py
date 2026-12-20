@@ -18,7 +18,8 @@ def _plan(tmp_path):
     (tmp_path / "parts" / "a.grib2").write_bytes(_grib(b"a" * 40))
     (tmp_path / "parts" / "b.grib2").write_bytes(_grib(b"b" * 40))
     step = SimpleNamespace(kind="concat_per_lead", name="composed/x_PT012H.grib2", lead=12,
-                           parts=[SimpleNamespace(relpath="parts/a.grib2"), SimpleNamespace(relpath="parts/b.grib2")])
+                           parts=[SimpleNamespace(relpath="parts/a.grib2", member=None),
+                                  SimpleNamespace(relpath="parts/b.grib2", member=None)])
     return SimpleNamespace(compose=(step,), source_id="gem-gdps")
 
 

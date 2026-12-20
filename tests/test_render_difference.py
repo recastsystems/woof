@@ -89,11 +89,19 @@ def test_the_renderer_difference_line_parses_and_the_contract_names_it():
     assert row == {"key": "d01-3km_2m_temperature", "units": "°F",
                    "half_range": "10", "step": "2", "rule": "table",
                    "defined_cells": "1835008", "max_abs": "14.2"}
+    # A unit with a space is one token, written with a no-break space.
+    spaced = rustwx.parse_difference_line(
+        "DIFFERENCE d01-3km_mslp units=1e3\u00a0Pa half_range=0.25 step=0.05 "
+        "rule=table defined_cells=10 differing_cells=10 max_abs=0.119")
+    assert spaced["units"] == "1e3 Pa" and spaced["max_abs"] == "0.119"
     # The run-level line names no product.
     assert rustwx.parse_difference_line(
         'DIFFERENCE valid=2025-03-16 00:00Z a_frame=0 b_frame=0') is None
     assert "\t--diff-against\t" in rustwx.RENDERER_ABI_MARKER
     assert "\tDIFFERENCE" in rustwx.RENDERER_ABI_MARKER
+    # A difference of a map that fills the companion wind speed is of its own
+    # field: a door can ask the binary, not its version.
+    assert "\tdifference-composite-fill\t" in rustwx.RENDERER_ABI_MARKER
 
 
 def test_default_canvas_and_difference_flags_agree_at_both_cli_doors():

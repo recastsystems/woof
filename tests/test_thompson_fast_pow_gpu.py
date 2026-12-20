@@ -120,6 +120,10 @@ def test_wrf_reference_columns_hold_with_the_rewritten_unit(monkeypatch, name):
     for var in ("GPUWM_WRF_EXACT", "WOOF_THOMPSON_F32", "GPUWM_FWD_SPEED"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv(tfp.ENV, "1")
+    # The reference columns are WRF's own limiter; the closed one (on at a door, woof.core.thompson_closed)
+    # moves them by design, so the powers are graded on WRF's.
+    monkeypatch.setenv("WOOF_THOMPSON_CLOSED", "0")
+    monkeypatch.setattr(tfp, "_MODULES", {})
     monkeypatch.setattr(thompson, "get_kernel", thompson.get_kernel)   # restored after the test
     units = []
     real = kernels.get_kernel

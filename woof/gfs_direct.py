@@ -2156,7 +2156,9 @@ def prepare_gfs_wrf(
     if physical_provider is not None:
         if statics_corridor is not None:
             raise ValueError("--statics-corridor needs child domains; a physical member here has one domain")
+        from woof.correct_mode import resolution_of
         from woof.ensemble.gfs_posted_reuse import prepare_posted_gfs_member
+        physical_provider.physics_mode = resolution_of(exp.root.run).mode
         return prepare_posted_gfs_member(physical_provider, physical_member_index,
             input_plan=plan, experiment_config=experiment_config, wps_namelist=wps_namelist,
             output_root=output_root, preprocess=preprocess, preprocess_workers=preprocess_workers,

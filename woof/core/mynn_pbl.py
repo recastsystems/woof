@@ -2159,12 +2159,18 @@ def _tendency_solve(
     onoff: np.float32,
     mixscalars: bool = False,
     surface_density_tv: bool = False,
+    fill_heat_once: bool = False,
 ) -> dict[str, np.ndarray]:
     """The per-column body of ``mynn_tendencies``.
 
     ``onoff`` is the Fortran factor built at ``module_bl_mynn.F:4130-4134``
     from ``bl_mynn_edmf_mom``.  Every other admitted-identity decision is
     already resolved by the caller.
+
+    ``fill_heat_once`` (correct-mode MY3) builds theta before
+    ``moisture_check``, which then adds the heat of its own fill to it, as
+    NCAR/MYNN-EDMF e4476911 does; off is WRF v4.6.1's order, where that heat
+    is in both the repaired thl and the filled condensate.
     """
 
     outputs = {
@@ -2470,6 +2476,10 @@ def _tendency_solve(
         # moisture_check's mutation of thl, sqc2 and sqi2 still reaches the
         # answer.  That asymmetry is WRF's, not a transcription slip.
         dth = np.zeros(nz, dtype=np.float32)
+        if fill_heat_once:
+            # MY3 (NCAR/MYNN-EDMF e4476911): theta from the mixed thl and
+            # condensate first; the repair below adds its fill's heat once.
+            dth = _theta_tendency(thl, sqc2, sqi2, th, exner, delt)
         _moisture_check_column_fp32(
             delt, delp, exner, sqv2, sqc2, sqi2, sqs2, thl,
             dqv, dqc, dqi, dqs, dth,
@@ -2480,11 +2490,8 @@ def _tendency_solve(
             if F(F(dozone[k] * delt) + ozone[k]) < F(0.0):
                 dozone[k] = F(-F(ozone[k] * F(0.99)) / delt)
 
-        dth = np.asarray([
-            F(F(F(F(thl[k] + F(F(XLVCP / exner[k]) * sqc2[k]))
-                  + F(F(XLSCP / exner[k]) * sqi2[k])) - th[k]) / delt)
-            for k in range(nz)
-        ], dtype=np.float32)
+        if not fill_heat_once:
+            dth = _theta_tendency(thl, sqc2, sqi2, th, exner, delt)
 
         outputs["dth"][column] = dth
         outputs["dqv"][column] = dqv
@@ -2494,6 +2501,16 @@ def _tendency_solve(
         outputs["dozone"][column] = dozone
         outputs["thl"][column] = thl
     return outputs
+
+
+def _theta_tendency(thl, sqc2, sqi2, th, exner, delt) -> np.ndarray:
+    """module_bl_mynn.F:5033-5046: theta from thl and the mixed condensate."""
+
+    return np.asarray([
+        F(F(F(F(thl[k] + F(F(XLVCP / exner[k]) * sqc2[k]))
+              + F(F(XLSCP / exner[k]) * sqi2[k])) - th[k]) / delt)
+        for k in range(thl.size)
+    ], dtype=np.float32)
 
 
 def mynn_tendencies_nomf(
@@ -2596,6 +2613,7 @@ def mynn_tendencies_default(
     flag_qnbca: bool = False,
     flag_ozone: bool = False,
     surface_density_tv: bool = False,
+    fill_heat_once: bool = False,
 ) -> dict[str, np.ndarray]:
     """Translate WRF ``mynn_tendencies`` with the mass flux admitted.
 
@@ -2603,6 +2621,11 @@ def mynn_tendencies_default(
     (correct-mode MY1): the surface density from the virtual temperature
     (NCAR/MYNN-EDMF eb5029c) instead of WRF v4.6.1's
     ``psfc/(r_d*(tk + p608*qv))``.  Off (the default) is WRF's referee.
+
+    ``fill_heat_once`` is the referee of correct-mode MY3
+    (``mynn_fill_heat_once``): theta before the moisture repair, which adds
+    its fill's heat once (NCAR/MYNN-EDMF e4476911).  Off (the default) is
+    WRF's referee.
 
     Same routine as :func:`mynn_tendencies_nomf` and the same admitted option
     identity except that ``s_aw*``, ``sd_aw*``, ``sub_*`` and ``det_*`` may be
@@ -2680,7 +2703,8 @@ def mynn_tendencies_default(
             interfaces[name] = array
     return _tendency_solve(columns, interfaces, scalars, ncol, nz, onoff,
                            mixscalars=(bl_mynn_mixscalars == 1),
-                           surface_density_tv=surface_density_tv)
+                           surface_density_tv=surface_density_tv,
+                           fill_heat_once=fill_heat_once)
 
 
 __all__ = [

@@ -169,6 +169,11 @@ def test_every_packaged_source_row_points_at_a_shipped_profile():
             # adapter row must say what has to be composed.
             assert adapter.runnable is False
             assert adapter.composition_requirement
+        elif source == "narr":
+            # A profile that decodes while its start is refused by name
+            # (3.0.10: NARR's fixed-file terrain); the row says why.
+            assert adapter.runnable is False
+            assert "NARR starts are refused" in adapter.composition_requirement
         else:
             assert adapter.runnable is True
         # The file family the registry advertises and the format the

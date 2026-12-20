@@ -10,7 +10,7 @@ all cores); no Fortran runs.
 
 | Piece | Recipe (the fork's `parm/hrrrv5/namelist.init_atmosphere`) |
 |---|---|
-| Soil | RUC's nine nodes (0, 0.01, 0.04, 0.10, 0.30, 0.60, 1.0, 1.6, 3.0 m) remapped from the first guess's four layers by `init_soil_properties_ruc` |
+| Soil | RUC's nine nodes (0, 0.01, 0.04, 0.10, 0.30, 0.60, 1.0, 1.6, 3.0 m) made from the first guess's four layers (see below); a first guess with RUC's own nine, as HRRR and RRFS have, is copied |
 | Vertical grid | v8.3.1 terrain-following grid on the RRFS L60 levels (59 layers, top 25,878.712 m, 30 surface smoothing passes) |
 | Aerosols | TEMPO's `nwfa`/`nifa` from the first guess when it carries them, else the monthly `QNWFA_QNIFA_SIGMA_MONTHLY.dat` climatology |
 | Hydrometeors | interpolated from the first guess when present |
@@ -64,6 +64,31 @@ routes using `rw_mpas_lbc` instead refuse because that worker cannot write the s
 condensate and number fields. With no boundary times (including a country row with no
 lateral boundaries) it is recorded as unapplied; a region
 from kept parent frames transfers their existing species and records the option as unapplied.
+
+## RUC's soil from four layers
+
+GFS, GEFS, ECMWF and most other sources have four soil layers, and RUC runs on nine levels. NOAA's
+`init_soil_properties_ruc` interpolates between the layers and scales the water to the four layers' amount divided
+by 0.9. The start differs from that code in two places, as pull request 332 of `ufs-community/MPAS-Model` proposes.
+The column's water is summed over its levels, where the code keeps the last level's alone. The deep-soil
+temperature sits at 3 m, below the fourth layer, where the code puts it at the third layer's place.
+
+At 3 km the top metre over land holds, in millimetres of water:
+
+| Start | four layers given to the step | this step | `1d6e370e` |
+|---|---|---|---|
+| GFS, Iowa, 28 July 2026 12Z | 155 | 173 | 129 |
+| IFS, Iowa, 28 July 2026 12Z | 206 | 197 | 145 |
+| GFS, eastern France, 7 July 2026 06Z | 148 | 153 | 113 |
+| IFS, eastern France, 7 July 2026 06Z | 159 | 166 | 126 |
+
+Water from ECMWF's land model is first moved to the soils RUC runs on (docs/init-sources.md), whose wilting points lie
+above Noah's, and to the depths of Noah's four layers. Water from GFS is given to the step as published. Sea ice and
+open water keep what the producer gives them.
+
+`--ruc-soil-step 1d6e370e` runs the producer's own step, for comparison with NOAA's code. `WOOF_HEX_RUC_SOIL_STEP`
+sets the same choice on every start door. The receipt's `source_soil` block records the step, the source's soil model
+and the water of the top metre before and after.
 
 ## Deep-soil temperature: ERA5, not NOAA's ISLSCP-I
 

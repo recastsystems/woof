@@ -15,7 +15,9 @@ place a caller's ROW becomes that spec:
   plan says what was asked and what is built, with the columns of each choice;
 * ``zones`` is a list: each a shape (cap, ellipse, rounded_box, lat_lon_box, polygon, GeoJSON) and a
   fine spacing.  A zone inside a coarser zone is a NESTED core: its rings climb only to the spacing of
-  the zone that holds it;
+  the zone that holds it.  A zone may instead be PAINTED: a ``spacing_grid`` shape (a raster of km per
+  texel, 0 a hole) is its own field, graded by the generator's growth limiter at the zone's growth per
+  cell, with holes left coarse (geometry 2; see :data:`SPACING_GRID`);
 * ``grading`` says how the rings are laid: the ramp of each ring in cells of its own spacing
   (``ramp_cells``, or ``growth_per_cell``, the steepest growth the ramp asks for), and the flat
   width of each ring (``ring_cells``; none is a ramp with no plateau);
@@ -215,14 +217,18 @@ def rounded_box_row(lat: float, lon: float, width_km: float, height_km: float, c
     return {"kind": "polygon", "vertices_deg": [[float(a), float(b)] for a, b in zip(plat, plon)]}
 
 
-def shape_row(document: Mapping[str, Any], what: str = "a zone's shape") -> dict[str, Any]:
-    """A row's shape as a generator Shape row: a cap, or a polygon with [lat, lon] vertices."""
+def shape_row(document: Mapping[str, Any], what: str = "a zone's shape", *, globe: bool = False) -> dict[str, Any]:
+    """A row's shape as a generator Shape row: a cap, or a polygon with [lat, lon] vertices. ``globe``: a zone of a
+    global mesh (mesh_shape._check_size: no limited-area words, a quarter turn at most, a wide lat_lon_box in
+    ``pieces``)."""
 
     from . import mesh_shape
 
     if not isinstance(document, Mapping):
         raise MeshAskRefusal(f"{what} is not an object with a kind")
     kind = document.get("kind")
+    if kind == SPACING_GRID:
+        return spacing_grid_row(document, what)
     try:
         if kind == "cap":
             lat, lon = _pair(document.get("center_deg"), f"{what}'s center_deg")
@@ -245,16 +251,23 @@ def shape_row(document: Mapping[str, Any], what: str = "a zone's shape") -> dict
             row = rounded_box_row(lat, lon, float(document["width_km"]), float(document["height_km"]),
                                   float(document.get("corner_km", 0.0)), float(document.get("azimuth_deg", 0.0)))
         else:
-            return mesh_shape.shape_from_document(document)
+            return mesh_shape.shape_from_document(document, globe=globe)
     except KeyError as error:
         raise MeshAskRefusal(f"{what} of kind {kind!r} is missing {error.args[0]!r}") from error
     except mesh_shape.ShapeRefusal as error:
         raise MeshAskRefusal(f"{what}: {error}") from error
     try:
-        mesh_shape._check_size(row)
+        mesh_shape._check_size(row, globe=globe)
     except mesh_shape.ShapeRefusal as error:
         raise MeshAskRefusal(f"{what}: {error}") from error
     return row
+
+
+def zone_shapes(shape: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The outlines a zone is handed to the generator as: its ``pieces`` (a wide lat_lon_box of a global mesh,
+    mesh_shape.box_pieces), else the shape itself."""
+
+    return [dict(piece) for piece in shape["pieces"]] if shape.get("pieces") else [shape]
 
 
 def grown(shape: Mapping[str, Any], distance_km: float, tolerance_km: float) -> dict[str, Any]:
@@ -278,6 +291,11 @@ def shape_centre(shape: Mapping[str, Any]) -> tuple[float, float]:
 
     if shape["kind"] == "cap":
         return float(shape["center_deg"][0]), float(shape["center_deg"][1])
+    if shape["kind"] == SPACING_GRID:
+        return spacing_grid_finest_texel(shape)
+    if shape.get("box_deg"):
+        south, north, west, east = shape["box_deg"]
+        return 0.5 * (south + north), (0.5 * (west + east) + 180.0) % 360.0 - 180.0
     return mesh_shape.centroid(shape)
 
 
@@ -286,16 +304,30 @@ def shape_area_km2(shape: Mapping[str, Any]) -> float:
 
     if shape["kind"] == "cap":
         return 2.0 * math.pi * EARTH_RADIUS_KM ** 2 * (1.0 - math.cos(float(shape["radius_km"]) / EARTH_RADIUS_KM))
+    if shape["kind"] == SPACING_GRID:
+        return spacing_grid_painted_area_km2(shape)
+    if shape.get("pieces"):
+        return float(sum(mesh_shape.area_km2(piece) for piece in shape["pieces"]))
     return mesh_shape.area_km2(shape)
 
 
 def signed_distance_km(shape: Mapping[str, Any], lat: Any, lon: Any) -> Any:
-    """Great-circle distance from points to the shape's edge, km, negative inside."""
+    """Great-circle distance from points to the shape's edge, km, negative inside.
+
+    A painted spacing grid has no edge: it answers -1 on a painted texel (the nearest texel centre) and +1 elsewhere,
+    which is all its callers ask of it (who owns a column, which zone holds a point).
+    """
 
     import numpy as np
 
     from . import mesh_shape
 
+    if shape["kind"] == SPACING_GRID:
+        return np.where(spacing_grid_painted(shape, lat, lon), -1.0, 1.0).reshape(np.shape(lat))
+    if shape.get("pieces"):
+        # A box laid down in pieces: inside it where inside any piece (the sign is exact; a depth is to the nearest
+        # piece's own line).
+        return np.minimum.reduce([np.asarray(signed_distance_km(piece, lat, lon)) for piece in shape["pieces"]])
     xyz = mesh_shape._xyz(lat, lon)
     if shape["kind"] == "cap":
         centre = mesh_shape._xyz(*shape["center_deg"])
@@ -313,8 +345,13 @@ def signed_distance_km(shape: Mapping[str, Any], lat: Any, lon: Any) -> Any:
     qx, qy = proj.forward(np.atleast_1d(lat), np.atleast_1d(lon))
     inside = np.zeros(qx.shape, dtype=bool)
     # Even-odd crossing on the plane about the outline's own centre; points beyond a quarter turn
-    # from it are outside any outline this module admits.
-    near = (mesh_shape._xyz(np.atleast_1d(lat), np.atleast_1d(lon)) @ mesh_shape._xyz(lat0, lon0)) > 0.0
+    # from it are outside any outline this module admits, and so are points farther from that centre
+    # than the outline's farthest point (the plane keeps distance from its centre, and the outline lies
+    # in the disc of that radius): the crossing test runs on the rest only.  Same answer; a moving case's
+    # frozen-far-field relaxation calls this on every quadrature point of every sweep (ask E4).
+    cosine = mesh_shape._xyz(np.atleast_1d(lat), np.atleast_1d(lon)) @ mesh_shape._xyz(lat0, lon0)
+    reach = float(np.arccos(np.clip(dense @ mesh_shape._xyz(lat0, lon0), -1.0, 1.0)).max()) + 1e-6
+    near = (cosine > 0.0) & (cosine >= math.cos(min(reach, 0.5 * math.pi)))
     if near.any():
         x, y = qx[near], qy[near]
         hit = np.zeros(x.shape, dtype=bool)
@@ -328,6 +365,376 @@ def signed_distance_km(shape: Mapping[str, Any], lat: Any, lon: Any) -> Any:
             hit ^= crosses & (x < at)
         inside[near] = hit
     return np.where(inside, -distance, distance).reshape(np.shape(lat))
+
+
+# ---------------------------------------------------------------------------
+# a painted spacing grid
+# ---------------------------------------------------------------------------
+#: A zone shape that is a field, not an outline: a latitude-longitude raster of spacings in km, row-major
+#: (``spacing_km[i * nlon + j]`` is the texel centred at ``lat0 + i * dlat``, ``lon0 + j * dlon``), wrapping in
+#: longitude when ``nlon * dlon`` is the whole circle; 0 (or anything not a positive number, or at or above the
+#: background) is a hole.  The generator limits it so the spacing grows by at most the zone's growth per cell
+#: (rw-mpas ``mesh::spacing_grid``), and :class:`SpacingGridField` is that limiter step for step, so the plan
+#: counts the field that is built.  Geometry 2 only.
+SPACING_GRID = "spacing_grid"
+_SPACING_GRID_WORDS = {"kind", "lat0", "lon0", "dlat", "dlon", "nlat", "nlon", "spacing_km", "comment"}
+#: rw-mpas ``spacing_grid``: the constants of the limiter, kept equal on both sides.
+SPACING_GRID_PAD_FACTOR = 1.3
+SPACING_GRID_PATH_LATITUDE_DEG = 80.0
+SPACING_GRID_PATH_MARGIN = 1.002
+SPACING_GRID_MAX_ROUNDS = 256
+SPACING_GRID_SETTLE_M = 1e-6
+_EARTH_RADIUS_M = EARTH_RADIUS_KM * 1000.0
+
+
+def spacing_grid_row(document: Mapping[str, Any], what: str = "a zone's shape") -> dict[str, Any]:
+    """A painted grid as the generator's shape row, its texels carried at the generator's own precision (float32)."""
+
+    import numpy as np
+
+    unknown = set(document) - _SPACING_GRID_WORDS
+    if unknown:
+        raise MeshAskRefusal(f"{what} (spacing_grid) has words this door does not know: {', '.join(sorted(unknown))}")
+    try:
+        lat0, lon0 = float(document["lat0"]), float(document["lon0"])
+        dlat, dlon = float(document["dlat"]), float(document["dlon"])
+        nlat, nlon = int(document["nlat"]), int(document["nlon"])
+        raw = document["spacing_km"]
+    except KeyError as error:
+        raise MeshAskRefusal(f"{what} (spacing_grid) is missing {error.args[0]!r}") from error
+    except (TypeError, ValueError) as error:
+        raise MeshAskRefusal(f"{what} (spacing_grid): lat0, lon0, dlat, dlon are degrees and nlat, nlon counts") from error
+    try:
+        values = np.asarray(raw, dtype=np.float64).ravel()
+    except (TypeError, ValueError) as error:
+        raise MeshAskRefusal(f"{what} (spacing_grid): spacing_km is a list of numbers (km), row-major") from error
+    if nlat < 2 or nlon < 2:
+        raise MeshAskRefusal(f"{what} is a spacing_grid of {nlat} x {nlon} texels; a bilinear field needs at least "
+                             "two rows and two columns")
+    if values.size != nlat * nlon:
+        raise MeshAskRefusal(f"{what} is a spacing_grid of {nlat} rows by {nlon} columns with {values.size} values; "
+                             f"row-major needs {nlat * nlon}")
+    if not (math.isfinite(dlat) and dlat > 0.0 and math.isfinite(dlon) and dlon > 0.0):
+        raise MeshAskRefusal(f"{what} is a spacing_grid with steps dlat {dlat:g} and dlon {dlon:g}; both are positive "
+                             "degrees (rows run north, columns east)")
+    north = lat0 + (nlat - 1) * dlat
+    if not (math.isfinite(lat0) and lat0 >= -90.0 - 1e-9 and north <= 90.0 + 1e-9):
+        raise MeshAskRefusal(f"{what} is a spacing_grid whose rows run from {lat0:g} to {north:g} degrees; a latitude "
+                             "is -90 to 90")
+    if not math.isfinite(lon0) or nlon * dlon > 360.0 + 1e-6:
+        raise MeshAskRefusal(f"{what} is a spacing_grid of {nlon} columns of {dlon:g} degrees; the columns go round "
+                             "the earth at most once")
+    texels = np.where(np.isfinite(values), values, 0.0).astype(np.float32)
+    if not (texels > 0.0).any():
+        raise MeshAskRefusal(f"{what} is a spacing_grid with nothing painted: every texel is a hole")
+    return {"kind": SPACING_GRID, "lat0": lat0, "lon0": lon0, "dlat": dlat, "dlon": dlon, "nlat": nlat, "nlon": nlon,
+            "spacing_km": [float(v) for v in texels]}
+
+
+def _grid_texels(shape: Mapping[str, Any]):
+    import numpy as np
+
+    return np.asarray(shape["spacing_km"], dtype=np.float32)
+
+
+def spacing_grid_finest_km(shape: Mapping[str, Any], background_km: float | None = None) -> float | None:
+    """The finest painted texel, km (finer than ``background_km`` when given)."""
+
+    import numpy as np
+
+    texels = _grid_texels(shape).astype(np.float64)
+    painted = texels[np.isfinite(texels) & (texels > 0.0)]
+    if background_km is not None:
+        painted = painted[painted * 1000.0 < background_km * 1000.0]
+    return float(painted.min()) if painted.size else None
+
+
+def spacing_grid_finest_texel(shape: Mapping[str, Any]) -> tuple[float, float]:
+    """The centre of the finest texel, the first in row-major order (the generator's interior point)."""
+
+    import numpy as np
+
+    texels = _grid_texels(shape)
+    masked = np.where(np.isfinite(texels) & (texels > 0.0), texels, np.inf)
+    k = int(np.argmin(masked))
+    i, j = divmod(k, int(shape["nlon"]))
+    lon = float(shape["lon0"]) + j * float(shape["dlon"])
+    return float(shape["lat0"]) + i * float(shape["dlat"]), (lon + 540.0) % 360.0 - 180.0
+
+
+def spacing_grid_painted(shape: Mapping[str, Any], lat: Any, lon: Any) -> Any:
+    """Whether the texel nearest each point is painted (inside the grid; any positive spacing)."""
+
+    import numpy as np
+
+    lat = np.atleast_1d(np.asarray(lat, dtype=float)).ravel()
+    lon = np.atleast_1d(np.asarray(lon, dtype=float)).ravel()
+    nlat, nlon = int(shape["nlat"]), int(shape["nlon"])
+    i = np.rint((lat - float(shape["lat0"])) / float(shape["dlat"]))
+    x = ((lon - float(shape["lon0"])) % 360.0) / float(shape["dlon"])
+    j = np.rint(x)
+    wraps = abs(nlon * float(shape["dlon"]) - 360.0) <= 1e-6
+    if wraps:
+        j = j % nlon
+    inside = (i >= 0) & (i < nlat) & (j >= 0) & (j < nlon)
+    texels = _grid_texels(shape)
+    out = np.zeros(lat.shape, dtype=bool)
+    k = (i[inside] * nlon + j[inside]).astype(np.int64)
+    out[inside] = np.isfinite(texels[k]) & (texels[k] > 0.0)
+    return out
+
+
+def spacing_grid_painted_area_km2(shape: Mapping[str, Any]) -> float:
+    import numpy as np
+
+    nlat, nlon = int(shape["nlat"]), int(shape["nlon"])
+    texels = _grid_texels(shape).reshape(nlat, nlon)
+    painted = (np.isfinite(texels) & (texels > 0.0)).sum(axis=1)
+    lat = float(shape["lat0"]) + np.arange(nlat) * float(shape["dlat"])
+    half = 0.5 * float(shape["dlat"])
+    band = (np.sin(np.radians(np.clip(lat + half, -90.0, 90.0))) - np.sin(np.radians(np.clip(lat - half, -90.0, 90.0))))
+    return float((EARTH_RADIUS_KM ** 2 * math.radians(float(shape["dlon"])) * band * painted).sum())
+
+
+def _hav_m(lat1: float, lat2: float, dlon: float) -> float:
+    a = math.sin((lat2 - lat1) * 0.5) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon * 0.5) ** 2
+    return 2.0 * _EARTH_RADIUS_M * math.asin(math.sqrt(min(a, 1.0)))
+
+
+def _one_way(row, step: float, seam: float, wrap: bool):
+    """rw-mpas ``spacing_grid::one_way``: every texel takes the smallest of the texels before it plus ``step`` per
+    column (``seam`` across the wrap), as a running minimum of ``v - pos``."""
+
+    import numpy as np
+
+    n = row.size
+    pos = np.arange(n, dtype=np.float64) * step
+    if wrap:
+        pos = np.concatenate([pos, ((n - 1) * step + seam) + np.arange(n, dtype=np.float64) * step])
+        values = np.concatenate([row, row])
+    else:
+        values = row
+    # The running minimum names its source texel k and the value is v[k] + (pos - pos[k]), so a texel that is its own
+    # minimum keeps its value exactly (as (v - pos) + pos it lost an ulp a pass and the sweep took 84 rounds to stop).
+    shifted = values - pos
+    running = np.minimum.accumulate(shifted)
+    index = np.arange(values.size)
+    source = np.maximum.accumulate(np.where(shifted == running, index, 0))
+    out = np.where(source == index, values, values[source] + (pos - pos[source]))
+    if wrap:
+        return np.minimum(out[:n], out[n:])
+    return out
+
+
+class SpacingGridField:
+    """A painted grid after the growth limiter: rw-mpas ``spacing_grid::LimitedGrid``, step for step."""
+
+    def __init__(self, shape: Mapping[str, Any], background_km: float, growth: float):
+        if not (math.isfinite(growth) and growth > 0.0):
+            raise MeshAskRefusal(f"a spacing_grid's growth per cell is {growth:g}; the limiter needs a positive growth")
+        pad = SPACING_GRID_PAD_FACTOR
+        for _ in range(4):
+            self._build(shape, float(background_km), float(growth), pad)
+            if self._border_is_background():
+                return
+            pad *= 2.0
+        raise MeshAskRefusal("a spacing_grid's limited field did not reach the background at the edge of its padding")
+
+    def _build(self, shape: Mapping[str, Any], background_km: float, growth: float, pad_factor: float) -> None:
+        import numpy as np
+
+        lat0, lon0 = float(shape["lat0"]), float(shape["lon0"])
+        dlat, dlon = float(shape["dlat"]), float(shape["dlon"])
+        nlat, nlon = int(shape["nlat"]), int(shape["nlon"])
+        bg = background_km * 1000.0
+        texels = _grid_texels(shape).astype(np.float64)
+        metres = texels * 1000.0
+        hole = ~np.isfinite(texels) | (texels <= 0.0) | ~(metres < bg)
+        if hole.all():
+            raise MeshAskRefusal("a spacing_grid with nothing painted finer than the background")
+        finest_m = float(metres[~hole].min())
+        dlat_rad, dlon_rad = math.radians(dlat), math.radians(dlon)
+        reach_m = pad_factor * (bg - finest_m) / growth
+        pad_rows = int(math.ceil(reach_m / (_EARTH_RADIUS_M * dlat_rad))) + 2
+        south_room = int(max(math.floor((lat0 + 90.0) / dlat + 1e-9), 0.0))
+        north_lat = lat0 + (nlat - 1) * dlat
+        north_room = int(max(math.floor((90.0 - north_lat) / dlat + 1e-9), 0.0))
+        ps, pn = min(pad_rows, south_room), min(pad_rows, north_room)
+        rows = nlat + ps + pn
+        row_lat = [math.radians(lat0 + (i - ps) * dlat) for i in range(rows)]
+        if abs(nlon * dlon - 360.0) <= 1e-6:
+            cols, col_off, wrap, gap = nlon, 0, True, dlon_rad
+        else:
+            widest = max(abs(value) for value in row_lat)
+            cos = math.cos(widest)
+            q = math.ceil(reach_m / (_EARTH_RADIUS_M * cos * dlon_rad)) + 2.0 if cos > 1e-12 else None
+            if q is not None and (nlon + 2.0 * q) * dlon < 360.0 - 1e-9:
+                cols, col_off, wrap, gap = nlon + 2 * int(q), int(q), False, dlon_rad
+            else:
+                cols = max(int(math.floor(360.0 / dlon + 1e-9)), nlon)
+                gap = math.radians(360.0 - (cols - 1) * dlon)
+                col_off, wrap = (cols - nlon) // 2, True
+        lon0_rad = math.radians(lon0 - col_off * dlon) % math.tau
+        values = np.full((rows, cols), bg, dtype=np.float64)
+        block = np.where(hole, bg, metres).reshape(nlat, nlon)
+        values[ps:ps + nlat, col_off:col_off + nlon] = block
+
+        aspect = [max(math.cos(value), 1e-6) * dlon_rad / dlat_rad for value in row_lat]
+        kj = min(max(int(math.ceil(2.0 / min(aspect))), 2), 16)
+        ki = min(max(int(math.ceil(2.0 * max(aspect))), 2), 16)
+        offsets = [(di, dj) for di in range(-ki, ki + 1) for dj in range(-kj, kj + 1)
+                   if (di, dj) != (0, 0) and math.gcd(abs(di), abs(dj)) == 1]
+        path_factor, measured = 1.0, False
+        for sweep in range(2):
+            for i, value in enumerate(row_lat):
+                if sweep == 0 and abs(value) > math.radians(SPACING_GRID_PATH_LATITUDE_DEG):
+                    continue
+                angles = sorted(math.atan2(di * dlat_rad, dj * aspect[i] * dlat_rad) for di, dj in offsets)
+                widest = angles[0] + math.tau - angles[-1]
+                for a, b in zip(angles, angles[1:]):
+                    widest = max(widest, b - a)
+                path_factor = max(path_factor, 1.0 / math.cos(0.5 * widest))
+                measured = True
+            if measured:
+                break
+        path_factor *= SPACING_GRID_PATH_MARGIN
+        g = growth / path_factor
+
+        n_off = len(offsets)
+        w = np.full((rows, n_off), np.inf)
+        ws = np.full((rows, n_off), np.inf)
+        for i in range(rows):
+            for k, (di, dj) in enumerate(offsets):
+                r2 = i + di
+                if r2 < 0 or r2 >= rows:
+                    continue
+                span = abs(dj) * dlon_rad
+                w[i, k] = g * _hav_m(row_lat[i], row_lat[r2], span)
+                ws[i, k] = g * _hav_m(row_lat[i], row_lat[r2], span + (gap - dlon_rad))
+        step = [g * _hav_m(value, value, dlon_rad) for value in row_lat]
+        seam = [g * _hav_m(value, value, gap) for value in row_lat]
+        columns = np.arange(cols)
+        crossing = {dj: (columns + dj < 0) | (columns + dj >= cols) for dj in {dj for _, dj in offsets}}
+
+        rounds = 0
+        while True:
+            if rounds >= SPACING_GRID_MAX_ROUNDS:
+                raise MeshAskRefusal(f"a spacing_grid's growth limiter did not settle in {SPACING_GRID_MAX_ROUNDS} sweeps")
+            rounds += 1
+            before = values.copy()
+            for forward in (True, False):
+                for r in (range(rows) if forward else range(rows - 1, -1, -1)):
+                    row = values[r]
+                    for k, (di, dj) in enumerate(offsets):
+                        if (forward and di >= 0) or (not forward and di <= 0):
+                            continue
+                        wk = w[r, k]
+                        if not math.isfinite(wk):
+                            continue
+                        source = values[r + di]
+                        if wrap:
+                            shifted = np.roll(source, -dj)
+                            weight = np.where(crossing[dj], ws[r, k], wk)
+                            np.minimum(row, shifted + weight, out=row)
+                        else:
+                            lo, hi = max(0, -dj), min(cols, cols - dj)
+                            if lo < hi:
+                                np.minimum(row[lo:hi], source[lo + dj:hi + dj] + wk, out=row[lo:hi])
+                    left = _one_way(row, step[r], seam[r], wrap)
+                    right = _one_way(row[::-1].copy(), step[r], seam[r], wrap)[::-1]
+                    values[r] = np.minimum(np.minimum(row, left), right)
+            # Settled when no texel fell by more than SPACING_GRID_SETTLE_M (rw-mpas SETTLE_M; after the first round
+            # only rounding of path sums moves texels, by under 4e-10 m, and running to no change took 70 rounds).
+            if float((before - values).max()) <= SPACING_GRID_SETTLE_M:
+                break
+        self.rows, self.cols, self.values = rows, cols, values
+        self.lat0, self.dlat, self.lon0, self.dlon = row_lat[0], dlat_rad, lon0_rad, dlon_rad
+        self.wrap, self.gap = wrap, gap
+        self.clamp_south, self.clamp_north = ps < pad_rows, pn < pad_rows
+        self.background_m, self.finest_m = bg, finest_m
+        self.growth, self.growth_swept, self.path_factor, self.rounds = growth, g, path_factor, rounds
+
+    def _border_is_background(self) -> bool:
+        v, bg = self.values, self.background_m
+        if not self.clamp_south and (v[0] < bg).any():
+            return False
+        if not self.clamp_north and (v[-1] < bg).any():
+            return False
+        if not self.wrap and ((v[:, 0] < bg).any() or (v[:, -1] < bg).any()):
+            return False
+        return True
+
+    def spacing_km(self, lat: Any, lon: Any) -> Any:
+        """The limited field at points (degrees), km: bilinear between texel centres, the background outside."""
+
+        import numpy as np
+
+        shape = np.shape(lat)
+        lat = np.radians(np.atleast_1d(np.asarray(lat, dtype=float)).ravel())
+        lon = np.radians(np.atleast_1d(np.asarray(lon, dtype=float)).ravel())
+        bg = self.background_m
+        out = np.full(lat.shape, bg)
+        top = float(self.rows - 1)
+        y = (lat - self.lat0) / self.dlat
+        keep = np.ones(lat.shape, dtype=bool)
+        if self.clamp_south:
+            y = np.maximum(y, 0.0)
+        else:
+            keep &= y >= 0.0
+        if self.clamp_north:
+            y = np.minimum(y, top)
+        else:
+            keep &= y <= top
+        dl = (lon - self.lon0) % math.tau
+        span = (self.cols - 1) * self.dlon
+        inner = dl <= span
+        if not self.wrap:
+            keep &= inner
+        x = dl / self.dlon
+        j0 = np.minimum(np.floor(x), self.cols - 2).astype(np.int64)
+        t = x - j0
+        j1 = j0 + 1
+        if self.wrap:
+            seam = ~inner
+            j0 = np.where(seam, self.cols - 1, j0)
+            j1 = np.where(seam, 0, j1)
+            t = np.where(seam, (dl - span) / self.gap, t)
+        i0 = np.minimum(np.floor(y), self.rows - 2)
+        i0 = np.where(keep, i0, 0).astype(np.int64)
+        j0, j1 = np.where(keep, j0, 0), np.where(keep, j1, 0)
+        fy = y - i0
+        v = self.values
+        south = (1.0 - t) * v[i0, j0] + t * v[i0, j1]
+        north = (1.0 - t) * v[i0 + 1, j0] + t * v[i0 + 1, j1]
+        here = np.minimum((1.0 - fy) * south + fy * north, bg)
+        out[keep] = here[keep]
+        return (out / 1000.0).reshape(shape)
+
+
+_SPACING_GRID_FIELDS: dict[Any, SpacingGridField] = {}
+
+
+def spacing_grid_field(shape: Mapping[str, Any], background_km: float, growth: float) -> SpacingGridField:
+    """The limited field of a painted grid, built once per grid, background and growth."""
+
+    key = (float(shape["lat0"]), float(shape["lon0"]), float(shape["dlat"]), float(shape["dlon"]), int(shape["nlat"]),
+           int(shape["nlon"]), _grid_texels(shape).tobytes(), float(background_km), float(growth))
+    field = _SPACING_GRID_FIELDS.get(key)
+    if field is None:
+        if len(_SPACING_GRID_FIELDS) >= 4:
+            _SPACING_GRID_FIELDS.pop(next(iter(_SPACING_GRID_FIELDS)))
+        field = _SPACING_GRID_FIELDS[key] = SpacingGridField(shape, background_km, growth)
+    return field
+
+
+def _region_grid_field(region: Mapping[str, Any], background_km: float) -> SpacingGridField:
+    """A generator region's grid field: the growth it carries, else geometry 2's ramp for its width."""
+
+    shape = region["shape"]
+    growth = shape.get("growth_per_cell")
+    if growth is None:
+        growth = 1.0 / (RAMP_WIDTHS_PER_DOUBLING * float(region["transition_km"]) / float(region["spacing_km"]))
+    return spacing_grid_field(shape, background_km, float(growth))
 
 
 # ---------------------------------------------------------------------------
@@ -576,6 +983,9 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         raise MeshAskRefusal("a row needs zones: a list of at least one {shape, fine_dx_m}")
     out = []
     names = set()
+    # A zone of a global mesh (the default domain) is read as one: no limited-area words, a wide box in pieces.
+    domain = row.get("domain") or {}
+    globe = not isinstance(domain, Mapping) or domain.get("kind", "globe") == "globe"
     for index, zone in enumerate(zones):
         if not isinstance(zone, Mapping):
             raise MeshAskRefusal(f"zone {index} is not an object")
@@ -586,6 +996,23 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
         if name in names:
             raise MeshAskRefusal(f"two zones are named {name!r}; a nested zone names the zone that holds it")
         names.add(name)
+        shape = shape_row(zone.get("shape"), f"zone {name!r}'s shape", globe=globe)
+        if shape["kind"] == SPACING_GRID:
+            # A painted zone's spacing is its finest texel; fine_dx_m, when given, says the same number.
+            finest_km = spacing_grid_finest_km(shape)
+            finest_m = finest_km * 1000.0
+            if zone.get("fine_dx_m") is not None and abs(float(zone["fine_dx_m"]) - finest_m) > 1e-6 * finest_m:
+                raise MeshAskRefusal(
+                    f"zone {name!r} is painted with {finest_m:g} m at its finest and asks fine_dx_m "
+                    f"{float(zone['fine_dx_m']):g}; a painted zone's spacing is its finest texel (leave fine_dx_m out)")
+            if zone.get("inside") is not None:
+                raise MeshAskRefusal(
+                    f"zone {name!r} is a painted grid and says it is inside {zone['inside']!r}; a painted grid is "
+                    "its own field and holds every spacing it paints, so it nests in no zone (paint the holder's "
+                    "spacing into the grid instead)")
+            out.append({"name": name, "index": index, "asked_fine_km": finest_km, "asked_shape": shape,
+                        "inside": None, "fit": zone.get("fit"), "grading": zone.get("grading")})
+            continue
         try:
             fine_m = float(zone["fine_dx_m"])
         except (KeyError, TypeError, ValueError) as error:
@@ -597,7 +1024,7 @@ def _zones(row: Mapping[str, Any]) -> list[dict[str, Any]]:
             print(f"woof hex: zone {name!r} asks for {fine_m:g} m, finer than the {FINEST_FINE_M:g} m this door has "
                   "built; building it", flush=True)
         out.append({"name": name, "index": index, "asked_fine_km": fine_m / 1000.0,
-                    "asked_shape": shape_row(zone.get("shape"), f"zone {name!r}'s shape"),
+                    "asked_shape": shape,
                     "inside": zone.get("inside"), "fit": zone.get("fit"), "grading": zone.get("grading")})
     return out
 
@@ -606,15 +1033,23 @@ def _holder(zone: dict[str, Any], zones: Sequence[dict[str, Any]]) -> dict[str, 
     """The zone that holds ``zone``: the one it names, else the finest coarser zone whose outline
     contains its centre."""
 
+    if zone["asked_shape"]["kind"] == SPACING_GRID:
+        return None
     if zone["inside"] is not None:
         for other in zones:
             if other["name"] == zone["inside"] and other is not zone:
+                if other["asked_shape"]["kind"] == SPACING_GRID:
+                    raise MeshAskRefusal(
+                        f"zone {zone['name']!r} says it is inside {other['name']!r}, a painted grid; a grid holds no "
+                        "zone (paint the finer spacing into it, or leave out inside)")
                 return other
         raise MeshAskRefusal(f"zone {zone['name']!r} says it is inside {zone['inside']!r}, and no zone has that name")
     lat, lon = shape_centre(zone["asked_shape"])
     best = None
     for other in zones:
         if other is zone or not other["asked_fine_km"] > zone["asked_fine_km"]:
+            continue
+        if other["asked_shape"]["kind"] == SPACING_GRID:
             continue
         if float(signed_distance_km(other["asked_shape"], lat, lon)) < 0.0:
             if best is None or other["asked_fine_km"] < best["asked_fine_km"]:
@@ -739,6 +1174,12 @@ def expand(row: Mapping[str, Any], *, geometry: int | None = None,
     generator = generator_request(row, geometry, ramp_onset)
     if generator["geometry"] == 2:
         return _expand_ramp(row, zones, asked_background, fit, generator)
+    painted = [zone["name"] for zone in zones if zone["asked_shape"]["kind"] == SPACING_GRID]
+    if painted:
+        raise MeshAskRefusal(
+            f"zone {painted[0]!r} is a painted grid, which is built under geometry 2 (the default): its growth limiter "
+            "is that geometry's one rate per cell, and geometry 1's halving ladder would move every painted spacing.  "
+            "Leave out geometry 1")
 
     # One ladder, standing on the finest zone.
     anchor = min(zone["asked_fine_km"] for zone in zones)
@@ -794,10 +1235,11 @@ def expand(row: Mapping[str, Any], *, geometry: int | None = None,
             if position:
                 offset += numbers["edge_step_cells"] * spacing
             tolerance = min(0.5 * spacing, 2.0) if position == 0 else 0.5 * spacing
-            shape = grown(zone["asked_shape"], offset, tolerance)
-            region = {"shape": shape, "spacing_km": spacing, "transition_km": scale * spacing}
-            regions.append(region)
-            region_owner.append({"zone": zone["name"], "spacing_km": spacing, "edge_beyond_outline_km": offset})
+            for piece in zone_shapes(zone["asked_shape"]):
+                shape = grown(piece, offset, tolerance)
+                region = {"shape": shape, "spacing_km": spacing, "transition_km": scale * spacing}
+                regions.append(region)
+                region_owner.append({"zone": zone["name"], "spacing_km": spacing, "edge_beyond_outline_km": offset})
             zone["rings"].append({"spacing_km": spacing, "edge_beyond_outline_km": round(offset, 3),
                                   "ramp_scale_km": scale * spacing})
         zone["reach_km"] = offset
@@ -846,7 +1288,7 @@ def _outline(shape: Mapping[str, Any], fine_km: float) -> dict[str, Any]:
     zone still covers everything asked.
     """
 
-    if shape["kind"] == "cap" or len(shape.get("vertices_deg") or ()) <= RING_VERTICES:
+    if shape["kind"] in ("cap", SPACING_GRID) or len(shape.get("vertices_deg") or ()) <= RING_VERTICES:
         return dict(shape)
     return grown(shape, 0.5 * fine_km, min(0.5 * fine_km, 2.0))
 
@@ -906,8 +1348,17 @@ def _expand_ramp(row: Mapping[str, Any], zones: list[dict[str, Any]], asked_back
         zone["grading_numbers"] = numbers
         ceiling = zone["holder"]["fine_km"] if zone["holder"] is not None else background["built_km"]
         width_km = numbers["ramp_scale_cells"] * zone["fine_km"]
-        regions.append({"shape": _outline(zone["asked_shape"], zone["fine_km"]), "spacing_km": zone["fine_km"],
-                        "transition_km": width_km})
+        for piece in zone_shapes(zone["asked_shape"]):
+            shape = _outline(piece, zone["fine_km"])
+            if shape["kind"] == SPACING_GRID:
+                # The grid carries its zone's growth: the generator's limiter reads it there.
+                shape["growth_per_cell"] = numbers["growth_per_cell"]
+                finest = spacing_grid_finest_km(shape, asked_background)
+                if finest is None:
+                    raise MeshAskRefusal(
+                        f"zone {zone['name']!r} paints nothing finer than the {asked_background:g} km background; "
+                        "every texel is a hole")
+            regions.append({"shape": shape, "spacing_km": zone["fine_km"], "transition_km": width_km})
         reach = ramp_reach_km(zone["fine_km"], ceiling, width_km, onset)
         zone["rings"] = [{"spacing_km": zone["fine_km"], "edge_beyond_outline_km": 0.0, "ramp_scale_km": width_km}]
         zone["ramp"] = {"growth_per_cell": numbers["growth_per_cell"], "to_km": ceiling,
@@ -1002,6 +1453,11 @@ def _region_domain_ramp(domain: Mapping[str, Any], zones: Sequence[dict[str, Any
     """
 
     base, rim_km = _region_base(domain, zones)
+    if base["asked_shape"]["kind"] == SPACING_GRID:
+        raise MeshAskRefusal(
+            f"a region is cut a rim_km outside one zone's outline, and {base['name']!r} is a painted grid, which has "
+            "no outline to grow.  Name an outlined zone (cap, polygon, ellipse) with domain.around, or make the row's "
+            "domain a globe")
     notes: list[str] = []
     extra: list[dict[str, Any]] = []
     rim_spacing = domain.get("rim_spacing_km")
@@ -1156,6 +1612,9 @@ def _reach(shape: Mapping[str, Any]) -> tuple[tuple[float, float], float]:
 
     if shape["kind"] == "cap":
         return (float(shape["center_deg"][0]), float(shape["center_deg"][1])), float(shape["radius_km"])
+    if shape["kind"] == SPACING_GRID:
+        # A grid is evaluated everywhere (its field is the background outside its padding).
+        return spacing_grid_finest_texel(shape), math.pi * EARTH_RADIUS_KM
     lat0, lon0 = mesh_shape.centroid(shape)
     ring = mesh_shape._ring(shape)
     cos = np.clip(mesh_shape._xyz(*ring.T) @ mesh_shape._xyz(lat0, lon0), -1.0, 1.0)
@@ -1183,6 +1642,11 @@ def field_spacing_km(asked: Mapping[str, Any], lat: Any, lon: Any) -> Any:
     for region in spec["regions"]:
         width = float(region["transition_km"])
         fine = float(region["spacing_km"])
+        if region["shape"]["kind"] == SPACING_GRID:
+            # A painted grid is its own field: the paint after its growth limiter (rw-mpas spacing_grid).
+            allowed = _region_grid_field(region, float(spec["background_km"])).spacing_km(lat, lon)
+            inv = np.maximum(inv, 1.0 / allowed)
+            continue
         if ramp:
             doubling = RAMP_WIDTHS_PER_DOUBLING * width
             s_out = np.maximum(signed_distance_km(region["shape"], lat, lon), 0.0)
@@ -1266,6 +1730,11 @@ def census(asked: Mapping[str, Any], *, samples: int = CENSUS_SAMPLES) -> dict[s
     for region in spec["regions"]:
         width = float(region["transition_km"])
         fine_inv = 1.0 / float(region["spacing_km"])
+        if region["shape"]["kind"] == SPACING_GRID:
+            # The generator's grid field, the same limiter (SpacingGridField), on every lattice point.
+            allowed = _region_grid_field(region, float(spec["background_km"])).spacing_km(lat, lon)
+            inv = np.maximum(inv, 1.0 / allowed)
+            continue
         (lat0, lon0), radius = _reach(region["shape"])
         if ramp:
             # Geometry 2's field (rw-mpas ``RampField``): the region's spacing inside its line, and
@@ -1471,7 +1940,15 @@ def price(columns: float, fine_m: float, *, ramp: bool, cards: Sequence[str] | N
                 if count in PLAN_CARD_COUNTS:
                     rows[str(count)] = {"peak_mib_per_card": round(float(entry["predicted_peak_mib"])),
                                         "required_free_mib": round(float(entry["required_free_mib"])),
-                                        "fits": bool(entry.get("fits"))}
+                                        "fits": bool(entry.get("fits")),
+                                        # The measured runs the price stands on (card_fit.rests_on); on one card a
+                                        # plain MPAS suite is one curve over every card's runs plus this card's
+                                        # fixed term (card_fit.one_card_peak), so two classes differ by that term.
+                                        "rests_on": list(entry.get("rests_on") or ()),
+                                        **({"card_fixed_mib": round(float(entry["card_fixed_mib"]), 1),
+                                            "peak_less_card_fixed_mib":
+                                                round(float(entry["curve_less_card_fixed_mib"]))}
+                                           if entry.get("card_fixed_mib") is not None else {})}
             if regional_memory is not None and (any(regional_memory.values()) or card_key == "b200"):
                 verdict = mesh_point.device_verdict(
                     columns, card, levels=levels, suite=suite, budget_mib=budget_mib,
@@ -1520,6 +1997,10 @@ def price_lines(step: Mapping[str, Any], runs: Mapping[str, Any], memory: Mappin
                   if entry.get("budget_mib") is not None else "")
         lines.append(f"  memory {key:<28} {cells}; fewest that fit: {fewest if fewest else 'more than 8'}{fit}"
                      f"{budget}")
+        if solo.get("rests_on"):
+            fixed = (f"this card's fixed term {solo['card_fixed_mib']:,.1f} MiB over "
+                     f"{solo['peak_less_card_fixed_mib']:,} MiB run peak; " if "card_fixed_mib" in solo else "")
+            lines.append(f"    1 card rests on {fixed}" + "; ".join(solo["rests_on"]))
         if solo.get("pool_pressure"):
             from .device_admission import full_speed_limit_words
 
@@ -1654,7 +2135,7 @@ def reseeded_generator_argv(argv: Sequence[Any], text: str, attempt: int) -> lis
 
 
 def reseed_refusal(tried: Sequence[int]) -> str:
-    """What a customer can change when every re-seed of an ask failed."""
+    """What a user can change when every re-seed of an ask failed."""
     counts = ", ".join(f"{count:,}" for count in tried)
     return (f"the mesh generator could not seed this ask: its coarsest level leaves a non-manifold vertex, and asking "
             f"again with {counts} cells did not clear it. The ask itself is valid. Moving one fine region's edge by "

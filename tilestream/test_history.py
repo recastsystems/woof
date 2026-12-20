@@ -166,6 +166,8 @@ START_TIME = datetime(2011, 4, 27, 12, 0, 0)
 #: so :func:`negative_frame_from_state` can say "every 3-D field except the
 #: base state" and mean it, rather than weakening its assertion to "most".
 STATIC_3D = frozenset({"PB", "PHB"})
+#: The prognostic 3-D fields every stepped frame changes (negative_frame_from_state).
+MUST_MOVE_3D = frozenset({"U", "V", "W", "T", "PH", "P", "QVAPOR"})
 
 
 def history_cfg(rung: str, nx: int = NX, ny: int = NY, nz: int = NZ):
@@ -720,23 +722,36 @@ def negative_frame_from_state(rung: str = "mp10", *, nsteps=NSTEPS,
                          source="state")
     cmp = compare_frames(res["paths"], naive["paths"])
     volume = set(three_d(res["paths"][0]))
+    first = variable_digests(res["paths"][0])
     rows = []
-    for row in cmp["rows"]:
+    for row, path in zip(cmp["rows"], res["paths"]):
         differing = set(row["differing"])
+        now = variable_digests(path)
+        # The 3-D fields the RESIDENT run itself changed since the cold start.
+        moving = {name for name in volume if now.get(name) != first.get(name)}
         rows.append({
             "frame": row["frame"],
             "ndiff": row["ndiff"],
             "three_d_differing": len(volume & differing),
             "three_d_total": len(volume),
+            "three_d_moving": len(moving),
+            "moving_but_frozen_missed": sorted(moving - differing),
+            "unmoved": sorted(volume - moving),
+            "core_moved": MUST_MOVE_3D <= moving,
         })
     frame0_agrees = not cmp["rows"][0]["differing"]
-    # Every 3-D field EXCEPT the base state.  PB and PHB are the
-    # terrain-following reference pressure and geopotential: input, not
-    # state, identical in every frame of a correct run too, so requiring
-    # them to differ would be requiring the control to be wrong in a way the
-    # defect does not produce.  MEASURED at mp10: 17 of 19.
+    # Every 3-D field the resident run moves must differ in a frame written
+    # from the stale state.  A field no step changes cannot show a frozen
+    # frame: PB and PHB, the reference pressure and geopotential, are input
+    # (STATIC_3D), and so is a field the rung never changes.  A fixed count of
+    # two exemptions held while the frame had 19 3-D variables; it now has 23,
+    # and MEASURED at mp10 (RTX 5090, 15 Dec 2026) 18 move and five stay put:
+    # PB, PHB, P_HYD and the two radiation tendencies of a rung that runs no
+    # radiation.  So the set is measured per frame.  The prognostic core must
+    # be among the moving fields, or the control would pass on a run that did
+    # not step.
     later_all_3d_differ = all(
-        r["three_d_differing"] == r["three_d_total"] - len(STATIC_3D)
+        not r["moving_but_frozen_missed"] and r["core_moved"]
         for r in rows[1:])
     shutil.rmtree(work, ignore_errors=True)
     return {
@@ -868,13 +883,21 @@ def case_history_interval_reset(rung: str = "mp10", *, nsteps=12,
 
     Both legs run the full contract -- write the frame, then reset -- and
     all frames must be byte-identical.  The negative half turns the reset
-    off on the streamed leg only and requires UP_HELI_MAX to differ, which
-    is what a reset that missed the store looks like.
+    off on the streamed leg only and requires a window the writer resets to
+    differ, which is what a reset that missed the store looks like.
+
+    WHICH WINDOW.  Under ``nwp_diagnostics = 1`` the native NWP package now
+    zeroes ``UP_HELI_MAX`` itself on the first step of each history interval
+    (``uh_diag.native_nwp_owns_windows``), so the writer's reset leaves it
+    alone and turning that reset off changed no frame: the control never
+    fired.  The writer still owns the low-level maxima of ``uh_layers = 1``
+    (``UP_HELI_MAX01/02/03``, :func:`woof.core.uh_layers.reset`), so this
+    case turns them on and the control reads them.
     """
     cfg = history_cfg(rung)
     import dataclasses
 
-    cfg = dataclasses.replace(cfg, nwp_diagnostics=1)
+    cfg = dataclasses.replace(cfg, nwp_diagnostics=1, uh_layers=1)
     bnd = _boundaries(cfg)
     work = WORK / "uh-reset"
     shutil.rmtree(work, ignore_errors=True)
@@ -890,21 +913,113 @@ def case_history_interval_reset(rung: str = "mp10", *, nsteps=12,
                        reset_uh=False)
     ok = compare_frames(res["paths"], good["paths"])
     control = compare_frames(res["paths"], bad["paths"])
-    uh_present = "UP_HELI_MAX" in variable_digests(res["paths"][0])
-    control_uh = [r["frame"] for r in control["rows"]
-                  if "UP_HELI_MAX" in r["differing"]]
+    in_frame = variable_digests(res["paths"][0])
+    uh_present = all(name in in_frame for name in WRITER_RESET_WINDOWS)
+    control_uh = [(r["frame"], sorted(set(WRITER_RESET_WINDOWS)
+                                      & set(r["differing"])))
+                  for r in control["rows"]
+                  if set(WRITER_RESET_WINDOWS) & set(r["differing"])]
     shutil.rmtree(work, ignore_errors=True)
     return {
         "rung": rung, "frames": ok["frames"],
-        "UP_HELI_MAX_in_frame": uh_present,
+        "writer_reset_windows_in_frame": uh_present,
+        "UP_HELI_MAX_in_frame": "UP_HELI_MAX" in in_frame,
         "all_variables_equal": ok["all_variables_equal"],
         "all_files_equal": ok["all_files_equal"],
         "differing": [(r["frame"], r["differing"][:6]) for r in ok["rows"]
                       if r["differing"]],
-        "control_frames_with_UP_HELI_MAX_differing": control_uh,
+        "control_frames_differing": control_uh,
         "ok": bool(uh_present and ok["all_variables_equal"]
                    and ok["all_files_equal"] and control_uh),
     }
+
+
+#: The running maxima the history writer itself resets
+#: (:func:`woof.core.uh_diag.reset_up_heli_max` -> ``uh_layers.reset``).
+WRITER_RESET_WINDOWS = ("UP_HELI_MAX01", "UP_HELI_MAX02", "UP_HELI_MAX03")
+
+
+class _StubModel:
+    """The one-domain tree ``PerDomainWrfoutWriters`` walks."""
+
+    def __init__(self, node):
+        self._node = node
+
+    def walk_parent_first(self):
+        return iter((self._node,))
+
+    def node(self, grid_id):
+        return self._node
+
+
+def init_attributes(cls) -> set[str]:
+    """Every ``self.<name> = ...`` that ``cls.__init__`` executes, read from
+    its source."""
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(cls.__init__)))
+    names: set[str] = set()
+    for stmt in ast.walk(tree):
+        targets = (stmt.targets if isinstance(stmt, ast.Assign)
+                   else [stmt.target] if isinstance(stmt, ast.AnnAssign)
+                   else [])
+        for target in targets:
+            for leaf in ast.walk(target):
+                if (isinstance(leaf, ast.Attribute)
+                        and isinstance(leaf.value, ast.Name)
+                        and leaf.value.id == "self"
+                        and isinstance(leaf.ctx, ast.Store)):
+                    names.add(leaf.attr)
+    return names
+
+
+def dispatch_writers(cls, outdir: Path, node, writer):
+    """``PerDomainWrfoutWriters`` for one fixed domain, as ``__init__`` sets
+    it up, around this gate's own per-domain writer.
+
+    ``__init__`` builds each domain's writer and metadata from a prepared
+    case (grid, static fields, global attributes); this gate replaces those
+    with the GRID_ID-only writer both legs share (:func:`open_writer`), so
+    the object comes from ``object.__new__`` and receives every attribute
+    ``__init__`` assigns, with ``__init__``'s own value, and the engine's own
+    auxiliary level writers over the one-node tree.  The list is checked
+    against ``__init__``'s source: an attribute added there and not here
+    refuses here, by name, and not as an AttributeError inside ``submit``
+    (``_episode_by_grid_id``, 086e4a873b, did that from 14 Dec 2026).
+    """
+    import threading
+
+    from woof.io.level_output import LevelOutputWriters
+
+    writers = object.__new__(cls)
+    writers.model = _StubModel(node)
+    writers.history_selection = None
+    writers.output_dir = Path(outdir)
+    writers.start_time = START_TIME
+    writers.title = "history-gate"
+    writers._initial_condition = None
+    writers._source = None
+    writers._writers = {1: writer}
+    writers._metadata_by_grid_id = {1: {}}
+    writers._episode_by_grid_id = {1: 0}
+    writers._archived_paths = []
+    writers._archived_records = []
+    writers._published_paths = set()
+    writers._frame_log = []
+    writers._captured_paths = []
+    writers._abort_event = threading.Event()
+    writers._output_observer = None
+    writers._simulated_radar = None
+    writers._auxiliary = LevelOutputWriters(writers)
+    writers.last_durable_wrfout = None
+    missing = sorted(init_attributes(cls) - set(vars(writers)))
+    if missing:
+        raise AssertionError(
+            f"{cls.__name__}.__init__ now sets {missing}, which this gate's "
+            "dispatch_writers does not: give each its __init__ value here")
+    return writers
 
 
 class _StubNode:
@@ -955,12 +1070,7 @@ def case_production_dispatch(rung: str = "mp10", *, nsteps=HISTORY_EVERY
     for leg in ("resident", "streamed"):
         outdir = work / leg
         outdir.mkdir(parents=True, exist_ok=True)
-        writers = object.__new__(PerDomainWrfoutWriters)
-        writers.output_dir = outdir
-        writers.start_time = START_TIME
-        writers.last_durable_wrfout = None
-        writers._metadata_by_grid_id = {1: {}}
-        writers._writers = {1: open_writer(cfg, outdir)}
+        writer = open_writer(cfg, outdir)
         try:
             if leg == "resident":
                 state, _geo = tj.build_domain(cfg, seed=tj.SEED,
@@ -977,6 +1087,8 @@ def case_production_dispatch(rung: str = "mp10", *, nsteps=HISTORY_EVERY
                     domain, cfg, options, decision=decision,
                     build=_history_builder(cfg, domain, geo, boundaries=bnd))
             node = _StubNode(domain, cfg)
+            writers = dispatch_writers(PerDomainWrfoutWriters, outdir, node,
+                                       writer)
             written = []
             # The cold-start frame, then one history frame, exactly as
             # `integrate_prepared_case` orders them.
@@ -993,7 +1105,7 @@ def case_production_dispatch(rung: str = "mp10", *, nsteps=HISTORY_EVERY
                 START_TIME + timedelta(seconds=seconds)))
             paths[leg] = written
         finally:
-            writers._writers[1].close()
+            writer.close()
             del stepper, domain
             _free_device()
     cmp = compare_frames(paths["resident"], paths["streamed"])

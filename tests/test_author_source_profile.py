@@ -168,3 +168,26 @@ def test_append_variants_ranks_a_second_form_after_every_element(
     ]
     assert fields["b"] == {"provider": "elsewhere"}
     assert fields["c"]["selectors"] == []
+
+
+def test_to_end_moves_keys_behind_the_rows_added_after_them(tmp_path: Path) -> None:
+    """A table's key order is part of its pinned bytes: rows bound on a derived table can stand before its soil rows."""
+    spec = tmp_path / "order.profile-spec.json"
+    spec.write_text(json.dumps({
+        "schema": "gpuwm-source-profile-authoring-spec-v1",
+        "documents": [{
+            "output": "out.json",
+            "base": {"kind": "empty"},
+            "steps": [
+                {"op": "set", "path": ["fields"], "value": {"a": 1, "soil": 2, "wet": 3}},
+                {"op": "set", "path": ["fields", "snow"], "value": 4},
+                {"op": "to_end", "path": ["fields", ["soil", "wet"]]},
+            ],
+        }],
+    }), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(TOOL), str(spec), "--out-root", str(tmp_path)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    assert list(json.loads((tmp_path / "out.json").read_text())["fields"].items()) == [
+        ("a", 1), ("snow", 4), ("soil", 2), ("wet", 3)]

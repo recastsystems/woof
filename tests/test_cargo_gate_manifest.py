@@ -788,7 +788,7 @@ def test_cargo_selected_integration_binaries_overlap_and_keep_failure(tmp_path, 
     program.write_text("""import pathlib, sys, time
 root=pathlib.Path(sys.argv[1]); index=int(sys.argv[2])
 (root / str(index)).write_text('ready')
-end=time.monotonic()+5
+end=time.monotonic()+60  # the other binary is two interpreter starts away: seconds on a loaded host
 while not (root / str(1-index)).exists():
     assert time.monotonic()<end, 'integration binaries serialized'
     time.sleep(.01)
@@ -840,8 +840,9 @@ for index in range(24):
     assert pool.collect(str(index))[0][1].returncode == 0
 pool.close()
 """
+    # 24 interpreters at once: seconds on a loaded host; a lost client hangs, which the timeout still ends.
     completed = subprocess.run([sys.executable,'-c',code,str(RUNNER)],cwd=tmp_path,
-                               capture_output=True,text=True,timeout=15)
+                               capture_output=True,text=True,timeout=120)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 

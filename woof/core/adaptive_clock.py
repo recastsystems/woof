@@ -354,6 +354,16 @@ def _checked_substeps(n: int, max_substeps, grid_id, parent_ticks: int,
     return child_ticks
 
 
+#: The controller policy a run may change between two root steps
+#: (:meth:`AdaptiveClockDriver._follow_policy`).
+_LIVE_POLICY = ("target_cfl", "target_hcfl", "max_time_step",
+                "max_time_step_den", "min_time_step", "min_time_step_den")
+
+
+def _live_policy(run) -> tuple:
+    return tuple(getattr(run, name) for name in _LIVE_POLICY)
+
+
 class AdaptiveClockDriver:
     """``on_period_steps(period, clocks)`` for :func:`execute_schedule`.
 
@@ -561,10 +571,40 @@ class AdaptiveClockDriver:
                     self._last_applied[gid] = Fraction(
                         int(node.clock.step_ticks), self.tick_den)
             self.controllers[gid] = ctl
+        self._policy = {gid: _live_policy(model.node(gid).cfg.run)
+                        for gid in self.order}
+
+    def _follow_policy(self) -> None:
+        """Take clamps and CFL targets that changed in a domain's configuration.
+
+        Nothing changes them in an ordinary run.  A health recovery raises
+        them back in parts while the run steps
+        (:meth:`woof.stability_recovery.NestedHealthRecovery.root_step_done`);
+        read once here at construction, the shorter clock held to the end.
+        """
+        from woof.core.storm_scale_fast import (
+            max_dt_override, target_cfl_override, target_hcfl_override)
+
+        for gid in self.order:
+            run = self.model.node(gid).cfg.run
+            policy = _live_policy(run)
+            if policy == self._policy[gid]:
+                continue
+            self._policy[gid] = policy
+            wrf_max, wrf_min = wrf_default_clamps(run.dx, run.dy)[1:]
+            max_dt = _interval(run.max_time_step, run.max_time_step_den)
+            min_dt = _interval(run.min_time_step, run.min_time_step_den)
+            ctl = self.controllers[gid]
+            ctl.max_dt = max_dt_override(
+                Fraction(wrf_max) if max_dt is None else max_dt)
+            ctl.min_dt = Fraction(wrf_min) if min_dt is None else min_dt
+            ctl.target_cfl = target_cfl_override(run.target_cfl)
+            ctl.target_hcfl = target_hcfl_override(run.target_hcfl)
 
     # -- the executor's hook ------------------------------------------
 
     def __call__(self, period: int, clocks) -> None:
+        self._follow_policy()
         # Whether the ROOT shortened this period to land on a time.  A
         # nest's step is parent_dt/n, so when the parent shortens the
         # nest shortens WITH it -- for the parent's reason, not its own.

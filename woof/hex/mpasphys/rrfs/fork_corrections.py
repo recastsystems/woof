@@ -144,9 +144,24 @@ FORK_CORRECTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                 "clipping each part to its own bound, so a collection moves water between species and creates none",
         "breakage": "the rain limiter shrank only the rain part of the rain-snow collection and the snow limiter only "
                     "the snow part, leaving the graupel (and snow) parts whole: one call created 36.8 kg m-2 of water "
-                    "in a column of a T127 tempo_edmf run (woof global 0.5.0 gates, 26 Nov 2026), and that run "
+                    "in a column of a T127 tempo_edmf run (gpuwm-global 0.5.0 gates, 26 Nov 2026), and that run "
                     "drained a land column for days; the rain-ice graupel gain kept both addends when either limiter "
                     "cut one"},
+    "TP8": {
+        "slot": "microphysics", "schemes": ("mp_tempo",),
+        "carried_by": (),
+        "upstream": "RRFS mpas_atmphys_interface.F microphysics_from_MPAS and "
+                    "mpas_atmphys_driver_microphysics.F precip_to_MPAS",
+        "what": "Integrate the post-microphysics vapour mixing ratio with dry air density and layer depth.",
+        "breakage": "The driver divided dry density by one plus the vapour mixing ratio a second time, "
+                    "underreporting precipitable water in moist columns."},
+    "TP9": {
+        "slot": "microphysics", "schemes": ("mp_tempo",),
+        "carried_by": (),
+        "upstream": "MPAS registry volg and TEMPO graupel_check_and_update meters3_to_liters",
+        "what": "Convert graupel volume from m^3/kg to L/kg entering TEMPO, then back on return.",
+        "breakage": "Passing a volume in m^3/kg directly to TEMPO clips the implied graupel density "
+                    "to its upper limit. Storing L/kg in the model exaggerates volume a thousandfold."},
     "GL1": {
         "slot": "convection", "schemes": ("cu_grell_freitas_li",),
         "carried_by": (),

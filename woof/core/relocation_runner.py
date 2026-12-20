@@ -63,7 +63,8 @@ import warnings
 from fractions import Fraction
 from pathlib import Path
 
-from woof.core.nest_relocation import (RelocationRefusal, RelocationSegment,
+from woof.core.nest_relocation import (NEW_PLACEMENT_FILL_SOURCE,
+                                        RelocationRefusal, RelocationSegment,
                                         base_segment,
                                         mark_fingerprint_across_move,
                                         relocate_child)
@@ -836,11 +837,15 @@ class RelocationRunner:
             except ValueError:
                 return "mover_compensated_placement"
             # Every OTHER descendant rides along with the slide and is
-            # re-grounded by relocate_child, which refuses -- after the
-            # parent is already rebuilt -- one carried entirely off its
-            # own old ground.  Judged here, before anything moves, so a
-            # wide slide is walked back to one each descendant survives
-            # (jacobbieker/woof#109).
+            # re-grounded by relocate_child.  One carried entirely off its
+            # own old ground is no longer refused there -- it is
+            # re-initialised from its parent, as a tracked mover's
+            # no-overlap move is -- but a slide exists only to keep the
+            # mover centred, and a bystander nest that loses all its
+            # integrated state to it would spin up from scratch for a
+            # move that was not about it.  So a slide that would do that
+            # is walked back to one each descendant keeps ground under
+            # (jacobbieker/woof#109); the walk is a clamp, never a stop.
             from woof.core.nest_relocation import (
                 descendant_regroundings, plan_descendant_reground)
             for node, delta_i, delta_j in descendant_regroundings(
@@ -988,8 +993,14 @@ class RelocationRunner:
             # The earth-fixed compensation rows: the tracked mover's
             # placement change and its bitwise state carry.
             "descendants": receipt.get("descendants", []),
-            "donor_alignment_pass": bool(
-                receipt["donor_alignment"]["pass"]),
+            # A slide that left the sliding parent no overlap re-initialised
+            # it (relocate_child's new placement): no alignment ran.
+            **({"new_placement": True,
+                "reinitialization": receipt["reinitialization"]}
+               if receipt.get("new_placement") else {}),
+            "donor_alignment_pass": (
+                None if receipt.get("new_placement")
+                else bool(receipt["donor_alignment"]["pass"])),
             "parent_bitwise_unchanged": bool(
                 receipt["parent_bitwise_unchanged"]),
             "segment_id": receipt["segment"]["segment_id"],
@@ -1481,8 +1492,12 @@ class RelocationRunner:
         stamped_cells = sum(
             int(item["stamped_cells"])
             for item in transplant["stamped"].values())
-        strip_fill_source = getattr(
-            self.initializer, "strip_fill_source", STRIP_FILL_SOURCE)
+        # A move with no overlap re-initialised the nest: the whole child
+        # is the "strip", and its fill is the parent's.
+        new_placement = bool(receipt.get("new_placement", False))
+        strip_fill_source = (
+            NEW_PLACEMENT_FILL_SOURCE if new_placement else getattr(
+                self.initializer, "strip_fill_source", STRIP_FILL_SOURCE))
         land_surface = getattr(self.on_child_built, "last_receipt", None)
         # The live copy of this receipt.  Only an EXECUTED move is an
         # event: a hold redraws nothing, and the receipts above carry
@@ -1494,7 +1509,8 @@ class RelocationRunner:
             requested_shift=[di, dj],
             executed_shift=[executed_i, executed_j],
             clamped_by=clamps, grid=getattr(node, "grid", None),
-            lat_from=moved_from[0], lon_from=moved_from[1])
+            lat_from=moved_from[0], lon_from=moved_from[1],
+            **({"new_placement": True} if new_placement else {}))
         remap_wall_seconds = time.perf_counter() - move_started
         self._check_rebuilt_tree(receipt, grid_id, after_rebuild)
         return self._record(model, {
@@ -1541,13 +1557,23 @@ class RelocationRunner:
                  "delta_parent_cells": d["delta_parent_cells"],
                  "shift_child_cells": d["plan"]["shift_child_cells"],
                  "overlap_cells": d["plan"]["overlap_cells"],
-                 "donor_alignment_pass": bool(
-                     (d.get("reground") or {})
-                     .get("donor_alignment", {}).get("pass")),
+                 # None on a descendant re-initialised with no overlap:
+                 # the instrument did not run, which is not a pass.
+                 "donor_alignment_pass": (
+                     None if d.get("new_placement") else bool(
+                         (d.get("reground") or {})
+                         .get("donor_alignment", {}).get("pass"))),
+                 **({"new_placement": True} if d.get("new_placement")
+                    else {}),
                  "statics": (d.get("reground") or {}).get("statics")}
                 for d in receipt["descendants"]]}
                if receipt.get("descendants") else {}),
-            "donor_alignment_pass": bool(receipt["donor_alignment"]["pass"]),
+            **({"new_placement": True,
+                "reinitialization": receipt["reinitialization"]}
+               if new_placement else {}),
+            "donor_alignment_pass": (
+                None if new_placement
+                else bool(receipt["donor_alignment"]["pass"])),
             "parent_bitwise_unchanged": bool(
                 receipt["parent_bitwise_unchanged"]),
             "rk_seeds_refreshed": len(receipt["rk_seeds_refreshed"]),

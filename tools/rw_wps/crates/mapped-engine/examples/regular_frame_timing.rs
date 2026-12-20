@@ -56,7 +56,7 @@ fn main() {
         let mut last = None;
         for _ in 0..planes {
             last = Some(black_box(
-                regular_latlon_frame(&message, black_box(&raw)).unwrap(),
+                regular_latlon_frame(&message, black_box(&raw), 0, "timing").unwrap(),
             ));
         }
         let seconds = clock.elapsed().as_secs_f64();

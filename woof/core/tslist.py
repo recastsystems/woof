@@ -151,7 +151,8 @@ class StationOutput:
                     theta=state.thp, theta_base=state.thb, pressure=state.p,
                     cosa=state.cosa, sina=state.sina, fnm=state.fnm, fnp=state.fnp,
                     levels=cfg.max_ts_level, buffer_size=cfg.ts_buf_size,
-                    unstagger=cfg.tslist_unstagger_winds, theta_m=False, writer=writer,
+                    unstagger=cfg.tslist_unstagger_winds,
+                    theta_m=bool(getattr(cfg, "use_theta_m", 0)), writer=writer,
                     staged_winds=True)
                 self._bind_winds(ij, cfg)
             else:
@@ -301,7 +302,8 @@ class StationOutput:
                     tile.p, tile.cosa, tile.sina, tile.fnm, tile.fnp),
                 theta_base=tile.thb, theta_base_column=np.int32(tile.thb.ndim == 1),
                 shape=(tile.p.shape[2], tile.p.shape[1], tile.p.shape[0]),
-                selectors=tuple(np.int32(x) for x in (0, tile.phb.ndim == 1, 0)))
+                selectors=tuple(np.int32(x) for x in (0, tile.phb.ndim == 1,
+                                                      bool(getattr(cfg, "use_theta_m", 0)))))
             # Keep absent-species zero storage and all pointer targets alive.
             self.bindings[id(tile)]["references"] = refs
             tile._tslist_output = self

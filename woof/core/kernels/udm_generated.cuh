@@ -4495,6 +4495,10 @@ if((qr1d[0+(k-(kts))*(1)]>1.e-9f)) {
 rr[0+(k-(kts))*(1)] = (qr1d[0+(k-(kts))*(1)]*rho[0+(k-(kts))*(1)]);
 // source:3752
 nr[0+(k-(kts))*(1)] = (nr1d[0+(k-(kts))*(1)]*rho[0+(k-(kts))*(1)]);
+#if !GPUWM_WRF_EXACT
+// repair, not WRF's: rain at or below nrmin takes the number adjust_number_concent gives it
+if((nr1d[0+(k-(kts))*(1)]<=nrmin)) { float qrk=qr1d[0+(k-(kts))*(1)],nrk=nr1d[0+(k-(kts))*(1)],rhok=rho[0+(k-(kts))*(1)]; adjust_number_concent(1,1,&qrk,&nrk,&rhok,pidnr,drcoeff,qrmin,nrmin,nrmax,di1000,drmin,drmax); nr[0+(k-(kts))*(1)] = (nrk*rhok); }
+#endif
 // source:3753
 lamr = udm_pow((tc_div((((xam_r*xcrg[0+(3-(1))*(1)])*xorg2)*nr[0+(k-(kts))*(1)]),rr[0+(k-(kts))*(1)])),xobmr);
 // source:3754

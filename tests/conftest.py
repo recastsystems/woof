@@ -26,6 +26,7 @@ import ast
 import functools
 import os
 import pathlib
+import sys
 import re
 
 # Kernel numerics for the battery (owner ruling 2026-10-16: fast is the default, strict the opt-in).  The
@@ -36,6 +37,9 @@ os.environ["GPUWM_NUMERICS"] = "strict"
 # defaults (woof.core.regional_speed.arwen_door_scope), as every test did before the defaults were scoped to
 # those doors.  tests/test_fast_defaults_scope.py holds the other side: a process outside them runs none.
 os.environ.setdefault("WOOF_FAST_DEFAULTS", "1")
+# No test downloads geography: `woof go` fetches what its configuration reads into the machine's default folder
+# (woof/run_geography.py), and a test machine may have none. tests/test_go_fetches_its_geography.py turns it on.
+os.environ["WOOF_GEOG_FETCH"] = "off"
 
 import pytest
 
@@ -882,6 +886,29 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture
+def path_budget_root(tmp_path_factory):
+    """A unique short root for tests that reproduce exact Windows path lengths.
+
+    The usual per-test directory repeats 30 characters of the test name.
+    That alone can consume the remaining space under the requested parent.
+    """
+    return tmp_path_factory.mktemp("w")
+
+
+@pytest.fixture
+def _posted_gfs_cycle(monkeypatch):
+    """These dry runs inspect commands for a fixed, already posted cycle.
+
+    Asking the live archive can exit 75 before the commands are printed.
+    Keep the readiness window and routing real, including the first probe.
+    """
+    from woof import fetch_endpoints
+
+    monkeypatch.setattr(fetch_endpoints, "settled_object_answer",
+                        lambda url, *, missing_path=False: True)
+
+
+@pytest.fixture
 def classic_history_frames(monkeypatch):
     """History frames written and priced as classic CDF-2 (``--history-compression none``).
 
@@ -936,6 +963,70 @@ def _isolated_fetch_connection_slots(tmp_path_factory):
         os.environ.pop(fetch_connections.DIRECTORY_ENV, None)
     else:
         os.environ[fetch_connections.DIRECTORY_ENV] = previous
+
+
+#: Variables a door writes into this process's own environment for the work it starts: a door's --scale terms
+#: (woof.colour_scales.install) and woof go --hosts (woof.go_cli.go_main, experimental).
+_DOOR_WRITTEN_ENVIRONMENT = ("RUSTWX_SCALES", "WOOF_HOSTS")
+
+
+@pytest.fixture(autouse=True)
+def _door_written_environment_restored():
+    """Restore what a door wrote into os.environ once the test ends.
+
+    THE BREAKAGE THIS PREVENTS (public Stage 1 at 3.0.15): a test that ran a door with --scale left RUSTWX_SCALES set
+    (monkeypatch.delenv(raising=False) on an absent name records nothing to restore), and a later test on the same
+    worker, test_render_products_reaches_the_render_command_verbatim, failed in the full suite only.
+    """
+    saved = {name: os.environ.get(name) for name in _DOOR_WRITTEN_ENVIRONMENT}
+    yield
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _explain_pointer_forgotten():
+    """Forget the command line a test handed the go door directly.
+
+    THE BREAKAGE THIS PREVENTS (3.0.16 cut, Stage 1 with every test file on it): cli._dispatch_argv records its argv for
+    the "--explain" pointer, and a test that called it without cli.main's scope left it there, so later refusals on the
+    same worker named that test's command (seven tests of five files failed in the full suite only).
+    """
+    yield
+    explain = sys.modules.get("woof.explain")
+    if explain is not None:
+        explain._INVOCATION, explain._EXPLAIN_ACTIVE = None, False
+
+
+@pytest.fixture(autouse=True)
+def _automatic_worker_count_forgotten():
+    """Forget the preparation's automatic thread count once the test ends.
+
+    THE BREAKAGE THIS PREVENTS (the full suite on cut3019/e-prep, 2615cc03df): cpu_backend keeps its automatic count for
+    five seconds. A test that stands in a machine with no free memory or two CPUs left 1 or 2 there, and
+    test_no_worker_count_takes_the_automatic_one, next on the same worker, read "assert 20 == 1".
+    """
+    yield
+    cpu_backend = sys.modules.get("woof.ingest.cpu_backend")
+    if cpu_backend is not None:
+        cpu_backend._AUTOMATIC_WORKERS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_fetch_store(tmp_path_factory, monkeypatch):
+    """Give every test its own box fetch store (woof.fetch_store).
+
+    The store is shared by every fetch on a machine by design, so without
+    this one test's stand-in bytes for a cycle's object would be linked into
+    the next test's folder, and a suite run would leave objects at the top of
+    the temp file system.
+    """
+    from woof import fetch_store
+
+    monkeypatch.setenv(fetch_store.STORE_ENV, str(tmp_path_factory.mktemp("fetch-store")))
 
 
 @pytest.fixture(autouse=True)
@@ -1006,6 +1097,74 @@ def _hydro_door_tools_unprobed_outside_hydro_tests(request, monkeypatch):
     from woof.hydro import door as hydro_door
     monkeypatch.setattr(hydro_door, "probe", lambda row: [
         "hydro provider tools not probed outside the hydro test modules"])
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _reader_probe_answered_by_the_real_reader():
+    """The door's rw_netcdf probe is asked once, of the real reader, before any test doubles Popen.
+
+    Since 387b4d3d2a (3.0.15) every forecast door checks the selected native
+    bridges before it starts (woof.bridges.check_startup_bridges).  With
+    natives staged, the reader's ``--abi`` probe ran through the tests'
+    stage-counting Popen doubles (test_a_failing_stage_replays_its_output_and_stops
+    returned 2, not 3), and woof.netcdf_bridge keeps each binary's answer for
+    the process, so every later `woof go` in that worker was refused as "cannot
+    report its capabilities": 36 cases in four files on one worker, by test order
+    alone (a development machine, 15 Dec 2026).  The real answer is the one a run gets; asked
+    here first, it is the one kept.  A reader that really fails still fails.
+    """
+
+    try:
+        from woof.netcdf_bridge import netcdf_candidates, reader_abi_problem
+
+        reader = next((p for p in netcdf_candidates() if p.is_file()), None)
+        if reader is not None:
+            reader_abi_problem(reader.resolve())
+    except Exception:                                   # noqa: BLE001
+        pass
+    yield
+
+
+def drop_kernel_handles() -> None:
+    """Empty this process's caches of loaded kernels, modules and PTX, in every woof module already imported.
+
+    ``cuda_cache`` factories that hold device tables or per-stream scratch are kept: they hold no compiled code.
+    Plain ``lru_cache`` factories are taken by name, as the schemes name theirs (``_module``, ``_pd_fold_kernel``,
+    ``_scalar_smag_ptx``).  The disk caches key every image by its final options and need nothing.
+    """
+    named = re.compile(r"(?:^|_)(?:kernels?|modules?|ptx)(?:_|$)")
+    for name, module in list(sys.modules.items()):
+        if module is None or not name.startswith("woof."):
+            continue
+        for value in list(vars(module).values()):
+            parameters = vars(value).get("cuda_cache_parameters") if callable(value) and hasattr(value, "__dict__") else None
+            if isinstance(parameters, dict):
+                if not parameters["stream"] and not parameters["ready"]:
+                    value.cache_clear()
+            elif isinstance(value, functools._lru_cache_wrapper) and named.search(value.__name__):
+                value.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _kernels_of_another_numerics_mode_dropped(monkeypatch):
+    """A test that switched the kernel numerics leaves no kernel built in its mode to the next test.
+
+    A process runs one numerics mode (woof.numerics), so the in-process handle caches do not carry the mode in
+    their key.  This battery is strict, and some files switch to fast through the private ``numerics._mode``.
+
+    THE BREAKAGE THIS PREVENTS (3.0.17 on an RTX 4090, 2026-12-18): tests/test_rk3_graph_gpu.py ran first in the
+    same process and left smag2d built with multiply-adds contracted.  The strict ensemble mixing tests then compared
+    that image with a strict one: all six moist-theta tests failed by one unit in the last place, and seven of nine
+    dry ones by one or two.  It read as a fault of the card; each file alone passed there.
+
+    It takes ``monkeypatch`` so that it ends before the switch is undone and can see it.
+    """
+    from woof import numerics
+
+    before = numerics.peek()
+    yield
+    if numerics.peek() != before:
+        drop_kernel_handles()
 
 
 @pytest.fixture(autouse=True)

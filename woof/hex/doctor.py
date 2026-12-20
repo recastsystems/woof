@@ -925,6 +925,17 @@ def _check_seam_bytes(installed: str) -> Finding:
 
     named = installed or engine_pin.version_from_moved(inspection.moved) or "this"
     where = _engine_where(installed)
+    base, row, ran = _engine_measurement(installed)
+    moved = tuple(sorted(inspection.moved))
+    if row is not None and tuple(sorted(row.moved)) == moved:
+        known = f"the same {len(moved)} this release measured file by file on the published woof {base}"
+    elif row is not None:
+        known = (f"which is not the set of {len(row.moved)} this release measured file by file on the published "
+                 f"woof {base}, so these are not that release's bytes")
+    else:
+        known = f"and this release has no file-by-file measurement of woof {base or named}"
+    ran_words = (f"  woof {base} is one of the engines this release's tests and a forecast ran on."
+                 if ran else "")
     # INFO, not a blocking gap, since 2026-10-10: this finding used to say "the forecast lane
     # refuses at launch", and it did.  A byte difference from the measured
     # engine names no breakage, so the forecast runs and its receipt records
@@ -936,33 +947,111 @@ def _check_seam_bytes(installed: str) -> Finding:
             # 0.6.0 said "the engine this port was measured against is 2.9.7" on an install whose range is
             # 3.0 only, beside a README naming two more engine versions.  The 2.9.7 is the seam manifest's own
             # measurement, and the line now says that and names the range.
+            # 0.7.8 on gpuwm 3.0.16 said "The seam manifest was last measured on gpuwm 3.0.14" one line above
+            # "gpuwm 3.0.16: tested with this release", which read as 3.0.16 being untested.  The manifest holds
+            # 3.0.14's bytes; 3.0.16 was run, tested and measured file by file.  The line now says each of those.
             f"woof {named} is installed, {where}.  "
-            f"The seam manifest was last measured on "
-            f"woof {wanted}, and {len(inspection.moved)} of "
-            f"{inspection.checked} of its checkable files differ on this "
-            "engine: information, not a gate.  The forecast runs on this "
-            "install and its receipt records the difference "
+            f"The seam manifest holds the bytes of woof {wanted}; compared one by one, "
+            f"{len(moved)} of {inspection.checked} of its checkable files differ on this engine, "
+            f"{known}.{ran_words}  "
+            "Information, not a gate: the forecast runs on this install and its receipt records the difference "
             "(arwen_engine_pin).  Moved: "
-            + ", ".join(inspection.moved)
+            + ", ".join(moved)
         ),
         evidence={
             "installed": installed,
             "wanted": wanted,
             "declared": _requirement(),
-            "moved": list(inspection.moved),
+            "moved": list(moved),
+            "measured_row": None if row is None else list(row.moved),
+            "ran_on": ran,
             "root": str(root),
         },
     )
 
 
-def check_physics_seam() -> list[Finding]:
-    """woof: the installed distribution, its BYTES, and the checkout the pin needs.
+def _engine_measurement(installed: str | None) -> tuple[str, object, bool]:
+    """The installed engine's version without a local label, this release's file-by-file seam row for it (or None),
+    and whether this release's tests and a forecast ran on it.
 
-    Three findings, because they are three different facts with three
+    THE BREAKAGE THIS PREVENTS (0.7.8 final pass, 16 Dec 2026): on gpuwm 3.0.16 doctor printed "The seam manifest
+    was last measured on gpuwm 3.0.14" and, below it, "gpuwm 3.0.16: tested with this release"; a reader took the
+    first for 3.0.16 being untested.  Both woof lines read this one answer, so they cannot disagree.
+    """
+
+    from . import engine_pin
+
+    base = str(installed or "").split("+")[0]
+    try:
+        row = engine_pin.engine(base) if base else None
+    except Exception:  # a table that cannot be read measures nothing
+        row = None
+    return base, row, base in engine_pin.supported_versions()
+
+
+def _measured_words(row: object) -> str:
+    """What the support line says about the seam row of an engine this release ran on."""
+
+    from . import engine_pin
+
+    if row is None:
+        return "; this release has no file-by-file measurement of its seam files"
+    try:
+        wanted = engine_pin.wanted_version()
+    except Exception:  # no usable row: the seam line says so on its own
+        return ", and measured its seam files file by file"
+    if not row.moved:
+        return f", and measured its seam files file by file: they are the seam manifest's bytes (woof {wanted})"
+    return (f", and measured its seam files file by file: {len(row.moved)} differ from the bytes of woof {wanted} "
+            "that the seam manifest holds")
+
+
+def _check_engine_support(installed: str) -> Finding:
+    """The installed woof against this release's supported list, and the features it is too old for."""
+
+    from . import engine_pin
+
+    tested = engine_pin.supported_versions()
+    missing = engine_pin.features_missing_on(installed)
+    if installed == engine_pin.installed_version():
+        # (WOOF) one package carries both engines, so there is no second version to match
+        return Finding(
+            subject="engine versions this release carries",
+            status=INFO,
+            detail=f"WOOF {installed} carries the engine of gpuwm {engine_pin.CARRIED_GPUWM}; no feature needs a newer one",
+            remedy="",
+            evidence={"installed": installed, "carried_gpuwm": engine_pin.CARRIED_GPUWM, "tested": list(tested),
+                      "too_old_for": [row["id"] for row in missing]},
+        )
+    base, row, ran = _engine_measurement(installed)
+    if ran:
+        detail = (f"woof {installed}: tested with this release, which ran its tests and a forecast on woof {base}"
+                  + _measured_words(row))
+    elif engine_pin._key(base) < engine_pin._key(engine_pin.gpuwm_floor()):
+        detail = f"woof {installed}: older than this release's minimum, {engine_pin.gpuwm_floor()}"
+    else:
+        detail = f"woof {installed}: not one this release was tested with; it runs, and nothing is refused for that"
+    if missing:
+        detail += (f"; {len(missing)} feature{'s need' if len(missing) > 1 else ' needs'} a newer woof: "
+                   + "; ".join(f"{row['feature'].replace('`', '')} (woof {row['needs']})" for row in missing))
+    detail += f".  Tested: {', '.join(tested)}"
+    return Finding(
+        subject="woof versions this release supports",
+        status=INFO,
+        detail=detail,
+        remedy="pip install -U recast-woof" if missing else "",
+        evidence={"installed": installed, "tested": list(tested), "too_old_for": [row["id"] for row in missing]},
+    )
+
+
+def check_physics_seam() -> list[Finding]:
+    """woof: the installed distribution, its BYTES, the versions supported, and the checkout the pin needs.
+
+    Separate findings, because they are different facts with
     different remedies, and folding them into one is how "woof is
     installed" got read as "the forecast lane will run".
 
-    The middle one is the check the 2026-08-27 walk found missing.  It is a
+    The second one is the check the 2026-08-27 walk found missing.  It is a
     byte comparison, not a version comparison: the version is what the
     report NAMES, and the bytes are what it knows.  Every pinned path the
     installed engine carries is hashed here -- at 2.5.8 that is all sixteen,
@@ -994,6 +1083,8 @@ def check_physics_seam() -> list[Finding]:
             )
         )
         findings.append(_check_seam_bytes(installed))
+        if not _engine_folded_into():
+            findings.append(_check_engine_support(installed))
     findings.append(_check_checkout_reach())
     return findings
 
@@ -1176,16 +1267,27 @@ def check_on_demand_assets() -> list[Finding]:
 def _compiler_identity_probe() -> dict[str, object] | None:
     """The loaded NVRTC's identity (``woof.hex.cuda_backend.aot.compiler_identity``), in a short-lived process.
 
-    It loads NVRTC and reads its version and library digest; it compiles nothing and touches no device.
+    It loads NVRTC and reads its version and library digest; it compiles nothing and touches no device.  When CuPy
+    imports, ``cupy`` carries its version, so a failure past that point is told apart from an install with no CUDA
+    extra (:func:`check_kernel_pack`), and ``cupy_missing`` names the private compiler names this CuPy lacks.
     """
 
     code = (
         "import json, sys\n"
+        "out = {}\n"
         "try:\n"
+        "    import cupy\n"
+        "    out['cupy'] = str(cupy.__version__)\n"
         "    from woof.hex.cuda_backend.aot import compiler_identity\n"
-        "    out = {'identity': compiler_identity()}\n"
+        "    out['identity'] = compiler_identity()\n"
         "except Exception as error:\n"
-        "    out = {'error': f'{type(error).__name__}: {error}'}\n"
+        "    out['error'] = f'{type(error).__name__}: {error}'\n"
+        "    if 'cupy' in out:\n"
+        "        try:\n"
+        "            from woof.hex.cuda_backend.cupy_compat import census\n"
+        "            out['cupy_missing'] = census()['missing']\n"
+        "        except Exception:\n"
+        "            pass\n"
         "sys.stdout.write(json.dumps(out))\n"
     )
     try:
@@ -1211,6 +1313,20 @@ def check_kernel_pack() -> list[Finding]:
     identity = (probe or {}).get("identity")
     if not isinstance(identity, dict) or not identity.get("nvrtc"):
         reason = (probe or {}).get("error") or "the compiler probe did not answer"
+        if (probe or {}).get("cupy") and (probe or {}).get("error"):
+            # THE BREAKAGE (woof hex 0.7.10 on CuPy 14.3.0, 17 Dec 2026): CuPy imported, the identity raised
+            # AttributeError (CuPy had removed _get_cupy_cache_key), and this check printed it as INFO beside "Every
+            # check passed".  Without an identity the prebuilt pack, the kernel plan and the warm kernel store are
+            # all refused.  A CuPy that imports and an identity that cannot be read is a failure.
+            missing = (probe or {}).get("cupy_missing") or []
+            return [Finding(subject="CUDA kernel compiler identity", status=MISSING, required=True,
+                            detail=(f"CuPy {probe['cupy']} is installed but its kernel compiler identity cannot be "
+                                    f"read ({reason}); the prebuilt kernel pack, the kernel plan and the warm kernel "
+                                    "store are refused, so every CUDA module compiles through NVRTC on first use"),
+                            remedy=("# a woof hex that reads this CuPy's compiler identity\n"
+                                    "pip install --upgrade recast-woof"),
+                            evidence={"cupy": probe["cupy"], "error": reason,
+                                      **({"cupy_private_names_missing": missing} if missing else {})})]
         return [Finding(subject=subject, status=INFO,
                         detail=f"no CUDA compiler loaded here ({reason}); packs apply once a CUDA extra is installed")]
     from . import assets
@@ -1236,6 +1352,11 @@ def check_kernel_pack() -> list[Finding]:
     package = (newest or {}).get("compiler", {}).get("nvrtc_package")
     remedy = (assets.nvrtc_remedy(identity) + f"\n# the NVRTC the newest pinned CUDA {major} pack was built with"
               if package else assets.nvrtc_remedy(identity))
+    other = assets.cupy_mismatch(identity, same_major)
+    if other is not None and other[1]["compiler"].get("cupy_package"):
+        # Only CuPy differs (CuPy 14.3 beside packs built under 14.2): the NVRTC remedy would reinstall what is loaded.
+        remedy = (assets.pack_remedy(identity, pins) + f"\n# the CuPy {other[0]} was built with; on CuPy "
+                  f"{identity.get('cupy')} each kernel compiles once on first use, then loads from the disk cache")
     return [Finding(subject=subject, status=WARN,
                     detail=(f"{reason}.  Pinned: {', '.join(pinned) or 'none'}.  Forecasts still run; the first "
                             "start of each kernel compiles through NVRTC (about 100 s on a fresh install)."),
@@ -1282,6 +1403,9 @@ def check_physics_resources() -> list[Finding]:
 
 def check_geography() -> list[Finding]:
     """Check the same default archive and datasets used by the static door."""
+    def _mesh_geog_size() -> str:
+        from woof.geog_assets import datasets_staged_for, size_phrase
+        return size_phrase(datasets_staged_for("mesh"))
     try:
         from woof import rustwx_static
     except ImportError:
@@ -1300,9 +1424,8 @@ def check_geography() -> list[Finding]:
             for name in rustwx_static.missing_geog_datasets(root)
             for candidate in rustwx_static.geog_dataset_candidates(root, name)):
         return [Finding("WPS_GEOG (mesh static)", INFO,
-                        "not fetched yet (the first-run state of a fresh install): fetch it once before the first "
-                        "regional or global forecast; until then a run that builds a mesh static refuses before any "
-                        "card",
+                        "not fetched yet (the first-run state of a fresh install): the first regional, country or "
+                        f"global run fetches it ({_mesh_geog_size()}); the command below fetches it beforehand",
                         remedy="woof fetch-geog --datasets mesh")]
     return [Finding("WPS_GEOG (mesh static)", MISSING,
                     refusal.splitlines()[0],
@@ -1350,13 +1473,62 @@ def check_suite_geography() -> list[Finding]:
     if not absent:
         return [Finding(subject, VERIFIED, f"{root} has the {len(names)} datasets the fork static reads")]
     unfetchable = [name for name in absent if name not in {n for n, _ in fetchable}]
-    sources = sorted({pin.download_source or pin.available_sources[0] for _, pin in fetchable})
+    first = "hf"   # the host the init asks first (cold_start_rrfs.stage_missing_static_geog)
+    sources = sorted({pin.download_source or (first if first in pin.available_sources else pin.available_sources[0])
+                      for _, pin in fetchable})
     size = sum(pin.archive_bytes for _, pin in fetchable)
     detail = (f"{root} lacks {', '.join(absent)}, which the fork static reads (the mesh static does not)"
               + (f"; the first hrrrv5 / RRFS init fetches {', '.join(n for n, _ in fetchable)} by itself "
                  f"({size / 1e6:,.0f} MB from {', '.join(sources)}, size and sha256 pinned)" if fetchable else ""))
     return [Finding(subject, MISSING if unfetchable else INFO, detail, required=False,
                     remedy=f"woof fetch-geog --root {root} --datasets {','.join(absent)}")]
+
+
+#: The pin set an hrrrv5 forecast's run-time physics tables come from (its receipt's ``pin_set``).
+HRRRV5_PIN_SET = "rrfs-44c0849"
+
+
+def check_hrrrv5_downloads() -> list[Finding]:
+    """What the first hrrrv5 forecast downloads by itself, and whether it is staged: the RRFS physics tables and the
+    TEMPO aerosol climatology. Never fetches; INFO when absent (a first-run state), with the command that stages it.
+
+    THE BREAKAGE THIS PREVENTS (a runner on the published woof hex 0.7.6, 9 Dec 2026): doctor said "Every check
+    passed" on a machine whose first hrrrv5 forecast then downloaded about 1 GB of RRFS tables (and the 148 MB aerosol
+    table at the start) while holding the card, and named neither."""
+    findings: list[Finding] = []
+    try:
+        from .mpasphys import resources_build as resources
+        from .mpasphys.native_library_build import source_manifest
+        tables = source_manifest(HRRRV5_PIN_SET)["tables"]
+        root = Path(resources.default_cache()) / "rrfs-tables"
+        absent = {name: row for name, row in tables.items() if not (root / row["sha256"] / name).is_file()}
+        subject = "RRFS physics tables (hrrrv5)"
+        if absent:
+            size = sum(int(row.get("bytes") or 0) for row in absent.values())
+            findings.append(Finding(subject, INFO,
+                                    f"{len(absent)} of {len(tables)} not staged in {root} ({size / 1e6:,.0f} MB); the "
+                                    "first hrrrv5 forecast downloads them while it holds the card",
+                                    remedy=f"woof hex physics-resources fetch --pin-set {HRRRV5_PIN_SET}"))
+        else:
+            findings.append(Finding(subject, VERIFIED, f"all {len(tables)} staged in {root}"))
+    except Exception as error:  # noqa: BLE001 - a report line, never a crash of doctor
+        findings.append(Finding("RRFS physics tables (hrrrv5)", INFO, f"could not be checked: {error}"))
+    try:
+        from woof.ingest.wif_climatology import resolve_wif_climatology
+        resolution = resolve_wif_climatology(None)
+        subject = "TEMPO aerosol climatology (hrrrv5)"
+        if getattr(resolution, "resolved", None):
+            where = getattr(resolution, "path", None) or "resolved"
+            origin = getattr(resolution, "origin", "") or ""
+            findings.append(Finding(subject, VERIFIED, f"{where} ({origin})" if origin else f"{where}"))
+        else:
+            findings.append(Finding(subject, INFO,
+                                    "QNWFA_QNIFA_SIGMA_MONTHLY.dat not staged (148 MB download); the first hrrrv5 "
+                                    "start downloads it",
+                                    remedy="woof fetch-tables --wif --wif-only"))
+    except Exception as error:  # noqa: BLE001
+        findings.append(Finding("TEMPO aerosol climatology (hrrrv5)", INFO, f"could not be checked: {error}"))
+    return findings
 
 
 def collect() -> list[Finding]:
@@ -1375,6 +1547,7 @@ def collect() -> list[Finding]:
     findings.extend(check_on_demand_assets())
     findings.extend(check_kernel_pack())
     findings.extend(check_physics_resources())
+    findings.extend(check_hrrrv5_downloads())
     return findings
 
 

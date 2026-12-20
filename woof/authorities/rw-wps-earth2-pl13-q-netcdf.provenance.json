@@ -26,8 +26,13 @@
         "pangu",
         "sfno",
         "ucast",
+        "weathernext-cyclones",
+        "weathernext-cyclones-mini",
         "weathernext2",
-        "weathernext2-mini"
+        "weathernext2-mini",
+        "weathernext2-model2",
+        "weathernext2-model3",
+        "weathernext2-model4"
       ],
       "level_families": {
         "z": "geopotential_height",

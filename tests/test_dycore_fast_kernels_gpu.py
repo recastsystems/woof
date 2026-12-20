@@ -272,7 +272,8 @@ def _pd_case(seed):
                             fnp=coord.fnp, msft=f(1.0 + 0.05 * rng.random((ny, nx))),
                             has_msf=True, scratch=take)
     cfg = SimpleNamespace(dx=3000.0, dy=3000.0, cu_physics=0, h_sca_adv_order=5,
-                          v_sca_adv_order=3, spec_zone=1)
+                          v_sca_adv_order=3, spec_zone=1, specified=True, nested=False,
+                          open_x=False, open_y=False)
     mu0 = f(8.5e4 + 2e3 * rng.random((ny, nx)))
     mu = f(8.5e4 + 2e3 * rng.random((ny, nx)))
     bufs = (f(np.zeros((nz, ny, nx + 1))), f(np.zeros((nz, ny, nx + 1))),

@@ -555,6 +555,29 @@ def refl_melting_for(state) -> bool:
 #: The original name, kept because hex imports it.
 wsm6_refl_melting_for = refl_melting_for
 
+
+def stand_in_refl_melting(state):
+    """The ``refl10cm_from_melting`` a stand-in for ``state`` carries, or ``None`` for none.
+
+    THE BREAKAGE.  A streamed (tiled) domain diagnoses its analysis
+    REFL_10CM on host-staged slabs, and each slab was stamped with
+    :func:`refl_melting_for`'s answer, the WSM6/Thompson rule (True on every
+    ARW state).  That explicit True overrode Morrison's rule
+    (:func:`morrison_refl_melting_for`, off unless exact mode) and TEMPO's
+    (off unless the state sets it): the bot's 256 x 256 x 50 3 km Morrison
+    member run streamed in 16 tiles wrote a t=0 REFL_10CM differing from the
+    resident run's at 964,789 of 3,211,264 points, by up to 15.7 dBZ, every
+    other word identical.  A stand-in carries only what the state itself
+    says (its explicit switch, or the MPAS seam's default off), so each
+    scheme's own rule answers on the slab exactly as on the state.
+    """
+    explicit = getattr(state, "refl10cm_from_melting", None)
+    if explicit is True or explicit is False:
+        return explicit
+    if type(state).__module__ == MPAS_SEAM_STATE_MODULE:
+        return False
+    return None
+
 def launch_refl10cm_wsm6(qv, qr, qs, qg, t, p, refl, *,
                           hail_opt: int = 0, melting: bool = True,
                           radar_initialization="column_oracle") -> None:
@@ -663,12 +686,22 @@ def wdm6_radar_words(hail_opt: int = 0) -> tuple[np.ndarray, np.ndarray]:
     return fw, dw
 
 
+def wdm6_rain_number_floor() -> np.float32:
+    """The last float word of the WDM6/WDM7 radar kernel: the rain number at
+    or below which rain has none and takes the scheme's own, its ``nrmin``
+    (module_mp_wdm6.F, module_mp_wdm7.F: 1.e-2).  A start from HRRR holds
+    cells of rain with nr = 0, and the first frame is diagnosed on them.
+    Strict numerics sends -inf, which no number is below: WRF's words."""
+    from woof.numerics import is_strict
+    return np.float32(-np.inf if is_strict() else 1.0e-2)
+
+
 @cuda_cache(maxsize=None, ready=True)
 def _wdm6_device_words(hail_opt: int):
     import cupy as cp
 
     fw, dw = wdm6_radar_words(hail_opt)
-    return cp.asarray(fw), cp.asarray(dw)
+    return cp.asarray(np.append(fw, wdm6_rain_number_floor())), cp.asarray(dw)
 
 
 def launch_refl10cm_wdm6(qv, qr, nr, qs, qg, t, p, refl, *,
@@ -1446,6 +1479,21 @@ def domain_start_ticks_of(node) -> int:
             + int(getattr(clock, "dfi_start_ticks", 0) or 0))
 
 
+#: The fields each slab of a host or streamed analysis frame carries to the
+#: scheme's reflectivity diagnostic (:func:`analysis_refl_10cm`).  A field a
+#: scheme's diagnostic reads and this tuple lacks is an attribute the slab does
+#: not have: P3 two-category's second-category rime mass and volume (``qir2``,
+#: ``qib2``, woof/core/p3_device.py CATEGORY2_FIELD_SLOTS) were missing, and
+#: every ``[tiles]`` run of ``mp_physics = 52`` stopped at its first history
+#: frame.  tests/test_tiled_first_step_gpu.py holds every P3 scheme to it.
+ANALYSIS_SLAB_FIELDS: tuple[str, ...] = (
+    "p", "thb", "thp", "alt", "qv", "qc", "qr", "qi", "qs", "qg", "qh",
+    "nr", "ni", "ns", "ng", "nh", "nc", "qir", "qib", "qirv", "qhw", "qhl",
+    "volg", "f_rimef", "qrimef", "qzi", "qi2", "qi3", "ni2", "ni3", "qir2", "qib2",
+    "qvoli", "qvoli2", "qvoli3", "qaoli", "qaoli2", "qaoli3", "qnr", "qni", "qns", "qng", "qnh",
+    "qvolg", "qvolh")
+
+
 def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
     """Diagnose analysis reflectivity from its hydrometeors, before stepping.
 
@@ -1489,13 +1537,19 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
     # Native mp=38 leaves its history-only radar field at the initialized
     # zero until a diagnostic-due microphysics call. Its real initialization
     # also leaves number/volume moments zero, so evaluating a PSD against
-    # those unanalyzed moments here produces spurious extreme echoes.
+    # those unanalyzed moments here produces spurious extreme echoes. Under
+    # correct-mode HN1 the start carries every number and the volume
+    # (woof.ingest.handover_numbers), so its first frame is diagnosed like
+    # any other scheme's: the analysed storms, where the map was blank.
     # UDM (27) and RCON (29) also start with an initialized-zero history
     # radar field. Their retained first driver inputs witness those words;
     # module_mp_udm.F:374-395 fills it only after the microphysics call.
     # Keep these selectors' native initial-history contract in fast mode.
-    native_mp38_initial = int(getattr(cfg, "mp_physics", 0)) in (27, 29, 38)
-    if native_inactive_initial or ((ENABLED or native_mp38_initial) and not initial_gsd):
+    from woof.ingest.handover_numbers import closure_active
+    scheme = int(getattr(cfg, "mp_physics", 0))
+    native_zero_initial = scheme in (27, 29) or (
+        scheme == 38 and not closure_active(cfg))
+    if native_inactive_initial or ((ENABLED or native_zero_initial) and not initial_gsd):
         if host:
             return np.zeros(shape, dtype=np.float32)
         import cupy as cp
@@ -1528,15 +1582,14 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
         def field(name):
             return getattr(state, name, None)
     result = np.empty(shape, dtype=np.float32)
+    # Each scheme's melting rule must answer on a slab as on the state.
+    melting = stand_in_refl_melting(state)
     # GPU diagnostic kernels own the data path. Python only stages slabs.
     ny = shape[1]
     for y0 in range(0, ny, 64):
         y1 = min(y0 + 64, ny)
         slab = SimpleNamespace()
-        for name in ("p", "thb", "thp", "alt", "qv", "qc", "qr", "qi", "qs", "qg", "qh",
-                     "nr", "ni", "ns", "ng", "nh", "nc", "qir", "qib", "qirv", "qhw", "qhl",
-                     "volg", "f_rimef", "qrimef", "qzi", "qi2", "qi3", "ni2", "ni3",
-                     "qvoli", "qvoli2", "qvoli3", "qaoli", "qaoli2", "qaoli3", "qnr", "qni", "qns", "qng", "qnh", "qvolg", "qvolh"):
+        for name in ANALYSIS_SLAB_FIELDS:
             value = field(name)
             if value is not None:
                 if value.ndim == 3:
@@ -1557,7 +1610,8 @@ def analysis_refl_10cm(state, cfg=None, *, shape=None, array_module=None):
                 base = slab.thb if slab.thb.ndim == 3 else slab.thb[:, None, None]
                 return (base + slab.thp) / (cp.float32(1.0) + cp.float32(c.RVOVRD) * slab.qv)
             slab.total_theta = dry_theta
-        slab.refl10cm_from_melting = refl_melting_for(state)
+        if melting is not None:
+            slab.refl10cm_from_melting = melting
         result[:, y0:y1, :] = cp.asnumpy(diagnose(slab, cfg))
     return result
 

@@ -23,6 +23,7 @@ pub mod dynamics;
 pub mod emit;
 pub mod hinterp;
 pub mod metfile;
+pub mod one_ice;
 pub mod soil;
 pub mod ruc;
 pub mod aerosol;
@@ -1166,14 +1167,10 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
         // WRF's reader forms a layer source's depth as the INTEGER mid-depth
         // of its bounds, (top + bottom) / 2 in centimetres (char2int2), so a
         // 0-7 cm layer samples at 3 cm. Identical to the float mid-depth for
-        // every even-bounded source (GFS: 5, 25, 70, 150).
-        let mut layer_mid_cm = Vec::with_capacity(fg.dzs_cm.len());
-        let mut top = 0i64;
-        for &dz in &fg.dzs_cm {
-            let bottom = top + dz.round() as i64;
-            layer_mid_cm.push(((top + bottom) / 2) as f32);
-            top = bottom;
-        }
+        // every even-bounded source (GFS: 5, 25, 70, 150), and the exact
+        // mid-depth where the integer one would not lie below the depth
+        // above it (ruc::layer_mid_depths_cm: ICON's 0-1 cm layer).
+        let layer_mid_cm = ruc::layer_mid_depths_cm(&fg.dzs_cm);
         let node_cm: Vec<f32> = fg.node_t.keys().map(|&z| f32::from(z)).collect();
         for c in 0..n_cells {
             if statics.landmask[c] == 0 {

@@ -344,3 +344,19 @@ def test_a_preflight_binds_the_carried_mesh_and_writes_nothing_beside_out(tmp_pa
     assert args.mesh == "carried-mesh" and [row.name for row in load_rows()] == ["carried-mesh"]
     assert receipt["start"].startswith("preflight")
     assert not (tmp_path / "out.analysis-work").exists() and not (tmp_path / "out").exists()
+
+
+def test_one_row_file_named_twice_is_read_once(tmp_path, monkeypatch):
+    import os
+
+    from woof.hex.mesh_rows import MESH_ROWS_ENVIRONMENT, row_files
+
+    rows = tmp_path / "mesh-rows.json"
+    rows.write_text("{}")
+    other = tmp_path / "other" / "mesh-rows.json"
+    other.parent.mkdir()
+    other.write_text("{}")
+    monkeypatch.setenv(MESH_ROWS_ENVIRONMENT, os.pathsep.join([str(rows), str(tmp_path / "." / "mesh-rows.json"),
+                                                               str(other), str(rows)]))
+    assert row_files() == [rows, other]
+

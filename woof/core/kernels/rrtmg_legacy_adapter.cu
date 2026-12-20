@@ -191,6 +191,53 @@ extern "C" __global__ void rla_mynn_gsd41(
     }
 }
 
+// EXPERIMENTAL, opt-in (GPUWM_MYNN_RADIATION_CLOUD=preserve,
+// gpuwm.core.mynn_radiation.preserve_resolved_cloud): the merge keeps the
+// resolved cloud.  Each phase takes the larger of the resolved and MYNN
+// grid-mean water (gsd_41: QC_BL*CLDFRA_BL split by (T-254)/15), the
+// fraction the larger of the two fractions, and a layer with water and no
+// fraction is radiated as filled.  Layers whose water MYNN raised are left
+// unsized, as rla_mynn leaves the layers it supplies.  qi_bl and t may be
+// null when not read (gsd_41 reads t, not qi_bl; wrf_461 the reverse).
+extern "C" __global__ void rla_mynn_preserve(
+    long long n,
+    float* __restrict__ qc, float* __restrict__ qi,
+    const float* __restrict__ qc_bl, const float* __restrict__ qi_bl,
+    const float* __restrict__ cldfra_bl, const float* __restrict__ t,
+    int gsd41, float* __restrict__ cldfra,
+    float* __restrict__ re_cloud, float* __restrict__ re_ice, int ice_rule)
+{
+    long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float c = qc[i];
+    float e = qi[i];
+    float cb = qc_bl[i];
+    float fb = cldfra_bl[i];
+    float add_l, add_i;
+    if (gsd41) {
+        float ti = t[i];
+        float a = ti <= 254.0f ? 0.0f
+            : (ti >= 269.0f ? 1.0f : RLA_DV(RLA_SU(ti, 254.0f), 15.0f));
+        float w = RLA_MU(cb, fb);
+        add_l = RLA_MU(w, a);
+        add_i = RLA_MU(w, RLA_SU(1.0f, a));
+    } else {
+        add_l = cb;
+        add_i = qi_bl[i];
+    }
+    float nc = add_l > c ? add_l : c;
+    float ni = add_i > e ? add_i : e;
+    qc[i] = nc;
+    qi[i] = ni;
+    if (cldfra != nullptr) {
+        float f = cldfra[i];
+        f = fb > f ? fb : f;
+        cldfra[i] = (f == 0.0f && (nc > 0.0f || ni > 0.0f)) ? 1.0f : f;
+    }
+    if (re_cloud != nullptr && nc > c) re_cloud[i] = 0.0f;
+    if (re_ice != nullptr && ice_rule && ni > e) re_ice[i] = 0.0f;
+}
+
 // ozn_p_int: one thread per column, the same top-down walk with the
 // carried kupper and the three branches (above the climatology top, below
 // its bottom, bracketed or pm == pin(1) with the stale kupper).  Element

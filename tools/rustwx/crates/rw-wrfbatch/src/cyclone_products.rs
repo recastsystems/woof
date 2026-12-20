@@ -469,8 +469,8 @@ fn draw(
             subtitle_left: subtitle,
             subtitle_center: None,
             subtitle_right: valid.into(),
-            width: 1440,
-            height: 1080,
+            width: crate::panel::PLANNED,
+            height: crate::panel::PLANNED,
             contours: vec![],
             colorbar,
             overlays,
@@ -1034,6 +1034,14 @@ pub fn try_cli(args: &[String]) -> Option<Result<(), String>> {
         println!("gpuwm.tc-accumulator.v1");
         return Some(Ok(()));
     }
+    if flag.starts_with("--tc-") || flag.starts_with("--cyclone-") {
+        // Storm maps are planned at 1.4 times the standard size, the pixel budget of the 1440 x 1080 canvas they
+        // were drawn on.
+        rustwx_render::set_layout_mode(rustwx_render::LayoutMode::Auto {
+            class: rustwx_render::SizeClass::Standard,
+            scale: 1.4,
+        });
+    }
     if flag == "--tc-accumulator" {
         return Some(if args.len() == 2 {render_accumulator(Path::new(&args[1]))}
             else {Err("usage: rw_wrfbatch --tc-accumulator RECEIPT.json".into())});
@@ -1326,8 +1334,8 @@ fn render_plume(path: &Path, out: &Path) -> Result<(), String> {
         } else {
             "Instantaneous model wind differs from observed 1-minute sustained wind".into()
         }),
-        width: 1440,
-        height: 1080,
+        width: crate::panel::PLANNED,
+        height: crate::panel::PLANNED,
         contours: vec![],
         colorbar: false,
         overlays: Some(&overlays),

@@ -10,6 +10,7 @@ import json
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import woof.hex
@@ -108,22 +109,86 @@ def test_imports_are_package_relative_no_paths_no_compiler():
             assert 'backend="nvrtc"' in window, (path, window[:120])
 
 
+#: An import of one of the four gfs_v17 derivative modules (the coupled step, its window, its door, the window's
+#: start), in any form: ``from woof.hex.ad import gfs_v17_door``, ``from ..ad.gfs_v17_door import PARAMS``,
+#: ``import woof.hex.ad.gfs_v17_window``. A mention in a comment or a docstring is not an import.
+_GFS_AD = r"gfs_v17_(?:coupled|window|door|forecast_start)\b"
+_GFS_AD_IMPORT = re.compile(
+    rf"^(?P<indent>[ \t]*)(?:from[ \t]+[\w.]*{_GFS_AD}[ \t]+import\b"
+    rf"|from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*|[^\n#]*)\b{_GFS_AD}"
+    rf"|import[ \t]+[\w.]*{_GFS_AD})", re.MULTILINE)
+
+
+def _derivative_imports(text: str) -> list[tuple[int, bool]]:
+    """(line, at module level) of each import of a gfs_v17 derivative module in ``text``."""
+    return [(text.count("\n", 0, m.start()) + 1, m.group("indent") == "") for m in _GFS_AD_IMPORT.finditer(text)]
+
+
 def test_the_forecast_imports_nothing_of_the_compiled_reverse():
     """Only the adjoint doors, the session and the gfs_v17 derivative modules (the coupled step, its window, its
     door and the window's start, which builds the forecast's dycore on a kernel cache the derivative engine can
-    observe; all adjoint modules) import woof.hex.ad.compiled, and no module outside the adjoint package imports any
-    of those four gfs_v17 modules."""
+    observe; all adjoint modules) import woof.hex.ad.compiled, and the PyTorch bridge (the optional torch extra), whose
+    three modules that run the reverse import it inside the function that does. Outside the adjoint package, only the
+    hillclimb tools and the PyTorch bridge import one of those four gfs_v17 modules, and only inside the function that
+    needs it (the door's metrics, host price, tendency multipliers and reverse), never at module level.
+
+    THE BREAKAGE IT PREVENTS: a forecast that loads the derivative engine on import, so the forward run is no longer
+    the run with adjoints off. The 0.7.12 hillclimb fold named the door in hillclimb/climb.py, investigate_plan.py,
+    investigate_steps.py and options.py (and in tendency_multipliers.py's comments); the earlier text scan failed
+    on the comments. The import check below and the sys.modules check that follows it test the import itself."""
     src = Path(woof.hex.__file__).resolve().parent
     users = sorted(p.relative_to(src).as_posix() for p in src.rglob("*.py")
                    if "ad/compiled" not in p.as_posix() and ("ad.compiled" in p.read_text(encoding="utf-8")
                                                          or "from .compiled" in p.read_text(encoding="utf-8")))
     assert users == ["ad/gfs_v17_coupled.py", "ad/gfs_v17_door.py", "ad/gfs_v17_forecast_start.py",
-                     "ad/gfs_v17_window.py", "ad_doors.py", "ad_session.py"], users
-    gfs_ad = re.compile(r"\bgfs_v17_(coupled|window|door|forecast_start)\b")
-    coupled = sorted(p.relative_to(src).as_posix() for p in src.rglob("*.py")
-                     if not p.relative_to(src).as_posix().startswith(("ad/", "ad_"))
-                     and gfs_ad.search(p.read_text(encoding="utf-8")))
-    assert coupled == [], coupled
+                     "ad/gfs_v17_window.py", "ad_doors.py", "ad_session.py", "torch_bridge/global_window.py",
+                     "torch_bridge/pretrained.py", "torch_bridge/regional.py"], users
+    bridge = [f"{rel}:{n}" for rel in users if rel.startswith("torch_bridge/")
+              for n, line in enumerate((src / rel).read_text(encoding="utf-8").splitlines(), 1)
+              if line.startswith(("import ", "from ")) and "ad.compiled" in line]
+    assert bridge == [], bridge
+    wrong = []
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        if rel.startswith(("ad/", "ad_")):
+            continue
+        for line, module_level in _derivative_imports(path.read_text(encoding="utf-8")):
+            if module_level or not rel.startswith(("hillclimb/", "torch_bridge/")):
+                wrong.append(f"{rel}:{line}")
+    assert wrong == [], wrong
+
+
+def test_the_import_pattern_reads_imports_not_mentions():
+    found = _derivative_imports(
+        "from woof.hex.ad import gfs_v17_door as G\n"
+        "def f():\n    from ..ad.gfs_v17_door import PARAMS\n"
+        "import woof.hex.ad.gfs_v17_window\n"
+        "from woof.hex.ad import (\n    gfs_v17_coupled,\n)\n"
+        "# the door's host price (gfs_v17_door.HOST)\n"
+        "x = 'woof.hex.ad.gfs_v17_door.PARAMS'\n")
+    assert found == [(1, True), (3, False), (4, True), (5, True)], found
+
+
+def test_importing_the_forecast_and_hillclimb_loads_no_derivative_module():
+    """The forecast door, the command line, the tendency multipliers and the hillclimb tools import without loading
+    the derivative engine: no woof.hex.ad.compiled module and none of the four gfs_v17 derivative modules."""
+    import subprocess
+    import sys as _sys
+    code = (
+        "import sys\n"
+        "import woof.hex.cli, woof.hex.forecast_door, woof.hex.tendency_multipliers\n"
+        "import woof.hex.hillclimb.climb, woof.hex.hillclimb.options, woof.hex.hillclimb.investigate_plan\n"
+        "import woof.hex.hillclimb.investigate_steps\n"
+        "bad = sorted(m for m in sys.modules if m.startswith('woof.hex.ad.compiled') or m in (\n"
+        "    'woof.hex.ad.gfs_v17_coupled', 'woof.hex.ad.gfs_v17_window', 'woof.hex.ad.gfs_v17_door',\n"
+        "    'woof.hex.ad.gfs_v17_forecast_start'))\n"
+        "print(','.join(bad))\n")
+    env = {k: v for k, v in __import__("os").environ.items()}
+    env["PYTHONPATH"] = str(Path(woof.hex.__file__).resolve().parents[1])
+    env["CUDA_VISIBLE_DEVICES"] = ""
+    out = subprocess.run([_sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "", out.stdout
 
 
 def test_default_is_the_window_route_and_runs_as_before():
@@ -654,6 +719,25 @@ def test_param_grad_compiled_is_a_door_over_the_ten_constants(tmp_path, opened, 
     assert "EXPERIMENTAL" in sub.choices["param-grad"].format_help()
 
 
+
+def test_param_grad_knobs_help_refuses_only_what_the_door_refuses():
+    """The --knobs help names as refused only the constants the door refuses. THE BREAKAGE (0.7.4 to 0.7.11): 0.7.4
+    offered the two SAS constants again (their --check passed against gpuwm 3.0.9 at 120 km), but the help still said
+    they were refused on gpuwm 3.0.9, and the hill-climb option catalogue copied that line."""
+    from woof.hex.ad.compiled import param_door as pd
+    parser = argparse.ArgumentParser(prog="woof hex")
+    sub = parser.add_subparsers(dest="command")
+    d.add_ad_parsers(sub)
+    text = " ".join(sub.choices["param-grad"].format_help().split())
+    start = text.rindex("--knobs NAMES")   # the option row, not the usage line
+    knobs_help = text[start:text.index("--reverse-precision", start)]
+    assert "refused on woof" not in knobs_help and "SAS constants are refused" not in knobs_help
+    assert f"default: all {len(pd.KNOBS)}" in knobs_help
+    for refused in pd.REFUSED_KNOBS:
+        assert refused in knobs_help and refused not in pd.KNOBS
+    assert {"sas_c0_autoconv", "sas_c1_downdraft"} <= set(pd.KNOBS)
+
+
 PARAM_REFUSALS = [
     (["--knobs", "sas_pgcon"], "no constant with a gradient to report is left"),
     (["--knobs", "edmf_km_scale"], "not a constant of this route"),
@@ -694,6 +778,50 @@ def test_param_grad_compiled_names_the_orographic_constants_off_their_checked_ca
     assert "sm_75 (card" in capsys.readouterr().out
     assert pd.knobs_of(_param(tmp_path, "--knobs", "sas_pgcon,ngw")) == ("ngw_amp",)
     assert "--knobs sas_pgcon: no output of the released SAS" in capsys.readouterr().out
+
+def _mpas_init(path: Path, with_ice: bool) -> None:
+    """A two-cell, three-level init of the variables param_door.load_start reads, as init_atmosphere writes them."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    nc, ne, nz, me = 2, 3, 3, 3
+    with netCDF4.Dataset(str(path), "w") as f:
+        for name, n in (("Time", None), ("nCells", nc), ("nEdges", ne), ("nVertLevels", nz),
+                        ("nVertLevelsP1", nz + 1), ("maxEdges", me), ("R3", 3), ("TWO", 2)):
+            f.createDimension(name, n)
+        three = {"theta": 300.0, "rho": 1.0, "qv": 0.01, "qc": 1e-5, "w": 0.0}
+        if with_ice:
+            three["qi"] = 2e-6
+        for k, v in three.items():
+            f.createVariable(k, "f4", ("Time", "nCells", "nVertLevels"))[0] = np.full((nc, nz), v)
+        f.createVariable("u", "f4", ("Time", "nEdges", "nVertLevels"))[0] = np.ones((ne, nz))
+        f.createVariable("zgrid", "f4", ("nCells", "nVertLevelsP1"))[:] = np.tile(np.arange(nz + 1) * 100.0, (nc, 1))
+        for k in ("dzu", "rdzw"):
+            f.createVariable(k, "f4", ("nVertLevels",))[:] = np.full(nz, 0.01)
+        for k, v in (("skintemp", 290.0), ("surface_pressure", 1e5), ("xland", 1.0), ("snowh", 0.0), ("q2", 0.01)):
+            f.createVariable(k, "f4", ("Time", "nCells"))[0] = np.full(nc, v)
+        for k in ("latCell", "lonCell", "areaCell", "var2d", "con", "oa1", "oa2", "oa3", "oa4", "ol1", "ol2", "ol3",
+                  "ol4"):
+            f.createVariable(k, "f4", ("nCells",))[:] = np.ones(nc)
+        f.createVariable("edgesOnCell", "i4", ("nCells", "maxEdges"))[:] = np.tile(np.arange(1, me + 1), (nc, 1))
+        f.createVariable("nEdgesOnCell", "i4", ("nCells",))[:] = np.full(nc, me)
+        f.createVariable("coeffs_reconstruct", "f8", ("nCells", "maxEdges", "R3"))[:] = np.full((nc, me, 3), 0.1)
+        f.createVariable("cellTangentPlane", "f8", ("nCells", "TWO", "R3"))[:] = np.tile(np.eye(2, 3), (nc, 1, 1))
+
+
+def test_param_grad_compiled_reads_an_init_without_ice_as_the_forecast_does(tmp_path):
+    """THE BREAKAGE (8 Dec 2026): an init written by MPAS init_atmosphere from a GFS analysis holds qv, qc and qr and no
+    qi; param-grad --reverse compiled stopped in KeyError: 'qi' on the 60 km x1.163842 start before any gradient. An
+    absent qc or qi is taken as zero, as the forecast starts it, and named; one the init holds is read as it is."""
+    from woof.hex.ad.compiled import param_door as pd
+    _mpas_init(tmp_path / "noice.nc", with_ice=False)
+    c = pd.load_start(tmp_path / "noice.nc")
+    assert c["absent_as_zero"] == ["qi"]
+    assert c["qi"].shape == c["qv"].shape == (3, 2) and not c["qi"].any()
+    assert np.allclose(c["qc"], 1e-5)
+    _mpas_init(tmp_path / "ice.nc", with_ice=True)
+    c = pd.load_start(tmp_path / "ice.nc")
+    assert c["absent_as_zero"] == [] and np.allclose(c["qi"], 2e-6)
+    assert pd.subset(c, np.array([1]))["absent_as_zero"] == []
+
 
 def test_param_grad_compiled_runs_before_the_window_route(tmp_path, monkeypatch, opened):
     from woof.hex.ad.compiled import param_door as pd

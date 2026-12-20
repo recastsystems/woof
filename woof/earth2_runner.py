@@ -144,7 +144,7 @@ def scaled_noise(operation, scale):
     0.001 means a thousandth of that field's own variability on every channel.
     Breakage it prevents: SFNO's single member (seed 333) got +-0.001 kg/kg on
     q50, 878 times that channel's normalisation std, and forecast 10-18 m/s
-    winds at Kansas City from a 2.7 m/s calm by +6 h (WOOF run_e6a68e7fcc4ed58f;
+    winds at Kansas City from a 2.7 m/s calm by +6 h (a recorded run;
     the same state unperturbed gives 3.1 m/s against GFS's 4.4 m/s).
     """
     if scale is None:
@@ -643,14 +643,14 @@ def prefetch_initial_conditions(request, input_coords, workers):
     import earth2studio.data as data
     from earth2studio.data import fetch_data
     torch.set_num_threads(workers)
-    source = getattr(data, request["ic_class"])(**request.get("ic_kwargs", {}))
+    source = _whole_open_data_files(getattr(data, request["ic_class"])(**request.get("ic_kwargs", {})))
     tensor, coords = fetch_data(source=source, time=np.array([np.datetime64(request["init"])]),
                                 variable=np.array(input_coords["variable"]),
                                 lead_time=np.array(input_coords["lead_time_ns"], dtype="timedelta64[ns]"),
                                 device=torch.device("cpu"))
     absent = absent_initial_fields(tensor, coords)
     if absent:
-        # Breakage it prevents: WOOF owner canary run_b4dfcfa2b3767fb7 (AIFS from the GFS analysis, 2026-10-26): GFS has
+        # Breakage it prevents: WOOF owner a trial run (AIFS from the GFS analysis, 2026-10-26): GFS has
         # no skt, stl1, stl2, swvl1, swvl2 or tcw, the model ran on NaN inputs and every output field was NaN, found
         # only in preparation as "geopotential_height contains missing/non-finite source values".
         raise ValueError(f"initial-condition source {type(source).__name__} supplies no {', '.join(absent)} at "
@@ -730,7 +730,7 @@ def prepare_loader_inputs(request):
         import earth2studio.data as data
         from earth2studio.data import fetch_data
         torch.set_num_threads(_cpu_count())
-        source = getattr(data, source_class)(**source_kwargs)
+        source = _whole_open_data_files(getattr(data, source_class)(**source_kwargs))
         tensor, _ = fetch_data(source=source, time=np.array([np.datetime64(clock)]),
                                variable=preparation["variables"], device=torch.device("cpu"))
         temporary = path.with_suffix(path.suffix + ".new")
@@ -864,6 +864,368 @@ def annotate_output(store, attributes):
 
 
 
+def _whole_grib(path) -> bool:
+    """Whether ``path`` starts and ends as GRIB messages do: an empty or cut-short download does not."""
+    import os
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4)
+            stream.seek(-4, os.SEEK_END)
+            return head == b"GRIB" and stream.read(4) == b"7777"
+    except OSError:
+        return False
+
+
+def _whole_open_data_files(source):
+    """Keep only whole ECMWF open-data files in Earth2Studio's cache.
+
+    Earth2Studio 0.19.0 has the client write straight to the cache path and takes any file there as the field.
+    Breakage it prevents: a download that timed out on a slow link (2026-12-18T23:37Z) left a zero-byte file, and
+    every later run of that cycle stopped with "OSError: not that many messages in file" until the file was deleted
+    by hand. A download now goes to a name of its own and takes the cache name only when it is whole, and a file an
+    earlier run left cut short is fetched again. A source without that cache (``source`` is the built one) is left
+    as it is.
+    """
+    import os
+    from pathlib import Path
+    owner = next((kind for kind in type(source).__mro__ if "_download_ifs_grib_cached" in vars(kind)), None)
+    if owner is None:
+        return source
+    original = owner._download_ifs_grib_cached
+    if getattr(getattr(original, "_gpuwm_original", original), "_gpuwm_whole", False):
+        return source
+
+    async def download(self, time, lead_time, variable, levtype, level):
+        client = self.client
+        retrieve = client.retrieve
+
+        def whole(request):
+            target = str(request["target"])
+            part = f"{target}.{os.getpid()}.part"
+            try:
+                result = retrieve({**request, "target": part})
+                if not _whole_grib(part):
+                    raise OSError(f"ECMWF open data sent an empty or cut-short file for {variable} ({levtype}) at "
+                                  f"{time:%Y-%m-%dT%H}Z; nothing was kept, run it again")
+                os.replace(part, target)
+            finally:
+                Path(part).unlink(missing_ok=True)
+            return result
+
+        client.retrieve = whole
+        try:
+            path = await original(self, time, lead_time, variable, levtype, level)
+            if not _whole_grib(path):
+                Path(path).unlink()
+                path = await original(self, time, lead_time, variable, levtype, level)
+            return path
+        finally:
+            client.retrieve = retrieve
+
+    download._gpuwm_whole = True
+    owner._download_ifs_grib_cached = download
+    return source
+
+
+def _surface_levtype_requests(names):
+    """Ask ECMWF open data for surface ``names`` with ``levtype=sfc``.
+
+    Earth2Studio 0.19.0's open-data client leaves ``levtype`` out of every
+    request (its NOTE: a soil-level workaround), so a surface parameter that
+    shares its short name with pressure-level messages is matched to every
+    message of that name and the reader takes the first one. Breakage it
+    prevents: surface geopotential ``z`` from IFS 2026-12-08T00Z came back as
+    149,195 to 164,076 m2 s-2 everywhere, the 100 hPa geopotential, and a
+    model taking it as its orography would run on a flat 16 km high Earth.
+    Only the named surface parameters change; other requests are untouched.
+    """
+    from earth2studio.data import ecmwf
+    names = frozenset(names)
+    source = ecmwf._ECMWFOpenDataSource
+    if not names or getattr(source._download_ifs_grib_cached, "_gpuwm_levtype", None) == names:
+        return sorted(names)
+    original = getattr(source._download_ifs_grib_cached, "_gpuwm_original", source._download_ifs_grib_cached)
+
+    async def download(self, time, lead_time, variable, levtype, level):
+        if levtype != "sfc" or variable not in names:
+            return await original(self, time, lead_time, variable, levtype, level)
+        client = self.client
+        retrieve = client.retrieve
+        # retrieve is synchronous: nothing else runs on this client until it returns.
+        client.retrieve = lambda request: retrieve({**request, "levtype": "sfc"})
+        # The cache file name hashes the levels, which a surface request never sends: the marker
+        # keeps a file cached by the unfixed request (the wrong level) from being read back.
+        marked = [*([level] if isinstance(level, str) else list(level)), "levtype=sfc"]
+        try:
+            return await original(self, time, lead_time, variable, levtype, marked)
+        finally:
+            client.retrieve = retrieve
+
+    download._gpuwm_levtype = names
+    download._gpuwm_original = original
+    source._download_ifs_grib_cached = download
+    return sorted(names)
+
+
+class TransformersForecaster:
+    """A Hugging Face transformers weather-forecasting model as an Earth2Studio prognostic.
+
+    Everything model-specific is TABLE DATA from the row's ``transformers`` block:
+    the model and processor classes, the map from the model's long variable names
+    to the Earth-2 short names, the latitude order, the input fields derived from
+    other initial fields, and the lead-zero fill of accumulated outputs. It serves
+    any model with the transformers weather-forecasting API: a processor that turns
+    a physical state into model inputs (``input_variables``, ``static_variables``,
+    ``forcing_variables``, ``pressure_levels``, ``time_step_hours``,
+    ``num_input_timesteps``, ``compute_forcings``, ``sample_noise``) and a model
+    whose ``generate(state, feature_extractor, seconds_since_epoch, num_steps,
+    noise, attention_mask)`` advances it.
+
+    Noise: each member owns a CPU ``torch.Generator`` seeded with its member seed
+    (``set_rng``), and the member's noise is drawn from it once per step exactly
+    as ``generate(generator=...)`` would draw it. A member's output therefore
+    depends only on its seed and inputs: it replays alone, on any card.
+    """
+
+    def __init__(self, spec, package_root):
+        import importlib
+        import torch
+        transformers = importlib.import_module("transformers")
+        self.spec = spec
+        self.package_root = str(package_root)
+        kwargs = dict(spec.get("load_kwargs", {}))
+        if kwargs.get("dtype"):
+            kwargs["dtype"] = getattr(torch, kwargs["dtype"])
+        # Kernels are applied explicitly after the move to the card (to()), never
+        # by the library's own default, so the row decides whether they run.
+        self.use_kernels = bool(kwargs.pop("use_kernels", False))
+        # A row may ask for torch's deterministic algorithms. Breakage it prevents: with the Hub kernels'
+        # default path one 0.25 degree WeatherNext 2 step does not repeat bitwise on the same card and inputs
+        # (0.016 m2 s-2 in geopotential between two identical calls, RTX PRO 6000, 2026-12-18), so a member
+        # replayed alone matched itself inside the ensemble only to rounding. Deterministic mode repeats bitwise
+        # there for about 4% more step time and the same memory.
+        self.deterministic = bool(spec.get("deterministic_algorithms", False))
+        if self.deterministic:
+            torch.use_deterministic_algorithms(True, warn_only=True)
+        self.processor = getattr(transformers, spec["processor_class"]).from_pretrained(self.package_root)
+        self.model = getattr(transformers, spec["model_class"]).from_pretrained(
+            self.package_root, use_kernels=False, **kwargs).eval()
+        processor = self.processor
+        levels = [int(level) for level in processor.pressure_levels]
+        if spec.get("levels_hpa") and [int(level) for level in spec["levels_hpa"]] != levels:
+            raise ValueError(f"{spec['processor_class']} levels {levels} differ from the row's {spec['levels_hpa']}")
+        needed = set(processor.input_variables) - set(processor.forcing_variables)
+        missing = sorted(needed - set(spec["inputs"]))
+        unknown = sorted(set(spec["outputs"]) - set(processor.target_variables))
+        if missing or unknown:
+            # Breakage it prevents: a row whose vocabulary lacks a model input fails deep in the
+            # processor (KeyError) after the initial conditions were fetched.
+            raise ValueError(f"row vocabulary: model inputs without a name {missing}; outputs the model lacks {unknown}")
+        self.levels = levels
+        self.step_hours = int(processor.time_step_hours)
+        self.history = int(processor.num_input_timesteps)
+        self.nlat, self.nlon = int(processor.grid_latitudes), int(processor.grid_longitudes)
+        self.mask = processor.attention_mask
+        self.device = torch.device("cpu")
+        self.seeds = None
+        self.kernels = None
+
+    # -- the vocabulary, from table data ------------------------------------
+    @staticmethod
+    def _expand(template, levels):
+        return [template.format(level=level) for level in levels] if "{level}" in template else [template]
+
+    @classmethod
+    def initial_variables(cls, spec, levels):
+        """The Earth-2 short names the initial-condition source must supply, in a fixed order."""
+        derived = spec.get("derived_inputs", {})
+        names = []
+        for long_name, template in spec["inputs"].items():
+            if template in derived:
+                for step in derived[template]:
+                    names += [step.get("copy")] + [step.get("where", {}).get("field")]
+            else:
+                names += cls._expand(template, levels)
+        return [name for name in dict.fromkeys(names) if name]
+
+    def output_variables(self):
+        return [name for template in self.spec["outputs"].values() for name in self._expand(template, self.levels)]
+
+    @classmethod
+    def coords_for(cls, spec, levels, step_hours, history, nlat, nlon):
+        import numpy as np
+        from collections import OrderedDict
+        lead = np.array([np.timedelta64(-step_hours * k, "h") for k in range(history - 1, -1, -1)])
+        return OrderedDict(batch=np.empty(0), time=np.empty(0), lead_time=lead,
+                           variable=np.array(cls.initial_variables(spec, levels)),
+                           lat=np.linspace(90.0, -90.0, nlat), lon=np.arange(nlon) * (360.0 / nlon))
+
+    @classmethod
+    def input_coords_from_package(cls, spec, package_root):
+        """Input coordinates read from the processor's own config file, without importing the model."""
+        from pathlib import Path
+        config = json.loads((Path(package_root) / "preprocessor_config.json").read_text(encoding="utf-8"))
+        return cls.coords_for(spec, config["pressure_levels"], int(config["time_step_hours"]),
+                              int(config["num_input_timesteps"]), int(config["grid_latitudes"]),
+                              int(config["grid_longitudes"]))
+
+    def input_coords(self):
+        return self.coords_for(self.spec, self.levels, self.step_hours, self.history, self.nlat, self.nlon)
+
+    def output_coords(self, input_coords):
+        import numpy as np
+        coords = input_coords.copy()
+        coords["lead_time"] = input_coords["lead_time"][-1:] + np.timedelta64(self.step_hours, "h")
+        coords["variable"] = np.array(self.output_variables())
+        return coords
+
+    # -- device and noise --------------------------------------------------------
+    def to(self, device):
+        import torch
+        device = torch.device(device)
+        if device == self.device:
+            return self
+        self.model = self.model.to(device)
+        if self.mask is not None:
+            self.mask = self.mask.to(device)
+        self.device = device
+        if self.use_kernels and device.type != "cpu" and self.kernels is None:
+            self.model.set_use_kernels(True)
+            self.kernels = self._kernel_record()
+        return self
+
+    def _kernel_record(self):
+        """The Hub kernel snapshots whose layers replaced the model's forwards."""
+        import inspect
+        paths = set()
+        for module in self.model.modules():
+            try:
+                path = inspect.getsourcefile(type(module).forward)
+                bound = inspect.getsourcefile(module.forward)
+            except (TypeError, AttributeError):
+                continue
+            for candidate in (path, bound):
+                if candidate and "/build/" in candidate.replace("\\", "/"):
+                    paths.add(candidate.replace("\\", "/").split("/build/")[0])
+        return sorted(paths)
+
+    def set_rng(self, seed, reset=True):
+        self.seeds = [int(seed)]
+
+    # -- state conversion ------------------------------------------------------
+    def _derive(self, fields, recipe):
+        import torch
+        out = None
+        for step in recipe:
+            if "copy" in step:
+                out = fields[step["copy"]].clone()
+                continue
+            condition = step["where"]
+            field = fields[condition["field"]]
+            mask = {">": torch.gt, ">=": torch.ge, "<": torch.lt, "<=": torch.le}[condition["op"]](
+                field, float(condition["value"]))
+            value = float("nan") if step["set"] == "nan" else float(step["set"])
+            out = torch.where(mask, torch.full_like(out, value), out)
+        return out
+
+    def _fields(self, x, variables):
+        """Short-name fields [rows, history, lat, lon] in the model's latitude order."""
+        if self.spec.get("latitude_order", "descending") == "ascending":
+            x = x.flip(-2)
+        return {name: x[:, :, index] for index, name in enumerate(variables)}
+
+    def _state(self, fields):
+        import torch
+        processor = self.processor
+        derived = self.spec.get("derived_inputs", {})
+        fields = dict(fields)
+        for name, recipe in derived.items():
+            fields[name] = self._derive(fields, recipe)
+        state = {}
+        for long_name, template in self.spec["inputs"].items():
+            names = self._expand(template, self.levels)
+            if long_name in processor.static_variables:
+                state[long_name] = fields[names[0]][0, -1]
+            elif "{level}" in template:
+                state[long_name] = torch.stack([fields[name] for name in names], dim=2)
+            else:
+                state[long_name] = fields[names[0]]
+        return state, fields
+
+    def _frame(self, forecast, rows):
+        """Model output (long names) to [rows, variables, lat, lon] in Earth-2 latitude order."""
+        import torch
+        channels = []
+        for long_name, template in self.spec["outputs"].items():
+            values = forecast[long_name]
+            channels += list(values.unbind(1)) if "{level}" in template else [values]
+        frame = torch.stack(channels, dim=1).float()
+        if self.spec.get("latitude_order", "descending") == "ascending":
+            frame = frame.flip(-2)
+        return frame
+
+    def create_iterator(self, x, coords):
+        import numpy as np
+        import torch
+        dims = list(coords)
+        lead_axis = dims.index("lead_time")
+        leading = x.shape[:dims.index("time")]
+        times = coords["time"]
+        rows = int(np.prod(leading, dtype=np.int64)) * len(times)
+        flat = x.reshape(rows, *x.shape[lead_axis:])
+        members = int(np.prod(leading, dtype=np.int64))
+        if self.seeds is None or len(self.seeds) != members:
+            # Breakage it prevents: rows without a seed of their own would share one noise
+            # stream, and the ensemble would be one member written several times.
+            raise ValueError(f"{members} ensemble rows need one member seed each (set_rng); have {self.seeds}")
+        generators = [torch.Generator().manual_seed(self.seeds[row // len(times)]) for row in range(rows)]
+        init = np.array([np.datetime64(times[row % len(times)], "s").astype(np.int64) for row in range(rows)])
+        fields = self._fields(flat.to(self.device, torch.float32), list(coords["variable"]))
+        state, fields = self._state(fields)
+        processor = self.processor
+        conditioning = init[:, None] - self.step_hours * 3600 * np.arange(self.history - 1, -1, -1)
+        state.update(processor.compute_forcings(conditioning))
+        out_coords = coords.copy()
+        out_coords["lead_time"] = coords["lead_time"][-1:]
+        out_coords["variable"] = np.array(self.output_variables())
+        # Lead zero: the analysis itself; outputs the analysis lacks take the row's lead-zero fill.
+        fill = self.spec.get("lead_zero_fill", {})
+        analysis = {}
+        for long_name, template in self.spec["outputs"].items():
+            names = self._expand(template, self.levels)
+            if long_name in state and long_name not in processor.static_variables:
+                analysis[long_name] = state[long_name][:, -1]
+            else:
+                value = fill.get(template)
+                if value is None:
+                    raise ValueError(f"output {long_name} is not an input and the row declares no lead_zero_fill")
+                analysis[long_name] = torch.full((rows, self.nlat, self.nlon), float(value), device=self.device)
+        frame = self._frame(analysis, rows)
+        yield frame.reshape(*leading, len(times), 1, *frame.shape[1:]), out_coords.copy()
+        valid = torch.as_tensor(init + self.step_hours * 3600)
+        step = 0
+        while True:
+            step += 1
+            noise = torch.cat([processor.sample_noise(1, generator=generator, device=self.device)
+                               for generator in generators])[None]
+            with torch.no_grad():
+                result = self.model.generate(state=state, feature_extractor=processor, seconds_since_epoch=valid,
+                                             num_steps=1, noise=noise, attention_mask=self.mask)
+            state, valid = result.state, result.valid_time
+            frame = self._frame(result.forecasts[0], rows)
+            del result
+            out_coords["lead_time"] = coords["lead_time"][-1:] + np.timedelta64(self.step_hours * step, "h")
+            yield frame.reshape(*leading, len(times), 1, *frame.shape[1:]), out_coords.copy()
+
+    def identity(self):
+        from importlib.metadata import version
+        return dict(runtime="transformers", transformers=version("transformers"),
+                    model_class=self.spec["model_class"], processor_class=self.spec["processor_class"],
+                    dtype=str(self.model.dtype), attention=getattr(self.model.config, "_attn_implementation", None),
+                    use_kernels=self.use_kernels, kernels=self.kernels,
+                    deterministic_algorithms=self.deterministic)
+
+
 def _frame_worker_init():
     # Run before task unpickling imports numpy: all cores belong to the
     # process pool, rather than to a BLAS pool inside every writer.
@@ -988,6 +1350,10 @@ def main(argv) -> int:
     request = json.loads(Path(argv[2] if prepare_only else argv[1]).read_text(encoding="utf-8"))
     if version("earth2studio") != request["pinned_version"]:
         raise ValueError("Earth2Studio version differs from the pinned runtime table")
+    pinned = (request.get("transformers") or {}).get("pinned_version")
+    if pinned and version("transformers") != pinned:
+        # The model's code ships inside transformers: another release is another model implementation.
+        raise ValueError(f"transformers {version('transformers')} differs from the row's pinned {pinned}")
     # Configure allocation before importing Torch or initializing CUDA.
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     workers = _cpu_count()
@@ -1021,6 +1387,18 @@ def main(argv) -> int:
                 constructed = build_constructed(request, loader_inputs, kwargs, workers)
                 staged("model_construct_cpu", begin, f"{workers} CPU threads"
                        + (", constructed-model cache" if constructed["cache_hit"] else ""))
+        if request.get("transformers"):
+            # A transformers row builds in seconds on the card; its CPU stage is the
+            # initial conditions, whose fields the row's vocabulary names.
+            _surface_levtype_requests(request["transformers"].get("ic_surface_levtype", ()))
+            coords = TransformersForecaster.input_coords_from_package(request["transformers"],
+                                                                      request["package_root"])
+            begin = time.perf_counter()
+            initial = prefetch_initial_conditions(request, dict(
+                variable=[str(value) for value in coords["variable"]],
+                lead_time_ns=[int(value) for value in coords["lead_time"].astype("timedelta64[ns]").astype("int64")]),
+                workers)
+            staged("initial_conditions", begin, f"{workers} CPU threads / network")
         if constructed is not None:
             begin = time.perf_counter()
             initial = prefetch_initial_conditions(request, constructed["input_coords"], workers)
@@ -1067,8 +1445,10 @@ def main(argv) -> int:
             record["parent_stage"] = parent
         stages.append(record)
     io = None
+    transformers_spec = request.get("transformers")
+    weight_hashes = None
     try:
-        model_class = getattr(px, request["model_class"])
+        model_class = None if transformers_spec else getattr(px, request["model_class"])
         kwargs = {key: seed if value == "$seed" else value
                   for key, value in request.get("loader_kwargs", {}).items()}
         waiting = time.perf_counter()
@@ -1078,25 +1458,39 @@ def main(argv) -> int:
             loader_inputs = prepare_loader_inputs(request)
             stage("loader_input_prepare", preparing, f"{workers} CPU threads / network", "model_load")
             constructing = time.perf_counter()
-            # The CPU stage (fetch --prepare-only) built this model already
-            # when its identity matches; otherwise construct it here.
-            model, constructed = load_constructed(
-                request, constructed_identity(request, loader_inputs, kwargs), audit)
-            if model is not None:
-                stage("model_construct_cached", constructing,
-                      f"{workers} CPU threads, constructed-model cache", "model_load")
-                _progress(clock, f"constructed model loaded from cache in {time.perf_counter() - constructing:.1f}s")
-            else:
-                _progress(clock, f"constructing {request['model_class']} ({build_threads} host threads"
-                                 + (", GPU basis" if disco_on_gpu else "") + ")")
-                torch.set_num_threads(build_threads)
-                try:
-                    model = model_class.load_model(_package(request, model_class), **kwargs)
-                finally:
-                    torch.set_num_threads(workers)
-                constructed = dict(cache_hit=False)
+            if transformers_spec:
+                # The row's files, hashed beside the run and checked against the row at the end.
+                from concurrent.futures import ThreadPoolExecutor
+                hasher = ThreadPoolExecutor(max_workers=min(4, workers))
+                weight_hashes = [(item, hasher.submit(_sha256, Path(request["package_root"]) / item["path"]))
+                                 for item in (request.get("expected_weights") or {}).get("files", ())]
+                hasher.shutdown(wait=False)
+                _surface_levtype_requests(transformers_spec.get("ic_surface_levtype", ()))
+                _progress(clock, f"loading {transformers_spec['model_class']} from {request['package_root']}")
+                model = TransformersForecaster(transformers_spec, request["package_root"])
+                constructed = dict(cache_hit=False, runtime="transformers")
                 stage("model_construct", constructing, f"{workers} CPU threads", "model_load")
                 _progress(clock, f"constructed in {time.perf_counter() - constructing:.1f}s")
+            else:
+                # The CPU stage (fetch --prepare-only) built this model already
+                # when its identity matches; otherwise construct it here.
+                model, constructed = load_constructed(
+                    request, constructed_identity(request, loader_inputs, kwargs), audit)
+                if model is not None:
+                    stage("model_construct_cached", constructing,
+                          f"{workers} CPU threads, constructed-model cache", "model_load")
+                    _progress(clock, f"constructed model loaded from cache in {time.perf_counter() - constructing:.1f}s")
+                else:
+                    _progress(clock, f"constructing {request['model_class']} ({build_threads} host threads"
+                                     + (", GPU basis" if disco_on_gpu else "") + ")")
+                    torch.set_num_threads(build_threads)
+                    try:
+                        model = model_class.load_model(_package(request, model_class), **kwargs)
+                    finally:
+                        torch.set_num_threads(workers)
+                    constructed = dict(cache_hit=False)
+                    stage("model_construct", constructing, f"{workers} CPU threads", "model_load")
+                    _progress(clock, f"constructed in {time.perf_counter() - constructing:.1f}s")
         for call in request.get("model_calls", []):
             kwargs = {key: seed if value == "$seed" else value
                       for key, value in call.get("kwargs", {}).items()}
@@ -1106,7 +1500,7 @@ def main(argv) -> int:
         stage("model_load", started, f"{build_threads} threads" + (" + GPU basis" if disco_on_gpu else "")
               + " / network")
         _progress(clock, f"model on cuda; model_load {loaded - started:.1f}s")
-        source = getattr(data, request["ic_class"])(**request.get("ic_kwargs", {}))
+        source = _whole_open_data_files(getattr(data, request["ic_class"])(**request.get("ic_kwargs", {})))
         output_coords = OrderedDict()
         area = request.get("area")
         # Use the model's declared output grid, including 720-row or regional
@@ -1194,6 +1588,12 @@ def main(argv) -> int:
                 cleanup_errors.append(error)
         try:
             assets = audit.finish()
+            for item, future in weight_hashes or ():
+                asset = dict(future.result(), root=request["package_root"], asset=item["path"],
+                             revision=(request.get("expected_weights") or {}).get("revision"))
+                if item.get("sha256") and asset["sha256"] != item["sha256"]:
+                    raise ValueError(f"Weight sha256 differs from the model row: {item['path']}")
+                assets.append(asset)
             Path(request["output"]).with_suffix(".weights.json").write_text(
                 json.dumps(assets, indent=2) + "\n", encoding="utf-8")
         except Exception as error:
@@ -1228,6 +1628,7 @@ def main(argv) -> int:
         **{key: round(value, 3) for key, value in timings.items()},
         "loader_inputs": loader_inputs, "constructed_model": constructed,
         "weight_cache": request["weight_cache"], "weights": assets,
+        **({"transformers": model.identity()} if transformers_spec else {}),
     }), flush=True)
     return 0
 

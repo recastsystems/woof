@@ -161,14 +161,23 @@ def test_fetch_publication_does_not_replace_concurrent_output(tmp_path, monkeypa
 
 def test_fetch_rejects_silent_http_truncation(tmp_path, monkeypatch):
     from io import BytesIO
+    from woof.hex import net_retry
     destination = tmp_path / "source.nc"
-    stream = BytesIO(b"short body")
-    stream.headers = {"Content-Length": "100"}
-    stream.status = 200
+    tries = []
+
+    def short(*args, **kwargs):
+        # Each try is cut again: the body is fetched again (woof.hex.net_retry), then refused after the last try.
+        tries.append(1)
+        stream = BytesIO(b"short body")
+        stream.headers = {"Content-Length": "100"}
+        stream.status = 200
+        return stream
+    monkeypatch.setattr(net_retry, "_sleep", lambda seconds: None)
     monkeypatch.setattr(source, "discover", lambda *a: "https://example.test/source.nc")
-    monkeypatch.setattr(source, "urlopen", lambda *a, **kw: stream)
+    monkeypatch.setattr(source, "urlopen", short)
     with pytest.raises(ValueError, match="truncated chemistry response"):
         source.fetch({"id": "arbitrary"}, 0, destination)
+    assert len(tries) == net_retry.ATTEMPTS
     assert not destination.exists()
     assert not (tmp_path / "source.nc.part").exists()
     assert json.loads((tmp_path / "deleted-files.jsonl").read_text())["bytes"] == 10

@@ -69,6 +69,8 @@ fn sample_projected_opts() -> RenderOpts {
         streamlines: Vec::new(),
         presentation: RenderPresentation::for_mode(ProductVisualMode::FilledMeteorology),
         empty_note: None,
+        line_key: Vec::new(),
+        member_plan: None,
     }
 }
 
@@ -139,7 +141,7 @@ fn colorbar_units_preserve_map_ticks_and_complete_glyphs() {
         // on an unconstrained canvas. Matching the coverage count also catches
         // a label clipped at an image edge, even if it missed all old ink.
         let layout = compute_effective_layout(width, height, true, has_title || has_subtitle,
-            opts.presentation, opts.chrome_scale, false);
+            opts.presentation, opts.chrome_scale, false, None);
         let mut reference = RgbaImage::from_pixel(400, 100, canvas);
         text::draw_text_with_factor(&mut reference, units, 32, 32,
             opts.presentation.colorbar.label_color, layout.text_scale, layout.label_factor);
@@ -303,11 +305,13 @@ fn supersample_scaling_expands_overlay_dimensions() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(1),
-        major_width: Some(3),
+        major_width: Some(3), rules: None, spans_km: Vec::new(),
     }];
     opts.barbs = vec![BarbOverlay {
         direction_projection: None,
+        latitude_deg: None,
         direction_arrows: false,
+        quiver: None,
         u: vec![10.0, 10.0, 10.0, 10.0],
         v: vec![0.0, 0.0, 0.0, 0.0],
         ny: 2,
@@ -598,7 +602,7 @@ fn bucketed_contours_match_legacy_for_sorted_levels() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     };
 
     let mut legacy = blank_test_image();
@@ -641,7 +645,7 @@ fn bucketed_contours_match_legacy_with_nan_corner() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     };
 
     let mut legacy = blank_test_image();
@@ -727,7 +731,7 @@ fn contour_labels_only_use_major_levels_when_configured() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(2),
-        major_width: Some(2),
+        major_width: Some(2), rules: None, spans_km: Vec::new(),
     };
 
     assert!(contour_level_gets_label(&overlay, 0));
@@ -749,7 +753,7 @@ fn contour_stroke_supports_major_width_and_dashes() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: Some(2),
-        major_width: Some(3),
+        major_width: Some(3), rules: None, spans_km: Vec::new(),
     };
     assert_eq!(contour_level_width(&overlay, 0), 3);
     assert_eq!(contour_level_width(&overlay, 1), 1);
@@ -766,6 +770,7 @@ fn contour_stroke_supports_major_width_and_dashes() {
         Rgba::BLACK,
         1,
         crate::request::ContourLinePattern::Solid,
+        (0, 0, 79, 79),
     );
     draw_contour_stroke(
         &mut dashed,
@@ -776,6 +781,7 @@ fn contour_stroke_supports_major_width_and_dashes() {
         Rgba::BLACK,
         1,
         crate::request::ContourLinePattern::Dashed,
+        (0, 0, 79, 79),
     );
     let solid_pixels = solid
         .pixels()
@@ -877,6 +883,7 @@ fn domain_frame_layout_reserves_space_for_legend_labels() {
         RenderPresentation::for_mode(ProductVisualMode::OverlayAnalysis),
         ChromeScale::Fixed(1.0),
         true,
+        None,
     );
 
     let label_top = layout.cbar_y.saturating_sub(layout.label_gap);
@@ -992,7 +999,7 @@ fn trim_vertical_canvas_whitespace_crops_outer_blank_rows() {
 
 #[test]
 fn centring_on_the_plot_rows_ignores_header_width() {
-    // WOOF run_de0c75975bb17140 (2026-11-10): a quarter-hour frame's header ("+001:15 | Valid 12/18 13:15Z") is
+    // a recorded run (2026-11-10): a quarter-hour frame's header ("+001:15 | Valid 12/18 13:15Z") is
     // longer than the hourly one's ("F001 | Valid 12/18 13Z"); centred on all the ink, its map moved 23 px further
     // and a 15-minute animation jumped.  Centred on the plot rows, both maps land in the same columns.
     let bg = RenderPresentation::for_mode(ProductVisualMode::FilledMeteorology).canvas_background;
@@ -1082,7 +1089,7 @@ fn bucketed_contours_match_legacy_when_projected_corner_is_missing() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     };
     let pixel_points = vec![
         Some((0.0, 0.0)),
@@ -1131,7 +1138,7 @@ fn contour_cells_reject_projected_seam_jumps() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     };
     let pixel_points = vec![
         Some((0.0, 0.0)),
@@ -1167,7 +1174,33 @@ fn isobar_cell_overlay(data: Vec<f64>, nx: usize, ny: usize, levels: Vec<f64>) -
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
+    }
+}
+
+/// On a zoomed map the edge cells reach past the view; their isobars, solid or dashed, end at the map box.
+#[test]
+fn isobars_of_cells_past_the_view_end_at_the_map_box() {
+    let layout = Layout { map_x: 20, map_y: 20, map_w: 40, map_h: 40, ..contour_test_layout() };
+    // Three by three cells of 30 px on a 40 px map, from 25 px left of and above it to 25 px past it.
+    let at = |k: usize| k as f32 * 30.0 - 25.0;
+    let points: Vec<Option<(f32, f32)>> = (0..16).map(|k| Some((at(k % 4), at(k / 4)))).collect();
+    for pattern in [crate::request::ContourLinePattern::Solid, crate::request::ContourLinePattern::Dashed] {
+        for along_x in [true, false] {
+            let data = (0..16).map(|k| if along_x { k % 4 } else { k / 4 } as f64).collect();
+            let overlay = ContourOverlay { pattern, ..isobar_cell_overlay(data, 4, 4, vec![1.3, 1.7]) };
+            let mut img = RgbaImage::from_pixel(80, 80, image::Rgba([255, 255, 255, 255]));
+            draw_contours(&mut img, &layout, &overlay, Some(&points), None, &mut ContourLabelPlacer::default());
+            let inked: Vec<(u32, u32)> =
+                img.enumerate_pixels().filter(|(_, _, p)| p.0 != [255, 255, 255, 255]).map(|(x, y, _)| (x, y)).collect();
+            let inside = |v: u32| (20..60).contains(&v);
+            assert!(inked.len() > 40, "{pattern:?}: only {} pixels drawn", inked.len());
+            let out = inked.iter().filter(|(x, y)| !inside(*x) || !inside(*y)).count();
+            assert_eq!(out, 0, "{pattern:?}: {out} pixels outside the map box");
+            let reach = |v: fn(&(u32, u32)) -> u32| (inked.iter().map(v).min().unwrap(), inked.iter().map(v).max().unwrap());
+            let (lo, hi) = if along_x { reach(|p| p.1) } else { reach(|p| p.0) };
+            assert!(lo < 32 && hi > 48, "{pattern:?}: the lines stop short of the frame ({lo} to {hi})");
+        }
     }
 }
 
@@ -1528,7 +1561,9 @@ fn render_to_png_suppresses_barbs_when_overlay_data_is_nan() {
     opts.title = None;
     opts.barbs = vec![BarbOverlay {
         direction_projection: None,
+        latitude_deg: None,
         direction_arrows: false,
+        quiver: None,
         u: vec![f32::NAN; 4],
         v: vec![f32::NAN; 4],
         ny: 2,
@@ -1584,7 +1619,7 @@ fn render_to_png_suppresses_contours_when_overlay_data_is_nan() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     }];
 
     let data = [0.5f64; 4];
@@ -1956,13 +1991,12 @@ fn resampled_lat_lon_domain_frame_holds_every_drawn_row() {
 
     let covered = covered_pixel_bounds(&grid, &pixels, map_w, map_h);
 
-    // The mechanism, pinned so it cannot come back by accident: asked to
-    // INSCRIBE, the same coverage yields a band a fraction of the domain
-    // tall.  This is the arm that shipped, and what it drops is model
-    // data that `clear_outside` then erases.
-    let inscribed =
-        compute_projected_domain_frame_rect(frame, &grid, &pixels, map_w, map_h, 0, true)
-            .expect("a covered domain has a frame");
+    // The mechanism, pinned so it cannot come back by accident: the
+    // rectangle INSCRIBED in the same coverage is a band a fraction of the
+    // domain tall.  This is what shipped, and what it drops is model data
+    // that `clear_outside` then erases.
+    let mask = crate::rasterize::rasterize_projected_coverage_mask(grid.ny, grid.nx, &pixels, map_w, map_h);
+    let inscribed = inner_rect_from_coverage(&mask, frame.inset_px).expect("a covered domain has a frame");
     assert!(
         inscribed.height() * 2 < covered.height(),
         "the inscribed rectangle of a curved footprint is a band: {} of \
@@ -1986,6 +2020,48 @@ fn resampled_lat_lon_domain_frame_holds_every_drawn_row() {
         rect.height(),
         covered.height()
     );
+    // A grid that is not resampled but is as curved on the map it is drawn
+    // on (a Lambert grid in degrees, as `--cf` draws it) has the same frame.
+    assert_eq!(
+        compute_projected_domain_frame_rect(frame, &grid, &pixels, map_w, map_h, 0, true),
+        Some(rect)
+    );
+}
+
+/// A footprint that leans a little keeps the rectangle inside it: its
+/// slanted sides are trimmed off the frame as they always were.  One that
+/// leans until the rectangle would drop more than a tenth of it is framed whole.
+#[test]
+fn a_slightly_leaning_footprint_keeps_its_inscribed_frame_and_a_turned_one_is_framed_whole() {
+    let (map_w, map_h) = (900u32, 900u32);
+    let (nx, ny) = (61usize, 61usize);
+    let frame = DomainFrame { inset_px: 2, source: DomainFrameSource::ProjectedGrid, ..DomainFrame::map_viewport_default() };
+    let framed = |turn: f64| {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for j in 0..ny {
+            for i in 0..nx {
+                let (a, b) = (i as f64 / 60.0 - 0.5, j as f64 / 60.0 - 0.5);
+                x.push(a * cos - b * sin);
+                y.push(a * sin + b * cos);
+            }
+        }
+        let extent = MapExtent { x_min: -0.75, x_max: 0.75, y_min: -0.75, y_max: 0.75 };
+        let pixels: Vec<_> = x.iter().zip(&y)
+            .map(|(&px, &py)| extent.to_pixel(px, py, map_w, map_h).map(|(a, b)| (a as f32, b as f32)))
+            .collect();
+        let grid = ProjectedGrid { x, y, ny, nx };
+        let covered = covered_pixel_bounds(&grid, &pixels, map_w, map_h);
+        let mask = crate::rasterize::rasterize_projected_coverage_mask(ny, nx, &pixels, map_w, map_h);
+        let rect = compute_projected_domain_frame_rect(frame, &grid, &pixels, map_w, map_h, 0, true).expect("a frame");
+        (rect, inner_rect_from_coverage(&mask, 2), inset_rect(covered, 2).expect("inset fits"))
+    };
+    let (rect, inner, whole) = framed(1.0);
+    assert_eq!(Some(rect), inner);
+    assert_ne!(rect, whole);
+    let (rect, inner, whole) = framed(12.0);
+    assert_eq!(rect, whole);
+    assert_ne!(Some(rect), inner);
 }
 
 #[test]
@@ -2432,7 +2508,7 @@ fn dense_contour_overlay(nx: usize, ny: usize) -> ContourOverlay {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     }
 }
 
@@ -2460,6 +2536,40 @@ fn contour_labels_draw_on_a_grid_whose_cells_are_under_a_pixel() {
         std::fs::create_dir_all(&folder).unwrap();
         placer.draw(&mut img);
         img.save(folder.join("dense-grid-contour-labels.png")).unwrap();
+    }
+}
+
+#[test]
+fn a_line_under_a_label_does_not_show_above_its_decimal_point() {
+    // 142.5 read as 142:5: the line the label stands on showed through the halo's hole above the point.
+    for (value, size_factor) in [("142.5", 1.0_f32), ("152.25", 1.0), ("1032.5", 1.2), ("-0.5", 1.0)] {
+        let width = text::text_width_with_factor(value, 1, size_factor) as i32;
+        let height = text::regular_line_height_with_factor(1, size_factor) as i32;
+        let paint = |line: bool| {
+            let mut img = RgbaImage::from_pixel(width as u32 + 20, height as u32 + 20, Rgba::WHITE.to_image_rgba());
+            if line {
+                for y in 10..10 + height {
+                    for x in 0..img.width() {
+                        img.put_pixel(x, y as u32, Rgba::new(200, 0, 0).to_image_rgba());
+                    }
+                }
+            }
+            draw_text_halo(&mut img, value, 10, 10, Rgba::BLACK, Rgba::WHITE, 1, 1, size_factor, false);
+            img
+        };
+        let (plain, crossed) = (paint(false), paint(true));
+        let point = value.find('.').unwrap();
+        let from = text::text_width_with_factor(&value[..point], 1, size_factor) as i32 + 10;
+        let to = text::text_width_with_factor(&value[..=point], 1, size_factor) as i32 + 10;
+        // The rows the digits fill, from the ink itself.
+        let inked: Vec<u32> =
+            (0..plain.height()).filter(|&y| (0..plain.width()).any(|x| plain.get_pixel(x, y).0[0] < 128)).collect();
+        for y in inked[0]..=inked[inked.len() - 1] {
+            for x in from as u32..to as u32 {
+                let pixel = crossed.get_pixel(x, y).0;
+                assert!(pixel[0].abs_diff(pixel[1]) < 24, "{value}: the line shows at {x},{y}: {pixel:?}");
+            }
+        }
     }
 }
 
@@ -2591,11 +2701,13 @@ fn overlays_with_no_values_leave_the_empty_note_in_place() {
         show_extrema: false,
         pattern: crate::request::ContourLinePattern::Solid,
         major_every: None,
-        major_width: None,
+        major_width: None, rules: None, spans_km: Vec::new(),
     };
     let barbs = |u: Vec<f32>| BarbOverlay {
         direction_projection: None,
+        latitude_deg: None,
         direction_arrows: false,
+        quiver: None,
         v: vec![0.0; u.len()],
         u,
         ny: 2,
@@ -2659,7 +2771,9 @@ fn barb_glyph_stays_inside_its_own_data() {
     let plain = render_to_image(&data, ny, nx, &opts);
     opts.barbs = vec![BarbOverlay {
         direction_projection: None,
+        latitude_deg: None,
         direction_arrows: false,
+        quiver: None,
         u,
         v,
         ny,
@@ -2714,7 +2828,9 @@ fn barb_glyph_stays_inside_the_projected_footprint() {
     }
     let overlay = |u: f32, v: f32| BarbOverlay {
         direction_projection: None,
+        latitude_deg: None,
         direction_arrows: false,
+        quiver: None,
         u: vec![u],
         v: vec![v],
         ny: 1,
@@ -2760,4 +2876,743 @@ fn barb_glyph_stays_inside_the_projected_footprint() {
     let mut img = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
     draw_barbs(&mut img, &layout, &overlay(0.0, -30.0), Some(&anchor), Some(&footprint), None);
     assert_eq!(drawn_above_edge(&img), 0, "a barb glyph crossed the clip mask's edge");
+}
+
+#[test]
+fn a_fitted_source_line_leaves_the_metadata_whole_on_a_tall_map() {
+    // 12 Dec 2026: a tall hex region map (1400 x 1000, the colour bar beside the frame) whose source line was
+    // fitted kept its metadata only to "Valid 12/12 09Z...", and lost the model's name and the grid spacing the
+    // site's label reader looks for. The fitted header spans the canvas's whole header row above the map: the title
+    // and the metadata whole on their rows, the source line's start beside the title and its credit beside the
+    // metadata, all inside the top 130 rows the reader looks at.
+    let left = "Init 12/12 06Z | F003 | Valid 12/12 09Z | hex | render grid 3.01 km";
+    let mut opts = operational_header_opts(1400, 1000, left, true);
+    opts.title = Some("Composite Reflectivity / UH (Region 3 km) incl. parameterised convection".into());
+    opts.subtitle_right = Some("Init ICON 2026-12-12 06Z \u{b7} Deutscher Wetterdienst, modified".into());
+    let base = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+    let left_x = base.map_w.saturating_sub(330) / 2;
+    let rect = LocalRect { min_x: left_x, max_x: left_x + 330, min_y: 0, max_y: base.map_h.saturating_sub(1) };
+    // As render_to_image_profile draws it: once, then again on the taller canvas the header asked for, everything
+    // under the header moved down by the growth.
+    let draw = |shift: u32| {
+        let mut opts = opts.clone();
+        let mut layout = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+        opts.height += shift;
+        layout.map_y += shift;
+        layout.cbar_y += shift;
+        layout.title_y += shift;
+        layout.subtitle_y += shift;
+        let mut img = RgbaImage::from_pixel(opts.width, opts.height, Rgba::WHITE.to_image_rgba());
+        HEADER_SHIFT.with(|cell| cell.set(shift));
+        HEADER_NEED.with(|need| need.set(0));
+        draw_chrome_and_colorbar(&mut img, &layout, &opts, None, Some(rect), None, false, true);
+        HEADER_SHIFT.with(|cell| cell.set(0));
+        (img, layout, opts, HEADER_NEED.with(|need| need.replace(0)))
+    };
+    let mut shift = 0;
+    let (img, layout, opts) = loop {
+        let (img, layout, grown, need) = draw(shift);
+        if need <= shift {
+            break (img, layout, grown);
+        }
+        shift = need;
+    };
+    assert!(shift > 0, "the header asks for a taller canvas");
+    let ((chrome_left, chrome_right, _), (title_y, subtitle_y)) = header_anchor(&layout, &opts, Some(rect));
+    let scale = layout.text_scale;
+    let wide_right = chrome_right.max(layout.map_x + layout.map_w);
+    let top = base.title_y;
+    let meta_y = top + (subtitle_y - title_y).max(text::bold_line_height(scale) + 2 * scale);
+    assert!(meta_y + text::regular_line_height(scale) < 130, "inside the rows the label reader looks at");
+    assert!(
+        shows_text_at(&img, &opts, &layout, left, chrome_left, meta_y),
+        "the whole metadata, model and grid spacing included, must be drawn"
+    );
+    let right_at = |text: &str, y: u32| {
+        let width = measure_text_width_with_factor(text, scale, layout.label_factor, false);
+        ((wide_right - width).saturating_sub(4)..=(wide_right - width + 4)).any(|x| shows_text_at(&img, &opts, &layout, text, x, y))
+    };
+    let below = text::bold_line_height(scale) - text::regular_line_height(scale);
+    assert!(right_at("Init ICON 2026-12-12 06Z", top + below), "the start, whole, beside the title");
+    assert!(right_at("Deutscher Wetterdienst, modified", meta_y), "the credit, whole, beside the metadata");
+}
+
+#[test]
+fn a_licence_credit_is_drawn_whole_on_a_tall_domains_fixed_canvas() {
+    // 12 Dec 2026: a tall domain's hub-height maps (1200 x 900, the colour bar beside the frame) end their
+    // header at the frame's right edge, and the source label had half of that row: an ERA5 or GEM licence credit was
+    // drawn "Data Source: Environment and Climate ...". It is drawn whole, at its usual size, on one of the header's
+    // rows, clear of the colour bar's units and inside the top 130 rows a site's label reader looks at.
+    for credit in [
+        "Data Source: Environment and Climate Change Canada",
+        "Contains modified Copernicus C3S information 2025",
+    ] {
+        let mut opts = operational_header_opts(1200, 900, "Init 12/12 06Z | F001 | WOOF", true);
+        opts.subtitle_right = Some(credit.into());
+        let base = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+        let left_x = base.map_w.saturating_sub(310) / 2;
+        let rect = LocalRect { min_x: left_x, max_x: left_x + 310, min_y: 0, max_y: base.map_h.saturating_sub(1) };
+        // As render_to_image_profile draws it: again on the taller canvas a fitted header asks for.
+        let draw = |shift: u32| {
+            let mut opts = opts.clone();
+            let mut layout = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+            opts.height += shift;
+            layout.map_y += shift;
+            layout.cbar_y += shift;
+            layout.title_y += shift;
+            layout.subtitle_y += shift;
+            let mut img = RgbaImage::from_pixel(opts.width, opts.height, Rgba::WHITE.to_image_rgba());
+            HEADER_SHIFT.with(|cell| cell.set(shift));
+            HEADER_NEED.with(|need| need.set(0));
+            draw_chrome_and_colorbar(&mut img, &layout, &opts, None, Some(rect), None, false, true);
+            HEADER_SHIFT.with(|cell| cell.set(0));
+            (img, layout, opts, HEADER_NEED.with(|need| need.replace(0)))
+        };
+        let mut shift = 0;
+        let (img, layout, opts) = loop {
+            let (img, layout, grown, need) = draw(shift);
+            if need <= shift {
+                break (img, layout, grown);
+            }
+            shift = need;
+        };
+        let ((_, chrome_right, _), (title_row, row)) = header_anchor(&layout, &opts, Some(rect));
+        let scale = layout.text_scale;
+        let wide_right = chrome_right.max(layout.map_x + layout.map_w);
+        let top = title_row.saturating_sub(shift).max(base.title_y);
+        let title_step = row.saturating_sub(title_row).max(text::bold_line_height(scale) + 2 * scale);
+        let row_step = text::regular_line_height(scale) + 2 * scale;
+        let below = text::bold_line_height(scale).saturating_sub(text::regular_line_height(scale));
+        // A credit the header draws whole ends at the frame (on the subtitle row, or beside the title); a fitted one at
+        // the end of the canvas's header row.
+        let rows = [row, title_row + below, top + below, top + title_step, top + title_step + row_step,
+                    top + title_step + 2 * row_step];
+        let width = measure_text_width_with_factor(credit, scale, layout.label_factor, false);
+        let whole = rows.iter().filter(|&&y| y + text::regular_line_height(scale) < 130).any(|&y| {
+            [chrome_right, wide_right].iter().any(|&right| {
+                ((right - width).saturating_sub(4)..=(right - width + 4))
+                    .any(|x| shows_text_at(&img, &opts, &layout, credit, x, y))
+            })
+        });
+        assert!(whole, "{credit:?} must be drawn whole on a header row");
+    }
+}
+
+#[test]
+fn a_fitted_header_never_touches_the_colour_bar_or_its_unit() {
+    // 12 Dec 2026: a fitted header spans the canvas's whole header row, past a narrow frame and over the colour bar's
+    // column. At every canvas size a site draws, from a phone-width 480 x 360 to 1920 x 1080, for narrow, middling and
+    // letterboxed wide frames, no pixel of the header's text lies on or within 2 px of the colour bar, its ticks and
+    // tick labels, its unit label or the frame. The header, the unit and the rest are each drawn alone on the same
+    // grown canvas and their ink compared.
+    let labels = [
+        "Init ICON 2026-12-12 06Z \u{b7} Deutscher Wetterdienst, modified",
+        "Init HRDPS 2026-12-12 06Z \u{b7} Data Source: Environment and Climate Change Canada",
+        "ERA5 06Z \u{b7} Contains modified Copernicus C3S information 2025",
+    ];
+    let left = "Init 12/12 06Z | F003 | Valid 12/12 09Z | hex | render grid 3.01 km | no isobars >1500 m";
+    let title = "Composite Reflectivity / UH (Region 3 km) incl. parameterised convection";
+    for (width, height) in [(480, 360), (640, 480), (800, 600), (1024, 768), (1200, 900), (1400, 1000), (1920, 1080)] {
+        for (share, top, bottom) in [(0.12f32, 0.0f32, 1.0f32), (0.3, 0.0, 1.0), (0.6, 0.0, 1.0), (0.95, 0.35, 0.6)] {
+            for label in labels {
+                let mut opts = operational_header_opts(width, height, left, true);
+                opts.title = Some(title.into());
+                opts.subtitle_right = Some(label.into());
+                let base = compute_layout(width, height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+                let frame_w = ((base.map_w as f32) * share) as u32;
+                let left_x = base.map_w.saturating_sub(frame_w) / 2;
+                let rect = LocalRect {
+                    min_x: left_x,
+                    max_x: left_x + frame_w,
+                    min_y: ((base.map_h as f32) * top) as u32,
+                    max_y: (((base.map_h as f32) * bottom) as u32).min(base.map_h.saturating_sub(1)),
+                };
+                let draw = |opts: &RenderOpts, shift: u32| {
+                    let mut opts = opts.clone();
+                    let mut layout =
+                        compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+                    opts.height += shift;
+                    layout.map_y += shift;
+                    layout.cbar_y += shift;
+                    layout.title_y += shift;
+                    layout.subtitle_y += shift;
+                    let mut img = RgbaImage::from_pixel(opts.width, opts.height, Rgba::WHITE.to_image_rgba());
+                    HEADER_SHIFT.with(|cell| cell.set(shift));
+                    HEADER_NEED.with(|need| need.set(0));
+                    draw_chrome_and_colorbar(&mut img, &layout, &opts, None, Some(rect), None, false, true);
+                    HEADER_SHIFT.with(|cell| cell.set(0));
+                    (img, HEADER_NEED.with(|need| need.replace(0)))
+                };
+                let mut shift = 0;
+                loop {
+                    let (_, need) = draw(&opts, shift);
+                    if need <= shift {
+                        break;
+                    }
+                    shift = need;
+                }
+                let mut header_only = opts.clone();
+                header_only.colorbar_units = None;
+                let mut unit_only = opts.clone();
+                unit_only.title = None;
+                unit_only.subtitle_left = None;
+                unit_only.subtitle_right = None;
+                let mut bare = unit_only.clone();
+                bare.colorbar_units = None;
+                let (header, _) = draw(&header_only, shift);
+                let (unit, _) = draw(&unit_only, shift);
+                let (none, _) = draw(&bare, shift);
+                let (w, h) = none.dimensions();
+                let ink = |img: &RgbaImage, x: u32, y: u32| img.get_pixel(x, y) != none.get_pixel(x, y);
+                let white = Rgba::WHITE.to_image_rgba();
+                for y in 0..h {
+                    for x in 0..w {
+                        // the unit label, or anything else drawn without the header: bar, ticks, tick labels, frame
+                        if !ink(&unit, x, y) && *none.get_pixel(x, y) == white {
+                            continue;
+                        }
+                        for yy in y.saturating_sub(2)..(y + 3).min(h) {
+                            for xx in x.saturating_sub(2)..(x + 3).min(w) {
+                                assert!(
+                                    !ink(&header, xx, yy),
+                                    "{width}x{height} frame {share} {top}: {label:?}: header ink at {xx},{yy} by the bar or its unit at {x},{y}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_square_zoom_maps_metadata_cut_beside_a_long_source_line_is_laid_out_whole() {
+    // 12 Dec 2026, three production hex zoom-globe maps (1400 x 1000, a square frame, the colour bar beside it): with a
+    // long start-and-credit line on the right the metadata was cut, "| no isobars >150...", "| n...", "| ...". Their
+    // headers, word for word: each is laid out again, every word drawn whole.
+    let cases = [
+        (
+            "2m AGL Temperature / 10m Winds (Core zoom 3-19 km)",
+            "Init 12/12 12Z | F006 | Valid 12/12 18Z | hex | render grid 3.002 km | no isobars >1500 m",
+            "source: Hex forecast \u{b7} Init GFS 2026-12-12 12Z",
+        ),
+        (
+            "2m AGL Temperature / 10m Winds (Core zoom 3-19 km)",
+            "Init 12/12 06Z | F006 | Valid 12/12 12Z | hex | render grid 3.002 km | no isobars >1500 m",
+            "Init IFS 2026-12-12 06Z \u{b7} \u{a9} 2026 ECMWF, CC BY 4.0, modified",
+        ),
+        (
+            "2m AGL Temperature / 10m Winds (Core zoom 3-18 km)",
+            "Init 12/12 12Z | F003 | Valid 12/12 15Z | hex | render grid 3.002 km | no isobars >1500 m",
+            "Init ICON 2026-12-12 12Z \u{b7} Deutscher Wetterdienst, modified",
+        ),
+    ];
+    for (title, left, right) in cases {
+        let mut opts = operational_header_opts(1400, 1000, left, true);
+        opts.title = Some(title.into());
+        opts.subtitle_right = Some(right.into());
+        opts.colorbar_units = Some("degC".into());
+        let base = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+        // the production maps' square frame: 842 x 847 px, its left edge 246 px from the canvas's
+        let left_x = 246u32.saturating_sub(base.map_x);
+        let rect = LocalRect { min_x: left_x, max_x: left_x + 842, min_y: 0, max_y: base.map_h.saturating_sub(1).min(847) };
+        let ((cl, cr, _), _) = header_anchor(&base, &opts, Some(rect));
+        let scale = base.text_scale;
+        let row = cr - cl;
+        let fitted_title = ellipsize_text_to_width(title, row, scale, true);
+        let title_free = row.saturating_sub(measure_text_width(&fitted_title, scale, true) + 12 * scale);
+        assert!(
+            operational_header_cuts(Some(title), Some(left), None, Some(right), row, row - 18 * scale, title_free, scale),
+            "{left:?}: the header as drawn cuts it"
+        );
+        let draw = |shift: u32| {
+            let mut opts = opts.clone();
+            let mut layout = compute_layout(opts.width, opts.height, opts.colorbar, true, opts.presentation, opts.chrome_scale);
+            opts.height += shift;
+            layout.map_y += shift;
+            layout.cbar_y += shift;
+            layout.title_y += shift;
+            layout.subtitle_y += shift;
+            let mut img = RgbaImage::from_pixel(opts.width, opts.height, Rgba::WHITE.to_image_rgba());
+            HEADER_SHIFT.with(|cell| cell.set(shift));
+            HEADER_NEED.with(|need| need.set(0));
+            draw_chrome_and_colorbar(&mut img, &layout, &opts, None, Some(rect), None, false, true);
+            HEADER_SHIFT.with(|cell| cell.set(0));
+            (img, layout, opts, HEADER_NEED.with(|need| need.replace(0)))
+        };
+        let mut shift = 0;
+        let (img, layout, grown) = loop {
+            let (img, layout, grown, need) = draw(shift);
+            if need <= shift {
+                break (img, layout, grown);
+            }
+            shift = need;
+        };
+        let ((chrome_left, chrome_right, _), (title_y, subtitle_y)) = header_anchor(&layout, &grown, Some(rect));
+        let (bar_x, bar_y, _) = colorbar_anchor_rect(&layout, ColorbarOrientation::VerticalRight, grown.domain_frame, Some(rect));
+        let mut wide_right = chrome_right.max(layout.map_x + layout.map_w);
+        if bar_y.saturating_sub(text::regular_line_height(scale) + 8 * scale) <= title_y {
+            wide_right = chrome_right.max(wide_right.min(bar_x.saturating_sub(6 * scale)));
+        }
+        let fit = fit_header(Some(right), Some(left), Some(title), wide_right - chrome_left, scale);
+        let lefts: Vec<&str> = fit.rows.iter().map(|(l, _)| l.as_str()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lefts.join(" | "), left);
+        let top = title_y.saturating_sub(shift).max(base.title_y);
+        let title_step = subtitle_y.saturating_sub(title_y).max(text::bold_line_height(scale) + 2 * scale);
+        let row_step = text::regular_line_height(scale) + 2 * scale;
+        let rows_top = top + fit.title_lines.len() as u32 * title_step;
+        let right_at = |text: &str, y: u32| {
+            let width = measure_text_width_with_factor(text, scale, layout.label_factor, false);
+            ((wide_right - width).saturating_sub(4)..=(wide_right - width + 4))
+                .any(|x| shows_text_at(&img, &grown, &layout, text, x, y))
+        };
+        for (i, (l, r)) in fit.rows.iter().enumerate() {
+            let y = rows_top + i as u32 * row_step;
+            if !l.is_empty() {
+                assert!(shows_text_at(&img, &grown, &layout, l, chrome_left, y), "{l:?} drawn whole");
+            }
+            if !r.is_empty() {
+                assert!(right_at(r, y), "{r:?} drawn whole");
+            }
+        }
+        if let Some(piece) = fit.title_piece.as_deref() {
+            let below = text::bold_line_height(scale) - text::regular_line_height(scale);
+            assert!(right_at(piece, top + (fit.title_lines.len() as u32 - 1) * title_step + below), "{piece:?} drawn whole");
+        }
+    }
+}
+
+/// A render worker waiting on its own parallel raster can pick up another map and draw it whole on the same thread, in
+/// the middle of the first one's header growth. The second map is the picture it makes alone, and the first finds the
+/// growth it left.
+#[test]
+fn a_map_drawn_inside_anothers_header_growth_is_the_map_it_is_alone() {
+    let opts = operational_header_opts(640, 480, "Init 12/12 06Z | F003 | Valid 12/12 09Z | WRF", true);
+    let data = vec![0.5; 12];
+    let (alone, _) = render_to_image_profile(&data, 3, 4, &opts);
+    HEADER_SHIFT.with(|cell| cell.set(64));
+    HEADER_NEED.with(|cell| cell.set(80));
+    let (inside, _) = render_to_image_profile(&data, 3, 4, &opts);
+    let left = (HEADER_SHIFT.with(|cell| cell.replace(0)), HEADER_NEED.with(|cell| cell.replace(0)));
+    assert!(inside == alone, "drawn with the other map's growth: {:?} and {:?}", inside.dimensions(), alone.dimensions());
+    assert_eq!(left, (64, 80), "the map it was drawn inside lost its own growth");
+}
+
+/// A 41 x 31 field rising evenly from `left` to `right` across a 400 x 300 map at (10, 20), under `rules`.
+fn ruled_ramp(left: f64, right: f64, levels: Vec<f64>, rules: crate::request::ContourRules) -> (Layout, ContourOverlay) {
+    let (nx, ny) = (41usize, 31usize);
+    let layout = Layout { map_x: 10, map_y: 20, map_w: 400, map_h: 300, ..contour_test_layout() };
+    let data = (0..ny * nx).map(|k| left + (right - left) * (k % nx) as f64 / (nx - 1) as f64).collect();
+    let overlay = ContourOverlay {
+        data,
+        ny,
+        nx,
+        levels,
+        color: Rgba::BLACK,
+        width: 2,
+        labels: true,
+        show_extrema: false,
+        pattern: crate::request::ContourLinePattern::Solid,
+        major_every: Some(2),
+        major_width: Some(3),
+        rules: Some(rules),
+        spans_km: Vec::new(),
+    };
+    (layout, overlay)
+}
+
+const HEIGHT_RULES: crate::request::ContourRules =
+    crate::request::ContourRules {
+        casing_px: 1,
+        halve_below_km: [800, 350],
+        min_gap_px: 6,
+        label_all_up_to: 8,
+        always_label: true,
+        min_ring_px: 12,
+        wide_from_km: 4500,
+        wide_every: 2,
+        wide_widths: (2, 2),
+    };
+
+fn draw_ruled(layout: &Layout, overlay: &ContourOverlay, clip: Option<&RgbaImage>) -> (RgbaImage, Vec<String>) {
+    // Dark wind fill, so a casing shows.
+    let mut img = RgbaImage::from_pixel(420, 340, Rgba::new(40, 30, 90).to_image_rgba());
+    let mut placer = ContourLabelPlacer::default();
+    draw_contours(&mut img, layout, overlay, None, clip, &mut placer);
+    (img, placer.labels.iter().map(|label| label.text.clone()).collect())
+}
+
+/// Halving leaves the layer's own heavier lines the heavier ones.
+#[test]
+fn halved_levels_sit_between_the_layers_own() {
+    assert_eq!(halved_levels(&[144.0, 147.0, 150.0]), [144.0, 145.5, 147.0, 148.5, 150.0]);
+    assert!(halved_levels(&[]).is_empty());
+}
+
+/// With many lines in view the labelled levels are the layer's major ones.
+#[test]
+fn a_height_map_with_many_lines_labels_its_major_lines() {
+    let (layout, overlay) = ruled_ramp(99.5, 136.5, (0..60).map(|k| 3.0 * k as f64).collect(), HEIGHT_RULES);
+    let (_, labels) = draw_ruled(&layout, &overlay, None);
+    assert!(!labels.is_empty());
+    assert!(labels.iter().all(|label| label.parse::<f64>().unwrap() % 6.0 == 0.0), "{labels:?}");
+}
+
+/// A line that only cuts a corner of the view still gives the map a label, wholly inside the map. Fails before: no
+/// label fits on such a line, so none was drawn.
+#[test]
+fn a_line_in_a_corner_still_labels_the_map() {
+    let (layout, mut overlay) = ruled_ramp(0.0, 0.0, vec![150.0], HEIGHT_RULES);
+    for j in 0..overlay.ny {
+        for i in 0..overlay.nx {
+            overlay.data[j * overlay.nx + i] = 148.0 + 2.2 * (i as f64 / 40.0 + j as f64 / 30.0) * 0.5;
+        }
+    }
+    let mut placer = ContourLabelPlacer::default();
+    let mut img = RgbaImage::from_pixel(420, 340, Rgba::WHITE.to_image_rgba());
+    draw_contours(&mut img, &layout, &overlay, None, None, &mut placer);
+    assert_eq!(placer.labels.len(), 1);
+    let label = &placer.labels[0];
+    assert_eq!(label.text, "150");
+    assert!(label.x >= 12 && label.x < 410 && label.y >= 22 && label.y < 320, "({}, {})", label.x, label.y);
+    // Labels switched off (a strip's members) stay off.
+    overlay.labels = false;
+    let mut none = ContourLabelPlacer::default();
+    draw_contours(&mut img, &layout, &overlay, None, None, &mut none);
+    assert!(none.labels.is_empty());
+}
+
+/// The line is dark with a light pixel on each side of it over dark fill, and neither leaves the map.
+#[test]
+fn a_height_line_has_a_light_casing_and_stays_on_the_map() {
+    let (layout, overlay) = ruled_ramp(146.0, 148.0, vec![147.0], HEIGHT_RULES);
+    let (img, _) = draw_ruled(&layout, &overlay, None);
+    let fill = Rgba::new(40, 30, 90).to_image_rgba();
+    // The one line runs down the middle of the map, x = 10 + 200 within a pixel.
+    let row: Vec<u8> = (200..222).map(|x| img.get_pixel(x, 60).0[1]).collect();
+    let darkest = row.iter().position(|g| *g == *row.iter().min().unwrap()).unwrap();
+    assert!(row[darkest] < 10, "{row:?}");
+    assert!(row[..darkest].iter().any(|g| *g > 180) && row[darkest..].iter().any(|g| *g > 180), "a casing each side: {row:?}");
+    for (x, y, pixel) in img.enumerate_pixels() {
+        if x < 10 || y < 20 || x >= 410 || y >= 320 {
+            assert_eq!(*pixel, fill, "drawn off the map at ({x}, {y})");
+        }
+    }
+}
+
+/// A layer without rules is drawn by the same code as before them.
+#[test]
+fn a_layer_without_rules_has_no_casing_and_keeps_its_interval() {
+    let (layout, mut overlay) = ruled_ramp(146.0, 148.0, vec![147.0], HEIGHT_RULES);
+    overlay.rules = None;
+    let (img, labels) = draw_ruled(&layout, &overlay, None);
+    assert!(labels.len() <= 1);
+    let mut direct = RgbaImage::from_pixel(420, 340, Rgba::new(40, 30, 90).to_image_rgba());
+    draw_contours_bucketed(&mut direct, &layout, &overlay, None, None, &mut ContourLabelPlacer::default(), 1);
+    assert_eq!(img, direct);
+}
+
+/// A wide map draws every second level, whatever the field; a regional one every level. Fails before: a 60 km global
+/// map at 3 dam was solid black in its deep lows.
+#[test]
+fn a_wide_map_draws_every_second_height_level() {
+    let every_three: Vec<f64> = (0..60).map(|k| 3.0 * k as f64).collect();
+    let (layout, mut overlay) = ruled_ramp(100.0, 119.0, every_three, HEIGHT_RULES);
+    // Neighbouring rows stand 10 pixels apart.
+    let spans = |km: f64| (0..30).map(|j| (j * 41 + 20, (j + 1) * 41 + 20, km)).collect::<Vec<_>>();
+    let levels = |overlay: &ContourOverlay| {
+        let (_, labels) = draw_ruled(&layout, overlay, None);
+        let mut levels: Vec<i64> = labels.iter().map(|label| label.parse().unwrap()).collect();
+        levels.sort();
+        levels.dedup();
+        levels
+    };
+    overlay.spans_km = spans(50.0);
+    assert_eq!(view_short_side_km(&layout, &overlay, None).map(|km| (km / 100.0).round()), Some(15.0));
+    assert_eq!(levels(&overlay), [102, 105, 108, 111, 114, 117]);
+    let light = |overlay: &ContourOverlay| draw_ruled(&layout, overlay, None).0.pixels().filter(|p| p.0[1] > 180).count();
+    assert!(light(&overlay) > 1000, "a regional map's lines are cased");
+    overlay.spans_km = spans(350.0);
+    assert_eq!(levels(&overlay), [102, 108, 114]);
+    overlay.labels = false;
+    assert_eq!(light(&overlay), 0, "a wide map's lines leave the colours between them clear");
+}
+
+/// A label beside the frame stays inside it as drawn, bold and with its halo. Fails before: "148.5" on a small area of
+/// Oklahoma, measured in the regular face, ran over the right of the frame.
+#[test]
+fn a_height_label_stays_inside_the_frame() {
+    let mut placed = 0;
+    for right in 0..60 {
+        // The one line steps a pixel at a time toward the right edge.
+        let rules = HEIGHT_RULES;
+        let (layout, overlay) = ruled_ramp(0.0, 148.5 * 399.0 / (339.0 + f64::from(right)), vec![148.5], rules);
+        // `grid_to_pixel` gives places from the picture's corner and the lines' are from the map's: one corner here.
+        let layout = Layout { map_x: 0, map_y: 0, ..layout };
+        let mut placer = ContourLabelPlacer::default();
+        let mut img = RgbaImage::from_pixel(420, 340, Rgba::WHITE.to_image_rgba());
+        draw_contours(&mut img, &layout, &overlay, None, None, &mut placer);
+        for label in &placer.labels {
+            let width = text::text_width_bold_with_factor(&label.text, label.scale, label.size_factor) as i32;
+            assert!(label.x + width + label.halo_width_px as i32 <= 400 - 2, "{} at {} is {width} wide", label.text, label.x);
+            placed += 1;
+        }
+    }
+    assert!(placed >= 60, "{placed}");
+}
+
+/// A ring a few pixels across, which a heavy line makes a dot, is not drawn; a larger one is, and so is the line
+/// beside them.
+#[test]
+fn a_ring_too_small_to_read_is_not_drawn() {
+    let (layout, mut overlay) = ruled_ramp(145.0, 148.0, vec![147.0], HEIGHT_RULES);
+    let nx = overlay.nx;
+    let plain = draw_ruled(&layout, &overlay, None).0;
+    // One grid point over the level in the low part of the map: a ring of about 8 pixels.
+    overlay.data[10 * nx + 6] = 147.7;
+    assert_eq!(draw_ruled(&layout, &overlay, None).0, plain);
+    for j in 8..13 {
+        for i in 4..9 {
+            overlay.data[j * nx + i] = 148.0;
+        }
+    }
+    assert_ne!(draw_ruled(&layout, &overlay, None).0, plain);
+}
+
+/// The view and the level give the interval, and the hour's heights do not: a flat hour, a steep one and one with a
+/// deep low are drawn on the same levels. Fails before: an hour with fewer than two lines in view halved its own
+/// interval, so a loop's interval changed from hour to hour.
+#[test]
+fn every_hour_of_a_loop_has_one_interval() {
+    let every_three: Vec<f64> = (0..60).map(|k| 3.0 * k as f64).collect();
+    let spans = |km: f64| (0..30).map(|j| (j * 41 + 20, (j + 1) * 41 + 20, km)).collect::<Vec<_>>();
+    // Kilometres between rows ten pixels apart on a map 300 pixels high: 10 is a side of 300 km, 20 of 600, 32 of 960.
+    for (km, interval) in [(10.0, 0.75), (20.0, 1.5), (32.0, 3.0), (350.0, 6.0)] {
+        for (left, right) in [(149.2, 149.4), (148.0, 151.0), (130.0, 160.0), (60.0, 150.0)] {
+            let (layout, mut overlay) = ruled_ramp(left, right, every_three.clone(), HEIGHT_RULES);
+            overlay.spans_km = spans(km);
+            let (levels, major_every, wide) = ruled_levels(&layout, &overlay, HEIGHT_RULES, None);
+            assert!(levels.windows(2).all(|w| w[1] - w[0] == interval), "{km} km a row, {left} to {right}");
+            assert_eq!(wide, interval == 6.0);
+            assert_eq!(interval * major_every.unwrap() as f64, if wide { 12.0 } else { 6.0 }, "the same heavier lines");
+        }
+    }
+    // A quarter step says its own height.
+    let (layout, mut overlay) = ruled_ramp(80.1, 81.9, every_three, HEIGHT_RULES);
+    overlay.spans_km = spans(10.0);
+    let (_, mut labels) = draw_ruled(&layout, &overlay, None);
+    labels.sort();
+    assert_eq!(labels, ["80.25", "81", "81.75"]);
+}
+
+/// A deep low under a loop's kept interval is not solid black: its packed lines are drawn every second, fourth or
+/// eighth, and the lines away from it are all there.
+#[test]
+fn a_deep_low_is_not_solid_black() {
+    let levels: Vec<f64> = (0..134).map(|k| 1.5 * k as f64).collect();
+    let (layout, mut overlay) = ruled_ramp(0.0, 0.0, levels, HEIGHT_RULES);
+    overlay.labels = false;
+    let (nx, ny) = (161usize, 121usize);
+    (overlay.nx, overlay.ny) = (nx, ny);
+    // 60 dam deep with its steepest slope 25 pixels from the middle, on a gentle slope of 12 dam across the map.
+    overlay.data = (0..ny * nx)
+        .map(|k| {
+            let (x, y) = ((k % nx) as f64 * 2.5, (k / nx) as f64 * 2.5);
+            let r = (x - 200.0).hypot(y - 150.0);
+            144.0 + 12.0 * x / 400.0 - 60.0 * (-(r / 35.0).powi(2)).exp()
+        })
+        .collect();
+    let dark = |rules: crate::request::ContourRules| {
+        let overlay = ContourOverlay { rules: Some(rules), ..overlay.clone() };
+        let mut img = RgbaImage::from_pixel(420, 340, Rgba::new(120, 200, 90).to_image_rgba());
+        draw_contours(&mut img, &layout, &overlay, None, None, &mut ContourLabelPlacer::default());
+        // A ring around the steepest slope, and the far left of the map.
+        let share = |keep: &dyn Fn(f64, f64) -> bool| {
+            let (mut dark, mut all) = (0, 0);
+            for (x, y, pixel) in img.enumerate_pixels() {
+                if x >= 20 && x < 420 && y >= 40 && y < 340 && keep(f64::from(x), f64::from(y)) {
+                    all += 1;
+                    dark += usize::from(pixel.0[1] < 70);
+                }
+            }
+            dark as f64 / all as f64
+        };
+        (share(&|x, y| (12.0..40.0).contains(&(x - 220.0).hypot(y - 190.0))), share(&|x, _| x < 120.0))
+    };
+    let (thinned, far) = dark(HEIGHT_RULES);
+    let (every_line, far_before) = dark(crate::request::ContourRules { min_gap_px: 0, ..HEIGHT_RULES });
+    assert!(every_line > 0.9, "every line drawn is a black ring: {every_line}");
+    assert!(thinned < 0.5, "{thinned}");
+    assert_eq!(far, far_before, "lines that do not crowd are all drawn");
+}
+
+/// A thinned line neither breaks for a few pixels nor leaves a few behind, and a short line whose neighbours were all
+/// drawn stays.
+#[test]
+fn a_thinned_line_has_no_short_gaps_or_leftovers() {
+    let piece = |level_index: usize, k: usize| ContourPiece {
+        level_index,
+        a: (4.0 * k as f64, 10.0 * level_index as f64),
+        b: (4.0 * (k + 1) as f64, 10.0 * level_index as f64),
+        cell_extent_px: 4.0,
+    };
+    // One line of 160 pieces: 0-39 kept, 40-44 dropped, 45-69 kept, 70-159 dropped but for 110-114; and a line of 3.
+    let pieces: Vec<ContourPiece> = (0..160).map(|k| piece(1, k)).chain((0..3).map(|k| piece(2, k))).collect();
+    let mut kept: Vec<bool> =
+        (0..163).map(|k| !(40..45).contains(&k) && (!(70..160).contains(&k) || (110..115).contains(&k))).collect();
+    flip_short_runs(&pieces, &mut kept, 60.0);
+    assert!(kept[..70].iter().all(|kept| *kept), "a gap of 20 px is closed");
+    assert!(kept[70..160].iter().all(|kept| !*kept), "20 px left alone are dropped");
+    assert!(kept[160..].iter().all(|kept| *kept), "a short line of its own stays");
+}
+
+/// A mesh map is read cell by cell against its bar, so a cell's colour must
+/// be the bar's colour at its value, under every plot style: one value inside
+/// each band, and one past each end against the pointed end.
+///
+/// WHAT BREAKAGE THIS PREVENTS (gate law): a 60 km height difference map
+/// (20 Dec 2026) painted cells 46 m below the control in a blue that lay between
+/// two bands of its bar, and the bar's end colours were on no cell.
+#[test]
+fn a_mesh_cell_has_the_colour_its_bar_shows_under_every_plot_style() {
+    use crate::{
+        Color, ColorScale, CoreField2D, CoreGridShape, CoreLatLonGrid, CoreProductKey,
+        DiscreteColorScale, ExtendMode, LegendControls, LegendMode, MapRenderRequest, MeshCell,
+        MeshCellsLayer, ProductVisualMode, ProjectedDomain, ProjectedExtent,
+    };
+    let (width, height) = (1200u32, 900u32);
+    let ramp = |from: [u8; 3], to: [u8; 3], count: usize| -> Vec<Color> {
+        let ends = [from, to].map(|[r, g, b]| Rgba::with_alpha(r, g, b, 255));
+        crate::theme::resample(&ends, count)
+    };
+    // The whole map is one cell, so any pixel of the map is its colour.
+    let draw = |scale: &DiscreteColorScale, listed: bool, mode, past, value: f64, style| {
+        let grid = CoreLatLonGrid::new(
+            CoreGridShape::new(2, 2).unwrap(),
+            vec![30.0, 30.0, 40.0, 40.0],
+            vec![-100.0, -90.0, -100.0, -90.0],
+        )
+        .unwrap();
+        let field =
+            CoreField2D::new(CoreProductKey::named("cells"), "m", grid, vec![f32::NAN; 4]).unwrap();
+        let mut request =
+            MapRenderRequest::from_core_field(field, ColorScale::Discrete(scale.clone()));
+        (request.width, request.height) = (width, height);
+        request.visual_mode = ProductVisualMode::FilledMeteorology;
+        request.title = Some("cells".into());
+        request.legend = LegendControls { mode, ..Default::default() };
+        request.domain_frame = None;
+        request.projected_domain = Some(ProjectedDomain {
+            x: vec![0.0, 4.0, 0.0, 4.0],
+            y: vec![0.0, 0.0, 3.0, 3.0],
+            extent: ProjectedExtent { x_min: 0.0, x_max: 4.0, y_min: 0.0, y_max: 3.0 },
+        });
+        let ring = vec![(-9.0, -9.0), (9.0, -9.0), (9.0, 9.0), (-9.0, 9.0)];
+        request.mesh_cells = Some(MeshCellsLayer {
+            listed,
+            past_ends: past,
+            ..MeshCellsLayer::new(vec![MeshCell { ring, value: Some(value) }])
+        });
+        let image = crate::render_image_with_style(&request, style).unwrap();
+        assert_eq!((image.width(), image.height()), (width, height), "{style:?}");
+        let presentation =
+            RenderPresentation::for_mode_with_style(ProductVisualMode::FilledMeteorology, style);
+        let layout = compute_effective_layout(
+            width, height, true, true, presentation, request.chrome_scale, false, None,
+        );
+        let (x, y, w) =
+            colorbar_anchor_rect(&layout, presentation.colorbar.orientation, None, None);
+        let vertical =
+            matches!(presentation.colorbar.orientation, ColorbarOrientation::VerticalRight);
+        let bar = (x, y, w, layout.cbar_h);
+        (image, layout, bar, vertical)
+    };
+    let rgb = |image: &RgbaImage, x: u32, y: u32| {
+        let [r, g, b, _] = image.get_pixel(x, y).0;
+        [i32::from(r), i32::from(g), i32::from(b)]
+    };
+    let apart = |a: [i32; 3], b: [i32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).max().unwrap();
+    // The colour the bar shows at `value`, and the cell's.
+    let pair = |scale: &DiscreteColorScale, listed, mode, past: [bool; 2], value: f64, style| {
+        let (image, layout, bar, vertical) = draw(scale, listed, mode, past, value, style);
+        let (inner, low_end, high_end) = crate::colorbar::pointed_rects(bar, vertical, past);
+        let (lo, hi) = (scale.levels[0], *scale.levels.last().unwrap());
+        let (x, y, w, h) = match (value < lo, value > hi) {
+            (true, _) => low_end.expect("a pointed low end"),
+            (_, true) => high_end.expect("a pointed high end"),
+            _ => inner,
+        };
+        let at = if value < lo || value > hi { 0.5 } else { (value - lo) / (hi - lo) };
+        let (px, py) = if vertical {
+            (x + w / 2, y + ((1.0 - at) * f64::from(h)) as u32)
+        } else {
+            (x + (at * f64::from(w)) as u32, y + h / 2)
+        };
+        let cell = rgb(&image, layout.map_x + layout.map_w / 2, layout.map_y + layout.map_h / 2);
+        (cell, rgb(&image, px, py))
+    };
+    let styles = [
+        StaticPlotStyle::Default,
+        StaticPlotStyle::CleanAtlas,
+        StaticPlotStyle::CleanAtlasFast,
+        StaticPlotStyle::Operational,
+        StaticPlotStyle::OperationalFast,
+        StaticPlotStyle::OperationalQuality2x,
+    ];
+
+    // A difference: 20 bands from -50 to 50, a colour a band.
+    let mut colors = ramp([5, 48, 97], [247, 247, 247], 10);
+    colors.extend(ramp([247, 247, 247], [103, 0, 31], 10));
+    let difference = DiscreteColorScale {
+        levels: (0..=20).map(|index| f64::from(index) * 5.0 - 50.0).collect(),
+        colors: colors.clone(),
+        extend: ExtendMode::Both,
+        mask_below: None,
+    };
+    for style in styles {
+        for band in 0..20 {
+            let value = difference.levels[band] + 2.5;
+            let (cell, legend) =
+                pair(&difference, true, LegendMode::Stepped, [true, true], value, style);
+            let own = Rgba::from(colors[band]);
+            let own = [i32::from(own.r), i32::from(own.g), i32::from(own.b)];
+            assert_eq!(cell, legend, "{style:?}: {value} on the map and on the bar");
+            assert_eq!(cell, own, "{style:?}: {value} is drawn in band {band}'s colour");
+        }
+        for (value, end) in [(-46.0 - 50.0, 0), (96.0, 19)] {
+            let (cell, legend) =
+                pair(&difference, true, LegendMode::Stepped, [true, true], value, style);
+            let own = Rgba::from(colors[end]);
+            let own = [i32::from(own.r), i32::from(own.g), i32::from(own.b)];
+            // The 2x style sharpens the small triangle by one shade.
+            let shade = i32::from(style == StaticPlotStyle::OperationalQuality2x);
+            assert!(
+                apart(cell, legend) <= shade,
+                "{style:?}: {value} past the end is {cell:?}, the pointed end {legend:?}"
+            );
+            assert_eq!(cell, own, "{style:?}: {value} past the end takes the end band's colour");
+        }
+    }
+
+    // A field: nine bands, the bar a ramp through the fill's own table. The
+    // two agree to one step of that table.
+    let field = DiscreteColorScale {
+        levels: (0..=9).map(f64::from).collect(),
+        colors: ramp([68, 1, 84], [253, 231, 37], 9),
+        extend: ExtendMode::Neither,
+        mask_below: None,
+    };
+    for style in styles {
+        for band in 0..9 {
+            let value = f64::from(band) + 0.5;
+            let (cell, legend) =
+                pair(&field, false, LegendMode::SmoothRamp, [false, false], value, style);
+            let step = if style.render_density(Default::default()).palette_multiplier > 1 { 4 } else { 30 };
+            assert!(apart(cell, legend) <= step, "{style:?}: {value} is {cell:?}, the bar {legend:?}");
+        }
+        let (cell, legend) =
+            pair(&field, false, LegendMode::SmoothRamp, [false, true], 11.0, style);
+        assert!(apart(cell, legend) <= 1, "{style:?}: past the top {cell:?}, the bar {legend:?}");
+    }
 }

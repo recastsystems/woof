@@ -221,6 +221,36 @@
           "staggering": "none",
           "units": "K"
         },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "e897e73d928f10cd7c4fdcc44cb3b085e9c3379b33b9ce2a69ed5a669c6dac35",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "f5b187172b70a65b4dd1d72f4d8ce799124de67a7de0169115195adc65aaccfb",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "soil_temperature": {
           "axes": [
             "soil",
@@ -346,7 +376,7 @@
         "sha256": "bb709163fcd88bd948757947974374a990c3521fa80398961a782ac8fc96906c"
       },
       "member": "0",
-      "portable_header_sha256": "d8d75585a0be0bd1be2719d4b902ddbdb1b76c1aa5436001cd21fd06aae49c62",
+      "portable_header_sha256": "96ca84db371453e89c7ff358d3fe993ab64039641d27eb5067ec16a48b9c2b42",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T00:00:00",
       "vertical": {
@@ -533,6 +563,36 @@
           "staggering": "none",
           "units": "K"
         },
+        "snow_depth": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "2237d06090709e6bdff2bcc0807d13bcb259e1896c04bef14b2baa33b8105472",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "m"
+        },
+        "snow_water_equivalent": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "6ccbf103dfa6d353dcb1d5bd32d33694d8118d76a98fa60ee28abe7aa01696f7",
+          "shape": [
+            361,
+            720
+          ],
+          "staggering": "none",
+          "units": "kg m-2"
+        },
         "soil_temperature": {
           "axes": [
             "soil",
@@ -658,7 +718,7 @@
         "sha256": "bb709163fcd88bd948757947974374a990c3521fa80398961a782ac8fc96906c"
       },
       "member": "0",
-      "portable_header_sha256": "c0a9176b3bcf8484824a5622646f188c841f55fbbec77552b711365f10b04266",
+      "portable_header_sha256": "7f90907c77702a137e6bd857c561bf7076bf87a741ea6aa17bab004d1716600e",
       "source_cycle": "2026-08-17T00:00:00",
       "valid_time": "2026-08-17T03:00:00",
       "vertical": {
@@ -672,11 +732,11 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-gefs-ensemble-grib2.mapping.json",
-    "sha256": "2445d2a0b985c24096a729e5f7b443613d5da579828627fba239356c6efbf668"
+    "sha256": "e6ea614ba7c37ca3fc5dd1d9b17d6fb1055f6ac58dc1ef905752705847f66f23"
   },
   "measured_on": {
-    "machine": "AMD64",
-    "system": "Windows"
+    "machine": "x86_64",
+    "system": "Linux"
   },
   "schema": "gpuwm-mapped-compose-parity-digest-v2",
   "soil_layers": {

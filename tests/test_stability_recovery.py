@@ -15,7 +15,9 @@ from woof.io import restart
 from woof.io.wrfout import PerDomainWrfoutWriters, wrfout_filename
 from woof.output_identity import completed_file_record
 from woof.progress_log import write_frame_marker
-from woof.stability_recovery import NestedHealthRecovery, reduced_clock_policy
+from woof.stability_recovery import (CLOCK_POLICY_FIELDS, RAISE_AFTER_S, RAISE_INTERVAL_S,
+                                      RAISE_STEPS, NestedHealthRecovery, raised_clock_policy,
+                                      reduced_clock_policy)
 from test_restart import _cfg, _sealed_tree_fixture
 
 
@@ -452,3 +454,95 @@ def test_the_deferred_drain_types_a_site_s_nonfinite_refusal():
     assert isinstance(observed.value, FloatingPointError)
     assert str(observed.value) == "the GFS PBL returned non-finite u"
     assert observed.value.phase == "gfs_pbl"
+
+
+def _policy(run):
+    return tuple(getattr(run, name) for name in CLOCK_POLICY_FIELDS)
+
+
+def test_the_raise_returns_to_the_declared_clock_in_equal_parts():
+    declared = _cfg(use_adaptive_time_step=True, max_time_step=20, min_time_step=5,
+                    target_cfl=1.2, target_hcfl=.8)
+    reduced, _ = reduced_clock_policy(declared, failed_dt=Fraction(8), checkpoint_dt=Fraction(8))
+    run, caps = reduced, []
+    for step in range(1, RAISE_STEPS + 1):
+        run, change = raised_clock_policy(run, reduced=reduced, declared=declared, step=step)
+        caps.append((change["maximum_step_s"][1], change["minimum_step_s"][1], round(run.target_cfl, 6)))
+    assert caps == [(8., 4.25, .75), (12., 4.5, .9), (16., 4.75, 1.05), (20., 5., 1.2)]
+    assert _policy(run) == _policy(declared)
+
+
+def test_the_raise_ends_on_an_unset_cap_as_it_was_configured():
+    declared = _cfg(use_adaptive_time_step=True, max_time_step=-1, min_time_step=-1)
+    reduced, _ = reduced_clock_policy(declared, failed_dt=Fraction(2), checkpoint_dt=Fraction(2))
+    assert reduced.max_time_step != -1
+    run, _ = raised_clock_policy(reduced, reduced=reduced, declared=declared, step=RAISE_STEPS)
+    assert run.max_time_step == -1 and _policy(run) == _policy(declared)
+
+
+def _step_to(model, recovery, seconds, every=300):
+    """The executor's progress call after each root step, up to ``seconds``."""
+    callback = recovery.watching(None)
+    while model.root.clock.elapsed_seconds < seconds:
+        model.root.clock.elapsed_seconds += every
+        model.root.clock.ticks += every
+        callback(model_elapsed_seconds=model.root.clock.elapsed_seconds)
+
+
+def test_a_recovered_run_returns_to_its_clock_and_the_receipt_says_when(monkeypatch, tmp_path):
+    model, exp, _ = _checkpoint(monkeypatch, tmp_path)
+    recovery = NestedHealthRecovery(model=model, experiment=exp, output_directory=tmp_path)
+    calls, held = [], []
+
+    def execute(active):
+        calls.append(active)
+        if len(calls) == 1:
+            _step_to(model, recovery, 3900)
+            assert recovery.receipt["attempts"] == []
+            raise _health_error()
+        _step_to(model, recovery, 3900 + RAISE_AFTER_S - 300)
+        held.append(_policy(model.node(2).cfg.run))
+        _step_to(model, recovery, 9000)
+        return "done"
+
+    assert recovery.run(execute) == "done"
+    receipt = json.loads(recovery.receipt_path.read_text())
+    (attempt,) = receipt["attempts"]
+    assert held == [_policy(calls[1].domains[1].run)] and held[0] != _policy(exp.domains[1].run)
+    assert [row["model_seconds"] for row in attempt["clock_raises"]] == [
+        3900 + RAISE_AFTER_S + part * RAISE_INTERVAL_S for part in range(RAISE_STEPS)]
+    assert attempt["clock_raises"][-1]["clock_policy_changes"]["d02"]["maximum_step_s"][1] == 20.
+    for dc in recovery.experiment.domains:
+        declared = next(d for d in exp.domains if d.grid_id == dc.grid_id)
+        assert _policy(dc.run) == _policy(declared.run) == _policy(model.node(dc.grid_id).cfg.run)
+    assert model._declared_experiment is recovery.experiment
+    assert receipt["status"] == "RECOVERED"
+
+
+def test_a_failure_after_a_raise_keeps_the_shorter_clock_and_costs_no_retry(monkeypatch, tmp_path):
+    model, exp, _ = _checkpoint(monkeypatch, tmp_path)
+    recovery = NestedHealthRecovery(model=model, experiment=exp, output_directory=tmp_path)
+    caps = []
+
+    def execute(active):
+        caps.append(active.domains[0].run.max_time_step / (active.domains[0].run.max_time_step_den or 1))
+        if len(caps) == 1:
+            _step_to(model, recovery, 3900)
+        elif len(caps) == 2:
+            _step_to(model, recovery, 3900 + RAISE_AFTER_S + RAISE_INTERVAL_S)
+            assert recovery._raised == 2
+            for node in model.walk_parent_first():
+                node.clock.step_ticks = 9  # the raised step, past the 5 s the shorter clock allowed
+        else:
+            _step_to(model, recovery, 12000)
+            assert "clock_raises" not in recovery.receipt["attempts"][-1]
+        raise _health_error()
+
+    with pytest.raises(HealthCheckError):
+        recovery.run(execute)
+    # 20 s declared, 5 s after the first failure, 5 s again after the one on the raised step, then
+    # the second ordinary retry: the run gets the two it always had.
+    assert caps == [20, 5, 5, 2.5]
+    receipt = json.loads(recovery.receipt_path.read_text())
+    assert [bool(a.get("after_clock_raise")) for a in receipt["attempts"]] == [False, True, False]
+    assert receipt["status"] == "EXHAUSTED" and len(receipt["failures"]) == 4

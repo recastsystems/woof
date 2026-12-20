@@ -82,11 +82,27 @@ def test_selected_readings_are_current():
     assert assumed_frame_bound() not in frames.values(), frames
 
 
-def test_snicar_admission_prices_like_class():
+def test_snicar_admission_prices_like_class(monkeypatch):
     """opt_alb=3 on a 90x90 domain: measured 2.049 GiB this-process peak against
-    2.047 for the default (skeptic c1/c2, RTX 5090). The price may add the SNICAR
-    optics and transients, never a withdrawn frame reading."""
-    class_ = pf.estimate_experiment(experiment(nx=90, ny=90, opt_alb=2))
+    2.047 for the default (skeptic c1/c2, RTX 5090), both on the eager slab. The price
+    may add the SNICAR optics and transients, never a withdrawn frame reading.
+
+    SNICAR runs the eager slab only (noahmp_runtime.graph_columns is 0 for opt_alb=3),
+    while the class route prices the Noah-MP CUDA graph's pool where the graph runs
+    (80f1a22232), so the like-for-like class price is the class route with the graph off."""
+    from woof.core.noahmp_runtime import GRAPH_ENV, graph_columns
+
+    def graph_pool(estimate):
+        return [item for domain in estimate.domains for item in domain.items
+                if item.name == "noahmp_lsm/cuda_graph_pool"]
+
+    assert graph_columns(experiment(nx=90, ny=90, opt_alb=3).root.run) == 0
     snicar = pf.estimate_experiment(experiment(nx=90, ny=90, opt_alb=3))
+    assert not graph_pool(snicar)
+    assert graph_pool(pf.estimate_experiment(experiment(nx=90, ny=90, opt_alb=2)))
+    monkeypatch.setenv(GRAPH_ENV, "0")
+    class_ = pf.estimate_experiment(experiment(nx=90, ny=90, opt_alb=2))
+    assert not graph_pool(class_)
+    assert pf.estimate_experiment(experiment(nx=90, ny=90, opt_alb=3)).peak_envelope_bytes == snicar.peak_envelope_bytes
     extra = snicar.peak_envelope_bytes - class_.peak_envelope_bytes
     assert 0 < extra < 64 * 2**20, extra

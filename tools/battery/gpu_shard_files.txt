@@ -1,5 +1,8 @@
 # The release battery's GPU pytest shard.
 #
+# From the checkout root, python -m tools.battery.extra_gpu collects GPU
+# cases outside both shards. Add --run on reserved hardware to run this
+# optional gate, including slow cases. Live network cases stay separate.
 # WHAT THIS IS
 #   The set of test files the battery runs on a CUDA device at a cut.  It is
 #   the third leg, beside tools/battery/stage1_files.txt (CPU pytest) and
@@ -280,6 +283,8 @@ tests/test_ad_restrict_gpu.py
 tests/test_ad_clamp_nan_gpu.py
 # 3.0.8: the regional adjoint's gates through its door (storm32, 1 and 2 steps).
 tests/test_ad_regional_gpu.py
+tests/test_ad_regional_diagnostics.py
+tests/test_ad_regional_radii_gpu.py
 tests/test_ad_regional_realdomain_gpu.py
 # 3.0.8: --wrfinput DIR on a real 3 km domain (skips unless WOOF_AD_WRFINPUT names a start folder).
 tests/test_ad_regional_wrfinput_gpu.py
@@ -608,6 +613,7 @@ tests/test_ranked_split_reconcile_gpu.py
 # Delayed boundary publication must preserve every ranked carrier bit.
 # Prevents one rank crossing an absent interval or starting only after seal.
 tests/test_ranked_boundary_stream_gpu.py
+tests/test_ranked_child_primes_lazy_carriers.py
 # Both grids and nest-only ranked trees must match every resident carrier
 # and cadence. Stale forcing and omitted restriction controls must diverge.
 tests/test_ranked_nesting_gpu.py
@@ -707,6 +713,9 @@ tests/test_surface_moisture_diagnostic.py
 # layout's, a stale land list after an in-place identity edit, and a [tiles]
 # buffer handed between footprints stepping one footprint's list.
 tests/test_noahmp_compact_layout_gpu.py
+# 3.0.16: a [tiles] buffer that compacted its warm-up surface is bound on a real
+# projection (the geography walk refused every Noah-MP row of tilestream.test_gate).
+tests/test_noahmp_tiles_geography_gpu.py
 
 # ---------------------------------------------------------------------------
 # The cumulus reference family occupies shard 2 at the explicit marker.
@@ -880,6 +889,9 @@ tests/test_thompson_fast_pow_gpu.py
 # path writes the host form's words.  GPUWM_NEST_FAST_INTERP (opt-in) moves only the tendency.
 tests/test_nest_force_graph_gpu.py
 tests/test_lbc_fused_relaxation_gpu.py
+# 3.0.17: relax_theta_inflow_only on the card: outflow cells of the relaxed rows keep the model theta,
+# every other word is the WRF zone word.
+tests/test_relax_theta_inflow_only_gpu.py
 tests/test_inflow_perturbation_device_gpu.py
 # The fast-libm units compile to no binary64 arithmetic (NVRTC, compute capability 12.0).
 tests/test_fast_libm_les_nest_units.py
@@ -897,6 +909,10 @@ tests/test_rrtmg_sw_layout_identity.py
 # Shared legacy SW tables are uploaded once and read by every member stream:
 # each stream waits on the upload event before its first kernel (K=2 packing).
 tests/test_rrtmg_sw_stream_order.py
+tests/test_dfi_capture_upload_waits.py
+# The advection unit's backward tier damps a two-grid wave integrated with dt < 0;
+# its forward tier grows it (the digital filter's backward pass went to not-a-number).
+tests/test_dfi_backward_advection_gpu.py
 tests/test_rrtmgp_night.py
 tests/test_rrtmgp_mcica.py
 # RTE+RRTMGP edge ring and OLR level (2.9.1): Morrison ring columns radiate
@@ -909,6 +925,10 @@ tests/test_face_mass_fused.py
 # 3.0.8, experimental WOOF_STAGE_FACE_FLUX: the fused stage face mass gives the
 # default path's ru, rv and Omega words on every boundary kind and singleton axis.
 tests/test_stage_face_fluxes.py
+tests/test_start_lowest_levels.py
+tests/test_tempo_start_numbers.py
+tests/test_graupel_hail_start_numbers.py
+tests/test_unnumbered_fed_mass.py
 tests/test_rk_bookkeeping.py
 tests/test_ruc_constant_cache.py
 tests/test_nest_interp.py
@@ -1050,6 +1070,31 @@ tests/test_satmedmf_workspace_budget.py
 tests/test_satmedmf_workspace_share.py
 # 3.0.8: the default longwave route past 128 layers.
 tests/test_rrtmgp_layer_ceiling_gpu.py
+# 3.0.16: the default SW solver keeps a non-absorbing cloud non-absorbing.
+tests/test_rrtmgp_sw_energy_closure_gpu.py
+# 3.0.16: the experimental preserve merge, adapter kernel against the shared merge.
+tests/test_mynn_radiation_preserve.py
+# 3.0.16: correct-mode MY2, the MYNN column budget; and the two experimental forms, MYNN transport
+# and plumes (WOOF_MYNN_W30) and the GFS v17 RRTMGP cloud (WOOF_GFS_RRTMGP_W30).
+tests/test_mynn_column_mass_gpu.py
+# 3.0.18: correct-mode MY3 (prevents MYNN's moisture repair heating a layer twice for every cloud-water or ice fill).
+tests/test_mynn_fill_heat_once.py
+tests/test_mynn_w30.py
+tests/test_qv_relaxation_mass.py
+tests/test_wrf_edge_advection.py
+tests/test_micro_w30_switch.py
+tests/test_arwen_plus_gpu.py
+tests/test_cam_lifecycle_gpu.py
+tests/test_cam_resonant_layer_gpu.py
+tests/test_cumulus_rain_number.py
+tests/test_gsfcsw_gpu.py
+tests/test_pxlsm_wrf461_parity.py
+tests/test_rrtmg_sw_cuda.py
+# 3.0.16: Thompson's closed limiter, and the number TEMPO's transported ice takes.
+tests/test_thompson_closed_limiter_gpu.py
+tests/test_thompson_closed_selections_gpu.py
+tests/test_transported_ice_number.py
+tests/test_gfs_radiation_w30.py
 # The declared rural-drag divergence of the flag_bep arm: the column test
 # (a non-urban column under BEP against urban off) and its WRF-against-WRF
 # record.
@@ -1127,6 +1172,12 @@ tests/test_zadvect_tiled.py
 # compiled Fortran oracle's output words. A modern WW_SPLIT under this
 # identity silently changes the implicit share and the transported fields.
 tests/test_zadvect_legacy.py
+# 3.0.16: fast numerics' IEVA rows (column-mass sign, conservative flux rows) on
+# the same WRF fixture, and the positive-definite final stage on open domains
+# with its opt-in flux-corrected form.
+tests/test_ieva_flux_form.py
+tests/test_open_pd_boundary.py
+tests/test_open_pd_fct.py
 
 # SHARD 1s: A165, WRF's w_crit_cfl (lane 281-w-crit-cfl).  The w_damp
 # kernel held word for word to WRF 4.7.1's compiled w_damp
@@ -1494,6 +1545,8 @@ tests/test_kf_wrf461_oracle.py
 tests/test_wsm6_wrf461_column_exact.py
 tests/test_kessler_wrf461_parity.py
 tests/test_dudhia_sw_wrf461_parity.py
+tests/test_dudhia_strict_solar.py
+tests/test_pd_vertical_source.py
 tests/test_rrtm_lw_wrf461_parity.py
 tests/test_myjpbl_wrf461_parity.py
 tests/test_wdm6_wrf461_oracle.py
@@ -1645,6 +1698,8 @@ tests/test_ensemble_neighbourhood_products_gpu.py
 tests/test_longstep_stormscale_gpu.py
 tests/test_rk3_graph_gpu.py
 tests/test_strict_wrf461_seeds_20240521.py
+# 3.0.16: an ensemble member's composite reflectivity is the frame's own, tiled or not; pooled neighbourhood chances.
+tests/test_ensemble_start_reflectivity_gpu.py
 tests/test_multicard_async_health_cfl_gpu.py
 
 # 3.0.14 fixes: a whole gfs_v17 start through build_start beside a glacier on both remap paths, and the binary64
@@ -1654,6 +1709,637 @@ tests/test_ad_tempo_twin_build_arch.py
 # The binary32 TEMPO twin's build target under NVRTC 12 on compute capability 12.x (prevents a wrong reverse); the
 # conftest marks the whole file gpu (it reaches cupy), so a CPU leg collects none of it.
 tests/test_ad_tempo325_twin_compile_target.py
+# 1.2.10: solar diagnostics on a Kessler state take zero ice and snow (prevents AttributeError on state.qi in the
+# first physics call of mp_physics = 1 with solar_diagnostics = 1; a user report).
+tests/test_solar_diagnostics_kessler_gpu.py
+# 1.2.10: the fast CAM shortwave against strict at the zero divisor and under cloud.
+
+# Mixed CPU and device suites and device-only suites previously outside
+# both shards. The release device leg selects gpu without slow or network.
+# Files that need live inputs for every case stay in must_run_gates.txt.
+tests/test_acm2_bordered_solver_gpu.py
+tests/test_acm2_native_px_replay_gpu.py
+tests/test_acoustic_frame_ring.py
+tests/test_acoustic_fusion.py
+tests/test_ad_regional_les_gpu.py
+tests/test_adaptive_physics_forecast.py
+tests/test_advection_cross_target_identity.py
+tests/test_afwa_ptype_wrf471_literal.py
+tests/test_analytic_clear_sky_wrf461_coszen.py
+tests/test_arbitrary_vertical_gpu.py
+tests/test_bandwidth_word_kernels.py
+tests/test_bmj_nesting_gpu.py
+tests/test_cam5_runtime_contracts.py
+tests/test_case_hill2d.py
+tests/test_case_igw.py
+tests/test_chem_radiation_gpu.py
+tests/test_child_edge_relaxation_gpu.py
+tests/test_cli.py
+tests/test_climate_output.py
+tests/test_cloud_radiation_seams.py
+tests/test_clwrf.py
+tests/test_combo_round4_kf_adapter.py
+tests/test_constants.py
+tests/test_coordinate_reference_stream_gpu.py
+tests/test_coriolis_map.py
+tests/test_coupled_mp_exner_gpu.py
+tests/test_da_iau_forcing_gpu.py
+tests/test_davies_clock_bind.py
+tests/test_diagnostics.py
+tests/test_diff6_fork_form.py
+tests/test_diffusion.py
+tests/test_domain_api_gpu.py
+tests/test_downward_longwave_source.py
+tests/test_ensemble_batch_mynn_gpu.py
+tests/test_ensemble_batch_nesting_gpu.py
+tests/test_ensemble_batch_rrtmgp_gpu.py
+tests/test_ensemble_batch_ruc_gpu.py
+tests/test_ensemble_cu99_native_gpu.py
+tests/test_ensemble_nested_concurrent_gpu.py
+tests/test_ensemble_packed_production_physics_gpu.py
+tests/test_ensemble_prepared_nested_batch_gpu.py
+tests/test_ensemble_prepared_route_wave_gpu.py
+tests/test_ensemble_scheduled_production_physics_gpu.py
+tests/test_ensemble_spp_runtime_gpu.py
+tests/test_ensemble_wrf_seed_labels_runtime_gpu.py
+tests/test_etanew_mp95_oracle_gpu.py
+tests/test_feedback.py
+tests/test_feedback_smoother.py
+tests/test_flg_integration_gpu.py
+tests/test_flg_native_replay_gpu.py
+tests/test_fogdes_wrf461_parity.py
+tests/test_forced_mass_flux_observer.py
+tests/test_forecast_heating_gpu.py
+tests/test_fp32_tie_folding_gpu.py
+tests/test_ftz_receipt.py
+tests/test_gbmpbl_cooperative.py
+tests/test_gf_pbl_forcing_lanes.py
+tests/test_gfdleta_nest_cuda.py
+tests/test_gfdleta_restart_cuda.py
+tests/test_gfs_pair_nesting_gpu.py
+tests/test_gpu_mem_watch_identity_gpu.py
+tests/test_gsd_every_scheme.py
+tests/test_gsd_initial_reflectivity.py
+tests/test_gsd_output.py
+tests/test_gsfcgce_lifecycle_gpu.py
+tests/test_gsfcsw_resources.py
+tests/test_h_diabatic.py
+tests/test_hail_diagnostic.py
+tests/test_held_pbl_stream_gpu.py
+tests/test_held_suarez_mesh_gpu.py
+tests/test_history_cldfra.py
+tests/test_horiz.py
+tests/test_hrrr_route_downward_longwave.py
+tests/test_hrrr_state_proof.py
+tests/test_hybrid_grid.py
+tests/test_ice_accretion_gpu.py
+tests/test_idealized_relaxation.py
+tests/test_irrigation_gpu.py
+tests/test_ishmael_ensemble_gpu.py
+tests/test_ishmael_nest_gpu.py
+tests/test_ishmael_theta_carrier.py
+tests/test_microphysics_dry_theta.py
+tests/test_moist_theta_readers_gpu.py
+tests/test_jacobi_eigh_gpu.py
+tests/test_kernels_infra.py
+tests/test_kessler.py
+tests/test_kessler_refute_columns.py
+tests/test_kf_adaptive_wrf471_oracle.py
+tests/test_kf_old_admission.py
+tests/test_kf_old_health.py
+tests/test_kf_old_lifecycle.py
+tests/test_kf_old_wrf461_parity.py
+tests/test_kfcup_runtime.py
+tests/test_ksas_lifecycle.py
+tests/test_lake_f64cr.py
+tests/test_lake_ice_physics.py
+tests/test_lake_state_binding.py
+tests/test_les_batch.py
+tests/test_may1999_smoke.py
+tests/test_milbrandt2.py
+tests/test_milbrandt2_rrtmgp_radii.py
+tests/test_moist.py
+tests/test_morrison.py
+tests/test_morrison_aero_health.py
+tests/test_morrison_finite_conservation.py
+tests/test_morrison_regime_oracle.py
+tests/test_morrison_snow_ratio_bound.py
+tests/test_morrison_wrf461_parity.py
+tests/test_mosaic_tofd_streamed_roads.py
+tests/test_moving_frame_gpu.py
+tests/test_mp28_runnable.py
+tests/test_mp28_runtime_reachability.py
+tests/test_mp_finish_real_clamp.py
+tests/test_mp_spec_zone_ring.py
+tests/test_mrf_wrf461_parity.py
+tests/test_mskf_kernel.py
+tests/test_mskf_negative_ice_radiation.py
+tests/test_myj_referee_seams.py
+tests/test_mynn_boulac_down_sign.py
+tests/test_mynn_gsd41_columns_exact_gpu.py
+tests/test_mynn_mixscalars_inert_gpu.py
+tests/test_mynn_pbl_runtime.py
+tests/test_mynn_pbl_scratch.py
+tests/test_mynn_surface_density_tv.py
+tests/test_mynn_surface_pairing_integration.py
+tests/test_mynn_surface_pairing_ownership.py
+tests/test_mynn_wrf461_exact_gpu.py
+tests/test_mynn_wrf461_wrapper_columns_gpu.py
+tests/test_native_noahmp_output.py
+tests/test_nest_offcentre.py
+tests/test_nest_relocation.py
+tests/test_nest_relocation_staging.py
+tests/test_nest_spawn_soil.py
+tests/test_nest_strict_cold_frame.py
+tests/test_noaa_wrf39_fork_forms_oracle.py
+tests/test_noah.py
+tests/test_noah_seaice_wrf461_parity.py
+tests/test_noah_wrf461_parity.py
+tests/test_noahmp_btran_options.py
+tests/test_noahmp_carbon_options.py
+tests/test_noahmp_cold_start_device.py
+tests/test_noahmp_column_slab.py
+tests/test_noahmp_deferred_guards.py
+tests/test_noahmp_device_column_cost.py
+tests/test_noahmp_energy_masks.py
+tests/test_noahmp_energy_slab.py
+tests/test_noahmp_flux_slab.py
+tests/test_noahmp_gecros.py
+tests/test_noahmp_glacier_slab.py
+tests/test_noahmp_groundwater_runtime.py
+tests/test_noahmp_kernel_subnormals.py
+tests/test_noahmp_runoff_split.py
+tests/test_noahmp_scf.py
+tests/test_noahmp_sflx_post_slab.py
+tests/test_noahmp_sflx_pre_slab.py
+tests/test_noahmp_snow_compaction.py
+tests/test_noahmp_soil4.py
+tests/test_noahmp_soil_options.py
+tests/test_noahmp_surface_device.py
+tests/test_noahmp_thermal_slab.py
+tests/test_noahmp_tksno.py
+tests/test_noahmp_vege_spread.py
+tests/test_noahmp_water_slab.py
+tests/test_noahmp_wrf461_column_oracle.py
+tests/test_nssl1_wrf461_parity.py
+tests/test_nssl2_alias_lifecycle_gpu.py
+tests/test_nssl2_cccn_continuation_gpu.py
+tests/test_nssl2_cccn_gpu.py
+tests/test_nssl2_graupel_intercept.py
+tests/test_nssl2_cd_carry_parity.py
+tests/test_nssl2_runtime.py
+tests/test_nssl2_selector.py
+tests/test_nssl2_shapes_gpu.py
+tests/test_ntu_contract.py
+tests/test_nvrtc_ptx_cache.py
+tests/test_offline_child.py
+tests/test_omega_column_scan.py
+tests/test_open_water_longwave_invariant.py
+tests/test_output_controls.py
+tests/test_p3_3mom_reflectivity_gpu.py
+tests/test_p3_launch_binding_gpu.py
+tests/test_p3_legacy_cloud_fraction.py
+tests/test_p3_lifecycle_gpu.py
+tests/test_p3_nc_lifecycle_gpu.py
+tests/test_p3_nc_state_gpu.py
+tests/test_p3_three_moment_state_gpu.py
+tests/test_tiled_hail_size_gpu.py
+tests/test_tiled_first_step_gpu.py
+tests/test_tiled_two_boundary_intervals_gpu.py
+# 1.2.10: a whole domain's RTE-RRTMGP longwave is a tile's, word for word
+# (--tiles on was not the whole run through 1.2.9), and the host store a plan
+# claims covers every array each suite's store holds (P3 with RUC and MYJ with
+# Kain-Fritsch stopped after preparation). The second builds every suite once,
+# about 10 minutes and 7 GiB on a 16 GB card.
+tests/test_rrtmgp_one_answer_gpu.py
+tests/test_tiled_store_price_gpu.py
+tests/test_tiles_admitted_before_preparation.py
+tests/test_pbl_boulac_down_sign.py
+tests/test_phy_prep_strict_gpu.py
+tests/test_physics.py
+tests/test_physics_coupling_ring.py
+tests/test_preparation_prewarm.py
+tests/test_preprocess_cpu_backend.py
+tests/test_pwp_gpu.py
+tests/test_pxlsm_runtime.py
+tests/test_pxsfclay_native_oracle.py
+tests/test_pxsfclay_nests_gpu.py
+tests/test_pxsfclay_restart_gpu.py
+tests/test_pxsfclay_ruc_gpu.py
+tests/test_pxsfclay_wrf461_parity.py
+tests/test_qnse_fast_numerics.py
+tests/test_qnse_native_detr_health.py
+tests/test_qnse_nests_gpu.py
+tests/test_qnse_runtime.py
+tests/test_qnse_wrf461_parity.py
+tests/test_qnsesfc_runtime.py
+tests/test_qnsesfc_wrf461_parity.py
+tests/test_radar_tten_builder.py
+tests/test_radar_tten_forcing.py
+tests/test_radar_tten_lane6.py
+tests/test_radiation_host_allocation_gpu.py
+tests/test_real74_d01.py
+tests/test_real_init.py
+tests/test_refl.py
+tests/test_relaxation_runtime_gpu.py
+tests/test_relocation_gpu_carry.py
+tests/test_restart.py
+tests/test_rrtmg_legacy_column_oracle.py
+tests/test_rrtmgp.py
+tests/test_rrtmgp_subgrid_cloud_radii.py
+tests/test_rrtmgp_upstream_oracle_gpu.py
+tests/test_ruc_gpu_column_oracle.py
+tests/test_ruc_libm_words.py
+tests/test_sas_lifecycle.py
+tests/test_sase_gpu.py
+tests/test_sbu_ylin_integration.py
+tests/test_scalar_process_budget.py
+tests/test_scalar_transport_budget.py
+tests/test_sfclay.py
+tests/test_sfclay_classic_wrf461_parity.py
+tests/test_shinhong_column_oracle.py
+tests/test_shinhong_entry_floor.py
+tests/test_shinhong_runtime.py
+tests/test_shinhong_tanh_column_oracle.py
+tests/test_shinhong_topo_wind.py
+tests/test_slab_wrf461_oracle.py
+tests/test_smag2d_cross_target_identity.py
+tests/test_smag_deform_launch.py
+tests/test_snow_lap.py
+tests/test_snow_layers_clean.py
+tests/test_snow_papers.py
+tests/test_sstskin_runtime.py
+tests/test_steep_terrain_step.py
+tests/test_step_health_ledger_gpu.py
+tests/test_step_timer.py
+tests/test_streaming_clock_bind.py
+tests/test_streaming_neutral_geography_gpu.py
+tests/test_surface_analysis.py
+tests/test_surface_analysis_gpu.py
+tests/test_terrain_init.py
+tests/test_thompson_adapter_composition.py
+tests/test_thompson_aerosol_libm.py
+tests/test_thompson_cross_target_identity.py
+tests/test_thompson_default_adapter_composition.py
+tests/test_thompson_finish_rounding_gpu.py
+tests/test_thompson_hail_continuation_gpu.py
+tests/test_thompson_hail_gpu.py
+tests/test_thompson_hail_nests_gpu.py
+tests/test_thompson_mp8_regime_columns_gpu.py
+tests/test_thompson_negative_vapour_fill.py
+tests/test_tmn_update_gpu.py
+tests/test_topo_solar_coupling_gpu.py
+tests/test_topo_wind_wrf461_chain_parity.py
+tests/test_uh_lifecycle.py
+tests/test_upper_wind_limiter.py
+tests/test_urban_slucm_regime_wrf461.py
+tests/test_wdm5_wrf461_oracle.py
+tests/test_wdm6_column.py
+tests/test_wdm6_numberless_rain.py
+tests/test_wdm7_wrf461_oracle.py
+tests/test_wdm_family.py
+tests/test_wind_native_lifecycle_gpu.py
+tests/test_wind_placement_wrf471_oracle.py
+tests/test_woof_expf_argument_reduction.py
+tests/test_wrf_input_map_inverse.py
+tests/test_wrf_vert_interp.py
+tests/test_vinterp_ground_floor.py
+tests/test_wrfinput_drag_handoff_gpu.py
+tests/test_wrfout.py
+tests/test_wrfout_capture_gpu.py
+tests/test_wrfout_scalar_staging.py
+tests/test_wsm3_wrf461_column_exact.py
+tests/test_wsm6_process_budget.py
+tests/test_wsm6_wrf461_gpu_parity.py
+tests/test_wsm7_wrf461_column_exact.py
+tests/test_ysu_longstep.py
+tests/test_ysu_wrf461_parity.py
+tests/test_ysu_wrf461_wide_parity.py
+
+# Device cases that previously used a local marker or a guard inside the test.
+tests/test_hypsometric.py
+tests/test_nssl1_radiation_contract.py
+tests/test_rrtmg_legacy_forecast.py
+tests/test_verify_base4_review.py
+
+# Device suites conftest marks gpu (a cupy import in scope, pytest.mark.gpu or
+# requires_gpu) that were on no shard at 1d4033b112: 1,800 cases the release
+# device leg selects. tests/test_gpu_shard_manifest.py::
+# test_every_device_case_file_has_a_device_shard keeps the next one off no list.
+tests/tc/test_constituent_relocation.py
+tests/tc/test_shared_surface_cuda.py
+tests/tc/test_vortex_pressure_constraint.py
+tests/test_acm2_runtime.py
+tests/test_acm2_wrf461_parity.py
+tests/test_ad_gfs_v17_host_probes.py
+tests/test_ad_gfs_v17_hp_pairs.py
+tests/test_ad_gfsv17_sice_host_probe.py
+tests/test_ad_regional_les.py
+tests/test_ad_regional_les_scatter_gpu.py
+tests/test_ad_regional_options.py
+tests/test_ad_regional_precision.py
+tests/test_ad_regional_precision_gpu.py
+tests/test_ad_regional_smag_branches_gpu.py
+tests/test_ad_regional_sw_pifm_gpu.py
+tests/test_ad_regional_tables_and_grads_gpu.py
+tests/test_ad_regional_word_tables_gpu.py
+tests/test_ad_samf_host_probe.py
+tests/test_ad_tempo325_sl_depth.py
+tests/test_ad_torch_front.py
+tests/test_async_health_ledger.py
+tests/test_avgflx.py
+tests/test_bandwidth_glue.py
+tests/test_bmj_wrf461_parity_gpu.py
+tests/test_boulac_driver_seam.py
+tests/test_boulac_wrf461_parity.py
+tests/test_boundary_time_law.py
+tests/test_cam_checkpoint.py
+tests/test_cam_runtime_gpu.py
+tests/test_cammgmp_wrf461_parity.py
+tests/test_camzm_launcher_wrf461_parity.py
+tests/test_cfl_memory.py
+tests/test_chem_smoke_fork_processes_gpu.py
+tests/test_config.py
+tests/test_coupled_inactive_radar_gpu.py
+tests/test_coupled_pbl_history_gpu.py
+tests/test_coupled_radar_initialization_gpu.py
+tests/test_coupled_radiation_flux_accum_gpu.py
+tests/test_coupled_slope_initialization_gpu.py
+tests/test_coupled_surface_energy_gpu.py
+tests/test_cu99_async_health_ledger.py
+tests/test_cu_osas_nested_gpu.py
+tests/test_cu_osas_streaming_gpu.py
+tests/test_cu_osas_wrf461_parity.py
+tests/test_da_obsop_milbrandt_gpu.py
+tests/test_da_obsop_nssl_gpu.py
+tests/test_da_obsop_thompson_gpu.py
+tests/test_dyn_lightning_480.py
+tests/test_earth2_export.py
+tests/test_eclipse.py
+tests/test_eeps_driver_gpu.py
+tests/test_eeps_driver_seam.py
+tests/test_eeps_frame_pricing_gpu.py
+tests/test_eeps_nesting_ensemble_gpu.py
+tests/test_eeps_wrf461_parity.py
+tests/test_ensemble_family_products.py
+tests/test_ensemble_member_stream_gpu.py
+tests/test_ensemble_prepared_component_reservation.py
+tests/test_ensemble_roster_request_gpu.py
+tests/test_ensemble_surface_recipe_gpu.py
+tests/test_etanew_mp95_gpu.py
+tests/test_etanew_radiation.py
+tests/test_farms_fast_gpu.py
+tests/test_ferrier_advect_admission.py
+tests/test_ferrier_advect_lifecycle.py
+tests/test_ferrier_hires_oracle.py
+tests/test_fetch.py
+tests/test_flg_cuda.py
+tests/test_gbmpbl_driver_seam.py
+tests/test_gd_cu93.py
+tests/test_gf_active_column_gpu.py
+tests/test_gf_closure_choice_cuda.py
+tests/test_gf_defects_gpu.py
+tests/test_gf_gamma_correctly_rounded.py
+tests/test_gf_regime_column_oracle_gpu.py
+tests/test_gf_workspace.py
+tests/test_gfdleta_column_cuda.py
+tests/test_gfdleta_cumulus.py
+tests/test_gfdleta_full_init_cuda.py
+tests/test_gfdleta_init_cuda.py
+tests/test_gfdleta_lw_helpers_cuda.py
+tests/test_gfdleta_math_cuda.py
+tests/test_gfdleta_runtime_cuda.py
+tests/test_gfdleta_tables_cuda.py
+tests/test_gfl_873b414_gpu.py
+tests/test_gfs_group.py
+tests/test_gfs_pbl_wrf461_gpu.py
+tests/test_gfs_surface_f32_generic_post_gpu.py
+tests/test_gfs_v17_installed_paths.py
+tests/test_global_ideal_operators_gpu.py
+tests/test_gsfcgce4ice_gpu.py
+tests/test_health.py
+tests/test_health_integer_policy.py
+tests/test_host_snapshot.py
+tests/test_hydro_routed_replay_cuda.py
+tests/test_hydro_routing_clock_cuda.py
+tests/test_hydro_world_door_cuda.py
+tests/test_inflow_perturbation.py
+tests/test_ingest_preflight.py
+tests/test_initial_pblh_from_source.py
+tests/test_keps_driver_seam.py
+tests/test_keps_wrf471_parity.py
+tests/test_kernel_aot.py
+tests/test_kernel_aot_gpu.py
+tests/test_kernel_pack_fresh_resolve.py
+tests/test_kernel_prewarm.py
+tests/test_kfcup_cuda_oracle.py
+tests/test_km5_wrf461_oracle.py
+tests/test_ksas_driver.py
+tests/test_ksas_float32_operands.py
+tests/test_ksas_wrf461_parity.py
+tests/test_landuse.py
+tests/test_lateral_hydrometeor_boundaries.py
+tests/test_lin_deep_column_tier.py
+tests/test_madwrf_admission.py
+tests/test_madwrf_wrf461_parity.py
+tests/test_member_leg_cost.py
+tests/test_member_workspace_gpu.py
+tests/test_microphysics_transition.py
+tests/test_milbrandt_nest_edge_gpu.py
+tests/test_mp28_review_regressions.py
+tests/test_mpas_mynn_aerosol_mixing_gpu.py
+tests/test_mskf_forecast_restart_identity.py
+tests/test_multihost_gate_gpu.py
+tests/test_myj_history_rows.py
+tests/test_mynn_sfclay_gsl_wrf39.py
+tests/test_mynnsfc_b66187f.py
+tests/test_native_afwa_check.py
+tests/test_native_afwa_icing.py
+tests/test_native_severe_print.py
+tests/test_native_tendencies.py
+tests/test_nest_physics_feedback.py
+tests/test_nest_preparation_identity_gpu.py
+tests/test_nest_surface_feedback.py
+tests/test_netcdf_record_selection.py
+tests/test_nextgen_cadence_cuda.py
+tests/test_nextgen_channel_archive.py
+tests/test_nextgen_channel_output_cuda.py
+tests/test_nextgen_driver_cuda.py
+tests/test_nextgen_ensemble_points.py
+tests/test_nextgen_execution.py
+tests/test_nextgen_forcing_identity_cuda.py
+tests/test_nextgen_history_clock_cuda.py
+tests/test_nextgen_inventory_member.py
+tests/test_nextgen_lake_prepare_cuda.py
+tests/test_nextgen_mass_policy.py
+tests/test_nextgen_mc_graph_cuda.py
+tests/test_nextgen_mc_initial_cuda.py
+tests/test_nextgen_module_history_output_cuda.py
+tests/test_nextgen_numerics_cli_cuda.py
+tests/test_nextgen_output_cli_cuda.py
+tests/test_nextgen_pet_health_cuda.py
+tests/test_nextgen_reservoir_status_cuda.py
+tests/test_nextgen_runoff_cuda.py
+# 3.0.16: the speed CLI's numerics against the FMA word its compiled kernel writes; it opens the card in a child
+# process the cupy scan cannot see, went unmarked, and failed on CPU legs until it was marked gpu.
+tests/test_nextgen_speed_cli_cuda.py
+tests/test_nextgen_status_cuda.py
+tests/test_nextgen_terrain_status_cuda.py
+tests/test_noah_ua_parity.py
+tests/test_noahmp_bareflux_cuda.py
+tests/test_noahmp_driver_cuda.py
+tests/test_noahmp_energy_cuda.py
+tests/test_noahmp_fluxprep.py
+tests/test_noahmp_frame_provenance.py
+tests/test_noahmp_kernel_sources.py
+tests/test_noahmp_oracle.py
+tests/test_noahmp_radiation_cuda.py
+tests/test_noahmp_resident_census_receipt.py
+tests/test_noahmp_sflx_cuda.py
+tests/test_noahmp_snow_cuda.py
+tests/test_noahmp_snow_tinit.py
+tests/test_noahmp_soilwater_cuda.py
+tests/test_noahmp_thermal.py
+tests/test_noahmp_vegprecip_cuda.py
+tests/test_noahmp_water_cuda.py
+tests/test_noahmp_wetland.py
+tests/test_noahowp_clock_cuda.py
+tests/test_noahowp_coupling_cuda.py
+tests/test_nssl2_column_oracle.py
+tests/test_nssl2_driver_support.py
+tests/test_nssl2_nucond_diagnostics.py
+tests/test_nssl2_qvexcess.py
+tests/test_nssl2_variants_gpu.py
+tests/test_ntiedtke_column_oracle.py
+tests/test_nudging_forecast_gpu.py
+tests/test_nudging_gpu.py
+tests/test_ocean_device_gpu.py
+tests/test_offline_child_mosaic_execution.py
+tests/test_p3_reflectivity_gpu.py
+tests/test_p3_wrf461_nc_oracle_gpu.py
+tests/test_p3_wrf461_oracle_gpu.py
+tests/test_pbl_process_budget.py
+tests/test_phy_prep_fused.py
+tests/test_phy_prep_thermodynamics.py
+tests/test_physics_md_aerosol_claims.py
+tests/test_physics_registry.py
+tests/test_preflight.py
+tests/test_prepare_hrrr_wrf.py
+tests/test_preprocess_device_probe.py
+tests/test_ranked_smoke_gpu.py
+tests/test_refl_wsm6_melting_switch.py
+tests/test_regional_fwd_speed.py
+tests/test_rrtm_longwave.py
+tests/test_rrtmg_aer3_landmask_type_gpu.py
+tests/test_rrtmg_chunk_narrow.py
+tests/test_rrtmg_legacy_prep.py
+tests/test_rrtmg_lw_buffer_grid.py
+tests/test_rrtmg_lw_cuda.py
+tests/test_rrtmg_lw_setcoef_layers.py
+tests/test_rrtmg_transported_smoke_gpu.py
+tests/test_rrtmg_tuning_controls.py
+tests/test_ruc_device_read_budget.py
+tests/test_ruc_init_history.py
+tests/test_satmedmf_ccpp_oracle.py
+tests/test_sfgfs_launcher_wrf461_parity.py
+tests/test_sfgfs_pair.py
+tests/test_shared_port_memory.py
+tests/test_shinhong480_replay_gpu.py
+tests/test_snicar_memory.py
+tests/test_solar_scalar_boundary_gpu.py
+tests/test_source_adapters.py
+tests/test_spawn_streaming.py
+tests/test_split_newborn_clock_gpu.py
+tests/test_split_tree_admits_fitted_cut.py
+tests/test_specified_ring_scalar_update.py
+tests/test_ssib_admission.py
+tests/test_ssib_frame_inventory.py
+tests/test_ssib_nesting_gpu.py
+tests/test_ssib_records_gpu.py
+tests/test_ssib_restart_gpu.py
+tests/test_ssib_wrf461_parity.py
+tests/test_sstskin_cuda.py
+tests/test_storm_detect.py
+tests/test_streamed_state.py
+tests/test_streaming.py
+tests/test_strict_mass_carrier_lifecycle.py
+tests/test_strict_scalar_rim_health.py
+tests/test_surface_fdda_gpu.py
+tests/test_surface_radiation_carrier_contract.py
+tests/test_temf_admission.py
+tests/test_temf_execution_routes.py
+tests/test_temf_real_native_replay.py
+tests/test_temf_sfclay_wrf461_parity.py
+tests/test_temf_wrf461_parity.py
+tests/test_tempo_adapter_oracle_gpu.py
+tests/test_tempo_column_oracle_gpu.py
+tests/test_tempo_device_libm.py
+tests/test_tempo_regional_dry.py
+tests/test_tempo_regional_dry_gpu.py
+tests/test_tempo_runtime_gpu.py
+tests/test_tempo_tables_lock.py
+tests/test_tempo_version.py
+tests/test_thompson_aerosol_contract.py
+tests/test_thompson_fork_column.py
+tests/test_thompson_fork_column_gpu.py
+tests/test_thompson_fork_tables_lock_gpu.py
+tests/test_thompson_generation_gpu.py
+tests/test_thompson_wrf39_init_gpu.py
+tests/test_tree_head_consumer.py
+tests/test_tuning_member.py
+tests/test_uh_wrf461_parity.py
+tests/test_uwpbl_caleddy_wrf471_parity.py
+tests/test_uwpbl_driver_wrf471_parity.py
+tests/test_uwpbl_eddy_wrf471_parity.py
+tests/test_uwpbl_vdiff_wrf471_parity.py
+tests/test_uwpbl_wvsat_wrf471_parity.py
+tests/test_uwshcu_wrf461_parity.py
+tests/test_verify_render_law.py
+tests/test_visibility_cuda.py
+tests/test_wdm6_count_cuda.py
+tests/test_wind_farm_gpu.py
+tests/test_wind_fast_quadrature_gpu.py
+tests/test_wrf_exact_gpu.py
+tests/test_wrf_legacy_radiation.py
+tests/test_wrfinput_adapter.py
+tests/test_wrfinput_surface_native.py
+tests/test_wrfout_history_selection.py
+tests/test_wsm5_wsm6r_nest_edges.py
+tests/test_ysu_workspace.py
+
+# tilestream/ suites with a device case (the device-file guard walks tilestream/ too since the 3.0.15 cut,
+# 12 Dec 2026; a module there with no test function is a tiles_gates.txt script gate and is not counted).
+tilestream/test_store_direct_frame.py
+# Device-free compiler and import checks that skip without the CUDA toolkit (nvcc) or CuPy: marked gpu at the
+# 3.0.15 cut so the device shard, whose hosts carry both, selects them (no CPU leg has nvcc).
+tests/test_acoustic_nz_tiers.py
+tests/test_ruc_nzs_tier.py
+tests/test_model.py
+tests/test_ensemble_maps_switch.py
+tests/test_ensemble_gust.py
+tests/test_ensemble_percentiles.py
+tests/test_ensemble_percentile_containment_gpu.py
+
+# SHARD 1 (3.0.16): the opt-in physics options' kernels and their derivative
+# gates (docs/physics-options.md): about 30 s on a 16 GB sm_120 card.
+tests/test_physics_options_gpu.py
+
+# 3.0.18: the kernel plan names the disk entry the installed CuPy stores a kernel under, 14.2 and 14.3 alike (prevents
+# every request raising in the plan and the pack builder once CuPy 14.3.0 removed _get_cupy_cache_key).
+tests/test_kernel_cupy143_entries.py
+# 3.0.18: every CuPy module path woof imports a name from exists in the installed CuPy (prevents an import on an
+# error path failing there and hiding the error, as cu99_launch's did on CuPy 14.2 and 14.3).
+tests/test_cupy_import_paths.py
+# 3.0.18: a lake column starts every launch from zeroed working storage, so a run with lakes repeats word
+# for word (19b97be418).
+tests/test_lake_new_snow_layer_gpu.py
+# 3.0.18: Thompson fallout and generated units deeper than 256 levels, on the card (audit rows 25 and 26).
+tests/test_deep_columns_gpu.py
+# 3.0.18: solar diagnostics on a Kessler state take zero ice and snow (prevents AttributeError on state.qi in the
+# first physics call of mp_physics = 1 with solar_diagnostics = 1; a user report).
+# 3.0.18: a kernel a test built in fast numerics is not handed to the next strict test (prevents a strict comparison
+# off by one unit in the last place because of the file that ran before it).
+tests/test_numerics_mode_isolation_gpu.py
 
 # SHARD-2-BEGIN
 tests/test_gf_deep_cuda.py

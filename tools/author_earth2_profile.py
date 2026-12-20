@@ -54,7 +54,7 @@ _REQUIRED = [
 ]
 # Earth2Studio's lexicons carry one field under more than one key (HRRRLexicon: "msl" and the deprecated "mslp"), and a
 # model package's own metadata picks one of them: nvidia/stormcast-v1-era5-hrrr's metadata.zarr names "mslp" where the
-# ERA5-lineage models write "msl". Breakage it prevents: WOOF run_025e9dd2419ae75e (2026-10-26) ran StormCast and then
+# ERA5-lineage models write "msl". Breakage it prevents: a recorded run (2026-10-26) ran StormCast and then
 # stopped in prep at "mapped field(s) ['air_pressure_at_mean_sea_level'] have no matching variable in any of the 2
 # supplied NetCDF file(s)" because the mapping accepted only "msl". Each selector accepts every key of its field.
 _PRODUCER_ALIASES = {"msl": ("msl", "mslp")}
@@ -183,7 +183,11 @@ def profile_mapping(table, profile_id):
         "location": "surface", "staggering": "none", "missing": {"kind": "reject"},
     }
     donor_mapping = physical_donor(table, profile["donor"])
-    donor_fields = donor_mapping["fields"]
+    donor_fields = dict(donor_mapping["fields"])
+    # A field bound to another role takes that role's mapping contract.
+    for binding in table["donor_policy"]["donors"][profile["donor"]].get("bound_supplements", {}).values():
+        other = json.loads((ROOT / binding["mapping"]).read_text())["fields"]
+        donor_fields.update({name: other[name] for name in binding["fields"]})
     for name in profile["companion_analysis"]["fields"]:
         fields[name] = _bound(name)
         # Bind the effective donor contract, including inherited base metadata.
@@ -317,7 +321,7 @@ def donor_mapping():
         "snow_water_equivalent": surface("SNOW_EC", "m", "kg m-2", 1000.0),
     }
     target = _target(
-        "woof/WRF-real ECMWF ERA5 (Google ARCO public Zarr as woof fetch writes it), "
+        "gpuwm/WRF-real ECMWF ERA5 (Google ARCO public Zarr as gpuwm fetch writes it), "
         "authored as the cross-source land-surface donor for AI-model atmospheres", 21600)
     target["initialization_policies"] = {
         "cloud_water_mixing_ratio": "explicit_zero_with_adapter_validation",
@@ -457,19 +461,47 @@ def physical_donor(table, donor_id):
         donor["target"]["soil_layer_count"] = len(spec["soil_layers"].get("source_layers", spec["soil_layers"].get("source_nodes", [])))
     if "vertical_levels_pa" in spec:
         donor["coordinates"]["vertical"]["levels"] = spec["vertical_levels_pa"]
-    donor["fields"].update(copy.deepcopy(spec.get("field_overrides", {})))
+    # A companion that states its own sea ice and snow water lists them after
+    # the base's fields, and holds a snow depth only where a profile borrows
+    # it (the others make the depth from the snow water).  IFS, AIFS and HAFS
+    # starts pin the GDAS companion for their sea ice, so snow fields the
+    # base table gains must not change it.
+    overrides = copy.deepcopy(spec.get("field_overrides", {}))
+    borrowed = {field for profile in table["profiles"].values() if profile.get("donor") == donor_id
+                for field in profile["companion_analysis"]["fields"]}
+    for name in ("sea_ice_fraction", "snow_water_equivalent"):
+        if name in overrides:
+            donor["fields"].pop(name, None)
+    policies = donor["target"]["initialization_policies"]
+    if "snow_depth" not in borrowed and donor["fields"].pop("snow_depth", None):
+        for name in ("snow_water_equivalent", "snow_depth", "sea_ice_fraction"):
+            policies.pop(name, None)
+            policies[name] = "source_available_but_not_yet_semantically_bound"
+    donor["fields"].update(overrides)
     donor.setdefault("derivations", []).extend(spec.get("derivations_append", []))
-    donor["target"]["initialization_policies"]["snow_water_equivalent"] = "borrowed_from_same_cycle_analysis"
-    donor["target"]["initialization_policies"]["sea_ice_fraction"] = "borrowed_from_same_cycle_analysis"
+    policies["snow_water_equivalent"] = "borrowed_from_same_cycle_analysis"
+    policies["sea_ice_fraction"] = "borrowed_from_same_cycle_analysis"
     return donor
 
 
-def variant_composition(table, profile, donor, donor_sha):
+def variant_composition(table, profile, donor, donor_sha, authored=None):
+    import hashlib
     fields = list(profile["companion_analysis"]["fields"])
     merge = profile.get("vertical_merge")
     if merge:
         fields += list(merge["fields"])
-    result = composition(donor_sha, fields)
+    # A field the donor's own analysis never carries (the IFS donor's sea-ice concentration)
+    # is bound to the role its fetch route supplies beside it, not to the analysis.
+    bound = table["donor_policy"]["donors"][profile["donor"]].get("bound_supplements", {})
+    taken = {field for binding in bound.values() for field in binding["fields"]}
+    result = composition(donor_sha, [field for field in fields if field not in taken])
+    for name, binding in bound.items():
+        data = (authored or {}).get(binding["mapping"]) or (ROOT / binding["mapping"]).read_bytes()
+        result["field_sources"][name] = {
+            "source_id": binding["source_id"], "mapping_role": binding["mapping_role"],
+            "mapping_sha256": hashlib.sha256(data).hexdigest(), "data_role": binding["data_role"],
+            "provenance_role": binding["provenance_role"], "fields": list(binding["fields"]),
+            "grid_alignment": binding["grid_alignment"], "time_alignment": binding["time_alignment"]}
     binding = result["field_sources"]["physical_analysis_surface"]
     binding["source_id"] = donor["name"]
     binding["grid_alignment"] = profile["companion_analysis"]["grid_alignment"]
@@ -498,10 +530,15 @@ def documents():
         stem = "rw-wps-" + profile_id.removesuffix("-v1")
         doc, donor_sha = donors[profile["donor"]]
         out[stem + ".mapping.json"] = _dump(profile_mapping(table, profile_id))
-        out[stem + ".composition.json"] = _dump(variant_composition(table, profile, doc, donor_sha))
+        out[stem + ".composition.json"] = _dump(variant_composition(table, profile, doc, donor_sha, out))
         prov = provenance(table, profile_id)
         prov["donor"] = {"id": profile["donor"], "mapping": table["donor_policy"]["donors"][profile["donor"]]["mapping"],
                          "sha256": donor_sha, "clock": "source_cycle_analysis_broadcast"}
+        bound = table["donor_policy"]["donors"][profile["donor"]].get("bound_supplements")
+        if bound:
+            prov["donor"]["bound_supplements"] = {
+                name: {key: binding[key] for key in ("data_role", "fields", "provenance", "why")}
+                for name, binding in bound.items()}
         if profile.get("vertical_merge"):
             prov["vertical_merge"] = profile["vertical_merge"]
         out[stem + ".provenance.json"] = _dump(prov)

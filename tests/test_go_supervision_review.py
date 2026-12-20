@@ -32,7 +32,7 @@ def main(argv, *, observer):
     pictures = out / 'png'
     stop = '--stop-probe' in argv
     def render(command):
-        time.sleep(1)
+        time.sleep(2)
         target = Path(command[command.index('--out') + 1])
         frame = Path(command[command.index('--series') - 1])
         key = 'd01/field/20260928/' + frame.name + '.png'
@@ -96,8 +96,11 @@ def main(argv, *, observer):
 
 def test_real_landing_drain_outlasts_step_bound(render_worker, monkeypatch):
     # The real LandingRenders drain at a smaller scale: a finalization
-    # bound of 0.5 s, a landing wait of 30 s and 1 s per stand-in frame,
+    # bound of 0.5 s, a landing wait of 30 s and 2 s per stand-in frame,
     # so draining three frames outlasts the bound alone several times over.
+    # The drain is timed from after the worker's two heartbeat writes, which
+    # the renders run under: at 1 s a frame a loaded host's writes could
+    # leave less than the 2 s asserted below.
     from woof import live_products
 
     bound = .5

@@ -454,7 +454,7 @@ BUNDLED_ARTIFACTS: tuple[BundledArtifact, ...] = (
         "(soil, snow, skin, sea ice) under every backend"),
     BundledArtifact(
         "rw_fetch", "executable", bridges.RUSTWX_CRATE_RELATIVE,
-        "WOOF_RW_FETCH", "woof fetch --engine rust"),
+        "GPUWM_RW_FETCH", "woof fetch --engine rust"),
     BundledArtifact(
         "rw_globe_pack", "executable", bridges.RUSTWX_CRATE_RELATIVE,
         "WOOF_RW_GLOBE_PACK", "global globe frames and verified statics publication"),
@@ -465,6 +465,15 @@ BUNDLED_ARTIFACTS: tuple[BundledArtifact, ...] = (
         "rw_ensbatch", "executable", bridges.RUSTWX_CRATE_RELATIVE,
         "WOOF_ENSEMBLE_RENDERER",
         "ensemble diagnostic reduction and aggregate product rendering"),
+    # 3.0.14.  The NBM snow-to-liquid ratio step: every ratio plane a run
+    # needs on its grid, with snowlr_index.json, for the NBM-ratio
+    # snowfall of single runs, ensembles and point columns.  As a cargo
+    # bin only it reached no install, so callers that look for it beside
+    # the renderer found nothing and the map was absent from every run.
+    BundledArtifact(
+        "rw_nbm_slr", "executable", bridges.RUSTWX_CRATE_RELATIVE,
+        "WOOF_RW_NBM_SLR",
+        "NBM snow-to-liquid ratio planes for the NBM-ratio snowfall (CONUS and Alaska)"),
     BundledArtifact(
         "rw_probgrid", "executable", bridges.RUSTWX_CRATE_RELATIVE,
         "WOOF_RW_PROBGRID", "post-processed probability maps on a fixed ladder (WOOF severe ML)",

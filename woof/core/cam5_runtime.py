@@ -52,6 +52,34 @@ def cu_number_rates(driver,state,cfg):
     return result
 
 
+#: PBL selector -> the field holding its WRF TKE_PBL column, for the schemes
+#: that keep it under their own name (module_pbl_driver.F binds one array).
+_PBL_TKE_FIELDS = {2: 'tke_myj', 4: 'tke_myj', 17: 'keps_tke'}
+
+
+def tke_on_faces(driver, cfg):
+    """WRF's TKE_PBL on the ``nz + 1`` layer faces, as the CAM schemes read it.
+
+    Breakage this prevents: GBM keeps its column on the ``nz`` mass levels, so
+    CAMMGMP and the UW shallow scheme refused its shape at the first step, and
+    under QNSE and K-epsilon they read an array nothing had written. The top
+    face is the zero WRF allocates; no scheme writes it.
+    """
+    f = driver.fields
+    own = _PBL_TKE_FIELDS.get(int(cfg.bl_pbl_physics))
+    if own is not None:
+        source, faces = f[own], f['tke_pbl']
+    elif f['tke_pbl'].shape[0] == cfg.nz:
+        source = f['tke_pbl']
+        faces = workspace(driver).array(
+            'cam/tke_faces', (cfg.nz + 1, *source.shape[1:]), source.dtype)
+    else:
+        return f['tke_pbl']
+    faces[:-1] = source
+    faces[-1].fill(0)
+    return faces
+
+
 class CAMDeepConvection:
     def bind_driver(self,driver):self._driver=driver
     def release(self):self._driver=None;return 0
@@ -60,15 +88,13 @@ class CAMDeepConvection:
         from woof.core.physics import CumulusResult
         f=fields;a=atmosphere;zi=a['z_interface'];nz,ny,nx=state.p.shape
         owner=workspace(self._driver)
-        if cfg.bl_pbl_physics == 2:
-            f['tke_pbl'][:-1] = f['tke_myj']
-            f['tke_pbl'][-1].fill(0)
+        tke=tke_on_faces(self._driver,cfg)
         cldfra=(state.cldfra_mp_all if cfg.mp_physics==11 else self._driver.cldfra)
         if cldfra is None:cldfra=owner.array('cu7/zero_cloud',state.p.shape,cp.float32,clear=True)
         inputs=dict(th=a['theta'],t=a['temperature'],p=a['pressure'],pi=a['exner'],
             qv=a['qv'],qc=a['qc'],qi=a['qi'],z=np.float32(.5)*(zi[:-1]+zi[1:]),
             dz8w=a['dz'],u=a['u'],v=a['v'],cldfra=cldfra,
-            p8w=a['p_interface'],z_at_w=zi,tke_pbl=f['tke_pbl'],
+            p8w=a['p_interface'],z_at_w=zi,tke_pbl=tke,
             ht=cp.broadcast_to(cp.asarray(state.ht,dtype=cp.float32),(ny,nx)),
             psfc=a['p_interface'][0],tpert=f['tpert2d'] if cfg.bl_pbl_physics==9 else owner.array('cu7/zero_surface',(ny,nx),cp.float32,clear=True),kpbl=f['kpbl'])
         for n in ('tsk','ust','mavail','pblh','xland','hfx','qfx'):inputs[n]=f[n]
@@ -103,9 +129,7 @@ class CAMDeepConvection:
 def before_compose(driver,atmosphere,state,cfg):
     if not selected(cfg):return
     f=driver.fields
-    if cfg.bl_pbl_physics == 2:
-        f['tke_pbl'][:-1] = f['tke_myj']
-        f['tke_pbl'][-1].fill(0)
+    tke=tke_on_faces(driver,cfg)
     if cfg.mp_physics==11:
         f['cam_t_phy'][...]=atmosphere['temperature']
         f['cam_p_hyd'][...]=atmosphere['pressure']
@@ -124,7 +148,7 @@ def before_compose(driver,atmosphere,state,cfg):
     inputs=dict(u=a['u'],v=a['v'],t=a['temperature'],qv=a['qv'],qc=a['qc'],qi=a['qi'],
         qnc=qnc if qnc is not None else zero,qni=qni if qni is not None else zero,
         p=a['pressure'],z=np.float32(.5)*(zi[:-1]+zi[1:]),pi=a['exner'],
-        p8w=a['p_interface'],z_at_w=zi,tke_pbl=f['tke_pbl'],pblh=f['pblh'],
+        p8w=a['p_interface'],z_at_w=zi,tke_pbl=tke,pblh=f['pblh'],
         ht=cp.broadcast_to(cp.asarray(state.ht,dtype=cp.float32),state.p.shape[1:]),
         dlf_in=f['dlf'],cmfmc_in=f['cmfmc'],cutop_in=f['cutop'],cubot_in=f['cubot'],rliq_in=f['rliq'])
     inputs=stable_inputs(owner,'shcu2/input/',inputs)

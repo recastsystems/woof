@@ -207,6 +207,17 @@ def _shared_contracts() -> dict[str, object]:
             "top_endpoint_policy": VERTICAL_ENDPOINT_POLICY,
             "top_endpoint_relative_tolerance": VERTICAL_ENDPOINT_RELATIVE_TOLERANCE,
         },
+        # woof.ingest.real.source_column_assembly: a source on
+        # terrain-following model levels assembles every level above the
+        # surface; physics.mode = "exact" keeps the stencil above.
+        "model_level_column_assembly": {
+            "zap_close_levels_pa": 0.0,
+            "force_sfc_in_vinterp": 0,
+            "model_levels": "some level's PRES spreads by more than 1 Pa",
+            "surface_level": "at least half the source's own lowest-level gap "
+                             "below the lowest level, else that gap",
+            "exact_mode": "zap_close_levels_pa 500.0, force_sfc_in_vinterp 1",
+        },
     }
 
 
@@ -518,6 +529,9 @@ class _CpuVerticalPlan:
         # CUDA can skip a redundant finite-value scan after a caller-side
         # validation.  The native CPU ABI always validates at its boundary.
         options.pop("values_are_finite", None)
+        if options.pop("ground_floor", False):
+            from woof.ingest.vert import GROUND_FLOOR_CPU_REFUSAL
+            raise ValueError(GROUND_FLOOR_CPU_REFUSAL)
         known = {"interp_in_logp", "extrap", "force_sfc_in_vinterp",
                  "zap_close_levels", "vboundb"}
         geometry_types = (isinstance(options.get("interp_in_logp", True), (bool, np.bool_))
@@ -1524,6 +1538,27 @@ def _wait_for_preparation_memory(backend, need, reading, *, price=None):
         reading = None
 
 
+def _keep_route_record(previous, replacement):
+    """``replacement`` holding ``previous``'s vertical-route record, the same list.
+
+    A preparation re-admitted on a new price (the initial analysis of a
+    paired start, after its boundary source's start time) can change backend
+    type; the new backend began an empty record.  The vertical routes taken
+    before the switch then left the receipt, and a streamed member's head,
+    taken after the switch, named fewer routes than its seal, which the
+    later boundary times refilled: storm-scale members on 3.0.16 forecast to
+    their last hour and then failed to seal ("the sealed cache identity
+    differs from the as-posted head at
+    source_identity.preprocessing.vertical_interpolation"), so each ran
+    twice.  The CPU worker slots share the record the same way.
+    """
+
+    routes = getattr(previous, "_vertical_routes", None)
+    if routes is not None:
+        replacement._vertical_routes = routes
+    return replacement
+
+
 def admit_preparation(backend, price, *, workers=None, probe=None):
     """Weigh a resolved backend against its preparation's device price.
 
@@ -1623,8 +1658,8 @@ def admit_preparation(backend, price, *, workers=None, probe=None):
                          "the bounded batches' array envelope and the whole "
                          "build fits the card's free memory")
                 if getattr(backend, "bounded_cuda", False):
-                    backend = CudaPreprocessBackend(
-                        host_workers=getattr(backend, "host_workers", workers))
+                    backend = _keep_route_record(backend, CudaPreprocessBackend(
+                        host_workers=getattr(backend, "host_workers", workers)))
                 if (selection.get("host_fit") or {}).get("route") != route:
                     import sys
                     print("CUDA preparation: the host has "
@@ -1640,10 +1675,10 @@ def admit_preparation(backend, price, *, workers=None, probe=None):
                     host_fit=dict(host_fit, route=route))
                 return backend
             if not getattr(backend, "bounded_cuda", False):
-                backend = BoundedCudaPreprocessBackend(
+                backend = _keep_route_record(backend, BoundedCudaPreprocessBackend(
                     device_budget_bytes=budget,
                     source_staging_bytes=source_staging,
-                    host_workers=getattr(backend, "host_workers", workers))
+                    host_workers=getattr(backend, "host_workers", workers)))
             else:
                 backend.device_budget_bytes = budget
                 backend.source_staging_bytes = source_staging

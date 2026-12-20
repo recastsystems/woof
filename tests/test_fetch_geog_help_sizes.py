@@ -43,8 +43,6 @@ MEASURED_ARCHIVE_BYTES = {
     "orogwd_10m": 3332672,
     "varsso_10m": 783440,
     "lake_depth": 2425674,
-    "bnu_soiltype_top": 8198836,
-    "bnu_soiltype_bot": 8078617,
 }
 MEASURED_EXTRACTED_BYTES = {
     "topo_gmted2010_30s": 1884949355,
@@ -148,17 +146,17 @@ def _doc_phrases():
         ("docs/public/WITHOUT-A-GPU.md",
          f"woof fetch-geog # ~{d_c} GB down, ~{d_u} GB unpacked", 1),
         ("docs/public/DOWNSCALE.md",
-         f"`woof fetch-geog` stages the sixteen default datasets "
+         f"`woof fetch-geog` stages the fourteen default datasets "
          f"(~{d_u} GB unpacked)", 1),
         ("docs/public/DATA.md",
          f"~{d_c} GB download, ~{d_u} GB unpacked for the default set", 1),
         ("docs/public/DATA.md",
          f"(~{w_c} GB download, ~{w_u} GB unpacked) and leaves out the other "
-         f"eight default datasets (~{l_u} GB unpacked)", 1),
+         f"six default datasets (~{l_u} GB unpacked)", 1),
         ("docs/public/DATA.md",
          f"~{d_c} GB download, ~{d_u} GB unpacked; `--datasets wrf` stages "
          f"~{w_c} GB download, ~{w_u} GB unpacked and leaves out the other "
-         f"eight default datasets (~{l_u} GB unpacked)", 1),
+         f"six default datasets (~{l_u} GB unpacked)", 1),
         ("docs/public/SETUP.md",
          f"about {d_c} GB to download and {d_u} GB unpacked", 1),
         # (Recast WOOF) WOOF's README quotes the wrf datasets' sizes once, in its own sentence
@@ -166,11 +164,11 @@ def _doc_phrases():
     ]
 
 
-def test_sixteen_and_eight_are_the_table_counts():
+def test_fourteen_and_six_are_the_table_counts():
     wrf = parse_datasets(GEOG_CONSUMER_WRF)
     defaults = parse_datasets("default")
-    assert len(defaults) == 16
-    assert len(defaults) - len(wrf) == 8
+    assert len(defaults) == 14
+    assert len(defaults) - len(wrf) == 6
 
 
 @pytest.mark.parametrize("path, phrase, count", _doc_phrases())

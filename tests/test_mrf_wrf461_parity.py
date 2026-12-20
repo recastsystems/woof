@@ -296,6 +296,7 @@ def test_output_validation_is_capturable_and_reports_at_the_ledger_drain():
     out.update(pblh=cp.zeros((2, 4), cp.float32), hol=cp.zeros((2, 4), cp.float32))
     ust = cp.ones((2, 4), cp.float32)
     ledger = HealthLedger()
+    cp.cuda.get_current_stream().synchronize()  # the arrays above are ready before another stream reads them
     stream = cp.cuda.Stream(non_blocking=True)
     with stream, deferring(ledger):
         validate_mrf_outputs(out, ust)  # warm the independent validator

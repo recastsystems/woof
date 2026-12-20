@@ -4,7 +4,7 @@
 Off by default. Nothing here is imported unless ``WOOF_GFS_V17_OCEAN_GRID`` names a tripolar grid file (or
 ``GfsV17OceanCoupler`` is constructed explicitly); with it unset a gfs_v17 run is unchanged.
 
-The ocean and sea ice are the ``arwen_global.ocean_dyn`` modules of the woof global package, which must be
+The ocean and sea ice are the ``arwen_global.ocean_dyn`` modules of the gpuwm-global package, which must be
 installed beside woof; without it the request is refused by name. Scope: one card's whole globe (a run split
 over several cards is refused), no checkpoint state for the ocean or the ice (a coupled run's checkpoint is marked
 and its resume refused, as is any resume with coupling on), and the ocean starts from the atmosphere's own sea surface temperature and ice with an
@@ -377,7 +377,21 @@ class OceanCouplerConfig:
     use_cuda_mevp: bool = True
     receipt_path: str | None = None
     snapshot_path: str | None = None
+    check_path: str | None = None
 
+
+#: What ``WOOF_GFS_V17_OCEAN_CHECK`` stops on besides a non-finite value: ranges no ocean or sea ice can hold.
+#: THE BREAKAGE THEY PREVENT: on 3 Dec 2026 a quarter-degree coupled run reached 1,383 psu and 488 m of ice at one
+#: coupling and 2.4e7 C two couplings later, all finite, and the check let them reach the atmosphere until the ice's
+#: CFL went non-finite.
+_CHECK_LIMITS = {
+    "sst_c": (-3.0, 45.0),
+    "sss_psu": (0.0, 50.0),
+    "ice_fraction": (0.0, 1.0 + 1.0e-9),
+    "ice_thickness_max_m": (0.0, 100.0),
+    "surface_current_max_m_s": (0.0, 5.0),
+    "ice_speed_max_m_s": (0.0, 5.0),
+}
 
 #: The word that turns coupling on: the path of a tripolar grid file (``TripolarOceanGrid.save``).
 GRID_WORD = "WOOF_GFS_V17_OCEAN_GRID"
@@ -389,14 +403,22 @@ def requested() -> bool:
 
 
 def _ocean_modules():
-    """The woof global ocean and sea-ice modules, or a refusal naming the package."""
+    """The gpuwm-global ocean and sea-ice modules, or a refusal naming the package."""
     try:
         from arwen_global.ocean_dyn import model, sea_ice_mevp, tripolar
     except ImportError as error:
         raise RuntimeError(
-            f"{GRID_WORD} asks for the coupled ocean, which runs the ocean and sea ice of the woof global package "
-            f"(arwen_global.ocean_dyn); it is not importable here ({error}). Install woof global beside woof, "
-            f"or unset {GRID_WORD}") from error
+            f"{GRID_WORD} asks for the coupled ocean, which runs the ocean and sea ice of the gpuwm-global package "
+            f"(arwen_global.ocean_dyn); it is not importable here ({error}). It cannot share an environment with "
+            f"recast-woof: install gpuwm-hex[ocean] in an environment of its own and run there, or unset {GRID_WORD}") from error
+    # THE BREAKAGE THIS PREVENTS: an ocean that takes the moving ice's stress explicitly (gpuwm-global 0.5.0 and
+    # earlier) overshoots the ice in its 2 m top layer once ice and ocean move apart faster than about 0.5 m s-1 at a
+    # 720 s step, and the overshoot grows (1.65 m s-1 under ice moving at 1 m s-1 after one step in gpuwm-global's test).
+    if not getattr(model, "ICE_DRAG_IMPLICIT", False):
+        raise RuntimeError(
+            f"{GRID_WORD} asks for the coupled ocean, which needs gpuwm-global 0.5.1 or later (its ocean takes the "
+            f"sea ice's drag implicitly; the installed one takes it explicitly, which goes unstable under strong ice "
+            f"drift). Upgrade gpuwm-global, or unset {GRID_WORD}")
     return model, sea_ice_mevp, tripolar
 
 
@@ -494,6 +516,14 @@ class GfsV17OceanCoupler:
             grid="tripolar_025" if is_025 else "tripolar_100",
             sea_ice="mevp_5cat",
         )
+        # THE BREAKAGE THIS PREVENTS: the ice hands the ocean its frozen and melted water in kg m-2 at the ice
+        # model's density, and the ocean turns the ice's salt into a salt flux at its own; a different (or a
+        # non-finite) ocean ice density would make the coupled water and salt books disagree without a word.
+        ice_rho = float(_ice.RHO_ICE)
+        if not (np.isfinite(float(self.ocean_params.rho_ice)) and float(self.ocean_params.rho_ice) == ice_rho):
+            raise ValueError(f"the coupled ocean's ice density ({self.ocean_params.rho_ice!r}) must be the sea "
+                             f"ice's own ({ice_rho} kg m-3)")
+        self._rho0 = float(getattr(_model, "RHO0", 1035.0))
         self.ocean_model = OceanModel(self.grid, self.ocean_params, xp)
         self.ice_params = SeaIceMEVPParams(
             dt=self.dt_ocean,
@@ -517,6 +547,7 @@ class GfsV17OceanCoupler:
         self._ice_q_ocn_w_m2 = z2.copy()
         self._ice_fw_ocn = z2.copy()
         self._ice_vol_chg = z2.copy()
+        self._ice_salt = z2.copy()
         self._ice_tau_x = z2.copy()
         self._ice_tau_y = z2.copy()
         self._a_ice_prev = xp.clip(self.ice_state["a_cat"].sum(axis=0), 0.0, 1.0)
@@ -550,6 +581,7 @@ class GfsV17OceanCoupler:
             raise ValueError(f"WOOF_GFS_V17_OCEAN_DT={dt_ocean}: the ocean step must be positive seconds")
         receipt_path = os.environ.get("WOOF_GFS_V17_OCEAN_RECEIPT")
         snapshot_path = os.environ.get("WOOF_GFS_V17_OCEAN_SNAPSHOT")
+        check_path = os.environ.get("WOOF_GFS_V17_OCEAN_CHECK") or None
         mevp_sub = int(os.environ.get("WOOF_GFS_V17_MEVP_SUBCYCLES", "120"))
         cfg = OceanCouplerConfig(
             grid_path=grid_path,
@@ -558,6 +590,7 @@ class GfsV17OceanCoupler:
             mevp_subcycles=mevp_sub,
             receipt_path=receipt_path,
             snapshot_path=snapshot_path,
+            check_path=check_path,
         )
         # The binary32 pool keeps its pool latitude and longitude in binary32 and the binary64 radians beside them.
         lat_rad = getattr(host, "_lat_rad_host", None)
@@ -678,10 +711,19 @@ class GfsV17OceanCoupler:
             "q_ns": f_open * q_ns_o + self._ice_q_ocn_w_m2,
             "q_sw": f_open * q_sw_o,
             "fw": f_open * fw_o + self._ice_fw_ocn,
-            "taux": f_open * taux_w_g + self._ice_tau_x,
-            "tauy": f_open * tauy_w_g + self._ice_tau_y,
+            # the ice's drag on the ocean is not in taux/tauy: the ocean takes it implicitly from the ice velocity
+            # ("ice_u", "ice_v"), so the 2 m top layer cannot overshoot the ice (the explicit stress could)
+            "taux": f_open * taux_w_g,
+            "tauy": f_open * tauy_w_g,
+            "ice_u": self.ice_state["u_ice"],
+            "ice_v": self.ice_state["v_ice"],
             "ice": self._a_ice_prev,
-            "ice_growth_m": self._ice_vol_chg,
+            # The ice's frozen water already leaves the ocean through "fw" (fw_to_ocn: -rho_ice dV), which the
+            # ocean's virtual salt flux turns into +s_ref rho_ice dV / (rho0 dt): the brine of fresh ice.  Only the
+            # salt the ice keeps goes back here (-s_ice rho_ice dV / (rho0 dt)), so the ocean takes
+            # (s_ref - s_ice) rho_ice dV / (rho0 dt) once.  3.0.9 also handed "ice_growth_m", which the ocean
+            # adds as a second (s_ref - s_ice) rho_ice dV / (rho0 dt): the brine was counted twice.
+            "salt_flux": self._ice_salt,
         }
         self.ocean_state, diag_o = self.ocean_model.step(self.ocean_state, fc_ocean)
 
@@ -707,6 +749,8 @@ class GfsV17OceanCoupler:
         self._ice_q_ocn_w_m2 = diag_i["q_ocn_delta_j_m2"] / self.dt_ocean
         self._ice_fw_ocn = diag_i["fw_to_ocn_kg_m2"] / self.dt_ocean
         self._ice_vol_chg = diag_i["ice_vol_change_m"]
+        self._ice_salt = (-float(self.ocean_params.s_ice) * (float(self.ocean_params.rho_ice) / self._rho0)
+                          * self._ice_vol_chg / self.dt_ocean)
         self._ice_tau_x = diag_i["tau_io_x"]
         self._ice_tau_y = diag_i["tau_io_y"]
         self._a_ice_prev = diag_i["ice_fraction"]
@@ -721,12 +765,85 @@ class GfsV17OceanCoupler:
         t_end = time.perf_counter()
 
         self.couplings += 1
+        if self.cfg.check_path:
+            self._check_coupling(diag_i)
         self.ocean_step_ms.append((t_i0 - t_o0) * 1000.0)
         self.ice_step_ms.append((t_r1 - t_i0) * 1000.0)
         self.remap_ms.append(((t_o0 - t_r0) + (t_end - t_r1)) * 1000.0)
         if xp.__name__ == "cupy":
             free_b, total_b = xp.cuda.runtime.memGetInfo()
             self.peak_vram_gib = max(self.peak_vram_gib, (total_b - free_b) / (1024.0 ** 3))
+
+    def _check_coupling(self, diag_i: dict) -> None:
+        """``WOOF_GFS_V17_OCEAN_CHECK=FILE`` (off by default): after every coupling, one JSON line of the ocean's and
+        the ice's ranges (sea surface temperature and salinity over wet cells, the north-fold row, its velocity
+        asymmetry, ice fraction, thickness and volume, the surface current and ice speed, with where the thickest ice
+        and the fastest surface current are) and their non-finite counts; a non-finite value, or one no ocean can
+        hold (``_CHECK_LIMITS``), stops the run here, naming the coupling and the field, instead of reaching the
+        atmosphere.  It reads the state back to the host each coupling (a few milliseconds at a quarter degree),
+        which is why it is a word and not the default."""
+        g = self.grid
+        wet = g.wet
+        st_o, st_i = self.ocean_state, self.ice_state
+        sst = _host(st_o["theta"][0])
+        sss = _host(st_o["salt"][0])
+        v0 = _host(st_o["v"][0])
+        u0 = _host(st_o["u"][0])
+        a_tot = _host(st_i["a_cat"]).sum(axis=0)
+        v_tot = _host(st_i["v_cat"]).sum(axis=0)
+        h_ice = np.where(wet & (a_tot > 1.0e-6), v_tot / np.maximum(a_tot, 1.0e-6), 0.0)
+        spd_o = np.where(wet, np.hypot(u0.astype(np.float64), v0.astype(np.float64)), 0.0)
+        spd_i = np.where(wet, np.hypot(_host(st_i["u_ice"]).astype(np.float64),
+                                       _host(st_i["v_ice"]).astype(np.float64)), 0.0)
+
+        def _at(a):
+            j, i = np.unravel_index(int(np.argmax(np.where(np.isfinite(a), a, np.inf))), a.shape)
+            return [round(float(g.lat_t2[j, i]), 3), round(float(g.lon_t2[j, i]), 3)]
+        fold = wet[-1, :]
+        bad = {name: int(np.size(a) - np.isfinite(a).sum())
+               for name, a in (("ocean_" + k, _host(v)) for k, v in st_o.items())
+               if np.issubdtype(np.asarray(a).dtype, np.floating)}
+        bad.update({"ice_" + k: int(np.size(a) - np.isfinite(a).sum())
+                    for k, a in ((k, _host(v)) for k, v in st_i.items())
+                    if np.issubdtype(np.asarray(a).dtype, np.floating)})
+        bad = {k: n for k, n in bad.items() if n}
+        row = {
+            "coupling": int(self.couplings), "atm_steps": int(self.atm_steps),
+            "sst_c": [float(np.nanmin(sst[wet])), float(np.nanmax(sst[wet]))],
+            "sss_psu": [float(np.nanmin(sss[wet])), float(np.nanmax(sss[wet]))],
+            "north_fold_sst_c": ([float(np.nanmin(sst[-1, fold])), float(np.nanmax(sst[-1, fold]))]
+                                 if fold.any() else None),
+            "north_fold_v_asym_max": float(np.nanmax(np.abs(v0[-1, :] + v0[-1, ::-1]))),
+            "ice_fraction": [float(np.nanmin(a_tot[wet])), float(np.nanmax(a_tot[wet]))],
+            "ice_volume_km3": float((g.area * np.where(wet, v_tot, 0.0)).sum()) * 1e-9,
+            "ice_volume_km3_nh_sh": [float((g.area * np.where(wet & (g.lat_t2 > 0.0), v_tot, 0.0)).sum()) * 1e-9,
+                                     float((g.area * np.where(wet & (g.lat_t2 < 0.0), v_tot, 0.0)).sum()) * 1e-9],
+            "ice_extent_mkm2_nh_sh": [float((g.area * (wet & (g.lat_t2 > 0.0) & (a_tot >= 0.15))).sum()) * 1e-12,
+                                      float((g.area * (wet & (g.lat_t2 < 0.0) & (a_tot >= 0.15))).sum()) * 1e-12],
+            "ice_thickness_max_m": float(np.nanmax(h_ice)),
+            "ice_thickness_max_at": _at(h_ice),
+            "surface_current_max_m_s": float(np.nanmax(spd_o)),
+            "surface_current_max_at": _at(spd_o),
+            "ice_speed_max_m_s": float(np.nanmax(spd_i)),
+            "nonfinite": bad,
+        }
+        out_of_range = {k: row[k] for k, (lo, hi) in _CHECK_LIMITS.items()
+                        if isinstance(row[k], list) and not (lo <= row[k][0] and row[k][1] <= hi)}
+        out_of_range.update({k: row[k] for k, (lo, hi) in _CHECK_LIMITS.items()
+                             if isinstance(row[k], float) and not (lo <= row[k] <= hi)})
+        row["out_of_range"] = out_of_range
+        p = Path(self.cfg.check_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a") as f:
+            f.write(json.dumps(row) + chr(10))
+        if bad:
+            raise FloatingPointError(f"coupled ocean: non-finite values after coupling {self.couplings} "
+                                     f"(atmosphere step {self.atm_steps}): {bad}")
+        if out_of_range:
+            raise FloatingPointError(f"coupled ocean: values no ocean can hold after coupling {self.couplings} "
+                                     f"(atmosphere step {self.atm_steps}): {out_of_range}; thickest ice at "
+                                     f"{row['ice_thickness_max_at']}, fastest surface current at "
+                                     f"{row['surface_current_max_at']}")
 
     def _apply_ocean_ice_to_pool(self, pool: dict, diag_i: dict) -> None:
         xp = self.xp

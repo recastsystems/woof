@@ -143,16 +143,16 @@ def _geog_hint() -> str:
     """
 
     from woof.geog_assets import (
-        GEOG_CONSUMER_WRF, datasets_required_by, size_phrase)
+        GEOG_CONSUMER_WRF, datasets_staged_for, size_phrase)
 
-    wrf = datasets_required_by(GEOG_CONSUMER_WRF)
+    wrf = datasets_staged_for(GEOG_CONSUMER_WRF)
     return ("woof fetch-geog\n"
             "  # downloads every pinned WPS_GEOG dataset\n"
             f"  # ({size_phrase()}) into\n"
             "  # $GPUWM_CASE_DATA_ROOT/WPS_GEOG, or --root DIR.\n"
             "  # Resumable, SHA-256-verified, re-run safe.\n"
-            f"  # `--datasets wrf` stages the {len(wrf)} pins the WRF static\n"
-            f"  # builder opens ({size_phrase(wrf)}) and\n"
+            f"  # `--datasets wrf` stages the {len(wrf)} pins a regional\n"
+            f"  # forecast reads ({size_phrase(wrf)}) and\n"
             "  # skips the pins only `woof mesh` or a named\n"
             "  # geog_data_res option reads.")
 
@@ -1206,6 +1206,54 @@ def _cupy_import_failure_remedy(evidence: str,
     ]), headers_action
 
 
+#: Reads the kernel compiler's identity (woof.kernel_aot.compiler_identity) out of process: the NVRTC library is
+#: loaded, no device is touched and nothing compiles.
+_KERNEL_COMPILER_PROBE = r"""
+import json
+try:
+    import cupy
+except Exception as error:
+    print(json.dumps({"cupy": repr(error)}))
+    raise SystemExit
+try:
+    from woof.kernel_aot import compiler_identity
+    identity = compiler_identity()
+except Exception as error:
+    print(json.dumps({"error": f"{type(error).__name__}: {error}", "cupy_version": str(cupy.__version__)}))
+    raise SystemExit
+print(json.dumps({"identity": {key: identity.get(key) for key in ("cupy_package", "nvrtc_package", "cache_key")}}))
+"""
+
+
+def _kernel_compiler_check() -> Check:
+    """Can woof name the kernel compiler this install has (woof.kernel_aot.compiler_identity)?
+
+    THE BREAKAGE THIS NAMES (17 Dec 2026): CuPy 14.3.0 removed the private function woof read CuPy's header key
+    from.  A fresh install that took it could not name its compiler, used none of the prebuilt kernel images and
+    compiled every kernel at its first run (start state 153 s on an RTX 5090); only a warning deep in the run said
+    why.  The identity is what the images are matched by, so an install where it cannot be read fails here by name.
+    """
+    name = "kernel compiler identity"
+    result = _json_probe(_KERNEL_COMPILER_PROBE)
+    if "cupy" in result:
+        return Check(name, "info", f"not judged -- kernels compile through cupy, which is unavailable here "
+                     f"({_short(str(result['cupy']), 96)})", brief="needs cupy", blocking=False)
+    identity = result.get("identity")
+    if isinstance(identity, dict):
+        words = ", ".join(str(identity[key]) for key in ("cupy_package", "nvrtc_package") if identity.get(key))
+        return Check(name, "verified", f"read out of process ({words}; CuPy header key {identity.get('cache_key')}); "
+                     "the prebuilt kernel images are matched by it", brief=words or "read")
+    error = result.get("error") or result.get("probe") or "no answer"
+    return Check(
+        name, "missing",
+        f"woof cannot name this install's kernel compiler (CuPy {result.get('cupy_version', '?')}): "
+        f"{_short(str(error), 160)}. No prebuilt kernel image matches without it, so every kernel compiles at "
+        "the first run",
+        "# install a CuPy this woof release names its images for, or the woof release that knows this one\n"
+        "pip install --upgrade recast-woof",
+        action="pip install --upgrade recast-woof", brief=_short(str(error), 64), severity=SEVERITY_BROKEN)
+
+
 def _cuda_headers_check(*, reuse_bound=False) -> Check:
     """Can CuPy compile and run here, and which measured stage failed?
 
@@ -1499,6 +1547,23 @@ sys.stdout.write(json.dumps(out))
 """
 
 
+def _absent_cusolver_packages() -> list[str]:
+    """Which of :data:`_CUSOLVER_PACKAGES` this environment does not have."""
+    absent = []
+    for name in _CUSOLVER_PACKAGES:
+        try:
+            importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            absent.append(name)
+    return absent
+
+
+#: What CuPy says of a process that sees no card at all (no card, none made
+#: visible, or no driver).  The "cupy (GPU runtime)" line reports that gap.
+_NO_DEVICE_MARKERS = ("cudaerrornodevice", "no cuda-capable device",
+                      "cudaerrorinsufficientdriver")
+
+
 def _eigensolver_probe() -> dict:
     """Run :data:`_EIGENSOLVER_PROBE` out of process; ``{}`` if it could not."""
     if find_spec("cupy") is None:
@@ -1511,7 +1576,22 @@ def _matrix_eigensolver_check() -> Check:
     name = "matrix eigensolver"
     # The install spelling is the BOX's property, not a constant: see
     # _cusolver_hint.  Read once, so all four branches agree.
-    cusolver_remedy, cusolver_action = _cusolver_hint(_driver_cuda_major())
+    # THE BREAKAGE THE PACKAGE CHECK PREVENTS: `recast-woof[gpu]` installs
+    # these libraries, and on such an install with no card visible this line
+    # told the reader to install them again.  Packages are offered only where
+    # they are absent; where they are present the loader is what to look at.
+    absent = _absent_cusolver_packages()
+    if absent:
+        cusolver_remedy, cusolver_action = _cusolver_hint(_driver_cuda_major())
+    else:
+        cusolver_action = (
+            "python -c \"import sys,pathlib;print([str(p) for p in "
+            "pathlib.Path(sys.prefix).rglob('*cusolver*') if p.is_dir()])\"")
+        cusolver_remedy = (
+            "# the CUDA solver packages are installed here, so there is nothing\n"
+            "  # to install: the loader does not find the library.  This prints\n"
+            "  # its directory; on Linux put that on $LD_LIBRARY_PATH:\n"
+            f"  {cusolver_action}")
     result = _eigensolver_probe()
     if "cupy" in result:
         return Check(
@@ -1530,6 +1610,14 @@ def _matrix_eigensolver_check() -> Check:
     library = result.get("library", "did not report")
     if jacobi != "ok" and library != "ok" and _names_full_device(jacobi, library):
         return _full_device_check(name, jacobi)
+    if jacobi != "ok" and library != "ok" and any(
+            marker in text.lower() for text in (str(jacobi), str(library))
+            for marker in _NO_DEVICE_MARKERS):
+        return Check(
+            name, "info",
+            "not judged -- the solver runs on the card, and no CUDA device is "
+            "visible to this process",
+            brief="needs a CUDA device", blocking=False)
     if jacobi == "ok":
         # The supported path works, so cuSOLVER is genuinely optional and
         # its absence is news rather than a gap.
@@ -1541,8 +1629,8 @@ def _matrix_eigensolver_check() -> Check:
             name, "verified",
             f"this project's batched Jacobi kernel solved and reconstructed "
             f"a test batch; {extra}",
-            None if library == "ok" else cusolver_remedy,
-            action=None if library == "ok" else cusolver_action,
+            None if library == "ok" or not absent else cusolver_remedy,
+            action=None if library == "ok" or not absent else cusolver_action,
             brief=("jacobi kernel ok, cuSOLVER ok" if library == "ok"
                    else "jacobi kernel ok, no cuSOLVER"),
             blocking=False)
@@ -1643,6 +1731,8 @@ _IMPORT_NAME = {
     "wrf-rust": "wrf",
     # (1.1.6) hex global's mesh decoder, which recast-woof declares (gpuwm-hex declares it for the same door)
     "rapidgzip": "rapidgzip",
+    # (WOOF 1.2.3) hex's ERA5 climatology rows decode their chunks with it (woof/hex/gfs_v17_rows/era5.py)
+    "numcodecs": "numcodecs",
     "pyshp": "shapefile",
     "scipy": "scipy",
     "rasterio": "rasterio",
@@ -2974,6 +3064,7 @@ _CHECKED_ARTIFACTS = {
     "rw_nowcast_frames": "the `nowcast frames converter` line",
     "rw_globe_pack": "the `global globe packer` line",
     "rw_probgrid": "the `probability map renderer` line",
+    "rw_nbm_slr": "the `NBM snow ratio step` line",
     "rw_scorecard": "the `observation scorecard` line",
     "rw_scoreboard": "the `forecast verification scorer` line",
 }
@@ -5070,6 +5161,63 @@ def _probgrid_check() -> Check:
                  brief="staged", group=_GROUP_ENGINES)
 
 
+def _nbm_ratio_step_check() -> Check:
+    """``rw_nbm_slr``, the NBM snow-to-liquid ratio step (3.0.14).
+
+    Writes the NBM ratio planes and their index for a run's grid and
+    hours, judged by its ABI marker.  Non-blocking and degraded when
+    absent: forecasts and every other map are untouched; only the
+    NBM-ratio snowfall is not drawn.
+    """
+
+    name = "NBM snow ratio step (rw_nbm_slr)"
+    filename = bridges.executable_name("rw_nbm_slr")
+    remedy = bridges.artifact_remedy(
+        env_var="WOOF_RW_NBM_SLR", filename=filename,
+        subject="the NBM snow ratio step",
+        crate_relative=bridges.RUSTWX_CRATE_RELATIVE,
+        one_liner=bridges.rustwx_build_hint(), artifact="rw_nbm_slr")
+    degrades = "the NBM-ratio snowfall is not drawn"
+    # Built in tools/rustwx like rw_globe_pack, so a checkout's
+    # tools/rustwx/target rung comes before the shared resolver.
+    try:
+        path = None
+        if not os.environ.get("WOOF_RW_NBM_SLR"):
+            for built in (rustwx.crate_dir() / "target" / "release" / filename,
+                          rustwx.crate_dir() / "target" / "debug" / filename):
+                if built.is_file():
+                    path = bridges.accept_resolved(built.resolve())
+                    break
+        if path is None:
+            path = bridges.find_artifact("WOOF_RW_NBM_SLR", filename)
+    except FileNotFoundError as error:
+        path, reason = None, str(error)
+    else:
+        reason = None if path is not None else f"{filename} is not staged"
+    if path is None:
+        return Check(name, "missing",
+                     f"{reason} -- {degrades}", remedy,
+                     action=_build_action(bridges.RUSTWX_CRATE_RELATIVE),
+                     brief="not staged; NBM-ratio snowfall is not drawn",
+                     group=_GROUP_ENGINES, blocking=False,
+                     severity=SEVERITY_DEGRADED)
+    marker = bridges.BRIDGE_ABI_MARKERS["rw_nbm_slr"]
+    try:
+        carries = marker in path.read_bytes()
+    except OSError as error:
+        carries, reason = False, f"unreadable ({error})"
+    if not carries:
+        return Check(name, "missing",
+                     f"{path} -- {reason or 'does not carry the ' + marker.decode() + ' contract'} "
+                     f"-- {degrades}", remedy,
+                     action=_build_action(bridges.RUSTWX_CRATE_RELATIVE),
+                     brief="stale build; NBM-ratio snowfall is not drawn",
+                     group=_GROUP_ENGINES, blocking=False,
+                     severity=SEVERITY_DEGRADED)
+    return Check(name, "verified", f"{path} -- ABI {marker.decode()}",
+                 brief="staged", group=_GROUP_ENGINES)
+
+
 def _isobaric_reader_check() -> Check:
     """The isobaric-height reader the Python height consumers call.
 
@@ -6440,8 +6588,8 @@ def _geog_tree_checks(geog: Path, *,
 
     from woof.geog_assets import (
         GEOG_CONSUMER_MESH, GEOG_CONSUMER_WRF, GEOG_CONSUMERS,
-        datasets_required_by, default_geog_consumers, archive_for,
-        packaged_recipe_datasets)
+        datasets_required_by, default_geog_consumers,
+        archive_for, packaged_recipe_datasets)
 
     wanted = default_geog_consumers() if consumers is None else consumers
 
@@ -7566,6 +7714,7 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
     # three fail in: a wheel that will not load, then a wheel that
     # loads but cannot compile, then a compile that cannot factor.
     checks.append(_cuda_headers_check())
+    checks.append(_kernel_compiler_check())
     checks.append(_matrix_eigensolver_check())
     # Beside the extras, because they are the same question asked of a
     # different feature: can this install actually run the thing its
@@ -7628,6 +7777,7 @@ def _collect_checks(sources: tuple[str, ...] | None = None,
     checks.extend(_capability_tool_checks())
     checks.append(_globe_pack_check())
     checks.append(_probgrid_check())
+    checks.append(_nbm_ratio_step_check())
     checks.append(_radar_superob_check())
     checks.append(_region_dealias_check())
     checks.extend(_bridge_checks())

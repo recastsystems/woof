@@ -1,6 +1,6 @@
 """A nested run prepares as its leads post: nothing at the head waits for a later lead.
 
-WOOF canary run_f530d559497471b8 (2026-10-29, nyc-500m on a cycle still
+WOOF a trial run (2026-10-29, nyc-500m on a cycle still
 posting): the tree head held "Validate hierarchy source metadata" until f048
 posted, the inland water's daily mean held every start state until f023, and
 the forecast then failed at its head with "mapped input manifest does not
@@ -168,6 +168,7 @@ def _posted_source(tmp_path, *, expected, markers):
         (posting / posted_lead_marker_name(lead)).write_text(json.dumps(
             {"schema": POSTED_LEAD_SCHEMA, "source": "hrrr-native",
              "cycle": "2025-03-14T12", "lead": lead, "objects": []}))
+    (tmp_path / "c.json").write_text("{}")  # a composition with no companion source
     return _PostedMappedSource(
         posting=posting, input_manifest=tmp_path / "input-manifest.json",
         composition=tmp_path / "c.json", mapping=tmp_path / "m.json",
@@ -194,6 +195,25 @@ def test_the_inland_mean_counts_the_leads_the_source_posted_not_the_cache(
     between = due[1] + timedelta(seconds=30)
     assert cold.posted_count(now=between) == warm.posted_count(now=between) == 2
     assert cold.posted_count(now=due[0]) == warm.posted_count(now=due[0]) == 1
+
+
+@pytest.mark.parametrize("markers", [(0,), (0, 1, 2, 3, 4)])
+def test_whole_cycle_inland_mean_does_not_change_at_planned_release(tmp_path, markers):
+    """A whole-cycle source can arrive before its estimated publication time.
+    The first lead then held the inland mean to one time instead of all five.
+    """
+    due = datetime(2025, 3, 14, 18)
+    source = _posted_source(tmp_path, expected=[due] * 5, markers=markers)
+    source.schedule.update(shape="whole_cycle", streams=False)
+    before = source.posted_count(now=due - timedelta(minutes=10))
+    after = source.posted_count(now=due + timedelta(minutes=1))
+    assert before == after == 5
+    series = _AirSeries(5, ready=before)
+    snapshot = SimpleNamespace(fields={"SKINTEMP": np.zeros((2, 2))},
+                               latitude=_AIR_LAT, longitude=_AIR_LON, projection=None)
+    field, receipt = horiz.DailyMeanAirTemperature(series)(snapshot)
+    np.testing.assert_allclose(field, 282.0)
+    assert len(receipt["times"]) == 5
 
 
 def test_a_child_takes_the_inland_window_its_root_chose():

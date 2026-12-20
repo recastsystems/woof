@@ -384,6 +384,7 @@ class ClassPlan:
     level_depth: int                # trajectory plane groups the mailbox needs
     zones: tuple[dict[str, Any], ...]
     zone_policy: dict[str, float]
+    replicated_cells: tuple[int, ...] = ()
 
     def receipt(self) -> dict[str, Any]:
         return {
@@ -548,7 +549,7 @@ def build_class_plan(
         n_mail_cells=int(cell_shared.sum()), n_mail_edges=int(edge_shared.sum()),
         n_register_edges=int(register.size), register_edge_global=register.astype(np.int64),
         register_coarse_class=coarse_side.astype(np.int32), level_depth=int(level_depth),
-        zones=tuple(zone_receipts),
+        zones=tuple(zone_receipts), replicated_cells=tuple(map(int, replicated_cells)),
         zone_policy={"signal_speed_m_per_s": float(signal_speed), "zone_factor": float(zone_factor),
                      "min_rings": int(min_zone_rings), "base_dt": float(base_dt)})
 

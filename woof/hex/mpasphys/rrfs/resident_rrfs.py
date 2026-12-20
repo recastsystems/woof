@@ -196,6 +196,14 @@ class ResidentFrameworkFacade:
         return self._host.call(name, **arguments)
 
 
+
+def _pbl_on(assembler):
+    """Whether the coupling reads the boundary-layer rates (config_pbl_scheme not 'off'); None when the
+    assembler names no selectors."""
+    selectors = getattr(assembler, 'selectors', None)
+    return None if selectors is None else selectors.get('config_pbl_scheme') != 'off'
+
+
 class ResidentPhysicsGlue:
     """GPU field authority and the fork's driver glue for the admitted RRFS selection (route_table resident row)."""
 
@@ -373,11 +381,22 @@ class ResidentPhysicsGlue:
                  for row in self.session.layout.fields if row['pool'] == 'tend_physics'
                  and (row['pool_name'].endswith('ten')
                       or row['pool_name'] in ('rthratenlw', 'rthratensw'))}
-        rates.update(self.local_rates)   # a rank's local-extent momentum rates, as resident_v842.get_tend
         from ...ad import external_tendency
         rates = external_tendency.rates_for(self, rates, cp=self.cp, cache=self.cache, mass=mass, provider=p,
                                             qv_index=list(self.names).index('qv'), dt=getattr(call, 'dt', None),
-                                            time_seconds=getattr(call, 'time_seconds', None))
+                                            time_seconds=getattr(call, 'time_seconds', None),
+                                            pbl_on=_pbl_on(self.assembler))
+        if self.halo is not None and getattr(self, '_external_tendency_slot', None) is not None:
+            ext_local = getattr(self, '_external_local_rates', None)
+            if ext_local is None:
+                ext_local = self._external_local_rates = {
+                    n: self.cp.zeros_like(self.local_rates[n]) for n in ('rublten', 'rvblten') if n in self.local_rates}
+            self._external_rate_overrides = {n: rates[n] for n in ext_local}
+            for n, buf in self.local_rates.items():
+                rates[n] = ext_local[n] if n in ext_local else buf
+        else:
+            self._external_rate_overrides = None
+            rates.update(self.local_rates)   # a rank's local-extent momentum rates, as resident_v842.get_tend
         # 44c0849 time_integration.F:2150-2165: perturb process tendencies
         # before conversion, then accumulated prognostic tendencies afterwards.
         # The optional implementation is supplied by the selected route owner.

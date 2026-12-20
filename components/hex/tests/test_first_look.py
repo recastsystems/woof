@@ -168,7 +168,7 @@ def test_frames_are_drawn_side_by_side_up_to_the_slots_and_finish_draws_the_rest
         # A scheduling gap between batches does not mean finish() is done.
         # Keep releasing simulated children until the finisher exits; otherwise
         # a loaded host can leave the final batch held forever by this test.
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while finisher.is_alive() and time.monotonic() < deadline:
             for index in draws.running():
                 draws.end(index)
@@ -199,10 +199,14 @@ def test_live_frames_off_draws_the_first_frame_only(tmp_path, monkeypatch):
     lines = [json.dumps({"step": h, "path": str(forecast / f"cuda-history.2026-10-23_{12 + h:02d}.00.00.nc")}) for h in range(3)]
     (forecast / first_look.READY).write_text("\n".join(lines) + "\n")
     (tmp_path / first_look.LIVE_RECEIPT).write_text("{}")  # an earlier run's: the full pass must not skip by it
-    with mock.patch.object(first_look.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, \
-            mock.patch.object(first_look.subprocess, "Popen") as popen:
+    # The one draw runs beside the forecast as every first-look draw does (BESIDE_FORECAST_ENV, the host budget), its
+    # process known so the forecast's measurement leaves it out.
+    with mock.patch.object(first_look.subprocess, "Popen") as popen:
+        popen.return_value.wait.return_value = 0
         look = first_look.FirstLook(forecast, grid="g", init="i", start_time="s", out=tmp_path / "p", case="c", poll_seconds=0.01)
         look.start()
         result = look.finish(timeout=5)
-    assert result["status"] == "drawn" and run.call_count == 1 and not popen.called
+    assert result["status"] == "drawn" and popen.call_count == 1
+    argv, env = popen.call_args.args[0], popen.call_args.kwargs["env"]
+    assert argv[argv.index("--history") + 1].endswith("12.00.00.nc") and env[first_look.BESIDE_FORECAST_ENV] == "1"
     assert not (tmp_path / first_look.LIVE_RECEIPT).exists()

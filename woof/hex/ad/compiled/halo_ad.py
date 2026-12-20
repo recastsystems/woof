@@ -36,7 +36,7 @@ What has been run, and its limits (27 Nov 2026):
     gradient.
   - No memory plan: the ranks share the card they are given, with no offload folder and no check of their sum; at
     60 km, R=2 and R=4 on one 32 GB card run out of card memory (28.2 and 27.2 GB allocated).
-  - Only the same-host link has a tangent; the process and NCCL links have the reverse only, and no receipt.
+  - Those measurements used the same-host link. The experimental process and NCCL links now also have a tangent.
 """
 from __future__ import annotations
 
@@ -420,14 +420,18 @@ class HaloAdjointPlan:
             fn(grid, block, (arr, pkt_c, idx, np.int64(n_rows), np.int64(n_cols), np.int64(n_idx)))
 
     def zero_recv_field(self, rank: int, arr: cp.ndarray, name: str, kind: str) -> None:
-        """Zero all received halo entries on rank r for field (name, kind) in FP64."""
+        """Zero all received halo entries on rank r for field (name, kind)."""
         dev = self.devices[rank]
         with cp.cuda.Device(dev):
-            if not arr.flags.c_contiguous or arr.dtype != cp.float64:
-                raise ValueError("zero_recv_field requires C-contiguous float64 array")
+            if not arr.flags.c_contiguous or arr.dtype not in (cp.float32, cp.float64):
+                raise ValueError("zero_recv_field requires a C-contiguous float32 or float64 array")
             n_cols = int(arr.shape[-1])
             n_rows = int(arr.size // n_cols) if n_cols > 0 else 0
             if n_rows == 0:
+                return
+            if arr.dtype == cp.float32:
+                for peer in self.peers_by_rank[rank]:
+                    arr[..., self.dev_indices(rank, peer, name, kind, "recv")] = 0
                 return
             fn = _halo_fn(dev, "halo_zero_indices_f64")
             for peer in self.peers_by_rank[rank]:
@@ -456,10 +460,14 @@ class HaloAdjointPlan:
             return
         dev = self.devices[rank]
         with cp.cuda.Device(dev):
-            if not arr.flags.c_contiguous or arr.dtype != cp.float64:
-                raise ValueError("scatter_add_owner_field requires C-contiguous float64 array")
+            if not arr.flags.c_contiguous or arr.dtype not in (cp.float32, cp.float64):
+                raise ValueError("scatter_add_owner_field requires a C-contiguous float32 or float64 array")
             n_cols = int(arr.shape[-1])
             n_rows = int(arr.size // n_cols)
+            if arr.dtype == cp.float32:
+                # Unique destinations within this peer. Peers are processed in order.
+                arr.reshape(n_rows, n_cols)[:, idx] += pkt.reshape(n_rows, n_idx)
+                return
             pkt_c = cp.ascontiguousarray(pkt, dtype=cp.float64)
             fn = _halo_fn(dev, "halo_scatter_add_f64")
             grid, block = _launch_1d(n_rows * n_idx)
@@ -601,6 +609,11 @@ class SameHostHaloAdjointLink:
                 for p in self.plan.peers_by_rank[rank]:
                     pkt = self._slots.get((p, rank, fi))
                     if pkt is None:
+                        # A missing tangent on the owner means zero. The forward
+                        # overwrites these columns even if the old halo was live.
+                        if out_arrs[fi] is not None:
+                            recv = self.plan.dev_indices(rank, p, name, kind, "recv")
+                            out_arrs[fi][..., recv] = 0
                         continue
                     if out_arrs[fi] is None:
                         out_arrs[fi] = cp.zeros(shape, dtype=dtype)
@@ -620,10 +633,10 @@ class SameHostHaloAdjointLink:
         tag: str,
         fields: Sequence[tuple[str, cp.ndarray | None, str, tuple[int, ...]]],
     ) -> list[cp.ndarray | None]:
-        """Exact reverse halo adjoint H^T across all R rank threads (FP64, zero atomicAdd).
+        """Reverse halo adjoint H^T across all rank threads (FP32 or FP64).
 
         Each entry in ``fields`` is ``(name, grad_arr_or_None, kind, shape)``.
-        Returns updated FP64 grad arrays (creating a zero buffer on owner rank if a peer sends
+        Returns updated grad arrays (creating a zero buffer on owner rank if a peer sends
         non-None halo cotangents).
         """
         dev = self.plan.devices[rank]
@@ -653,7 +666,7 @@ class SameHostHaloAdjointLink:
                     if pkt is None:
                         continue
                     if out_grads[fi] is None:
-                        out_grads[fi] = cp.zeros(shape, dtype=cp.float64)
+                        out_grads[fi] = cp.zeros(shape, dtype=pkt.dtype)
                     pkt_local = _copy_pkt_between_devices(pkt, self.plan.devices[p], dev)
                     self.plan.scatter_add_owner_field(rank, p, out_grads[fi], pkt_local, name, kind)
             cp.cuda.get_current_stream().synchronize()
@@ -666,10 +679,10 @@ class SameHostHaloAdjointLink:
 
 
 class ProcessHaloAdjointLink:
-    """Multi-process FP64 halo adjoint link (ProcessHaloTransport counterpart).
+    """Multi-process FP32 and FP64 halo tangent and adjoint link (ProcessHaloTransport counterpart).
 
-    Uses a shared POSIX directory (e.g. /dev/shm) with atomic rename+barrier or socket pairs
-    so independent rank processes execute H and H^T with zero GIL contention.
+    Use a fresh shared directory for each group of ranks. Atomic renames
+    publish packets in matching field order.
     """
 
     def __init__(self, plan: HaloAdjointPlan, rank: int, shm_dir: str | Path) -> None:
@@ -706,6 +719,34 @@ class ProcessHaloAdjointLink:
         with cp.cuda.Device(self.plan.devices[self.rank]):
             return cp.asarray(arr)
 
+    def exchange_tl(
+        self,
+        rank: int,
+        tag: str,
+        fields: Sequence[tuple[str, cp.ndarray | None, str, tuple[int, ...], Any]],
+    ) -> list[cp.ndarray | None]:
+        assert rank == self.rank
+        seq = self._seq
+        self._seq += 1
+        out = [f[1] for f in fields]
+        with cp.cuda.Device(self.plan.devices[rank]):
+            for fi, (name, arr, kind, shape, dtype) in enumerate(fields):
+                for p in self.plan.peers_by_rank[rank]:
+                    pkt = None if arr is None else self.plan.pack_field(rank, p, arr, name, kind, "send")
+                    self._write_pkt(seq, p, fi, pkt)
+                # Missing owner packets represent zero, including over live halos.
+                if arr is not None:
+                    self.plan.zero_recv_field(rank, arr, name, kind)
+                for p in self.plan.peers_by_rank[rank]:
+                    pkt = self._read_pkt(seq, p, fi)
+                    if pkt is None:
+                        continue
+                    if out[fi] is None:
+                        out[fi] = cp.zeros(shape, dtype=dtype)
+                    self.plan.unpack_overwrite_field(rank, p, out[fi], pkt, name, kind, "recv")
+            cp.cuda.get_current_stream().synchronize()
+        return out
+
     def exchange_ad(
         self,
         rank: int,
@@ -731,17 +772,19 @@ class ProcessHaloAdjointLink:
                     if pkt is None:
                         continue
                     if out_grads[fi] is None:
-                        out_grads[fi] = cp.zeros(shape, dtype=cp.float64)
+                        out_grads[fi] = cp.zeros(shape, dtype=pkt.dtype)
                     self.plan.scatter_add_owner_field(rank, p, out_grads[fi], pkt, name, kind)
             cp.cuda.get_current_stream().synchronize()
         return out_grads
 
 
 class NcclHaloAdjointLink:
-    """Multi-GPU NCCL point-to-point FP64 halo adjoint link (NcclHaloTransport counterpart).
+    """Point-to-point tangent and adjoint with a common double-precision wire format.
 
-    Uses ``woof.hex.nccl_runtime`` grouped ``send``/``recv`` calls with byte-exact FP64 payloads
-    on the rank's NCCL communicator, matching ``NcclHaloTransport`` peer ordering.
+    A receiver with no local seed cannot infer a sender's dtype. The runtime
+    counts bytes, so each pair uses the same width even with a missing seed.
+    FP32 values round-trip exactly. Missing reverse buffers are returned in
+    double precision and the tape copies them into its own gradient dtype.
     """
 
     def __init__(self, plan: HaloAdjointPlan, rank: int, nccl_comm: Any, stream: Any = None) -> None:
@@ -750,35 +793,55 @@ class NcclHaloAdjointLink:
         self.nccl = nccl_comm
         self.stream = stream
 
+    def exchange_tl(
+        self,
+        rank: int,
+        tag: str,
+        fields: Sequence[tuple[str, cp.ndarray | None, str, tuple[int, ...], Any]],
+    ) -> list[cp.ndarray | None]:
+        return self._exchange(rank, fields, reverse=False)
+
     def exchange_ad(
         self,
         rank: int,
         tag: str,
         fields: Sequence[tuple[str, cp.ndarray | None, str, tuple[int, ...]]],
     ) -> list[cp.ndarray | None]:
+        requests = [(name, a, kind, shape, cp.float64 if a is None else a.dtype)
+                    for name, a, kind, shape in fields]
+        return self._exchange(rank, requests, reverse=True)
+
+    def _exchange(self, rank: int, fields, *, reverse: bool) -> list[cp.ndarray | None]:
         assert rank == self.rank
-        dev = self.plan.devices[rank]
-        out_grads = [f[1] for f in fields]
-        with cp.cuda.Device(dev):
-            stream_ptr = int((self.stream or cp.cuda.get_current_stream()).ptr)
-            for fi, (name, garr, kind, shape) in enumerate(fields):
-                n_cols = int(shape[-1])
-                n_rows = int(np.prod(shape[:-1], dtype=np.int64)) if len(shape) > 1 else 1
+        src, dst = ("recv", "send") if reverse else ("send", "recv")
+        out = [f[1] for f in fields]
+        with cp.cuda.Device(self.plan.devices[rank]):
+            current = cp.cuda.get_current_stream()
+            transfer = current if self.stream is None else self.stream
+            stream_ptr = int(transfer.ptr)
+            for fi, (name, arr, kind, shape, dtype) in enumerate(fields):
+                n_rows = int(np.prod(shape[:-1], dtype=np.int64))
+                if n_rows == 0:
+                    continue
                 send_pkts: dict[int, cp.ndarray] = {}
                 recv_pkts: dict[int, cp.ndarray] = {}
                 for p in self.plan.peers_by_rank[rank]:
-                    n_send = int(self.plan.host_indices(rank, p, name, kind, "recv").size)
-                    n_recv = int(self.plan.host_indices(rank, p, name, kind, "send").size)
-                    if n_send > 0:
-                        if garr is None:
+                    n_send = int(self.plan.host_indices(rank, p, name, kind, src).size)
+                    n_recv = int(self.plan.host_indices(rank, p, name, kind, dst).size)
+                    if n_send:
+                        if arr is None:
                             send_pkts[p] = cp.zeros((n_rows, n_send), dtype=cp.float64)
                         else:
-                            send_pkts[p] = self.plan.pack_field(rank, p, garr, name, kind, "recv")
-                    if n_recv > 0:
+                            packed = self.plan.pack_field(rank, p, arr, name, kind, src)
+                            send_pkts[p] = cp.ascontiguousarray(packed, dtype=cp.float64)
+                    if n_recv:
                         recv_pkts[p] = cp.empty((n_rows, n_recv), dtype=cp.float64)
-                if garr is not None:
-                    self.plan.zero_recv_field(rank, garr, name, kind)
-                # Grouped NCCL point-to-point send/recv (byte exact FP64)
+                if reverse and arr is not None:
+                    self.plan.zero_recv_field(rank, arr, name, kind)
+                # Pack, transfer, then scatter. Protect packet lifetime when
+                # the communicator runs on a separate nonblocking stream.
+                if stream_ptr != int(current.ptr):
+                    current.synchronize()
                 self.nccl.group_start()
                 try:
                     for p in self.plan.peers_by_rank[rank]:
@@ -788,15 +851,17 @@ class NcclHaloAdjointLink:
                             self.nccl.recv(int(recv_pkts[p].data.ptr), int(recv_pkts[p].nbytes), p, stream_ptr)
                 finally:
                     self.nccl.group_end()
-                for p in self.plan.peers_by_rank[rank]:  # ascending peer rank order!
-                    pkt = recv_pkts.get(p)
-                    if pkt is None:
-                        continue
-                    if out_grads[fi] is None:
-                        out_grads[fi] = cp.zeros(shape, dtype=cp.float64)
-                    self.plan.scatter_add_owner_field(rank, p, out_grads[fi], pkt, name, kind)
-            cp.cuda.get_current_stream().synchronize()
-        return out_grads
+                if stream_ptr != int(current.ptr):
+                    transfer.synchronize()
+                for p, pkt in recv_pkts.items():
+                    if out[fi] is None:
+                        out[fi] = cp.zeros(shape, dtype=dtype)
+                    if reverse:
+                        self.plan.scatter_add_owner_field(rank, p, out[fi], cp.ascontiguousarray(pkt, dtype=dtype), name, kind)
+                    else:
+                        self.plan.unpack_overwrite_field(rank, p, out[fi], pkt, name, kind, "recv")
+            current.synchronize()
+        return out
 
 
 class ObservingHaloExchanger:
@@ -867,13 +932,19 @@ class ObservingHaloExchanger:
             prev_hook = eng._in_hook
             eng._in_hook = True
             try:
-                seen_ptrs: set[int] = set()
+                spans: dict[int, int] = {}
                 for _name, arr, _kind in real_fields:
                     eng.pin(arr)
-                    ptr = int(arr.data.ptr)
-                    if ptr not in seen_ptrs and arr.nbytes > 0:
-                        seen_ptrs.add(ptr)
-                        pre_sids.append(eng.tape.snapshot_before_write(ptr, int(arr.nbytes)))
+                    if not arr.size:
+                        continue
+                    # Slicing off the garbage column leaves a gap between
+                    # levels. The tape copies bytes, including those gaps.
+                    offsets = [(n - 1) * stride for n, stride in zip(arr.shape, arr.strides)]
+                    ptr = int(arr.data.ptr) + sum(min(0, off) for off in offsets)
+                    span = arr.itemsize + sum(abs(off) for off in offsets)
+                    spans[ptr] = max(spans.get(ptr, 0), span)
+                for ptr, span in spans.items():
+                    pre_sids.append(eng.tape.snapshot_before_write(ptr, span))
             finally:
                 eng._in_hook = prev_hook
 
@@ -1045,7 +1116,7 @@ def observing_halo(
 
 
 def partition_mesh_gpmetis(mesh: Any, n_ranks: int, *, ring_depth: int = 3) -> list[PartitionLayout]:
-    """Partition a global MPAS Mesh into ``n_ranks`` balanced domains using recursive coordinate bisection
+    """Partition an MPAS Mesh into ``n_ranks`` balanced domains using recursive coordinate bisection
     (zero external process spawning inside woof.hex.ad.compiled; callers may also pass pre-built METIS layouts)."""
     n_ranks = int(n_ranks)
     if n_ranks < 2:
@@ -1085,7 +1156,11 @@ def partition_mesh_gpmetis(mesh: Any, n_ranks: int, *, ring_depth: int = 3) -> l
     col_idx = np.arange(coc.shape[1], dtype=np.int64)[None, :]
     cov_raw = np.asarray(mesh.arrays["cellsOnVertex"], dtype=np.int32)
     coe_raw = np.asarray(mesh.arrays["cellsOnEdge"], dtype=np.int32)
-    is_zero_based = bool(int(coe_raw.min()) == 0 or int(coe_raw.min()) == -1)
+    # Every cell of a complete MPAS mesh is incident to at least one edge.
+    # Open, one-based meshes include zero for the missing side of a boundary
+    # edge, so the minimum alone cannot distinguish the two conventions.
+    lowest = int(coe_raw.min())
+    is_zero_based = lowest == -1 or (lowest == 0 and int(coe_raw.max()) != ncells)
     if is_zero_based:
         valid = (col_idx < neoc[:, None]) & (coc >= 0)
         flat = coc[valid].astype(np.int32, copy=False)

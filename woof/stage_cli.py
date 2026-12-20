@@ -523,7 +523,7 @@ def _continuation_head_bundle(root: Path) -> dict | None:
     the seal in last.  So it is bound exactly as the original chained
     forecast was, at its head (``--prepared-head-sha256``).
 
-    THE BREAKAGE (run_515470d250a1060a, 2026-10-26, GFS streamed 3 km,
+    THE BREAKAGE (the recorded run, 2026-10-26, GFS streamed 3 km,
     gpuwm 2.9.7): ``go --prepared-root PREFIX --restart`` refused such a
     prefix as "carries none of proof.json, receipt.json", so a forecast
     that failed mid-run, or a spot resume on a new box, could not continue
@@ -911,8 +911,12 @@ def devices_flags(layout: str, *, options=None):
     The tree runner reads ``domains`` (which grids run split) from the same
     table; the single-domain runner refuses a ``domains`` list that leaves its
     one grid out.
+
+    ``None`` means no table was given.  A one-card table is passed on like any
+    other: dropped here, ``--devices-table '{"count": 1}'`` on a case file that
+    names a split ran the split without a word (through 3.0.17).
     """
-    if options is None or not options.enabled:
+    if options is None:
         return []
     return ["--devices-table", json.dumps(options.to_mapping(), sort_keys=True)]
 
@@ -956,8 +960,9 @@ def sim_command(bundle: dict, *, experiment_config: Path,
                 render_products: str | None = None,
                 render_dir: Path | None = None,
                 tiles=None, stream_init: str | None = None, devices: int | None = None, devices_options=None,
-                simulated_radar=None,
-                memory_gate: bool = True) -> list[str]:
+                simulated_radar=None, edge_hold=None,
+                memory_gate: bool = True,
+                keep_checkpoints: int | None = None) -> list[str]:
     """The exact runner command this prepared tree needs.
 
     This is the seam's published boundary.  ``woof sim
@@ -986,6 +991,8 @@ def sim_command(bundle: dict, *, experiment_config: Path,
         raise StageRefusal(f"unknown runner arm {layout!r}")
     stream_flags = streaming_flags(layout, tiles=tiles, stream_init=stream_init)
     stream_flags += devices_flags(layout, options=devices_options)
+    if edge_hold is not None:
+        stream_flags += ["--edge-hold", str(edge_hold)]
     from woof.simulated_radar_config import execution_flags as radar_flags
     try:
         stream_flags += radar_flags(simulated_radar)
@@ -1003,6 +1010,8 @@ def sim_command(bundle: dict, *, experiment_config: Path,
         render_flags += ["--render-dir", str(render_dir)]
     # Only when asked, so an ordinary command is the one it always was.
     gate_flags = [] if memory_gate else ["--no-memory-gate"]
+    if keep_checkpoints is not None:
+        gate_flags += ["--keep-checkpoints", str(int(keep_checkpoints))]
     config = Path(experiment_config)
     if layout == "tree":
         digests = tree_digests(bundle, config)
@@ -1208,6 +1217,8 @@ def claim_run_dir(args, bundle: dict, *, claim: bool = True) -> Path:
 def sim_main(args) -> int:
     """``woof sim``: the forecast, alone.
 
+    ``--hosts`` (EXPERIMENTAL) reaches the runner as ``WOOF_HOSTS``.
+
     Nothing is fetched. Rendering stays off unless products are requested;
     that opt-in draws each output frame of every grid as it lands, on the
     runner's own render worker.  The line ``woof prep`` prints asks for
@@ -1217,6 +1228,9 @@ def sim_main(args) -> int:
     happens instead of behind a pipe -- the whole point of running the
     simulation on its own is watching it run.
     """
+    if getattr(args, "hosts", None):
+        import os as _os
+        _os.environ["WOOF_HOSTS"] = str(args.hosts)
 
     from woof.explain import explain_enabled, render
 
@@ -1272,13 +1286,15 @@ def sim_main(args) -> int:
             health_debug=getattr(args, "health_debug", False),
             render_products=getattr(args, "render_products", None),
             render_dir=getattr(args, "render_dir", None),
+            **({"edge_hold": args.edge_hold} if getattr(args, "edge_hold", None) is not None else {}),
             tiles=getattr(args, "tiles", None),
             devices=getattr(args, "devices", None),
             devices_options=_devices_table_argument(
                 getattr(args, "devices_table", None)),
             simulated_radar=getattr(args, "simulated_radar_table", None),
             stream_init=getattr(args, "stream_init", None),
-            memory_gate=not getattr(args, "no_memory_gate", False))
+            memory_gate=not getattr(args, "no_memory_gate", False),
+            keep_checkpoints=getattr(args, "keep_checkpoints", None))
         if not getattr(args, "print_command", False):
             outdir = claim_run_dir(args, bundle, claim=True)
             command[command.index("--outdir") + 1] = str(outdir)
@@ -1339,28 +1355,31 @@ def sim_main(args) -> int:
         code = runner_module.main(command[3:])
     if code == 0 and plots:
         _finish_sim_pictures(outdir, requested, getattr(args, "render_dir", None),
-                             explain=explain_enabled(args))
+                             explain=explain_enabled(args),
+                             restart=getattr(args, "restart", None))
     return code
 
 
-def _finish_sim_pictures(outdir: Path, products: str, render_dir, *, explain: bool) -> None:
+def _finish_sim_pictures(outdir: Path, products: str, render_dir, *, explain: bool,
+                         restart=None) -> None:
     """The end of a ``woof sim`` run that drew pictures: ``woof go``'s render stage over the same folder.
 
     The runner draws each frame as it lands with at most one hour of earlier frames beside it, so the maps that fold
     the whole series (``uh_2to5km_run_max``, ``uh_2to5km_3h_max``, ``qpf_6h``, the run and daily extremes) were drawn
     only by ``woof go``'s end-of-run windowed pass, which ``woof sim`` never ran.  THE BREAKAGE THIS PREVENTS (WOOF
-    canary run_6048ab38808a0625, 2026-11-10): a Hex with Regional 1 km nest, which runs through ``woof sim``, drew
+    a trial run, 2026-11-10): a Hex with Regional 1 km nest, which runs through ``woof sim``, drew
     ``uh_2to5km_run_max`` at F001 and F002 only and no ``uh_2to5km_3h_max``, while a ``woof go`` run of the same
     request drew both at every hour.  The stage fills only what is missing: frames drawn while the forecast ran are
     verified by digest and kept (measured: 1 s for a 7-frame 3 km run).  A failure here leaves the forecast's result
-    as it is and says so.
+    as it is and says so.  ``restart`` is a resumed run's checkpoint, carried as ``woof go``'s chain carries it: the
+    maps keep the colour scales the run held before it, and its first hour is drawn with the frames saved before it.
     """
 
     from woof import go_cli
 
     render = Path(render_dir) if render_dir is not None else Path(outdir) / "png"
     plan = {"run": Path(outdir), "render": render, "publish_root": render.parent / "www", "publish_cmd": None,
-            "hydro": "auto", "render_products": products, "restart": None, "render_section": None}
+            "hydro": "auto", "render_products": products, "restart": restart, "render_section": None}
     try:
         go_cli._render_stage(plan, explain=explain, door="sim")
     except Exception as error:  # noqa: BLE001 - the forecast finished; its pictures so far stand
@@ -1452,12 +1471,22 @@ def register_cli(subparsers) -> None:
     sim.add_argument("--devices", type=int, default=None, metavar="N",
                      help="resident slab count; replaces [devices] count "
                           "(on a tree, for every grid [devices] domains names)")
+    sim.add_argument("--hosts", default=None, metavar="HOST:CARDS,...",
+                     help=("EXPERIMENTAL: run the [devices] split's ranks on several machines, "
+                          "e.g. hostA:0-7,hostB:0-7: one rank per card listed, the first host "
+                          "is this one, the others are started over ssh with the same command "
+                          "and need the same installation and inputs at the same paths and "
+                          "NCCL (nvidia-nccl-cu13); replaces [devices] count and ids"))
     sim.add_argument("--devices-table", default=None, metavar="JSON",
                      dest="devices_table",
                      help="[devices] table as JSON (count, grid, ids, transport, "
                           "and on a tree domains); validated by the runner, "
                           "without modifying the prepared configuration or its "
                           "digests")
+    from woof.cli_numbers import nonnegative_float
+    sim.add_argument("--edge-hold", type=nonnegative_float, metavar="KM",
+                     help="Override the prepared root's hydrometeor envelope in km. "
+                          "Zero preserves the linear boundary tables.")
     sim.add_argument("--tiles", default=None, metavar="JSON",
                      help="single-domain streaming override as a JSON [tiles] "
                           "mapping; validated by the runner, without modifying "
@@ -1488,6 +1517,8 @@ def register_cli(subparsers) -> None:
                           "an upper bound and the card's own allocation then "
                           "decides; a model state too big to build at all is "
                           "still refused")
+    from woof.checkpoint_retention import add_retention_argument
+    add_retention_argument(sim)
     sim.add_argument("--io-mode", default="history", choices=("history",),
                      dest="io_mode",
                      help="history output (the only mode this seam "

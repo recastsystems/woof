@@ -51,7 +51,12 @@ def test_bnu_soil_archives_are_optional_pinned_upstream_rows():
         assert row.optional_for == (geog_assets.GEOG_CONSUMER_WRF,)
         assert row.available_sources == ("ncar",)
         assert not row.in_mandatory_bundle
+        # No one states the pair's licence: its name is the only way to fetch it.
+        assert row.staged_for == () and not row.fetch_by_default
+        assert "licence UNCLEAR" in row.licence_hold
         assert name not in geog_assets.parse_datasets("wrf")
+        assert name not in geog_assets.parse_datasets("default")
+        assert name not in geog_assets.datasets_required_by("wrf")
         assert name not in geog_assets.MANDATORY_BUNDLE_DATASETS
 
 

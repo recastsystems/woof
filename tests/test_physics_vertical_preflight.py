@@ -53,7 +53,9 @@ def _selection(nz: int, **overrides):
         ("Kessler microphysics", {"mp_physics": 1}, 256, 257),
         ("WSM6 microphysics", {"mp_physics": 6}, 2, 1),
         ("Thompson microphysics", {"mp_physics": 8}, 2, 1),
-        ("Thompson microphysics", {"mp_physics": 8}, 256, 257),
+        # 1024 since 3.0.18: the fallout compiles deeper capacities
+        # (woof.core.thompson_deep, refusal audit row 26).
+        ("Thompson microphysics", {"mp_physics": 8}, 1024, 1025),
         ("Morrison microphysics", {"mp_physics": 10}, 2, 1),
         ("Morrison microphysics", {"mp_physics": 10}, 256, 257),
         ("NSSL-2 microphysics", {"mp_physics": 18}, 3, 2),

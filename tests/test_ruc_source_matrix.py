@@ -91,6 +91,10 @@ EXPECTED_POLICY = {
     "icon-global": "node_point_samples",
     "rap": "node_point_samples",
     "rap-native": "node_point_samples",
+    # 3.0.16: RAP's wrfprs and wrfnat on its own rotated grid carry the same
+    # nine RUC nodes as awip32 and awp130bgrb (0, 1, 4, 10, 30, 60, 100, 160, 300 cm).
+    "rap13": "node_point_samples",
+    "rap-native-na": "node_point_samples",
     "rrfs": "node_point_samples",
     # S9 (development branch): the RRFS ensemble member's soil comes from its
     # declared deterministic RRFS companion, the same RUC nodes as rrfs.

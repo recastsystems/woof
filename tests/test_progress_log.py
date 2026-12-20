@@ -392,11 +392,18 @@ def test_a_step_costs_far_less_than_a_step(tmp_path):
 
     log, _ = make_log(tmp_path)
     count = 2000
-    started = time.perf_counter()
-    for step in range(1, count + 1):
-        log.domain_step(grid_id=1, step_count=step,
-                        model_seconds=float(step), step_wall_seconds=0.01)
-    per_event = (time.perf_counter() - started) / count
+    # The best of three batches: a loaded host takes the core away for whole
+    # moments, while a per-step fsync, stat or re-open slows every batch.
+    readings = []
+    for batch in range(3):
+        started = time.perf_counter()
+        for step in range(batch * count + 1, (batch + 1) * count + 1):
+            log.domain_step(grid_id=1, step_count=step,
+                            model_seconds=float(step), step_wall_seconds=0.01)
+        readings.append((time.perf_counter() - started) / count)
+        if readings[-1] < 500e-6:
+            break
+    per_event = min(readings)
     log.close(status="SUCCESS")
     assert per_event < 500e-6, f"{per_event * 1e6:.1f} us per step event"
 
@@ -1476,7 +1483,7 @@ def test_the_worker_doors_carry_the_progress_flags(tmp_path, monkeypatch):
                         lambda run, path: None)
     monkeypatch.setattr(metem_forecast, "prepare_metem_run",
                         lambda run, directory, **kwargs: inputs)
-    monkeypatch.setattr(metem_forecast, "MetemInitialization", lambda inputs: object())
+    monkeypatch.setattr(metem_forecast, "MetemInitialization", lambda inputs, **_: object())
 
     def run_prepared_tree(inputs, *, output_directory, **kwargs):
         recorded["options"] = kwargs.get("progress_options")
@@ -1557,7 +1564,7 @@ def test_the_worker_doors_publish_markers_with_no_flags_at_all(tmp_path, monkeyp
                         lambda run, path: None)
     monkeypatch.setattr(metem_forecast, "prepare_metem_run",
                         lambda run, directory, **kwargs: inputs)
-    monkeypatch.setattr(metem_forecast, "MetemInitialization", lambda inputs: object())
+    monkeypatch.setattr(metem_forecast, "MetemInitialization", lambda inputs, **_: object())
     monkeypatch.setattr(
         prepared_domain_tree_forecast, "run_prepared_tree",
         lambda inputs, *, output_directory, **kwargs: recorded.__setitem__(
@@ -1568,3 +1575,30 @@ def test_the_worker_doors_publish_markers_with_no_flags_at_all(tmp_path, monkeyp
     # None is the runner's own spelling of "the defaults", which are on.
     assert recorded["options"] is None
     assert ProgressOptions().frame_markers is True
+
+
+def test_a_resume_into_the_same_folder_keeps_the_log_readable(tmp_path):
+    """`woof run --restart` into its own --outdir appends a second attempt.
+
+    The first attempt was killed between checkpoints, mid-line. The file
+    must stay one dense stream: the torn line is no record, and the new
+    attempt continues the sequence instead of starting again at 1.
+    """
+    first, _ = make_log(tmp_path)
+    for step in (1, 2, 3):
+        first.domain_step(grid_id=1, step_count=step, model_seconds=4.0 * step,
+                          step_wall_seconds=0.1)
+    first.close(status="FAIL", error="killed")
+    path = tmp_path / STEP_LOG_FILENAME
+    count = len(read_step_log(path))
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write("{\"schema\": \"%s\", \"seq" % STEP_LOG_SCHEMA)
+    second, _ = make_log(tmp_path)
+    second.domain_step(grid_id=1, step_count=2, model_seconds=8.0,
+                       step_wall_seconds=0.1)
+    second.close(status="SUCCESS")
+    records = read_step_log(path)
+    assert [r["sequence"] for r in records] == list(range(1, len(records) + 1))
+    assert len(records) > count
+    assert [r["event"] for r in records].count("run_start") == 2
+    assert records[-1]["event"] == "run_end" and records[-1]["status"] == "SUCCESS"

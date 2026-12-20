@@ -25,6 +25,12 @@ The rule, the same one the engine applies on its own parent -> child routes:
 An exact physics mode (``--physics-mode exact``, or a strict process, GPUWM_WRF_EXACT=1) keeps today's numbers: it
 diagnoses nothing.  Carrying a published number is not a correction and runs in every mode.
 
+P3's rime pair (``qir`` rime mass, ``qib`` rime volume) is carried with the numbers when the region runs P3 and the
+parent's frames publish it: ice handed on without it lost its graupel and hail to unrimed snow at the region's start
+and all along its rings. A parent of another scheme publishes snow and graupel instead, which P3 never reads: they
+become its ice with a rime mass, a rime volume and a number (:func:`merge_snow_and_graupel`), the rule an analysis start
+takes (woof ``rw_mpas_init``, ``init::one_ice``). An exact run merges nothing, as it diagnoses nothing.
+
 A number that is neither carried nor diagnosed is never PUBLISHED (:func:`complete_state_numbers`): written as a +0
 plane it would be driven at the rings as number 0 under the driven mass, the very breakage above, and an exact or
 no-diagnosis region under a numberless parent (the default WSM6 one) keeps the six-mass boundary it had before.
@@ -40,11 +46,21 @@ import numpy as np
 #: number-carrying rows declare them.
 NUMBER_SPECIES = ("ni", "nr", "nc", "nwfa", "nifa")
 
+#: P3's rime mass and rime volume: components of its one ice category, handed on only to a region whose row has them.
+RIME_SPECIES = ("qir", "qib")
+
+#: Everything a frame hands on beside the six masses, in the order P3's and Thompson's rows declare it.
+CARRIED_SPECIES = ("ni", "nr", *RIME_SPECIES, "nc", "nwfa", "nifa")
+
 #: Number -> the mass it is diagnosed from.  The aerosol numbers have none.
 DIAGNOSED_FROM = {"ni": "qi", "nr": "qr", "nc": "qc"}
 
 #: Rows whose numbers follow Thompson's relations (classic, aerosol-aware, TEMPO).
 THOMPSON_FAMILY = frozenset({8, 28, 900})
+
+#: Rows a missing number is diagnosed for: Thompson's, and P3's four, which the engine numbers with the same relations
+#: where a mass reaches them alone (woof.core.fed_numbers).
+DIAGNOSED_ROWS = THOMPSON_FAMILY | {50, 51, 52, 53}
 
 _R_D, _CP, _P0 = 287.0, 1004.5, 100000.0
 _CV = _CP - _R_D
@@ -59,10 +75,10 @@ def exact_requested(forecast_args: Sequence[str] | None) -> bool:
 
 
 def frame_number_species(path) -> tuple[str, ...]:
-    """The number species a hex history/analysis file carries on (Time, nCells, nVertLevels)."""
+    """The number species (and P3's rime pair) a hex history/analysis file carries on (Time, nCells, nVertLevels)."""
     from netCDF4 import Dataset
     with Dataset(path) as d:
-        return tuple(name for name in NUMBER_SPECIES
+        return tuple(name for name in CARRIED_SPECIES
                      if name in d.variables and d[name].dimensions == ("Time", "nCells", "nVertLevels"))
 
 
@@ -85,18 +101,26 @@ def region_row_names(forecast_args: Sequence[str] | None, *, nominal_dx_m: float
     """The scalar names of the row the region's forecast will run (``--forecast-arg``), default the frozen WSM6 row.
 
     A suite or backend the forecast door would refuse resolves to the default here; the forecast door then refuses
-    it by name, so nothing is diagnosed for a run that never starts.
+    it by name, so nothing is diagnosed for a run that never starts.  Single choices (``--physics KEY=VALUE``) count,
+    under the suite the forecast door gives them.  THE BREAKAGE: they were not read, so a region on
+    ``--physics config_microp_scheme=mp_p3``, the one way to ask for P3, was taken for the suite's own WSM6 and got
+    neither a diagnosed number nor the parent's rime.
     """
     from .physics_backend_admission import DEFAULT_BACKEND, resolve_backend
+    from .physics_default import physics_overrides
+    from .physics_suites import DEFAULT_SUITE, parse_override, resolve_physics
     backend = _forecast_flag(forecast_args, "--physics-backend")
-    suite = _forecast_flag(forecast_args, "--physics-suite")
+    picks = physics_overrides(forecast_args)
+    suite = _forecast_flag(forecast_args, "--physics-suite") or (DEFAULT_SUITE if picks else None)
     name = backend or DEFAULT_BACKEND
     if suite and not backend:
-        try:
-            from .physics_suites import resolve_physics
-            name = resolve_physics(suite, {}, mesh=None, nominal_dx_m=nominal_dx_m).backend_row
-        except Exception:  # the forecast door refuses the suite by name; nothing to diagnose for it here
-            name = DEFAULT_BACKEND
+        for overrides in ([picks, []] if picks else [[]]):
+            try:
+                name = resolve_physics(suite, [parse_override(item) for item in overrides], mesh=None,
+                                       nominal_dx_m=nominal_dx_m).backend_row
+                break
+            except Exception:  # the forecast door refuses it by name; nothing to diagnose for it here
+                continue
     try:
         return tuple(resolve_backend(str(name)).model_scalar_names())
     except Exception:
@@ -108,7 +132,8 @@ def region_number_species(forecast_args: Sequence[str] | None, parent_frame,
     """Numbers the region's start and boundaries carry: the region row's, plus any the parent publishes."""
     row = region_row_names(forecast_args, nominal_dx_m=nominal_dx_m)
     published = set(frame_number_species(parent_frame))
-    return tuple(name for name in NUMBER_SPECIES if name in row or name in published)
+    return tuple(name for name in CARRIED_SPECIES
+                 if name in row or (name in published and name not in RIME_SPECIES))
 
 
 def _row_mp(names: Sequence[str]) -> int | None:
@@ -122,13 +147,13 @@ def _row_mp(names: Sequence[str]) -> int | None:
 def diagnose_scheme(forecast_args: Sequence[str] | None, *, nominal_dx_m: float | None = None) -> int | None:
     """The mp_physics whose relations size a missing number, or None (diagnose nothing).
 
-    None for an exact run, and for a row outside the Thompson family (its own entry closure is not ported here,
+    None for an exact run, and for a row outside :data:`DIAGNOSED_ROWS` (its own entry closure is not ported here,
     so its numbers keep the cold-start value rather than another scheme's sizes).
     """
     if exact_requested(forecast_args):
         return None
     mp = _row_mp(region_row_names(forecast_args, nominal_dx_m=nominal_dx_m))
-    return mp if mp in THOMPSON_FAMILY else None
+    return mp if mp in DIAGNOSED_ROWS else None
 
 
 def _temperature_and_density(fields: Mapping[str, np.ndarray]):
@@ -169,6 +194,30 @@ def diagnose(name: str, fields: Mapping[str, np.ndarray], *, xland: np.ndarray |
     return out
 
 
+def merge_snow_and_graupel(fields: dict[str, np.ndarray]) -> int:
+    """Turn another scheme's snow and graupel into P3's one ice category, in place; returns the cells merged.
+
+    THE BREAKAGE: P3 carries no snow or graupel, so a P3 region cut from a Thompson or WSM6 parent started, and was
+    driven at its rings, without them: most of a storm's frozen water.  The densities and intercepts are woof's
+    (``init/one_ice.rs``, ``microphysics_transition.p3_edge_entry_reference``); ``ni`` holds the cloud ice's number.
+    """
+    f = np.float32
+    snow, graupel = (np.maximum(np.asarray(fields[name], dtype=f), f(0)) for name in ("qs", "qg"))
+    rho = np.asarray(fields["rho"], dtype=f) * (f(1) + np.asarray(fields["qv"], dtype=f))
+
+    def exponential(mass, intercept, density):
+        # N = N0^(3/4) (q rho / (pi density))^(1/4) per m3: an exponential's number at its mass.
+        return f(intercept ** 0.75) * (mass * rho / f(np.pi * density)) ** f(0.25) / rho
+
+    rime = snow + graupel
+    fields["qi"] = np.asarray(fields["qi"], dtype=f) + rime
+    fields["ni"] = (np.asarray(fields["ni"], dtype=f) + exponential(snow, 3.0e6, 100.0)
+                    + exponential(graupel, 4.0e6, 400.0)).astype(f)
+    fields["qir"], fields["qib"] = rime, snow / f(100) + graupel / f(400)
+    fields["qs"], fields["qg"] = np.zeros_like(rime), np.zeros_like(rime)
+    return int(np.count_nonzero(rime))
+
+
 def complete_numbers(fields: dict[str, np.ndarray], numbers: Sequence[str], *, scheme: int | None,
                      xland: np.ndarray | None) -> dict[str, Any]:
     """Make ``fields`` hold every name in ``numbers``: carried as published, diagnosed where missing, else +0.
@@ -179,7 +228,11 @@ def complete_numbers(fields: dict[str, np.ndarray], numbers: Sequence[str], *, s
     """
     shape = np.asarray(fields["qv"]).shape
     receipt: dict[str, Any] = {"scheme": scheme, "carried": [], "diagnosed": {}, "cold_zero": []}
+    merge = (scheme is not None and {"ni", *RIME_SPECIES} <= set(numbers) and not set(RIME_SPECIES) & set(fields)
+             and {"qs", "qg"} <= set(fields))
     for name in numbers:
+        if merge and name in RIME_SPECIES:
+            continue
         present = name in fields
         if not present:
             fields[name] = np.zeros(shape, dtype=np.float32)
@@ -197,6 +250,8 @@ def complete_numbers(fields: dict[str, np.ndarray], numbers: Sequence[str], *, s
             plane = np.where(holes, diagnosed, plane).astype(np.float32)
             fields[name] = plane
             receipt["diagnosed"][name] = int(np.count_nonzero(holes))
+    if merge:
+        receipt["snow_and_graupel_to_ice"] = merge_snow_and_graupel(fields)
     return receipt
 
 
@@ -251,6 +306,7 @@ def read_xland(path) -> np.ndarray | None:
     return value[0] if value.ndim == 2 else value
 
 
-__all__ = ["DIAGNOSED_FROM", "NUMBER_SPECIES", "THOMPSON_FAMILY", "complete_numbers", "complete_state_numbers",
-           "diagnose", "diagnose_scheme", "exact_requested", "frame_number_species", "published_numbers",
+__all__ = ["CARRIED_SPECIES", "DIAGNOSED_FROM", "DIAGNOSED_ROWS", "NUMBER_SPECIES", "RIME_SPECIES", "THOMPSON_FAMILY", "complete_numbers", "complete_state_numbers",
+           "diagnose", "diagnose_scheme", "exact_requested", "frame_number_species", "merge_snow_and_graupel",
+           "published_numbers",
            "read_xland", "region_number_species", "region_row_names"]

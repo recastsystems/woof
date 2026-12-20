@@ -19,6 +19,7 @@ import sys
 import time
 import traceback
 from types import SimpleNamespace
+from woof.hex.netcdf_lock import NETCDF
 
 
 
@@ -282,7 +283,7 @@ def request_options(arguments, request):
             try:
                 import netCDF4 as _nc4
                 import numpy as _np
-                with _nc4.Dataset(str(_sh_init), "r") as _ds:
+                with NETCDF, _nc4.Dataset(str(_sh_init), "r") as _ds:
                     if "nVertLevels" in _ds.dimensions:
                         _sh_levels = int(len(_ds.dimensions["nVertLevels"]))
                     if "bdyMaskCell" in _ds.variables:
@@ -1476,17 +1477,23 @@ def suite_floor_words(entry, request, required):
     floor = int(entry.get("suite_floor") or 0)
     if not floor or floor + int(entry.get("stochastic_bytes") or 0) < int(required):
         return ""
-    from woof.hex.device_admission import ARWEN_SHARED_CARD_PEAKS, arwen_suite_runs_words
+    from woof.hex.device_admission import (ARWEN_SHARED_CARD_PEAKS, admission_suite, arwen_suite_runs_words,
+                                          gfs_v17_step_one_copy_price_words)
     suite = getattr(request, "physics_suite", None)
     levels = int(entry["model"].levels)
     ranks = len(entry["owned_ranks"])
     shared = "; ".join(f"{peak.ranks} rank processes of {peak.cells:,} columns at {peak.levels} levels on one card "
                        f"held {peak.peak_mib:,.0f} MiB" + (" with the drag" if peak.ngw else "")
                        for peak in ARWEN_SHARED_CARD_PEAKS if peak.suite == suite)
+    # gfs_v17 on woof before 3.0.18: each rank process's whole-mesh copy of the drag coordinate at step 1.
+    local = entry.get("local_cells")
+    copy = "" if not local else gfs_v17_step_one_copy_price_words(int(request.cells), levels, admission_suite(suite),
+                                                                  getattr(request, "memory_margin", None),
+                                                                  local_cells=local)[1]
     return (f"; {ranks} rank process(es) of one {suite} member on this card are never priced under the suite's "
             f"measured runs, {floor / 2**20:,.0f} MiB with the margin (device_admission.arwen_shared_card_floor_bytes; "
-            f"{arwen_suite_runs_words(int(request.cells), levels, suite)}"
-            + (f"; {shared}" if shared and ranks > 1 else "") + ")"
+            f"{arwen_suite_runs_words(int(request.cells), levels, suite, step_one_copy=False)}"
+            + (f"; {shared}" if shared and ranks > 1 else "") + (f"; {copy}" if copy else "") + ")"
             + (": give each rank its own card, " if ranks > 1 else ": use more cards, ")
             + "a larger card or one with more free memory, or a smaller --memory-margin")
 
@@ -1533,6 +1540,32 @@ def rank_shape(request, options):
     return levels, species, floor
 
 
+def _lead_host_card_of_rank(options):
+    """``{rank: card}`` for the ranks the lead host (host 0) runs when ``--hosts`` spans several hosts, else None.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6, two 8-card boxes, 9 Dec 2026): a card ordinal is a different card on
+    each host, but admission grouped ranks by ordinal over every host, so host 0's card 0 was priced with rank 0 and
+    host 1's rank 8 as two co-tenants: gfs_v17 15 km L127 on 16 cards refused at 124,250 MiB against 97,249 although
+    each card holds one rank (about 48 GB measured).  The lead prices only its own cards, with the ranks the run's
+    plan (:func:`woof.hex.multihost.plan_ranks`, least cross-host halo, not rank order) puts on each; the MPAS route
+    slices the same way (mpasphys.memory_admission._slice_multihost_admission).  A joined host admits nothing here.
+    """
+    from ..multihost import ENV_HOSTS, current, parse_hosts, plan_ranks
+
+    session = current()
+    specs = list(session.hosts) if session is not None else []
+    if len(specs) <= 1:
+        text = os.environ.get(ENV_HOSTS)
+        specs = list(parse_hosts(text)) if text else []
+    if len(specs) <= 1:
+        return None
+    tables = options.get("tables")
+    if tables is not None and len(tables) == sum(len(spec.cards) for spec in specs):
+        plan = plan_ranks(specs, tables)
+        return {int(rank): int(plan.card_of_rank[rank]) for rank in plan.local_ranks(0)}
+    return {rank: int(card) for rank, card in enumerate(specs[0].cards)}
+
+
 def admit_request(request, registry, options, door):
     """Price each resident rank, summing ranks that share a physical card.
 
@@ -1556,6 +1589,7 @@ def admit_request(request, registry, options, door):
     from woof.hex.samehost_admission import cuda_card_memory, split_fit_words
     executor, _ = executor_choice(options.get("rank_executor"), options["devices"])
     devices = sorted(set(options["devices"]))
+    lead_cards = _lead_host_card_of_rank(options)
     hip = getattr(cp.cuda.runtime, "is_hip", False)
     count = cp.cuda.runtime.getDeviceCount() if hip else None
     memory = {} if hip else cuda_card_memory(cp, devices)
@@ -1582,7 +1616,11 @@ def admit_request(request, registry, options, door):
         if request.model is None:
             model = samehost_rank_model(model, ranks=len(options["devices"]),
                                         process_ranks=executor == "processes")
-        owned_ranks = [rank for rank, target in enumerate(options["devices"]) if target == device]
+        owned_ranks = ([rank for rank, target in enumerate(options["devices"]) if target == device]
+                       if lead_cards is None else
+                       sorted(rank for rank, card in lead_cards.items() if card == device))
+        if not owned_ranks:
+            continue   # an ordinal only another host uses: that host's card, not one of ours
         predicted = sum(int(round(model.predict_bytes(options["layouts"][rank].n_local_cells))) for rank in owned_ranks)
         stochastic_arrays = {}
         for rank in owned_ranks:
@@ -1608,11 +1646,13 @@ def admit_request(request, registry, options, door):
         from woof.hex.device_admission import admission_suite, arwen_shared_card_floor_bytes
         # A suite whose state a switch changes is priced from the runs under it (gfs_v17 with
         # WOOF_GFS_V17_FP32_POOL=1: device_admission.SUITE_STATE_SWITCHES).
+        # gfs_v17 on woof before 3.0.18: every rank process copies the whole mesh's drag coordinate at step 1
+        # (mesh_cells; device_admission.gfs_v17_step_one_copy_bytes).
         suite_floor = arwen_shared_card_floor_bytes(
             [options["layouts"][rank].n_local_cells for rank in owned_ranks], int(model.levels),
             admission_suite(getattr(request, "physics_suite", None)), run_margin,
             ngw_store_bytes=ngw_admission_bytes(getattr(request, "physics_resolution", None), int(model.levels),
-                                                card)) or 0
+                                                card), mesh_cells=int(request.cells)) or 0
         margin = model.margin_bytes() if request.headroom_bytes is None else int(request.headroom_bytes)
         if hip:
             with cp.cuda.Device(device):
@@ -1647,6 +1687,7 @@ def admit_request(request, registry, options, door):
                                               int(getattr(layout, "n_local_edges", 3 * int(layout.n_local_cells))), 1)
         cards.append(dict(device=device, free_bytes=free, total=total, card=card, compute=compute, model=model,
                           owned_ranks=owned_ranks, margin=margin, stochastic_basis=stochastic_basis,
+                          local_cells=[int(options["layouts"][rank].n_local_cells) for rank in owned_ranks],
                           stochastic_bytes=stochastic_bytes, stochastic_arrays=stochastic_arrays, priced=priced,
                           workspace_bytes=workspace, ngw_bytes=ngw_bytes, ngw_floor=ngw_floor,
                           suite_floor=suite_floor,
@@ -1704,7 +1745,7 @@ def admit_request(request, registry, options, door):
                    if by_suite_runs else "")
                 # A suite with a state switch (gfs_v17's binary32 physics state): the word and its price here.
                 + (arwen_shared_card_switch_words(local, int(model.levels), getattr(request, "physics_suite", None),
-                                                  run_margin) if by_suite_runs else "")
+                                                  run_margin, mesh_cells=int(request.cells)) if by_suite_runs else "")
                 + arwen_override_words(ledger_need, free, request)
                 + (f"; the price includes the non-orographic drag's local-memory store, "
                    f"{entry['ngw_bytes'] / 2**20:,.0f} MiB for {len(owned_ranks)} rank process(es) on this card "
@@ -1842,7 +1883,7 @@ def _expected_noahmp_census(proof, backend, used):
     The backend's own layout count, which follows carried and evolving ice: a suite backend's snapshot does not carry
     it, and the constructor's count is the new mesh's cold ice, not the ice a move carried. THE BREAKAGE THIS FIXES: a
     Thompson member of a storm roster stopped at its first frame after a move, "history NoahMP execution census differs
-    from its local constructor" (run_392edb793fea0966, run_dbe08aff17eae2c7).
+    from its local constructor" (two recorded runs).
     """
     routing = getattr(backend, "noahmp_routing_census", None)
     if routing is not None:
@@ -2308,6 +2349,14 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             transport = group.ctx.transport
         else:
             transport_type = SameHostTransport
+            from woof.hex import scalar_substep
+            counts = None
+            if host.get("regional") is None and scalar_substep.enabled():
+                # Fixed step slots are reserved before dynamics knows the scalar count.
+                # Use the per-round transport for a schedule that can grow at run time.
+                from woof.hex.mpasphys.samehost_v842 import ThreadComm
+                pipeline = "0"
+                counts = ThreadComm.world(len(contexts))
             if pipeline == "1":
                 from woof.hex.partition_samehost_pipeline_v841 import StepSlotTransport
                 transport_type = StepSlotTransport
@@ -2317,6 +2366,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
             transport.release_fields_on_retire = field_release != "step"
             for ctx in contexts:
                 ctx.transport = transport
+                if counts is not None:
+                    ctx.scalar_comm = counts[ctx.rank]
+                    transport.scalar_barrier = counts[0]
         regional = host.get("regional") is not None
         # One round-E slot per monotonic-limiter species pass (hex memory census
         # item 4): the limiter splits its scale-factor exchange the same way.
@@ -2529,7 +2581,9 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                     # The frame's own clock (xtime), as the one-card forecast writes it since 0.4.15. THE BREAKAGE
                     # THIS PREVENTS: the 2-card 20 km run of 25 Nov wrote 25 frames with no valid time, so a
                     # frame's hour could be read from its file name alone.
-                    meta = {"receipt": receipt, **species, "valid_time": schedule["valid_times"][step]}
+                    meta = {"receipt": receipt, **species, "valid_time": schedule["valid_times"][step],
+                            # the run's start (config_start_time), as the one-card forecast writes it since 0.7.12
+                            **({"start_time": schedule["start_time"]} if schedule.get("start_time") else {})}
                     began = time.perf_counter()
                     if frame is not None and step != 0 and hasattr(arrays[0], "result"):
                         # Field by field into the frame map, each handed to the writer as it lands (identity
@@ -2694,7 +2748,8 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                         capture(step)
                     if cycling is not None and step in cycling["checkpoint_steps"]:
                         entries = group.call("checkpoint")
-                        target = Path(output_root) / f"checkpoint.{schedule['labels'][step]}.pkl"
+                        label = restart.checkpoint_time(schedule, step).replace(":", ".")
+                        target = Path(output_root) / f"checkpoint.{label}.pkl"
                         checkpoint_files[str(step)] = restart.write(target, entries=entries,
                             expected=restart_identity, detail=restart_detail, step=step, schedule=schedule, dt=dt,
                             **({} if iau is None else {"extra": {IAU_WINDOW_KEY: window_record(iau)}}))

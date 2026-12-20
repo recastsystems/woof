@@ -58,16 +58,33 @@ def history_before_restart(checkpoint) -> tuple[Path, ...]:
                           if checkpoint in item.members.values())
     except Exception:  # noqa: BLE001 - the restore refuses a bad checkpoint by name
         return ()
-    frames = set()
-    for folder in (checkpoint.parent, checkpoint.parent / "wrfout"):
+    from woof.stage_reuse import SEGMENT_PREFIX, drop_superseded_frames
+
+    # A checkpoint written by a resumed attempt sits in segment-NNN; the
+    # frames before it are spread over the run folder and every earlier
+    # segment.  One valid time is read once, the later segment's copy.
+    root = checkpoint.parent
+    if root.name.startswith(SEGMENT_PREFIX):
+        root = root.parent
+    folders = [root, root / "wrfout"]
+    try:
+        segments = sorted(child for child in root.iterdir()
+                          if child.name.startswith(SEGMENT_PREFIX) and child.is_dir())
+    except OSError:
+        segments = []
+    for segment in segments:
+        folders += [segment, segment / "wrfout"]
+    frames = []
+    for folder in folders:
         try:
-            candidates = list(folder.glob("wrfout_d*"))
+            candidates = sorted(folder.glob("wrfout_d*"))
         except OSError:
             continue
         for path in candidates:
             valid = _frame_valid(path)
             if valid is not None and valid <= cutoff and path.is_file():
-                frames.add(path)
+                frames.append(path)
+    frames = drop_superseded_frames(root, frames)
     return tuple(sorted(frames, key=lambda path: path.name))
 
 

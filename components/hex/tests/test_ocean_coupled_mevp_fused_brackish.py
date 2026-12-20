@@ -2,19 +2,19 @@
 """The coupled ocean's sea ice in brackish water, on the fused tripolar step that ``--coupled-ocean-sea-ice mevp``
 runs on a card.
 
-THE BREAKAGE THIS PREVENTS: woof global gave new basal and frazil ice a fixed salinity (7 and 4 psu).  In
+THE BREAKAGE THIS PREVENTS: gpuwm-global gave new basal and frazil ice a fixed salinity (7 and 4 psu).  In
 coastal water fresher than that (Ob Bay at 5.6 psu, a river mouth at 2 psu) the water freezes above the new ice's
 melting point, the new ice's enthalpy fell to its 1 J m-3 floor, and one 900 s step grew tens of kilometres of ice
-in a cell.  woof global 0.5.2 bounds the new ice's salinity at half the water's in the NumPy SeaIceMEVP and in the
+in a cell.  gpuwm-global 0.5.2 bounds the new ice's salinity at half the water's in the NumPy SeaIceMEVP and in the
 fused kernel of ``_fused_step_kernels.py``; the tripolar default on a card (the coupler's path) runs the fused
 kernel, which the package's own bound test (NumPy) does not reach.  This test builds the sea ice the way the
 coupler's ``OceanStepper`` does (``coupled_params(grid, 900, sea_ice="mevp")`` into ``OceanModel``), with the
 switches as a plain coupled run leaves them, checks that the step takes the fused thermodynamics, and holds one
-step's ice volume change under 5 cm, the bound of woof global's
+step's ice volume change under 5 cm, the bound of gpuwm-global's
 ``test_mevp_brackish_water_basal_and_frazil_growth_bounded``.  With the fused bound taken out of the installed
-woof global 0.5.2 both cases fail (2 psu: 173,069 m of ice in the step, RTX 4090, 9 Dec 2026).
+gpuwm-global 0.5.2 both cases fail (2 psu: 173,069 m of ice in the step, RTX 4090, 9 Dec 2026).
 
-Skips without cupy, a CUDA device or woof global (``woof hex[ocean]``).
+Skips without cupy, a CUDA device or gpuwm-global (``woof hex[ocean]``).
 """
 from __future__ import annotations
 

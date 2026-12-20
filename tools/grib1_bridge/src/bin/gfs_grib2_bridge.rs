@@ -1639,8 +1639,9 @@ fn in_index_order<T: Send>(
     let slots: Vec<Mutex<Option<Result<T, Relayed>>>> =
         (0..count).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
+        let mut handles = Vec::new();
         for _ in 0..threads {
-            scope.spawn(|| loop {
+            handles.push(scope.spawn(|| loop {
                 if failed.load(Ordering::Relaxed) {
                     break;
                 }
@@ -1653,8 +1654,9 @@ fn in_index_order<T: Send>(
                     failed.store(true, Ordering::Relaxed);
                 }
                 *slots[index].lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome);
-            });
+            }));
         }
+        gpuwm_preprocess_cpu::parallel::join_all(handles);
     });
     let mut answers = Vec::with_capacity(count);
     for slot in slots {

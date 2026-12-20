@@ -1,0 +1,310 @@
+diff --git a/gpuwm/core/kernels/thompson_aerosol_common.cuh b/gpuwm/core/kernels/thompson_aerosol_common.cuh
+index e609961ec6..8c07fd52a4 100644
+--- a/gpuwm/core/kernels/thompson_aerosol_common.cuh
++++ b/gpuwm/core/kernels/thompson_aerosol_common.cuh
+@@ -3004,7 +3004,6 @@ __device__ __forceinline__ void thompson_aa_wrf_warm_loop(
+         const float taud = aaf_fa(aaf_fm(0.5f, aaf_fa(td, fabsf(td))), AAF_R1);
+         const float tau = aaf_fd(3.72f, aaf_fm(L->rc, taud));
+         L->prr_wau = (double)aaf_fd(zeta, tau);
+-        L->prr_wau = fmin((double)aaf_fm(L->rc, odts), L->prr_wau);
+         L->pnr_wau = aaf_dd(L->prr_wau, (double)aaf_fm(aaf_fm(aaf_fm(
+             aaf_fm(aaf_fm(AAF_AM_R, (float)nu_c), 10.0f), AAF_D0R), AAF_D0R),
+             AAF_D0R));
+@@ -3024,7 +3023,6 @@ __device__ __forceinline__ void thompson_aa_wrf_warm_loop(
+         const double kern = aaf_rain_kernel(L->ilamr, -4.0);
+         L->prr_rcw = aaf_dm(aaf_dm((double)aaf_fm(aaf_fm(aaf_fm(
+             L->rhof, AAF_T1_QR_QC), Ef_rw), L->rc), L->N0_r), kern);
+-        L->prr_rcw = fmin((double)aaf_fm(L->rc, odts), L->prr_rcw);
+         L->pnc_rcw = aaf_dm(aaf_dm((double)aaf_fm(aaf_fm(aaf_fm(
+             L->rhof, AAF_T1_QR_QC), Ef_rw), L->nc), L->N0_r), kern);
+         L->pnc_rcw = fmin((double)aaf_fm(L->nc, odts), L->pnc_rcw);
+@@ -3204,7 +3202,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+             L->Ef_sw = (float)T->t_Efsw[(idx - 1) + 100 * (jdx - 1)];
+             L->prs_scw = (double)aaf_fm(aaf_fm(aaf_fm(aaf_fm(
+                 L->rhof, AAF_T1_QS_QC), L->Ef_sw), L->rc), L->smoe);
+-            L->prs_scw = fmin((double)aaf_fm(L->rc, odts), L->prs_scw);
+             L->pnc_scw = (double)aaf_fm(aaf_fm(aaf_fm(aaf_fm(
+                 L->rhof, AAF_T1_QS_QC), L->Ef_sw), L->nc), L->smoe);
+             L->pnc_scw = fmin((double)aaf_fm(L->nc, odts), L->pnc_scw);
+@@ -3278,10 +3275,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                     - T->tcs_racs1[i] - T->tms_sacr1[i];
+                 L->prg_rcs = T->tmr_racs1[i] + T->tcr_sacr1[i]
+                     + T->tcs_racs1[i] + T->tms_sacr1[i];
+-                L->prr_rcs = fmax((double)aaf_fm(-L->rr, odts), L->prr_rcs);
+-                L->prs_rcs = fmax((double)aaf_fm(-L->rs, odts), L->prs_rcs);
+-                L->prg_rcs = fmin((double)aaf_fm(aaf_fa(L->rr, L->rs), odts),
+-                                  L->prg_rcs);
+                 L->pnr_rcs = T->tnr_racs1[i] + T->tnr_racs2[i]
+                     + T->tnr_sacr1[i] + T->tnr_sacr2[i];
+                 L->pnr_rcs = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcs);
+@@ -3289,7 +3282,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+             } else {
+                 L->prs_rcs = -T->tcs_racs1[i] - T->tms_sacr1[i]
+                     + T->tmr_racs2[i] + T->tcr_sacr2[i];
+-                L->prs_rcs = fmax((double)aaf_fm(-L->rs, odts), L->prs_rcs);
+                 L->prr_rcs = -L->prs_rcs;
+             }
+         }
+@@ -3298,13 +3290,11 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                                             L->idx_r);
+             if (L->twet < AAF_T0) {
+                 L->prg_rcg = T->tmr_racg[i] + T->tcr_gacr[i];
+-                L->prg_rcg = fmin((double)aaf_fm(L->rr, odts), L->prg_rcg);
+                 L->prr_rcg = -L->prg_rcg;
+                 L->pnr_rcg = T->tnr_racg[i] + T->tnr_gacr[i];
+                 L->pnr_rcg = fmin((double)aaf_fm(L->nr, odts), L->pnr_rcg);
+             } else {
+                 L->prr_rcg = T->tcg_racg[i];
+-                L->prr_rcg = fmin((double)aaf_fm(L->rg, odts), L->prr_rcg);
+                 L->prg_rcg = -L->prr_rcg;
+                 L->png_rcg = T->tnr_racg[i];
+                 L->png_rcg = fmin((double)aaf_fm(L->ng, odts), L->png_rcg);
+@@ -3349,7 +3339,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 * (size_t)(L->idx_IN - 1)));
+             if (L->rc > 1.0e-6f) {
+                 L->pri_wfz = aaf_dm(T->tpi_qcfz[i], (double)odts);
+-                L->pri_wfz = fmin((double)aaf_fm(L->rc, odts), L->pri_wfz);
+                 L->pni_wfz = aaf_dm(T->tni_qcfz[i], (double)odts);
+                 L->pni_wfz = fmin(fmin((double)aaf_fm(L->nc, odts),
+                                        aaf_dd(L->pri_wfz,
+@@ -3392,8 +3381,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 aaf_fm(aaf_fm(0.5f, L->t1_subl), L->diffu), L->ssati),
+                 L->rvs), 1.0f), 1.0f), L->ni), L->ilami);
+             if (L->pri_ide < 0.0) {
+-                L->pri_ide = fmax(fmax((double)aaf_fm(-L->ri, odts),
+-                                       L->pri_ide), (double)L->rate_max);
+                 L->pni_ide = aaf_dm(L->pri_ide, (double)L->oxmi);
+                 L->pni_ide = fmax((double)aaf_fm(-L->ni, odts), L->pni_ide);
+             } else {
+@@ -3413,8 +3400,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 const size_t i = (size_t)(L->idx_i - 1)
+                     + (size_t)64 * (size_t)(L->idx_i1 - 1);
+                 L->prs_iau = aaf_dm(T->tps_iaus[i], (double)odts);
+-                L->prs_iau = fmin((double)aaf_fm(aaf_fm(L->ri, 0.99f), odts),
+-                                  L->prs_iau);
+                 L->pni_iau = aaf_dm(T->tni_iaus[i], (double)odts);
+                 L->pni_iau = fmin((double)aaf_fm(aaf_fm(L->ni, 0.95f), odts),
+                                   L->pni_iau);
+@@ -3434,8 +3419,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                        aaf_fm(aaf_fm(aaf_fm(AAF_T2_QS_SD, L->rhof2), L->vsc2),
+                               L->smof)));
+             if (L->prs_sde < 0.0) {
+-                L->prs_sde = fmax(fmax((double)aaf_fm(-L->rs, odts),
+-                                       L->prs_sde), (double)L->rate_max);
+             } else {
+                 L->prs_sde = fmin(L->prs_sde, (double)L->rate_max);
+             }
+@@ -3457,8 +3440,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                               thompson_aa_pow(L->ilamg,
+                                               (double)AAF_CGE11_5))));
+             if (L->prg_gde < 0.0) {
+-                L->prg_gde = fmax(fmax((double)aaf_fm(-L->rg, odts),
+-                                       L->prg_gde), (double)L->rate_max);
+                 L->png_gde = aaf_dd(aaf_dm(L->prg_gde, (double)L->ng),
+                                     (double)L->rg);
+             } else {
+@@ -3486,7 +3467,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                 L->prr_rci = aaf_dm(aaf_dm((double)aaf_fm(aaf_fm(aaf_fm(
+                     L->rhof, AAF_T2_QR_QI), 0.95f), L->ni), L->N0_r),
+                     aaf_rain_kernel(L->ilamr, -7.0));
+-                L->prr_rci = fmin((double)aaf_fm(L->rr, odts), L->prr_rci);
+                 L->prg_rci = aaf_da(L->pri_rci, L->prr_rci);
+             }
+         }
+@@ -3553,8 +3533,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                                    aaf_fs(L->twet, AAF_T0)),
+                     aaf_da(L->prr_rcs, L->prs_scw)));
+             }
+-            L->prr_sml = fmin((double)aaf_fm(L->rs, odts),
+-                              fmax(0.0, L->prr_sml));
++    L->prr_sml=fmax(0.0,L->prr_sml);
+             if (L->prr_sml > 0.0) {
+                 L->pnr_sml = aaf_dm(aaf_dm((double)aaf_fd(L->smo0, L->rs),
+                                            L->prr_sml),
+@@ -3566,7 +3545,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                     aaf_fa(aaf_fm(AAF_T1_QS_SD, L->smo1),
+                            aaf_fm(aaf_fm(aaf_fm(AAF_T2_QS_SD, L->rhof2),
+                                          L->vsc2), L->smof)));
+-                L->prs_sde = fmax((double)aaf_fm(-L->rs, odts), L->prs_sde);
+             }
+         }
+         if (L->L_qg) {
+@@ -3589,8 +3567,7 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                                              L->vsc2),
+                               thompson_aa_pow(L->ilamg,
+                                               (double)AAF_CGE11_5))));
+-            L->prr_gml = fmin((double)aaf_fm(L->rg, odts),
+-                              fmax(0.0, L->prr_gml));
++    L->prr_gml=fmax(0.0,L->prr_gml);
+             if (L->prr_gml > 0.0) {
+                 L->pnr_gml = aaf_dm(aaf_dd(aaf_dm(L->prr_gml, (double)L->ng),
+                                            (double)L->rg),
+@@ -3610,7 +3587,6 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+                                                  L->rhof2),
+                                   thompson_aa_pow(L->ilamg,
+                                                   (double)AAF_CGE11_5))));
+-                L->prg_gde = fmax((double)aaf_fm(-L->rg, odts), L->prg_gde);
+                 L->png_gde = aaf_dd(aaf_dm(L->prg_gde, (double)L->ng),
+                                     (double)L->rg);
+             }
+@@ -3629,95 +3605,71 @@ __device__ __forceinline__ void thompson_aa_wrf_frozen_block(
+ __device__ __forceinline__ void thompson_aa_wrf_conserve(
+     ThompsonAaLevel* L, float odts)
+ {
+-    float sump, rate_max, ratio;
+-    // :2862-2875
+-    sump = (float)aaf_da(aaf_da(aaf_da(aaf_da(aaf_da(L->pri_inu, L->pri_ide),
+-                                              L->prs_ide), L->prs_sde),
+-                                L->prg_gde), L->pri_iha);
+-    rate_max = aaf_fm(aaf_fm(aaf_fm(aaf_fs(L->qv, L->qvsi), L->rho), odts),
+-                      0.999f);
+-    if ((sump > AAF_EPS && sump > rate_max)
+-            || (sump < -AAF_EPS && sump < rate_max)) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->pri_inu = aaf_dm(L->pri_inu, (double)ratio);
+-        L->pri_ide = aaf_dm(L->pri_ide, (double)ratio);
+-        L->pni_ide = aaf_dm(L->pni_ide, (double)ratio);
+-        L->prs_ide = aaf_dm(L->prs_ide, (double)ratio);
+-        L->prs_sde = aaf_dm(L->prs_sde, (double)ratio);
+-        L->prg_gde = aaf_dm(L->prg_gde, (double)ratio);
+-        L->pri_iha = aaf_dm(L->pri_iha, (double)ratio);
+-    }
+-    // :2878-2889
+-    sump = (float)aaf_ds(aaf_ds(aaf_ds(aaf_ds(aaf_ds(-L->prr_wau, L->pri_wfz),
+-                                              L->prr_rcw), L->prs_scw),
+-                                L->prg_scw), L->prg_gcw);
+-    rate_max = aaf_fm(-L->rc, odts);
+-    if (sump < rate_max && L->L_qc) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->prr_wau = aaf_dm(L->prr_wau, (double)ratio);
+-        L->pri_wfz = aaf_dm(L->pri_wfz, (double)ratio);
+-        L->prr_rcw = aaf_dm(L->prr_rcw, (double)ratio);
+-        L->prs_scw = aaf_dm(L->prs_scw, (double)ratio);
+-        L->prg_scw = aaf_dm(L->prg_scw, (double)ratio);
+-        L->prg_gcw = aaf_dm(L->prg_gcw, (double)ratio);
+-    }
+-    // :2892-2901
+-    sump = (float)aaf_ds(aaf_ds(aaf_ds(L->pri_ide, L->prs_iau), L->prs_sci),
+-                         L->pri_rci);
+-    rate_max = aaf_fm(-L->ri, odts);
+-    if (sump < rate_max && L->L_qi) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->pri_ide = aaf_dm(L->pri_ide, (double)ratio);
+-        L->prs_iau = aaf_dm(L->prs_iau, (double)ratio);
+-        L->prs_sci = aaf_dm(L->prs_sci, (double)ratio);
+-        L->pri_rci = aaf_dm(L->pri_rci, (double)ratio);
+-    }
+-    // :2904-2914
+-    sump = (float)aaf_da(aaf_da(aaf_ds(aaf_ds(-L->prg_rfz, L->pri_rfz),
+-                                       L->prr_rci), L->prr_rcs), L->prr_rcg);
+-    rate_max = aaf_fm(-L->rr, odts);
+-    if (sump < rate_max && L->L_qr) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->prg_rfz = aaf_dm(L->prg_rfz, (double)ratio);
+-        L->pri_rfz = aaf_dm(L->pri_rfz, (double)ratio);
+-        L->prr_rci = aaf_dm(L->prr_rci, (double)ratio);
+-        L->prr_rcs = aaf_dm(L->prr_rcs, (double)ratio);
+-        L->prr_rcg = aaf_dm(L->prr_rcg, (double)ratio);
+-    }
+-    // :2917-2926
+-    sump = (float)aaf_da(aaf_ds(aaf_ds(L->prs_sde, L->prs_ihm), L->prr_sml),
+-                         L->prs_rcs);
+-    rate_max = aaf_fm(-L->rs, odts);
+-    if (sump < rate_max && L->L_qs) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->prs_sde = aaf_dm(L->prs_sde, (double)ratio);
+-        L->prs_ihm = aaf_dm(L->prs_ihm, (double)ratio);
+-        L->prr_sml = aaf_dm(L->prr_sml, (double)ratio);
+-        L->prs_rcs = aaf_dm(L->prs_rcs, (double)ratio);
+-    }
+-    // :2929-2938
+-    sump = (float)aaf_da(aaf_ds(aaf_ds(L->prg_gde, L->prg_ihm), L->prr_gml),
+-                         L->prg_rcg);
+-    rate_max = aaf_fm(-L->rg, odts);
+-    if (sump < rate_max && L->L_qg) {
+-        ratio = aaf_fd(rate_max, sump);
+-        L->prg_gde = aaf_dm(L->prg_gde, (double)ratio);
+-        L->prg_ihm = aaf_dm(L->prg_ihm, (double)ratio);
+-        L->prr_gml = aaf_dm(L->prr_gml, (double)ratio);
+-        L->prg_rcg = aaf_dm(L->prg_rcg, (double)ratio);
+-    }
+-    // :2942-2950.  ratio is REAL: MIN(ABS(),ABS()) of two DOUBLEs rounds
+-    // once, and ratio*SIGN(1.0, SNGL(x)) is a REAL product.
+-    L->pri_ihm = aaf_da(L->prs_ihm, L->prg_ihm);
+-    ratio = (float)fmin(fabs(L->prr_rcg), fabs(L->prg_rcg));
+-    L->prr_rcg = (double)aaf_fm(ratio, copysignf(1.0f, (float)L->prr_rcg));
+-    L->prg_rcg = -L->prr_rcg;
+-    if (L->twet > AAF_T0) {
+-        ratio = (float)fmin(fabs(L->prr_rcs), fabs(L->prs_rcs));
+-        L->prr_rcs = (double)aaf_fm(ratio,
+-                                    copysignf(1.0f, (float)L->prr_rcs));
+-        L->prs_rcs = -L->prr_rcs;
+-    }
++    const double raw=L->pri_inu+L->pri_iha+L->pri_ide+L->prs_ide+L->prs_sde+L->prg_gde;
++    const double sat=(L->qv-L->qvsi)*(double)L->rho*odts;
++    const double sv=raw==0.0 ? 1.0 : (raw*sat<=0.0 ? 0.0 : (fabs(raw)>fabs(sat) ? sat/raw : 1.0));
++    L->pri_inu *= sv; L->pri_iha *= sv; L->pri_ide *= sv; L->prs_ide *= sv; L->prs_sde *= sv; L->prg_gde *= sv; L->pni_inu *= sv; L->pni_iha *= sv; L->pni_ide *= sv; L->png_gde *= sv;
++    const double bdt=1.0/(odts*(double)L->rho);
++    const double dc=bdt*(fmax(0.0,-(-L->prr_wau))+fmax(0.0,-(-L->prr_rcw))+fmax(0.0,-(-L->pri_wfz))+fmax(0.0,-(-L->prs_scw))+fmax(0.0,-(-L->prg_scw))+fmax(0.0,-(-L->prg_gcw)));
++    const double bc=dc>(double)L->rc/(double)L->rho ? (double)L->rc/(double)L->rho/dc : 1.0;
++    const double dr=bdt*(fmax(0.0,-(L->prr_wau))+fmax(0.0,-(L->prr_rcw))+fmax(0.0,-(-L->pri_rfz))+fmax(0.0,-(-L->prg_rfz))+fmax(0.0,-(L->prr_sml))+fmax(0.0,-(L->prr_gml))+fmax(0.0,-(-L->prr_rci))+fmax(0.0,-(+L->prr_rcs))+fmax(0.0,-(+L->prr_rcg)));
++    const double br=dr>(double)L->rr/(double)L->rho ? (double)L->rr/(double)L->rho/dr : 1.0;
++    const double di=bdt*(fmax(0.0,-(L->pri_wfz))+fmax(0.0,-(L->pri_rfz))+fmax(0.0,-(L->pri_inu))+fmax(0.0,-(L->pri_iha))+fmax(0.0,-(L->pri_ide))+fmax(0.0,-(-L->prs_iau))+fmax(0.0,-(-L->prs_sci))+fmax(0.0,-(L->prs_ihm))+fmax(0.0,-(L->prg_ihm))+fmax(0.0,-(-L->pri_rci)));
++    const double bi=di>(double)L->ri/(double)L->rho ? (double)L->ri/(double)L->rho/di : 1.0;
++    const double ds=bdt*(fmax(0.0,-(L->prs_scw))+fmax(0.0,-(L->prs_ide))+fmax(0.0,-(L->prs_sde))+fmax(0.0,-(L->prs_iau))+fmax(0.0,-(L->prs_sci))+fmax(0.0,-(-L->prr_sml))+fmax(0.0,-(-L->prs_ihm))+fmax(0.0,-(+L->prs_rcs)));
++    const double bs=ds>(double)L->rs/(double)L->rho ? (double)L->rs/(double)L->rho/ds : 1.0;
++    const double dg=bdt*(fmax(0.0,-(L->prg_scw))+fmax(0.0,-(L->prg_gcw))+fmax(0.0,-(L->prg_rfz))+fmax(0.0,-(L->prg_gde))+fmax(0.0,-(-L->prr_gml))+fmax(0.0,-(-L->prg_ihm))+fmax(0.0,-(+L->prg_rci))+fmax(0.0,-(+L->prg_rcs))+fmax(0.0,-(+L->prg_rcg)));
++    const double bg=dg>(double)L->rg/(double)L->rho ? (double)L->rg/(double)L->rho/dg : 1.0;
++    const double dv=bdt*(fmax(0.0,-(-L->pri_inu))+fmax(0.0,-(-L->pri_iha))+fmax(0.0,-(-L->pri_ide))+fmax(0.0,-(-L->prs_ide))+fmax(0.0,-(-L->prs_sde))+fmax(0.0,-(-L->prg_gde)));
++    const double bv=dv>(double)L->qv ? (double)L->qv/dv : 1.0;
++    const double a0=fmin(fmin(1.0,(fmax(0.0,-(-L->prr_wau))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->prr_wau))>0.0 ? br : 1.0));
++    const double a1=fmin(fmin(1.0,(fmax(0.0,-(-L->prr_rcw))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->prr_rcw))>0.0 ? br : 1.0));
++    const double a2=fmin(fmin(1.0,(fmax(0.0,-(-L->pri_wfz))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->pri_wfz))>0.0 ? bi : 1.0));
++    const double a3=fmin(fmin(1.0,(fmax(0.0,-(-L->prs_scw))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->prs_scw))>0.0 ? bs : 1.0));
++    const double a4=fmin(fmin(1.0,(fmax(0.0,-(-L->prg_scw))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->prg_scw))>0.0 ? bg : 1.0));
++    const double a5=fmin(fmin(1.0,(fmax(0.0,-(-L->prg_gcw))>0.0 ? bc : 1.0)),(fmax(0.0,-(L->prg_gcw))>0.0 ? bg : 1.0));
++    const double a6=fmin(fmin(1.0,(fmax(0.0,-(-L->pri_rfz))>0.0 ? br : 1.0)),(fmax(0.0,-(L->pri_rfz))>0.0 ? bi : 1.0));
++    const double a7=fmin(fmin(1.0,(fmax(0.0,-(-L->prg_rfz))>0.0 ? br : 1.0)),(fmax(0.0,-(L->prg_rfz))>0.0 ? bg : 1.0));
++    const double a8=fmin(fmin(1.0,(fmax(0.0,-(L->pri_inu))>0.0 ? bi : 1.0)),(fmax(0.0,-(-L->pri_inu))>0.0 ? bv : 1.0));
++    const double a9=fmin(fmin(1.0,(fmax(0.0,-(L->pri_iha))>0.0 ? bi : 1.0)),(fmax(0.0,-(-L->pri_iha))>0.0 ? bv : 1.0));
++    const double a10=fmin(fmin(1.0,(fmax(0.0,-(L->pri_ide))>0.0 ? bi : 1.0)),(fmax(0.0,-(-L->pri_ide))>0.0 ? bv : 1.0));
++    const double a11=fmin(fmin(1.0,(fmax(0.0,-(L->prs_ide))>0.0 ? bs : 1.0)),(fmax(0.0,-(-L->prs_ide))>0.0 ? bv : 1.0));
++    const double a12=fmin(fmin(1.0,(fmax(0.0,-(L->prs_sde))>0.0 ? bs : 1.0)),(fmax(0.0,-(-L->prs_sde))>0.0 ? bv : 1.0));
++    const double a13=fmin(fmin(1.0,(fmax(0.0,-(L->prg_gde))>0.0 ? bg : 1.0)),(fmax(0.0,-(-L->prg_gde))>0.0 ? bv : 1.0));
++    const double a14=fmin(fmin(1.0,(fmax(0.0,-(-L->prs_iau))>0.0 ? bi : 1.0)),(fmax(0.0,-(L->prs_iau))>0.0 ? bs : 1.0));
++    const double a15=fmin(fmin(1.0,(fmax(0.0,-(-L->prs_sci))>0.0 ? bi : 1.0)),(fmax(0.0,-(L->prs_sci))>0.0 ? bs : 1.0));
++    const double a16=fmin(fmin(1.0,(fmax(0.0,-(L->prr_sml))>0.0 ? br : 1.0)),(fmax(0.0,-(-L->prr_sml))>0.0 ? bs : 1.0));
++    const double a17=fmin(fmin(1.0,(fmax(0.0,-(L->prr_gml))>0.0 ? br : 1.0)),(fmax(0.0,-(-L->prr_gml))>0.0 ? bg : 1.0));
++    const double a18=fmin(fmin(fmin(1.0,(fmax(0.0,-(L->prs_ihm))>0.0 ? bi : 1.0)),(fmax(0.0,-(-L->prs_ihm))>0.0 ? bs : 1.0)),bc);
++    const double a19=fmin(fmin(fmin(1.0,(fmax(0.0,-(L->prg_ihm))>0.0 ? bi : 1.0)),(fmax(0.0,-(-L->prg_ihm))>0.0 ? bg : 1.0)),bc);
++    const double a20=fmin(fmin(fmin(1.0,(fmax(0.0,-(-L->prr_rci))>0.0 ? br : 1.0)),(fmax(0.0,-(-L->pri_rci))>0.0 ? bi : 1.0)),(fmax(0.0,-(+L->prg_rci))>0.0 ? bg : 1.0));
++    const double a21=fmin(fmin(fmin(1.0,(fmax(0.0,-(+L->prr_rcs))>0.0 ? br : 1.0)),(fmax(0.0,-(+L->prs_rcs))>0.0 ? bs : 1.0)),(fmax(0.0,-(+L->prg_rcs))>0.0 ? bg : 1.0));
++    const double a22=fmin(fmin(1.0,(fmax(0.0,-(+L->prr_rcg))>0.0 ? br : 1.0)),(fmax(0.0,-(+L->prg_rcg))>0.0 ? bg : 1.0));
++    L->prr_wau *= a0; L->pnr_wau *= a0; L->pnc_wau *= a0;
++    L->prr_rcw *= a1; L->pnc_rcw *= a1;
++    L->pri_wfz *= a2; L->pni_wfz *= a2;
++    L->prs_scw *= a3; L->pnc_scw *= a3;
++    L->prg_scw *= a4; L->png_scw *= a4;
++    L->prg_gcw *= a5; L->pnc_gcw *= a5;
++    L->pri_rfz *= a6; L->pni_rfz *= a6;
++    L->prg_rfz *= a7; L->pnr_rfz *= a7;
++    L->pri_inu *= a8; L->pni_inu *= a8;
++    L->pri_iha *= a9; L->pni_iha *= a9;
++    L->pri_ide *= a10; L->pni_ide *= a10;
++    L->prs_ide *= a11;
++    L->prs_sde *= a12;
++    L->prg_gde *= a13; L->png_gde *= a13;
++    L->prs_iau *= a14; L->pni_iau *= a14;
++    L->prs_sci *= a15; L->pni_sci *= a15;
++    L->prr_sml *= a16; L->pnr_sml *= a16;
++    L->prr_gml *= a17; L->pnr_gml *= a17;
++    L->prs_ihm *= a18;
++    L->prg_ihm *= a19;
++    L->prr_rci *= a20; L->pri_rci *= a20; L->prg_rci *= a20; L->pnr_rci *= a20; L->pni_rci *= a20;
++    L->prr_rcs *= a21; L->prs_rcs *= a21; L->prg_rcs *= a21; L->pnr_rcs *= a21; L->png_rcs *= a21;
++    L->prr_rcg *= a22; L->prg_rcg *= a22; L->pnr_rcg *= a22; L->png_rcg *= a22;
++    L->pri_ihm=L->prs_ihm+L->prg_ihm;
++    L->pni_ihm=L->pri_ihm/AAF_XM0I;
+ }
+ 
+ 

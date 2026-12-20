@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpuwm-hex.investigate-report/v1",
+  "title": "woof hex hillclimb investigate: the evidence report",
+  "description": "The result is the stated test's outcome, read from the numbers; it never claims more than the experiment showed. report.md beside report.json is the same report for a reader, with the maps inline.",
+  "type": "object",
+  "required": [
+    "schema",
+    "question",
+    "kind",
+    "template",
+    "experiment",
+    "why",
+    "case",
+    "test",
+    "result",
+    "confidence",
+    "caveats",
+    "maps",
+    "numbers",
+    "receipts",
+    "no_future_data",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gpuwm-hex.investigate-report/v1"
+    },
+    "question": {
+      "type": "string"
+    },
+    "parsed": {
+      "type": "array"
+    },
+    "assumed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "type": "string"
+    },
+    "template": {
+      "type": "string"
+    },
+    "experiment": {
+      "type": "string"
+    },
+    "why": {
+      "type": "string"
+    },
+    "case": {
+      "type": "object"
+    },
+    "feature": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "lat": {
+          "type": "number"
+        },
+        "lon": {
+          "type": "number"
+        },
+        "how": {
+          "type": "string"
+        }
+      }
+    },
+    "test": {
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "outcome"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "confirmed",
+            "rejected",
+            "not-judged",
+            "described"
+          ]
+        },
+        "words": {
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        }
+      }
+    },
+    "confidence": {
+      "type": "string",
+      "description": "high, medium, low, not judged, or not graded (a template that tests nothing)"
+    },
+    "caveats": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "maps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "variable",
+          "title",
+          "images"
+        ],
+        "properties": {
+          "variable": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "render_receipt": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "numbers": {
+      "type": "object",
+      "description": "the measure on every run and truth, errors, members' changes, the restart check, the track"
+    },
+    "steps": {
+      "type": "array"
+    },
+    "receipts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "step",
+          "command"
+        ]
+      }
+    },
+    "no_future_data": {
+      "type": "object"
+    },
+    "quote": {
+      "type": "object"
+    },
+    "spent_s": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "done",
+        "failed",
+        "stopped-budget",
+        "paused"
+      ]
+    },
+    "follow_up": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  }
+}

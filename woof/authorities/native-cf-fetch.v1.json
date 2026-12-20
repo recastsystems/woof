@@ -10,6 +10,7 @@
       "cadence_hours": 3,
       "statistic": "Ensemble Mean",
       "resolution_degrees": 1.0,
+   "mirror": "20crv3-rda-mirror.v1.json",
       "courtesy": {
         "service": "NOAA PSL's THREDDS subset service (psl.noaa.gov)",
         "max_concurrent": 1,
@@ -62,6 +63,16 @@
           "directory": "sfc",
           "stem": "skt",
           "variable": "skt"
+        },
+        {
+          "directory": "sfc",
+          "stem": "icec",
+          "variable": "icec"
+        },
+        {
+          "directory": "accums",
+          "stem": "weasd",
+          "variable": "weasd"
         },
         {
           "directory": "2m",

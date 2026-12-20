@@ -1,0 +1,273 @@
+{
+  "schema": "gpuwm-hex.hillclimb-cases/1",
+  "bench": "hex-gfs_v17-60km",
+  "version": 1,
+  "about": "The frozen case set of the hillclimb benchmark: 30 global cycles from December 2024 to November 2025 (every season, both hemispheres' storm seasons, 00 and 12 UTC), each a 5-day gfs_v17 forecast on the 60 km x1.163842 mesh from the public GFS 0.25 degree analysis. Split 'dev' scores are public; split 'test' cases are named here but scored only by `gpuwm-hex hillclimb bench submit` (one final submission per recipe). The notes name weather in the window; they choose nothing.",
+  "row": "global-60km",
+  "mesh": "x1.163842",
+  "cells": 163842,
+  "suite": "gfs_v17",
+  "levels": 55,
+  "source": "gfs",
+  "hours": 120,
+  "history_every_minutes": 720,
+  "leads_h": [
+    12,
+    24,
+    36,
+    48,
+    60,
+    72,
+    84,
+    96,
+    108,
+    120
+  ],
+  "cases": [
+    {
+      "id": "c-2024120412",
+      "cycle": "2024-12-04T12",
+      "split": "dev",
+      "note": "NH early winter; SH summer"
+    },
+    {
+      "id": "c-2024121200",
+      "cycle": "2024-12-12T00",
+      "split": "dev",
+      "note": "Cyclone Chido approaching Mayotte (14 Dec)"
+    },
+    {
+      "id": "c-2024122712",
+      "cycle": "2024-12-27T12",
+      "split": "test",
+      "note": "NH winter"
+    },
+    {
+      "id": "c-2025010600",
+      "cycle": "2025-01-06T00",
+      "split": "dev",
+      "note": "US Arctic outbreak; Santa Ana wind event (7-8 Jan)"
+    },
+    {
+      "id": "c-2025011912",
+      "cycle": "2025-01-19T12",
+      "split": "dev",
+      "note": "US Gulf Coast snowstorm (21-22 Jan); Storm Eowyn forming (24 Jan)"
+    },
+    {
+      "id": "c-2025012600",
+      "cycle": "2025-01-26T00",
+      "split": "test",
+      "note": "NH winter; SH tropical season"
+    },
+    {
+      "id": "c-2025020812",
+      "cycle": "2025-02-08T12",
+      "split": "dev",
+      "note": "NH winter; SH tropical season"
+    },
+    {
+      "id": "c-2025022400",
+      "cycle": "2025-02-24T00",
+      "split": "dev",
+      "note": "Cyclone Garance near La Reunion (28 Feb)"
+    },
+    {
+      "id": "c-2025030312",
+      "cycle": "2025-03-03T12",
+      "split": "test",
+      "note": "Cyclone Alfred, Queensland (landfall 8 Mar)"
+    },
+    {
+      "id": "c-2025031400",
+      "cycle": "2025-03-14T00",
+      "split": "dev",
+      "note": "US severe outbreak (14-16 Mar)"
+    },
+    {
+      "id": "c-2025032712",
+      "cycle": "2025-03-27T12",
+      "split": "dev",
+      "note": "NH spring transition"
+    },
+    {
+      "id": "c-2025040100",
+      "cycle": "2025-04-01T00",
+      "split": "test",
+      "note": "Ohio Valley flooding (2-6 Apr)"
+    },
+    {
+      "id": "c-2025041812",
+      "cycle": "2025-04-18T12",
+      "split": "dev",
+      "note": "NH spring"
+    },
+    {
+      "id": "c-2025050500",
+      "cycle": "2025-05-05T00",
+      "split": "dev",
+      "note": "NH late spring; SH autumn"
+    },
+    {
+      "id": "c-2025052112",
+      "cycle": "2025-05-21T12",
+      "split": "test",
+      "note": "NH late spring"
+    },
+    {
+      "id": "c-2025060600",
+      "cycle": "2025-06-06T00",
+      "split": "dev",
+      "note": "SH winter storms; Asian monsoon onset"
+    },
+    {
+      "id": "c-2025062412",
+      "cycle": "2025-06-24T12",
+      "split": "dev",
+      "note": "European heat wave"
+    },
+    {
+      "id": "c-2025070112",
+      "cycle": "2025-07-01T12",
+      "split": "test",
+      "note": "Central Texas flooding (4 Jul)"
+    },
+    {
+      "id": "c-2025071600",
+      "cycle": "2025-07-16T00",
+      "split": "dev",
+      "note": "SH winter; NH monsoons"
+    },
+    {
+      "id": "c-2025072812",
+      "cycle": "2025-07-28T12",
+      "split": "dev",
+      "note": "NH summer; West Pacific typhoon season"
+    },
+    {
+      "id": "c-2025081300",
+      "cycle": "2025-08-13T00",
+      "split": "test",
+      "note": "Hurricane Erin (peak 16 Aug)"
+    },
+    {
+      "id": "c-2025082512",
+      "cycle": "2025-08-25T12",
+      "split": "dev",
+      "note": "South Asian monsoon floods"
+    },
+    {
+      "id": "c-2025090700",
+      "cycle": "2025-09-07T00",
+      "split": "dev",
+      "note": "East Pacific hurricane season"
+    },
+    {
+      "id": "c-2025092012",
+      "cycle": "2025-09-20T12",
+      "split": "test",
+      "note": "Typhoon Ragasa (22-24 Sep)"
+    },
+    {
+      "id": "c-2025100100",
+      "cycle": "2025-10-01T00",
+      "split": "dev",
+      "note": "Storm Amy, NW Europe (3 Oct)"
+    },
+    {
+      "id": "c-2025101712",
+      "cycle": "2025-10-17T12",
+      "split": "dev",
+      "note": "NH autumn"
+    },
+    {
+      "id": "c-2025102400",
+      "cycle": "2025-10-24T00",
+      "split": "test",
+      "note": "Hurricane Melissa, Jamaica (28 Oct)"
+    },
+    {
+      "id": "c-2025110312",
+      "cycle": "2025-11-03T12",
+      "split": "dev",
+      "note": "West Pacific typhoons, Philippines"
+    },
+    {
+      "id": "c-2025111500",
+      "cycle": "2025-11-15T00",
+      "split": "dev",
+      "note": "NH early winter"
+    },
+    {
+      "id": "c-2025112512",
+      "cycle": "2025-11-25T12",
+      "split": "test",
+      "note": "NH early winter; SH spring"
+    }
+  ],
+  "blocks": [
+    {
+      "id": "b-202502",
+      "about": "10 consecutive days of 12-hourly cycles for the warm start modes (warm-cycled, warm-recentred): every mode cycles through all 20; the 5-day forecasts from the 00 UTC cycles of 15-19 Feb are scored, in the locked test set; the earlier cycles are spin-up.",
+      "cycles": [
+        "2025-02-10T00",
+        "2025-02-10T12",
+        "2025-02-11T00",
+        "2025-02-11T12",
+        "2025-02-12T00",
+        "2025-02-12T12",
+        "2025-02-13T00",
+        "2025-02-13T12",
+        "2025-02-14T00",
+        "2025-02-14T12",
+        "2025-02-15T00",
+        "2025-02-15T12",
+        "2025-02-16T00",
+        "2025-02-16T12",
+        "2025-02-17T00",
+        "2025-02-17T12",
+        "2025-02-18T00",
+        "2025-02-18T12",
+        "2025-02-19T00",
+        "2025-02-19T12"
+      ],
+      "cases": [
+        {
+          "id": "c-2025021500",
+          "cycle": "2025-02-15T00",
+          "split": "test",
+          "block": "b-202502",
+          "note": "start-mode block, scored cycle"
+        },
+        {
+          "id": "c-2025021600",
+          "cycle": "2025-02-16T00",
+          "split": "test",
+          "block": "b-202502",
+          "note": "start-mode block, scored cycle"
+        },
+        {
+          "id": "c-2025021700",
+          "cycle": "2025-02-17T00",
+          "split": "test",
+          "block": "b-202502",
+          "note": "start-mode block, scored cycle"
+        },
+        {
+          "id": "c-2025021800",
+          "cycle": "2025-02-18T00",
+          "split": "test",
+          "block": "b-202502",
+          "note": "start-mode block, scored cycle"
+        },
+        {
+          "id": "c-2025021900",
+          "cycle": "2025-02-19T00",
+          "split": "test",
+          "block": "b-202502",
+          "note": "start-mode block, scored cycle"
+        }
+      ]
+    }
+  ]
+}

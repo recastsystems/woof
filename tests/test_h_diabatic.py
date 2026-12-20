@@ -1,6 +1,6 @@
 # tests/test_h_diabatic.py
 """h_diabatic: microphysics latent heating retained as an RK dynamics
-tendency (audit finding R7).
+tendency.
 
 Oracle: WRF v4.6.1 --
   compute   moist_physics_prep_em saves pre-mp full theta in h_diabatic

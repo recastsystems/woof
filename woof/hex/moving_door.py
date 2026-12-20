@@ -8,6 +8,8 @@ remap.  The dycore is the MPAS-exact port; the physics is whatever the case's
 ``physics_args`` select through the forecast door.
 
   woof hex moving case --tracks T --cycle UTC --out C   author from an analysis track fix
+                        [--static-zones Z]       fixed drawn areas held in every member (experimental)
+  woof hex moving plan --case C [--at LAT,LON]  plan-only cell count of a member
   woof hex moving products R --best-track B             completed model track and intensity table
   woof hex moving check                       the reduced-mesh jolt check (no inputs needed)
   woof hex moving stage   --case C --casedir D   initial-condition source -> WPS intermediate
@@ -85,11 +87,11 @@ def _author(arguments: argparse.Namespace) -> int:
         # THE BREAKAGE THIS PREVENTS: a moving region remaps its carrier between moves, and that remap does not
         # carry gfs_v17's own state (sea-surface, land-surface, ozone and TKE fields), so the run would not be
         # GFS v17 physics after its first move.
-        # The move's carrier for that state is woof.hex.moving_gfs_v17 (CPU-tested, no whole run on a card yet);
+        # The move's carrier for that state is woof.hex.moving_gfs_v17 (one whole run on a card so far: 3 h, 5 moves);
         # WOOF_HEX_GFS_V17_MOVING=1 runs it (experimental), as the moving case reader and segment door allow.
-        raise SystemExit("woof hex moving: gfs_v17 does not run in a moving region yet: the move's carrier of its "
-                         "own state has no whole run on a card. Name another suite in --physics-arg, or set "
-                         "WOOF_HEX_GFS_V17_MOVING=1 to run it anyway (experimental).")
+        raise SystemExit("woof hex moving: gfs_v17 does not run in a moving region by default: the move's carrier of "
+                         "its own state has one whole run so far (3 h, 5 moves). Name another suite in "
+                         "--physics-arg, or set WOOF_HEX_GFS_V17_MOVING=1 to run it (experimental).")
 
     case = author_case(arguments.out, track=arguments.tracks or arguments.best_track,
         cycle=arguments.cycle, storm=arguments.storm, best_track=arguments.best_track is not None,
@@ -101,10 +103,17 @@ def _author(arguments: argparse.Namespace) -> int:
         boundary_field=arguments.boundary_field, object_field=arguments.object_field,
         object_threshold=arguments.object_threshold, check_minutes=arguments.check_minutes,
         lead_hours=arguments.lead_hours, from_last_hour=arguments.from_last_hour,
-        target_config=arguments.target_config, member=arguments.member)
+        target_config=arguments.target_config, member=arguments.member, static_zones=arguments.static_zones)
     _print(json.dumps(dict(case=str(arguments.out), storm=case['storm'], authoring=case['authoring'],
                            **({'beyond_source': case['beyond_source']} if 'beyond_source' in case else {})),
                       indent=2))
+    return 0
+
+
+def _plan(arguments: argparse.Namespace) -> int:
+    from .moving_members import plan_member
+
+    _print(json.dumps(plan_member(arguments.case, arguments.at, samples=arguments.samples), indent=2))
     return 0
 
 
@@ -177,6 +186,10 @@ def _operator(arguments: argparse.Namespace) -> int:
     if owns_handler:
         signal.signal(signal.SIGTERM, terminate)
     try:
+        if getattr(arguments, "carry", False):
+            from .moving_members import build_carry_operator
+            _print(json.dumps(build_carry_operator(arguments.source, arguments.target, arguments.out)))
+            return 0
         _print(json.dumps(build_operator(arguments.source, arguments.target, arguments.out)))
     finally:
         if owns_handler:
@@ -194,7 +207,10 @@ def _zone(arguments: argparse.Namespace) -> int:
 
 
 def _run(arguments: argparse.Namespace) -> int:
+    from .convective_ice import require_forecast_args
     from .moving_run import run_controller
+
+    require_forecast_args(getattr(arguments, "forecast_arg", None) or ())
 
     return run_controller(arguments)
 
@@ -202,6 +218,8 @@ def _run(arguments: argparse.Namespace) -> int:
 def _fixed(arguments: argparse.Namespace) -> int:
     """The fixed-region control: one member, no moves, the same door flags as a moving segment."""
 
+    from .convective_ice import require_forecast_args
+    require_forecast_args(getattr(arguments, "forecast_arg", None) or ())
     from woof.output_formats import argument_values
     from .wave_options import argument_values as wave_arguments
     from .moving_case import load_case
@@ -403,7 +421,18 @@ def add_moving_parser(commands) -> None:
     _mesh_ask.add_generator_arguments(author)
     author.add_argument('--dt-seconds', type=float, help='override spacing-derived step; must align all clocks')
     author.add_argument('--physics-arg', action='append', default=None, help='forecast physics argument (repeatable)')
+    author.add_argument('--static-zones', type=Path, default=None, metavar='FILE',
+                        help='experimental: fixed areas on the same globe, a JSON list of mesh-ask zones (or a mesh-ask '
+                             'row with zones; see docs/mesh-rows.md) at their own spacings, held in every member '
+                             'while the fine region follows; geometry 2 only. The run builds its members in the frozen '
+                             'far field, so the static zones keep their cells across moves')
     author.set_defaults(handler=_author)
+
+    plan = sub.add_parser("plan", help="plan-only count of a member of a case (the start, or --at LAT,LON)")
+    plan.add_argument("--case", required=True, type=Path)
+    plan.add_argument("--at", type=_latlon, default=None, help="LAT,LON of the member (default: the start centre)")
+    plan.add_argument("--samples", type=int, default=None, help="census lattice points (default the plan's)")
+    plan.set_defaults(handler=_plan)
 
     check = sub.add_parser("check", help="the reduced-mesh jolt check: moving vs fixed, with and without balance")
     check.add_argument("--out", type=Path, default=Path("moving-check"), help="receipt folder (default ./moving-check)")
@@ -510,6 +539,9 @@ def add_moving_parser(commands) -> None:
     operator.add_argument("source", type=Path)
     operator.add_argument("target", type=Path)
     operator.add_argument("out", type=Path)
+    operator.add_argument("--carry", action="store_true",
+                          help="frozen-far-field members: identity on the cells both share, overlap on the changed zone "
+                               "only (a static-zone case's whole-domain move)")
     operator.set_defaults(handler=_operator)
 
     zone = sub.add_parser("zone", help="zone-carry map between two frozen-far-field members")

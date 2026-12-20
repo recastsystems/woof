@@ -41,6 +41,8 @@ def woof_spelling(source: str) -> str:
 
 def engine_module_bytes(data: bytes) -> bytes:
     """A renamed module read back as the engine's bytes (woof -> gpuwm, WOOF_ settings -> GPUWM_), for pins the
-    engine took on a module the rename moves only by those names (tools/ad/regional/gen_thompson.py does the same)."""
+    engine took on a module the rename moves only by those names and, in comments, the product names WOOF-ArWen
+    and woof hex (tools/ad/regional/gen_thompson.py does the same)."""
+    data = data.replace(b"WOOF-ArWen", b"ArWen").replace(b"woof hex", b"gpuwm-hex")
     data = re.sub(rb"(?<![\w-])woof\b", b"gpuwm", data)
     return re.sub(rb"(?<![A-Za-z0-9_])WOOF_", b"GPUWM_", data)

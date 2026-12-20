@@ -1,0 +1,455 @@
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 94df7859..e55ad77f 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -2764,6 +2764,163 @@ fn wrap_source_label(
+     Some((fitted, tail))
+ }
+ 
++/// A source label drawn whole in a header too narrow for it (`fit_source_label`): `head`, when there is one, on the
++/// free right of the title row, `tail` on the right of the subtitle row, both at `factor` times the label size (1.0:
++/// the usual size); `tail_width` is the tail's width at that size, the room the left metadata gives way to.
++/// `title_width`, when set, is the width the title is shortened to so the head has its room.
++#[derive(Debug, Clone, PartialEq)]
++struct FittedSourceLabel {
++    head: Option<String>,
++    tail: String,
++    factor: f32,
++    tail_width: u32,
++    title_width: Option<u32>,
++}
++
++/// The smallest size, as a share of the usual one, a fitted source label is drawn at: the smallest the text drawing
++/// itself draws (text.rs font_size_px holds a size factor to at least 0.65).
++const SOURCE_LABEL_MIN_FACTOR: f32 = 0.65;
++
++/// A source label that the header as drawn so far would cut (`wrap_source_label` keeps it whole when it fits its half
++/// of the subtitle row, or when its tail fits there and its head fits the free right of the title row), fitted to the
++/// header's own width and drawn whole. The label is never shortened: it is placed, and only made smaller when no
++/// placement holds it at the usual size. Placements, in this order: each " · " split (head on the title row, tail on
++/// the subtitle row; the longest tail first, as `wrap_source_label` chooses), then the whole label on the subtitle row.
++/// When none holds the label at `SOURCE_LABEL_MIN_FACTOR`, the title gives way: a split's tail takes the subtitle row
++/// at the largest size that holds it, and the title is shortened ("...") to leave the head its room on the title row
++/// (`title_row`: the title row's whole width). Only a label whose last segment alone is too long for the subtitle row
++/// at that size is drawn larger than its room, whole.
++/// On the subtitle row the label may take more than half: the left metadata gives way down to its time stamps
++/// (`source_fit_left_keeps`). The placement drawn at the largest size wins (an earlier one on a tie), at no less than
++/// `SOURCE_LABEL_MIN_FACTOR`. `None` -- the header is drawn exactly as before -- when the label is
++/// empty or the drawing so far keeps it whole.
++///
++/// THE BREAKAGE THIS PREVENTS (WOOF, 12 Dec 2026): a map's source line carries the start and its licence credit
++/// ("Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified"); the header of a hex region map spans the canvas's
++/// left edge to the frame's right edge, about 806 px for a 40 x 100 km region, and less for narrower ones. With a long
++/// product title ("Composite Reflectivity / UH (Region 3 km) incl. parameterised convection") the title row had no room
++/// for the start, which was cut to "Init ICON 202..."; on a narrower header a credit wider than half the subtitle row
++/// ("Contains modified Copernicus C3S information 2025") was itself cut with "...".
++/// The part of the subtitle row the left metadata keeps beside a fitted source label (`fit_source_label`), gap
++/// included: its time stamps. The renderer's own left row reads "Init A | F0NN | Valid B | MODEL | dx C", so it keeps
++/// its segments through its "Valid ..." one (with the "..." its cut ends in), or all of its text when it has no such
++/// segment, and never more than half the row, the share it kept before.
++fn source_fit_left_keeps(left: Option<&str>, available: u32, scale: u32) -> u32 {
++    let Some(text) = left.map(str::trim).filter(|text| !text.is_empty()) else {
++        return 0;
++    };
++    let segments: Vec<&str> = text.split(" | ").collect();
++    let stamps = match segments.iter().position(|segment| segment.trim_start().starts_with("Valid ")) {
++        Some(at) if at + 1 < segments.len() => {
++            measure_text_width(&format!("{}...", segments[..=at].join(" | ")), scale, false)
++        }
++        _ => measure_text_width(text, scale, false),
++    };
++    stamps
++        .min(measure_text_width(text, scale, false))
++        .saturating_add(6u32.saturating_mul(scale))
++        .min(available / 2)
++}
++
++fn fit_source_label(
++    right: &str,
++    available: u32,
++    left: Option<&str>,
++    title_free: u32,
++    title_row: u32,
++    scale: u32,
++) -> Option<FittedSourceLabel> {
++    let right = right.trim();
++    if right.is_empty() {
++        return None;
++    }
++    let has_left = left.is_some();
++    let fits_share = |text: &str| {
++        measure_text_width(text, scale, false)
++            <= subtitle_right_width(available, has_left, text, scale).max(1)
++    };
++    if fits_share(right) {
++        return None;
++    }
++    let parts: Vec<&str> = right.split(" · ").collect();
++    if let Some(split) = (1..parts.len()).find(|&k| fits_share(&parts[k..].join(" · "))) {
++        let head = parts[..split].join(" · ");
++        if measure_text_width("...", scale, false) < title_free
++            && ellipsize_text_to_width(&head, title_free.max(1), scale, false) == head
++        {
++            return None;
++        }
++    }
++    let share = available
++        .saturating_sub(source_fit_left_keeps(left, available, scale))
++        .max(1);
++    let fits_at = |text: &str, width: u32, factor: f32| {
++        measure_text_width_with_factor(text, scale, factor, false) <= width
++    };
++    // The largest size, in hundredths, at which every piece fits its room; None when not even the smallest does.
++    let size_for = |pieces: &[(&str, u32)]| -> Option<f32> {
++        let ratio = pieces
++            .iter()
++            .map(|&(text, width)| width as f32 / measure_text_width(text, scale, false).max(1) as f32)
++            .fold(1.0f32, f32::min);
++        let mut hundredths = (ratio * 100.0).floor().clamp(0.0, 100.0) as u32;
++        let floor = (SOURCE_LABEL_MIN_FACTOR * 100.0).round() as u32;
++        while hundredths >= floor {
++            let factor = hundredths as f32 / 100.0;
++            if pieces.iter().all(|&(text, width)| fits_at(text, width, factor)) {
++                return Some(factor);
++            }
++            hundredths -= 1;
++        }
++        None
++    };
++    // (size, head, tail, title width): the placement drawn largest so far, an earlier one kept on a tie.
++    type Placement = (f32, Option<String>, String, Option<u32>);
++    fn consider(best: &mut Option<Placement>, factor: Option<f32>, head: Option<String>, tail: String,
++                title_width: Option<u32>) {
++        if let Some(factor) = factor {
++            if best.as_ref().is_none_or(|(size, ..)| factor > *size) {
++                *best = Some((factor, head, tail, title_width));
++            }
++        }
++    }
++    let mut best: Option<Placement> = None;
++    for k in 1..parts.len() {
++        let head = parts[..k].join(" · ");
++        let tail = parts[k..].join(" · ");
++        let factor = size_for(&[(head.as_str(), title_free), (tail.as_str(), share)]);
++        consider(&mut best, factor, Some(head), tail, None);
++    }
++    consider(&mut best, size_for(&[(right, share)]), None, right.to_string(), None);
++    if best.is_none() {
++        // The title gives way: shortened, it leaves the head its room on the title row.
++        let gap = 12u32.saturating_mul(scale);
++        for k in 1..parts.len() {
++            let head = parts[..k].join(" · ");
++            let tail = parts[k..].join(" · ");
++            let Some(factor) = size_for(&[(tail.as_str(), share)]) else {
++                continue;
++            };
++            let room = title_row
++                .saturating_sub(measure_text_width_with_factor(&head, scale, factor, false).saturating_add(gap));
++            if room > measure_text_width("...", scale, true) {
++                consider(&mut best, Some(factor), Some(head), tail, Some(room));
++            }
++        }
++    }
++    // Not even the smallest size holds it: the whole label at the smallest size, never cut.
++    let (factor, head, tail, title_width) =
++        best.unwrap_or((SOURCE_LABEL_MIN_FACTOR, None, right.to_string(), None));
++    let tail_width = measure_text_width_with_factor(&tail, scale, factor, false);
++    Some(FittedSourceLabel {
++        head,
++        tail,
++        factor,
++        tail_width,
++        title_width,
++    })
++}
++
+ fn joined_subtitle_metadata(opts: &RenderOpts) -> Option<String> {
+     let mut parts = Vec::with_capacity(3);
+     if let Some(text) = opts
+@@ -5401,24 +5558,55 @@ fn draw_chrome_and_colorbar(
+             .map(str::trim)
+             .filter(|text| !text.is_empty())
+             .map(|title| ellipsize_text_to_width(title, row_width, layout.text_scale, true));
+-        // A source label too long for its half of the subtitle row keeps its tail there and moves its head to the
+-        // free right of the title row (wrap_source_label); a label that fits is drawn exactly as before.
+-        let wrapped = opts.subtitle_right.as_deref().and_then(|right| {
++        // A source label that the wrap below would still cut is fitted to this header instead (fit_source_label):
++        // placed whole, and made smaller only when no placement holds it. Every other label is drawn as before.
++        let fitted_source = opts.subtitle_right.as_deref().and_then(|right| {
+             let title_w = fitted_title
+                 .as_deref()
+                 .map(|title| measure_text_width(title, layout.text_scale, true))
+                 .unwrap_or(0);
+-            wrap_source_label(
++            fit_source_label(
+                 right,
+                 subtitle_available,
+-                opts.subtitle_left.is_some(),
++                opts.subtitle_left.as_deref(),
+                 row_width.saturating_sub(title_w.saturating_add(12u32.saturating_mul(layout.text_scale))),
++                row_width,
+                 layout.text_scale,
+             )
+         });
+-        let subtitle_right = match &wrapped {
+-            Some((_, tail)) => Some(tail.as_str()),
+-            None => opts.subtitle_right.as_deref(),
++        // A source label too long for its half of the subtitle row keeps its tail there and moves its head to the
++        // free right of the title row (wrap_source_label); a label that fits is drawn exactly as before.
++        let wrapped = if fitted_source.is_some() {
++            None
++        } else {
++            opts.subtitle_right.as_deref().and_then(|right| {
++                let title_w = fitted_title
++                    .as_deref()
++                    .map(|title| measure_text_width(title, layout.text_scale, true))
++                    .unwrap_or(0);
++                wrap_source_label(
++                    right,
++                    subtitle_available,
++                    opts.subtitle_left.is_some(),
++                    row_width.saturating_sub(title_w.saturating_add(12u32.saturating_mul(layout.text_scale))),
++                    layout.text_scale,
++                )
++            })
++        };
++        let subtitle_right = match (&fitted_source, &wrapped) {
++            (Some(fit), _) => Some(fit.tail.as_str()),
++            (None, Some((_, tail))) => Some(tail.as_str()),
++            (None, None) => opts.subtitle_right.as_deref(),
++        };
++        // A fitted label whose head has room on the title row only beside a shorter title shortens it.
++        let fitted_title = match fitted_source.as_ref().and_then(|fit| fit.title_width) {
++            Some(width) => opts
++                .title
++                .as_deref()
++                .map(str::trim)
++                .filter(|text| !text.is_empty())
++                .map(|title| ellipsize_text_to_width(title, width, layout.text_scale, true)),
++            None => fitted_title,
+         };
+         if let Some(fitted) = fitted_title.as_deref() {
+             text::draw_text_bold_with_factor(
+@@ -5444,18 +5632,39 @@ fn draw_chrome_and_colorbar(
+                 layout.label_factor,
+             );
+         }
++        if let Some((fit, head)) = fitted_source
++            .as_ref()
++            .and_then(|fit| fit.head.as_deref().map(|head| (fit, head)))
++        {
++            let below = text::bold_line_height(layout.text_scale).saturating_sub(
++                text::regular_line_height_with_factor(layout.text_scale, fit.factor),
++            );
++            text::draw_text_right_with_factor(
++                img,
++                head,
++                chrome_right as i32,
++                title_y.saturating_add(below) as i32,
++                subtitle_color,
++                layout.text_scale,
++                layout.label_factor * fit.factor,
++            );
++        }
+         if let Some(left) = opts
+             .subtitle_left
+             .as_deref()
+             .map(str::trim)
+             .filter(|text| !text.is_empty())
+         {
+-            let left_width = subtitle_left_width(
+-                subtitle_available,
+-                subtitle_right,
+-                layout.text_scale,
+-                6u32.saturating_mul(layout.text_scale),
+-            );
++            let left_width = match fitted_source.as_ref() {
++                Some(fit) => subtitle_available
++                    .saturating_sub(fit.tail_width.saturating_add(6u32.saturating_mul(layout.text_scale))),
++                None => subtitle_left_width(
++                    subtitle_available,
++                    subtitle_right,
++                    layout.text_scale,
++                    6u32.saturating_mul(layout.text_scale),
++                ),
++            };
+             let (fitted, truncated) =
+                 fit_text_to_width(left, left_width.max(1), layout.text_scale, false);
+             if truncated {
+@@ -5492,7 +5701,20 @@ fn draw_chrome_and_colorbar(
+                 layout.label_factor,
+             );
+         }
+-        if let Some(right) = subtitle_right
++        if let Some(fit) = fitted_source.as_ref() {
++            let below = text::regular_line_height(layout.text_scale).saturating_sub(
++                text::regular_line_height_with_factor(layout.text_scale, fit.factor),
++            );
++            text::draw_text_right_with_factor(
++                img,
++                &fit.tail,
++                chrome_right as i32,
++                subtitle_y.saturating_add(below) as i32,
++                subtitle_color,
++                layout.text_scale,
++                layout.label_factor * fit.factor,
++            );
++        } else if let Some(right) = subtitle_right
+             .map(str::trim)
+             .filter(|text| !text.is_empty())
+         {
+@@ -6608,3 +6830,154 @@ mod source_label_wrap_tests {
+         assert_eq!(&SOURCE_LABEL_WRAP_MARKER, b"rustwx.source-label-wrap.v1");
+     }
+ }
++
++#[cfg(test)]
++mod source_label_fit_tests {
++    use super::*;
++
++    const ICON: &str = "Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified";
++    const IFS: &str = "Init IFS 2026-12-12 06Z · © 2026 ECMWF, CC BY 4.0, modified";
++    const ERA5: &str = "ERA5 06Z · Contains modified Copernicus C3S information 2025";
++    const GEM: &str = "HRDPS · Data Source: Environment and Climate Change Canada";
++    const GEM_INIT: &str = "Init HRDPS 2026-12-12 06Z · Data Source: Environment and Climate Change Canada";
++    const LABELS: [&str; 5] = [ICON, IFS, ERA5, GEM, GEM_INIT];
++    const LEFT: &str = "Init 12/12 06Z | F003 | Valid 12/12 09Z | hex | render grid 3.0 km";
++
++    fn width(text: &str) -> u32 {
++        measure_text_width(text, 1, false)
++    }
++
++    /// Whether the header as drawn before the fit kept `label` whole: in its share of the subtitle row, or wrapped
++    /// with its head whole on the title row.
++    fn whole_before(label: &str, available: u32, title_free: u32) -> bool {
++        width(label) <= subtitle_right_width(available, true, label, 1).max(1)
++            || matches!(wrap_source_label(label, available, true, title_free, 1),
++                Some((head, tail)) if format!("{head} · {tail}") == label)
++    }
++
++    fn left_keeps(available: u32) -> u32 {
++        (width("Init 12/12 06Z | F003 | Valid 12/12 09Z...") + 6).min(available / 2)
++    }
++
++    #[test]
++    fn the_left_metadata_keeps_its_time_stamps_and_never_more_than_half() {
++        assert_eq!(source_fit_left_keeps(Some(LEFT), 2000, 1), left_keeps(2000));
++        assert_eq!(source_fit_left_keeps(Some(LEFT), 300, 1), 150);
++        let stamps = "Init 12/12 06Z | F003 | Valid 12/12 09Z";
++        assert_eq!(source_fit_left_keeps(Some(stamps), 2000, 1), width(stamps) + 6);
++        assert_eq!(source_fit_left_keeps(Some("hex | 3 km"), 2000, 1), width("hex | 3 km") + 6);
++        assert_eq!((source_fit_left_keeps(None, 2000, 1), source_fit_left_keeps(Some(" "), 2000, 1)), (0, 0));
++    }
++
++    #[test]
++    fn a_label_the_header_showed_whole_is_drawn_as_before_and_every_other_is_fitted() {
++        for label in LABELS {
++            for available in (200..1500).step_by(11) {
++                for title_free in (0..900).step_by(19) {
++                    let fit = fit_source_label(label, available, Some(LEFT), title_free, available + 18, 1);
++                    assert_eq!(
++                        fit.is_none(),
++                        whole_before(label, available, title_free),
++                        "{label:?} available={available} title_free={title_free}: {fit:?}"
++                    );
++                }
++            }
++        }
++        assert_eq!(fit_source_label("   ", 100, Some(LEFT), 0, 0, 1), None);
++    }
++
++    #[test]
++    fn a_fitted_label_is_drawn_whole_in_the_room_it_is_given() {
++        for label in LABELS {
++            for available in (450..1500).step_by(11) {
++                let share = available - left_keeps(available);
++                for title_free in (0..900).step_by(19) {
++                    let row = available + 18;
++                    let Some(fit) = fit_source_label(label, available, Some(LEFT), title_free, row, 1) else {
++                        continue;
++                    };
++                    let whole = match &fit.head {
++                        Some(head) => format!("{head} · {}", fit.tail),
++                        None => fit.tail.clone(),
++                    };
++                    assert_eq!(whole, label, "available={available} title_free={title_free}");
++                    assert!(fit.factor >= SOURCE_LABEL_MIN_FACTOR && fit.factor <= 1.0, "{fit:?}");
++                    let tail_width = measure_text_width_with_factor(&fit.tail, 1, fit.factor, false);
++                    assert_eq!(tail_width, fit.tail_width);
++                    assert!(tail_width <= share, "{fit:?} share={share}");
++                    if let Some(head) = &fit.head {
++                        // Beside the title as it is, or beside the title shortened to `title_width`.
++                        let room = fit.title_width.map_or(title_free, |title| row - title - 12);
++                        assert!(
++                            measure_text_width_with_factor(head, 1, fit.factor, false) <= room,
++                            "{fit:?} title_free={title_free}"
++                        );
++                    }
++                    assert!(fit.title_width.is_none() || fit.head.is_some(), "{fit:?}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_long_title_puts_the_start_beside_the_credit_at_full_size() {
++        // A tall region's header: the label is wider than half the subtitle row, and the title leaves the title row
++        // no room for the start ("Init ICON 202..." before the fit).
++        let available = width(ICON) * 9 / 5;
++        assert!(left_keeps(available) + width(ICON) <= available);
++        let head = "Init ICON 2026-12-12 06Z";
++        let title_free = width(head) / 2;
++        assert!(!whole_before(ICON, available, title_free));
++        let fit = fit_source_label(ICON, available, Some(LEFT), title_free, available + 18, 1).expect("fitted");
++        assert_eq!(fit.head, None);
++        assert_eq!(fit.tail, ICON);
++        assert_eq!(fit.factor, 1.0);
++        assert!(available - fit.tail_width - 6 >= left_keeps(available) - 6);
++    }
++
++    #[test]
++    fn when_nothing_holds_the_label_the_title_gives_way_and_the_time_stamps_stay() {
++        // A narrow header under a long title, and a long label: the whole label on the subtitle row would be below the
++        // smallest size, and the title row has no room beside the title.
++        let credit = "Data Source: Environment and Climate Change Canada";
++        let available = left_keeps(2000) + width(credit) * 9 / 10;
++        let row = available + 18;
++        let fit = fit_source_label(GEM_INIT, available, Some(LEFT), 0, row, 1).expect("fitted");
++        assert_eq!(fit.head.as_deref(), Some("Init HRDPS 2026-12-12 06Z"));
++        assert_eq!(fit.tail, credit);
++        assert!(fit.factor < 1.0 && fit.factor >= SOURCE_LABEL_MIN_FACTOR, "{fit:?}");
++        let head = measure_text_width_with_factor("Init HRDPS 2026-12-12 06Z", 1, fit.factor, false);
++        assert_eq!(fit.title_width, Some(row - head - 12));
++        assert!(fit.tail_width <= available - left_keeps(available));
++        // Where a placement holds it, the title is left as it is.
++        let fit = fit_source_label(GEM_INIT, available, Some(LEFT), 600, row, 1).expect("fitted");
++        assert_eq!(fit.title_width, None);
++    }
++
++    #[test]
++    fn a_credit_wider_than_half_the_row_stays_whole_beside_its_start() {
++        let credit = "Contains modified Copernicus C3S information 2025";
++        let available = left_keeps(2000) + width(credit) + 4;
++        assert!(width(credit) > available / 2 && left_keeps(available) + width(credit) <= available);
++        let fit = fit_source_label(ERA5, available, Some(LEFT), 600, available + 18, 1).expect("fitted");
++        assert_eq!(fit.head.as_deref(), Some("ERA5 06Z"));
++        assert_eq!(fit.tail, credit);
++        assert_eq!(fit.factor, 1.0);
++    }
++
++    #[test]
++    fn with_no_room_at_full_size_the_label_is_drawn_smaller_never_cut() {
++        let available = left_keeps(2000) + width(GEM) * 9 / 10;
++        assert_eq!(left_keeps(available), left_keeps(2000));
++        let fit = fit_source_label(GEM, available, Some(LEFT), 0, 0, 1).expect("fitted");
++        assert_eq!((fit.head.as_deref(), fit.tail.as_str()), (None, GEM));
++        assert!(fit.factor < 1.0 && fit.factor >= SOURCE_LABEL_MIN_FACTOR, "{fit:?}");
++        assert!(fit.tail_width <= available - left_keeps(available));
++        // A label with no separator is fitted the same way.
++        let credit = "Data Source: Environment and Climate Change Canada";
++        let available = left_keeps(2000) + width(credit) + 6;
++        assert!(width(credit) > available / 2);
++        let fit = fit_source_label(credit, available, Some(LEFT), 0, 0, 1).expect("fitted");
++        assert_eq!((fit.head, fit.tail.as_str(), fit.factor), (None, credit, 1.0));
++    }
++}

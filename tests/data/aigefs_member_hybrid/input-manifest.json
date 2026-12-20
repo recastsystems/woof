@@ -1,13 +1,13 @@
 {
-  "composition_sha256": "9965904c92f08cd71323e2565d7a663863c8ca061f3e991b813b52ad2a6a5d10",
+  "composition_sha256": "00e66475aad21fbe9da4b2782991a1a7ed8d080735e04829d72f248b82e1b97a",
   "decoders": {
     "gpuwm_mapped_engine": {
-      "bytes": 5945928,
+      "bytes": 7674304,
       "path": "../../tip/tools/rw_wps/target/release/gpuwm_mapped_engine",
-      "sha256": "c1235c932944d4544f1876451eee081f3b5053243ed34f66c0537becf61f3dd2"
+      "sha256": "b2e42d15f053107bf5eee1d997247ce8ab0023edbd2ec91d8199e1cd01cf3a68"
     }
   },
-  "mapping_sha256": "d34ff39693af3a6cef6d4f3d83a72c7bff1d710470518d986724eae368bde623",
+  "mapping_sha256": "c41e43271ba2243d23504e5da1ac7e29bc567dfcf86b0760954595def9e345b8",
   "primary_files": [
     {
       "bytes": 79644823,
@@ -32,9 +32,9 @@
   ],
   "provenance": {
     "physical_analysis_surface_provenance": {
-      "bytes": 2264,
+      "bytes": 2370,
       "path": "../../tip/gpuwm/authorities/rw-wps-aigefs-member-hybrid-grib2.provenance.json",
-      "sha256": "4050afea573ffa3b590deb6ef0f0e2a86f2d6feca25423b38cd31f4e025b6bb2"
+      "sha256": "7a7feb7c2dcb802bc5f2b7aa787e5490d0f98b991c7f212803fa17e6b6520779"
     }
   },
   "schema": "gpuwm-mapped-composition-inputs-v1",

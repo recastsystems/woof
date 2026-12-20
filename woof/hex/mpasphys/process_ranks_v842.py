@@ -266,6 +266,10 @@ def run_process_ranks(*, arguments, config, layout, streams, start, stop, dt, st
                   card_ranks=card_ranks, card_share_dir=str(Path(job) / 'card-share'),
                   multihost_connect=session.connect_spec() if joined else None,
                   p2p_rank_configs=p2p_rank_configs)
+    if os.environ.get('WOOF_HEX_LEARNED_CORRECTION'):
+        # Child ranks have fresh interpreters. Only the parent ran the forecast door.
+        from ..ad.learned_correction import rank_settings
+        shared['learned_correction'] = rank_settings()
     began = time.perf_counter()
     group.start()
     receipt.update(rank_processes=[dict(rank=rank, pid=process.pid) for rank, process in group.processes.items()],
@@ -468,6 +472,9 @@ def worker(job, rank, spec_text):
         shared = spec.get('shared')
         request = request_link.recv(None if shared is None else SharedObjectsView(int(shared)).resolve)
         out_dir = request['out']
+        if 'learned_correction' in request:
+            from ..ad.learned_correction import install_on_rank
+            install_on_rank(request['learned_correction'])
         size = len(request['devices'])
         comm = ProcessComm(rank, size, {0: step_link})
         output_comm = ProcessComm(rank, size, {0: output_link})

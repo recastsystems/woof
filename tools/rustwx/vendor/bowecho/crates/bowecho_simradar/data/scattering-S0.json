@@ -1,0 +1,54 @@
+{
+  "verification": {
+    "passed": true,
+    "limit": 0.002,
+    "checks": [
+      {
+        "axis_ratio_vertical_horizontal": 1.0,
+        "rayleigh_relative_error": 9.093075491461988e-06,
+        "batch_public_relative_error": 0.0,
+        "zdr_db": -4.0983917328514896e-14
+      },
+      {
+        "axis_ratio_vertical_horizontal": 0.8,
+        "rayleigh_relative_error": 1.0702395017214705e-05,
+        "batch_public_relative_error": 0.0,
+        "zdr_db": 2.2221540611003174
+      }
+    ],
+    "scope": "electrostatic spheroids and batch polarization conventions; not a calibrated radar"
+  },
+  "solver_license": "MIT",
+  "revision": "simradar-tmatrix-v1",
+  "band": "S",
+  "wavelength_mm": 111.0,
+  "solver": "rustmatrix",
+  "solver_version": "2.2.0",
+  "jobs": 16,
+  "seconds": 5.314941007643938,
+  "species": [
+    "rain",
+    "snow",
+    "ice",
+    "graupel",
+    "hail"
+  ],
+  "components": [
+    "zh_mm6",
+    "zv_mm6",
+    "cov_re_mm6",
+    "cov_im_mm6",
+    "kdp_deg_km",
+    "ah_db_km",
+    "av_db_km"
+  ],
+  "sha256": "a0945cbe1c436c0082d5182201ef351cb51d22d52cc4ad247ed4e07540d6382b",
+  "closure": "equal-volume spheroids; 0 C dielectric; Gaussian spherical canting; wet shape/orientation transition; final mixture density; dual Maxwell-Garnett liquid mixing",
+  "dois": [
+    "10.1175/2007MWR2083.1",
+    "10.1175/2010JAMC2363.1",
+    "10.5194/amt-11-3883-2018"
+  ],
+  "native_sha256": "a3a3a9f3b6033e0cf6ac402e73ead6dc014ff60e03f571b0fe7a294276eb7d55",
+  "native_bytes": 1452384
+}

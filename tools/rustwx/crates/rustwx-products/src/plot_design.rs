@@ -419,9 +419,36 @@ pub const NAMED_ONLY_ROWS: &[&str] = &[
     "2m_temperature_mslp_isobars",
 ];
 
-/// Whether a row is drawn only when named ([`NAMED_ONLY_ROWS`]).
+/// The experimental rows (3.0.15, opt-in): the single run's winter maps by precipitation type, the 24 h snowfalls and
+/// the NBM-ratio snowfall. Drawn only when named ([`row_is_named_only`]) or with the `experimental` product keyword
+/// ([`EXPERIMENTAL_KEYWORD`]); `all` draws what 3.0.14 drew.
+/// WHAT BREAKAGE THIS PREVENTS: a new capability on by default. With these rows in `all`, `woof render --products
+/// all` drew 170 maps where 3.0.14 drew 165, and the event recipes priced with the larger picture count wrote their
+/// histories at a coarser interval (13 of 84 rows).
+pub const EXPERIMENTAL_ROWS: &[&str] = &[
+    "snow_nbm_window",
+    "snowfall_10to1_24h",
+    "snowfall_kuchera_24h",
+    "snowfall_explicit_24h",
+    "snowfall_nbm_24h",
+    "snow_liquid_accumulation",
+    "ice_pellets_accumulation",
+    "freezing_rain_accumulation",
+    "rain_accumulation",
+];
+
+/// The product keyword that draws [`EXPERIMENTAL_ROWS`] (`--products experimental`, or `--products all,experimental`
+/// for everything `all` draws and the experimental rows).
+pub const EXPERIMENTAL_KEYWORD: &str = "experimental";
+
+/// Whether a row is one of the experimental rows ([`EXPERIMENTAL_ROWS`]).
+pub fn row_is_experimental(slug: &str) -> bool {
+    EXPERIMENTAL_ROWS.contains(&slug)
+}
+
+/// Whether a row is drawn only when named ([`NAMED_ONLY_ROWS`], [`EXPERIMENTAL_ROWS`]).
 pub fn row_is_named_only(slug: &str) -> bool {
-    NAMED_ONLY_ROWS.contains(&slug)
+    NAMED_ONLY_ROWS.contains(&slug) || row_is_experimental(slug)
 }
 
 /// A row's own contour drawing, where it differs from the field's operational one
@@ -505,6 +532,12 @@ pub fn row_contour_layer(
     let (lat, lon) = (&grid.lat_deg, &grid.lon_deg);
     layer.levels = range_step(row.levels.0, row.levels.1, row.levels.2);
     layer.major_every = row.major_every;
+    // The row is a whole-globe chart's own: which levels it draws and labels does not depend on the map's scale.
+    if let Some(rules) = layer.rules.as_mut() {
+        rules.label_all_up_to = 0;
+        rules.halve_below_km = [0, 0];
+        rules.wide_every = 1;
+    }
     if layer.data.len() != nx * ny || lat.len() != nx * ny || lon.len() != nx * ny {
         return Some(layer);
     }
@@ -834,8 +867,14 @@ pub fn operational_fill_scale_for_recipe_in(
                 Color::rgba(220,62,42,255), Color::rgba(142,45,144,255)],
             extend: ExtendMode::Max, mask_below: None,
         },
+        RenderStyle::WeatherQpf if crate::qpf::is_total_qpf_recipe(recipe.slug) => crate::qpf::qpf_total_inches_scale(),
+        // A window total takes its window's one scale (crate::qpf::qpf_window_inches_scale), as its windowed map and its
+        // ensemble maps do.
+        RenderStyle::WeatherQpf if recipe.slug == "1h_qpf" => crate::qpf::qpf_window_inches_scale(1),
+        RenderStyle::WeatherQpf if recipe.slug == "gefs_avg_6h_qpf" => crate::qpf::qpf_window_inches_scale(6),
         RenderStyle::WeatherQpf => crate::qpf::qpf_inches_scale(),
         RenderStyle::WeatherSnowfall => crate::qpf::snowfall_inches_scale(),
+        RenderStyle::WeatherIceLiquid => crate::qpf::ice_liquid_inches_scale(),
         RenderStyle::WeatherSnowDepthChange => {
             let mut scale = rustwx_render::difference::difference_scale(rustwx_render::difference::DifferenceTable::builtin(), 24.0);
             // Preserve sub-inch melt/settling without losing the storm-depth tails.
@@ -1062,6 +1101,90 @@ pub fn operational_contour_units(selector: FieldSelector) -> (f32, String) {
     }
 }
 
+/// One pressure level's height contours, in dam.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeightContours {
+    pub level_hpa: u16,
+    /// First level, last level and interval; both ends drawn.
+    pub levels: (f64, f64, f64),
+    /// Every n-th level from the first is a heavier line, and the one labelled where the map shows many lines.
+    pub major_every: usize,
+    /// Half the interval on a map whose shorter side shows less ground than the first, in kilometres, a quarter below the
+    /// second.
+    pub halve_below_km: [u32; 2],
+    /// On a wide map, the whole globe above all, every n-th level is drawn; 1 keeps the interval there.
+    pub wide_every: usize,
+    /// The width of the lines and of the heavier lines on a wide map, in pixels.
+    pub wide_widths: (u32, u32),
+}
+
+/// The height contours of every pressure level a map draws them on: one row a level.
+///
+/// 700, 850 and 925 hPa every 3 dam, as on US analyses, 1.5 dam on a map under 800 km across (3 dam draws one line
+/// there on a flat day, and 1.5 clutters a wider storm map) and 0.75 dam on a small area; 600 hPa and above every
+/// 6 dam, which draws several on a region. The level and the view decide the interval and the hour's heights never do,
+/// so a loop has one interval whichever worker draws which hour. On a wide map every row is 6 dam: at 3 dam the deep
+/// lows of a global map are solid black, and lines heavier than 1 and 2 pixels blacken the jets at 500 hPa and above.
+/// Each first level puts a 3 dam row's heavier lines on multiples of 6 dam, 12 when wide.
+pub const HEIGHT_CONTOURS: &[HeightContours] = &[
+    HeightContours { level_hpa: 200, levels: (1020.0, 1320.0, 6.0), major_every: 2, halve_below_km: [400, 150], wide_every: 1, wide_widths: (1, 2) },
+    HeightContours { level_hpa: 250, levels: (900.0, 1200.0, 6.0), major_every: 2, halve_below_km: [400, 150], wide_every: 1, wide_widths: (1, 2) },
+    HeightContours { level_hpa: 300, levels: (700.0, 1096.0, 6.0), major_every: 2, halve_below_km: [400, 150], wide_every: 1, wide_widths: (1, 2) },
+    HeightContours { level_hpa: 500, levels: (450.0, 648.0, 6.0), major_every: 2, halve_below_km: [400, 150], wide_every: 1, wide_widths: (1, 2) },
+    // 600 hPa stands near 4,200 m: 330-510 dam covers the polar winter to the tropics.
+    HeightContours { level_hpa: 600, levels: (330.0, 510.0, 6.0), major_every: 2, halve_below_km: [400, 150], wide_every: 1, wide_widths: (1, 2) },
+    HeightContours { level_hpa: 700, levels: (96.0, 402.0, 3.0), major_every: 2, halve_below_km: [800, 350], wide_every: 2, wide_widths: (2, 2) },
+    HeightContours { level_hpa: 850, levels: (0.0, 201.0, 3.0), major_every: 2, halve_below_km: [800, 350], wide_every: 2, wide_widths: (2, 2) },
+    // 925 hPa stands near 750 m, and below sea level in the deepest lows: from -36 dam.
+    HeightContours { level_hpa: 925, levels: (-36.0, 120.0, 3.0), major_every: 2, halve_below_km: [800, 350], wide_every: 2, wide_widths: (2, 2) },
+];
+
+/// How every pressure level's height lines are drawn: heavier than the 1 px coast and border lines, cased (but on a
+/// wide map, where casings hide a jet's colours), and never without a label.
+const HEIGHT_LINE_WIDTH: u32 = 2;
+const HEIGHT_MAJOR_LINE_WIDTH: u32 = 3;
+const HEIGHT_LINE_RULES: rustwx_render::ContourRules = rustwx_render::ContourRules {
+    casing_px: 1,
+    halve_below_km: [0, 0],
+    // A heavier line, its casings and a pixel of clear map.
+    min_gap_px: 6,
+    label_all_up_to: 8,
+    always_label: true,
+    min_ring_px: 12,
+    // A 3 km map of the contiguous US is 3,200 km on its shorter side, the globe 20,000.
+    wide_from_km: 4500,
+    wide_every: 1,
+    wide_widths: (1, 2),
+};
+
+/// The speed of the key wind arrow, in knots, by the wind's level: the first row whose pressure is at or under the
+/// wind's. A fixed speed a level, so that one length of arrow is one speed on every hour of a loop, whichever worker
+/// draws it, and on every run of the level.
+pub const WIND_ARROW_KEYS_KT: &[(u16, f64)] = &[(800, 30.0), (550, 50.0), (400, 75.0), (0, 100.0)];
+/// The key for the wind at 10 m and every other height over the ground.
+pub const SURFACE_WIND_ARROW_KEY_KT: f64 = 20.0;
+
+/// The key wind arrow's speed for a wind at `vertical`, in knots.
+pub fn wind_arrow_key_kt(vertical: rustwx_core::VerticalSelector) -> f64 {
+    match vertical {
+        rustwx_core::VerticalSelector::IsobaricHpa(level) => WIND_ARROW_KEYS_KT
+            .iter()
+            .find(|(from, _)| level >= *from)
+            .map_or(SURFACE_WIND_ARROW_KEY_KT, |(_, kt)| *kt),
+        _ => SURFACE_WIND_ARROW_KEY_KT,
+    }
+}
+
+/// A pressure level's height contours, if maps draw them on it.
+pub fn height_contours(selector: FieldSelector) -> Option<&'static HeightContours> {
+    let FieldSelector { field: CanonicalField::GeopotentialHeight, vertical: rustwx_core::VerticalSelector::IsobaricHpa(level), .. } =
+        selector
+    else {
+        return None;
+    };
+    HEIGHT_CONTOURS.iter().find(|row| row.level_hpa == level)
+}
+
 pub fn operational_contour_layer_for_values(
     selector: FieldSelector,
     values: &[f32],
@@ -1072,44 +1195,27 @@ pub fn operational_contour_layer_for_values(
     } else {
         values.iter().map(|value| value * scale).collect()
     };
+    if let Some(row) = height_contours(selector) {
+        return Some(ContourLayer {
+            data,
+            levels: range_step(row.levels.0, row.levels.1, row.levels.2),
+            color: Color::rgba(0, 0, 0, 220),
+            width: HEIGHT_LINE_WIDTH,
+            labels: true,
+            show_extrema: false,
+            pattern: ContourLinePattern::Solid,
+            major_every: Some(row.major_every),
+            major_width: Some(HEIGHT_MAJOR_LINE_WIDTH),
+            rules: Some(rustwx_render::ContourRules {
+                halve_below_km: row.halve_below_km,
+                wide_every: row.wide_every,
+                wide_widths: row.wide_widths,
+                ..HEIGHT_LINE_RULES
+            }),
+        });
+    }
     let (levels, color, width, labels, major_every, major_width, show_extrema) = match selector {
         FieldSelector { field: CanonicalField::IvtMagnitude, .. } => (vec![250.0], Color::BLACK, 2, true, None, None, false),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(200),
-            ..
-        } => operational_height_contour_policy(range_step(1020.0, 1321.0, 6.0)),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(300),
-            ..
-        } => operational_height_contour_policy(range_step(700.0, 1101.0, 6.0)),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(250),
-            ..
-        } => operational_height_contour_policy(range_step(900.0, 1201.0, 6.0)),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(500),
-            ..
-        } => operational_height_contour_policy(range_step(450.0, 651.0, 6.0)),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(700),
-            ..
-        } => operational_height_contour_policy(range_step(100.0, 401.0, 6.0)),
-        // 600 hPa stands near 4,200 m: 330-510 dam covers the polar winter to the tropics.
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(600),
-            ..
-        } => operational_height_contour_policy(range_step(330.0, 511.0, 6.0)),
-        FieldSelector {
-            field: CanonicalField::GeopotentialHeight,
-            vertical: rustwx_core::VerticalSelector::IsobaricHpa(850),
-            ..
-        } => operational_height_contour_policy(range_step(0.0, 201.0, 6.0)),
         FieldSelector {
             field: CanonicalField::PressureReducedToMeanSeaLevel,
             ..
@@ -1186,6 +1292,7 @@ pub fn operational_contour_layer_for_values(
         pattern: ContourLinePattern::Solid,
         major_every,
         major_width,
+        rules: None,
     })
 }
 
@@ -1199,20 +1306,6 @@ pub fn operational_wind_streamline_style(stride_x: usize, stride_y: usize) -> Wi
         step_cells: 0.80,
         min_speed: 2.5,
     }
-}
-
-fn operational_height_contour_policy(
-    levels: Vec<f64>,
-) -> (Vec<f64>, Color, u32, bool, Option<usize>, Option<u32>, bool) {
-    (
-        levels,
-        Color::rgba(0, 0, 0, 220),
-        1,
-        true,
-        Some(2),
-        Some(2),
-        false,
-    )
 }
 
 fn operational_pressure_contour_policy(
@@ -1704,7 +1797,7 @@ pub fn fit_scale_to_field(scale: DiscreteColorScale, values: &[f32], row: &Fitte
 ///   `full_bands` or more keeps the fixed ladder byte for byte; in between, each end of the ladder slides smoothly
 ///   from the narrow ladder's to the fixed ladder's (a smoothstep in the spread), on the fixed ladder's step.
 ///
-/// WHAT BREAKAGE THIS PREVENTS (WOOF 26 Nov 2026, canary regional-follow-sea-333m, run_205684e57086506f): the
+/// WHAT BREAKAGE THIS PREVENTS (WOOF 26 Nov 2026, canary regional-follow-sea-333m, the recorded run): the
 /// choice between the narrow and the fixed ladder was made frame by frame at `min_bands` (6 F of spread), and a 1 km
 /// moving grid whose spread wandered from 5.9 to 7.3 F drew 05:30 on a 64-77 F ladder and 05:15, 05:45 and 06:00 on
 /// the whole -60..120 F ladder, flat dark red, in production on both 2 m temperature maps.
@@ -1783,7 +1876,7 @@ pub fn fit_scale_to_field_on(
 /// the field's middle, so a field that drifts or breathes a few degrees from
 /// frame to frame keeps the same range until it crosses a whole multiple of S.
 /// WHAT BREAKAGE THIS PREVENTS (WOOF live gate7, 26 Nov 2026, canary
-/// regional-follow-sea-333m run_2bb0eb85f3228b27): the range was cut at 1.6
+/// a moving 333 m grid): the range was cut at 1.6
 /// times the spread about the field's middle every frame, so it re-centred
 /// every frame (d02 1 km among 66-79 F, d03 333 m from 71-74 to 68-72.5 to
 /// 69-70.8 F) and a 72 F patch was white in one frame and purple or teal in
@@ -1838,7 +1931,7 @@ fn cut_ladder(scale: DiscreteColorScale, start: f64, stop: f64, step: f64) -> Di
 /// latitude, across the date line when the grid straddles it).  Every
 /// finite cell counts, not only the corners: a moving grid's frame drawn on
 /// its previous position's view has cells without a position at its edges
-/// (WOOF run_205684e57086506f d02 05:45).  None for a grid without two cells
+/// (a recorded run d02 05:45).  None for a grid without two cells
 /// a side or without two finite cells.
 pub fn grid_longer_side_km(lat_deg: &[f32], lon_deg: &[f32], nx: usize, ny: usize) -> Option<f64> {
     if nx < 2 || ny < 2 || lat_deg.len() < nx * ny || lon_deg.len() < nx * ny {
@@ -2149,20 +2242,6 @@ pub fn run_narrow_scale(scale: DiscreteColorScale, values: &[f32], row: &FittedS
     narrow
 }
 
-/// The surface wind's scale held for the whole run, per grid: the fixed ladder when the first frame's strongest wind
-/// lies on it; otherwise the ladder extended past that wind to a whole 20 kt, and 20 kt more for a storm that
-/// strengthens. A later wind above the top takes the top colour under the arrow.
-pub fn held_surface_wind_scale(hold: &ScaleHold, key: &str, scale: DiscreteColorScale, values: &[f32]) -> DiscreteColorScale {
-    hold.hold(key, || {
-        let high = scale.levels.last().copied().unwrap_or(0.0);
-        let peak = values.iter().copied().filter(|x| x.is_finite()).map(f64::from).fold(f64::MIN, f64::max);
-        if !(peak > high) {
-            return fit_surface_wind_scale(scale, values);
-        }
-        fit_surface_wind_scale(scale, &[((peak / 20.0).ceil() * 20.0 + 20.0) as f32])
-    })
-}
-
 /// A scale a user set for one product (`--scale product=...`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserScale {
@@ -2281,6 +2360,20 @@ pub fn user_range_scale(scale: DiscreteColorScale, min: f64, max: f64, step: Opt
     }
 }
 
+/// The one scale of a precipitation window of `hours` on every map of that window (a single run's window map, every
+/// ensemble statistic, percentile and postage stamp): the precipitation classes cut at the window's top (1 h at 3 in,
+/// 3 h at 6, 6 h at 8; 12 h the whole 0.01-15 in; 24 h and longer the run total's scale). Drawn with
+/// [`qpf_window_legend_mode`]. See `crate::qpf::qpf_window_inches_scale` for the breakage it prevents.
+pub fn qpf_window_scale(hours: u32) -> DiscreteColorScale {
+    crate::qpf::qpf_window_inches_scale(hours)
+}
+
+/// How every precipitation amount map draws its classes: one listed colour per class, every class the same length on
+/// the colour bar, its edges labelled (`crate::qpf::qpf_legend_mode`).
+pub fn qpf_window_legend_mode() -> LegendMode {
+    crate::qpf::qpf_legend_mode()
+}
+
 /// Apply the user's scale for `slug` to a request about to be drawn (nothing when none is set). Every map door
 /// calls this before it saves, so the option reaches every product.
 pub fn apply_user_scale(slug: &str, request: &mut MapRenderRequest) {
@@ -2289,25 +2382,6 @@ pub fn apply_user_scale(slug: &str, request: &mut MapRenderRequest) {
         request.scale = ColorScale::Discrete(user_range_scale(scale, min, max, step));
         request.cbar_tick_step = None;
     }
-}
-
-/// Keep strong surface winds visible instead of saturating the 60 kt bar.
-/// Inputs are already in the recipe's display units (knots). Ordinary-wind
-/// charts retain their exact scale; stronger fields extend to a 20 kt boundary.
-/// Each legend states its range, so comparisons must read the labelled bars.
-pub fn fit_surface_wind_scale(scale: DiscreteColorScale, values: &[f32]) -> DiscreteColorScale {
-    if scale.levels.len() < 2 { return scale; }
-    let low = scale.levels[0];
-    let high = *scale.levels.last().unwrap();
-    let peak = values.iter().copied().filter(|x| x.is_finite())
-        .map(f64::from).fold(high, f64::max);
-    if peak <= high { return scale; }
-    let upper = (peak / 20.0).ceil() * 20.0;
-    let step = (scale.levels[1] - low).max(((upper-low)/48.0/5.0).ceil()*5.0);
-    let count = ((upper - low) / step).ceil() as usize;
-    let levels: Vec<f64> = (0..=count).map(|i| low + i as f64 * step).collect();
-    let colors = resampled_palette(&scale.colors, levels.len().saturating_sub(1));
-    DiscreteColorScale { levels, colors, ..scale }
 }
 
 fn resampled_palette(anchors: &[Color], n: usize) -> Vec<Color> {
@@ -2572,7 +2646,7 @@ mod fitted_scale_table_tests {
         scale.levels.last().unwrap() - scale.levels[0]
     }
 
-    /// The canary's d02 (1 km moving grid, run_205684e57086506f) 05:00-06:00:
+    /// The canary's d02 (1 km moving grid, the recorded run) 05:00-06:00:
     /// 2nd-98th percentile spreads of its 2 m temperature, F, about 72.7 F.
     const D02_SPREADS: [f32; 5] = [6.51, 6.29, 5.94, 7.27, 7.17];
 
@@ -2704,8 +2778,8 @@ mod fitted_scale_table_tests {
     }
 
     /// 2nd and 98th percentiles of 2 m temperature, F, of the ten frames (05:00-07:15 UTC) the live gate7 drew for the
-    /// canary regional-follow-sea-333m (run_2bb0eb85f3228b27: d02 1 km, d03 333 m) and regional-follow-low
-    /// (run_e2499875a1bb4480: its 1 km moving grid), read from each run's own stored frames.
+    /// canary regional-follow-sea-333m (the recorded run: d02 1 km, d03 333 m) and regional-follow-low
+    /// (the recorded run: its 1 km moving grid), read from each run's own stored frames.
     const GATE7_SEA_D02: [(f32, f32); 10] = [(69.47, 75.98), (69.53, 75.82), (69.61, 75.55), (69.33, 76.60), (69.31, 76.49),
         (69.02, 76.33), (68.90, 75.87), (68.53, 74.07), (68.41, 73.79), (68.32, 73.37)];
     const GATE7_SEA_D03: [(f32, f32); 10] = [(71.71, 73.42), (71.37, 72.99), (71.24, 73.16), (71.05, 72.98), (71.51, 73.60),
@@ -2966,26 +3040,6 @@ mod tests {
         assert!(!warm(zero) && (zero.b as i32 - zero.r as i32) < 30, "0 is neutral: {zero:?}");
     }
 
-    #[test]
-    fn surface_wind_scale_keeps_ordinary_fields_and_covers_extremes() {
-        let recipe = rustwx_models::plot_recipe("10m_wind_speed_and_direction").unwrap();
-        let selector = recipe.filled.selector.unwrap();
-        let ColorScale::Discrete(fixed) = operational_fill_scale_for_recipe(recipe, selector) else {
-            panic!("surface wind must use discrete colors");
-        };
-        let unchanged = fit_surface_wind_scale(fixed.clone(), &[0.0, 30.0, f32::NAN]);
-        assert_eq!(unchanged.levels, fixed.levels);
-        assert_eq!(unchanged.colors, fixed.colors);
-        for peak in [60.1_f32, 98.0, 175.0, 507.0] {
-            let fitted = fit_surface_wind_scale(fixed.clone(), &[0.0, peak, f32::NAN]);
-            assert!(*fitted.levels.last().unwrap() >= f64::from(peak));
-            assert!(fitted.levels.len() <= 50);
-            assert_eq!(fitted.levels.len(), fitted.colors.len() + 1);
-            assert_eq!(fitted.colors.first(), fixed.colors.first());
-            assert_eq!(fitted.colors.last(), fixed.colors.last());
-        }
-    }
-
     fn sample_request() -> MapRenderRequest {
         let shape = GridShape::new(2, 2).unwrap();
         let grid = LatLonGrid::new(
@@ -3201,9 +3255,58 @@ mod tests {
         assert_eq!(layer.levels.get(1).copied(), Some(456.0));
         assert_eq!(layer.color, Color::rgba(0, 0, 0, 220));
         assert_eq!(layer.major_every, Some(2));
-        assert_eq!(layer.major_width, Some(2));
+        assert_eq!((layer.width, layer.major_width), (2, Some(3)));
         assert!(layer.labels);
         assert!(!layer.show_extrema);
+    }
+
+    /// The key arrow of a level is one speed, whatever the hour's winds. Fails before: each map took a round speed near
+    /// its own 90th percentile, so one length was two speeds in one loop.
+    #[test]
+    fn every_wind_level_has_one_arrow_key() {
+        use rustwx_core::VerticalSelector::{HeightAboveGroundMeters, IsobaricHpa};
+        let keys = [1000, 925, 850, 700, 600, 500, 300, 250, 200].map(|hpa| wind_arrow_key_kt(IsobaricHpa(hpa)));
+        assert_eq!(keys, [30.0, 30.0, 30.0, 50.0, 50.0, 75.0, 100.0, 100.0, 100.0]);
+        assert_eq!(wind_arrow_key_kt(HeightAboveGroundMeters(10)), 20.0);
+    }
+
+    /// 700, 850 and 925 hPa heights every 3 dam with the heavier lines on multiples of 6 dam; 600 hPa and above at the
+    /// 6 dam levels they had. Every level a map contours heights on has its row. Fails before: 850 and 700 hPa at 6
+    /// dam, and 925 hPa, with no arm of its own, at the 10 dam levels of a field the table does not know.
+    #[test]
+    fn every_contoured_pressure_level_has_its_height_row() {
+        let layer = |hpa| operational_contour_layer_for_values(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, hpa), &[1500.0]).unwrap();
+        for hpa in [700, 850, 925] {
+            let l = layer(hpa);
+            assert!(l.levels.windows(2).all(|w| w[1] - w[0] == 3.0), "{hpa} hPa");
+            assert!(l.levels.iter().step_by(2).all(|v| v % 6.0 == 0.0), "{hpa} hPa heavier lines");
+        }
+        for (hpa, first, last) in [(200, 1020.0, 1320.0), (250, 900.0, 1200.0), (300, 700.0, 1096.0), (500, 450.0, 648.0), (600, 330.0, 510.0)] {
+            let l = layer(hpa);
+            assert!(l.levels.windows(2).all(|w| w[1] - w[0] == 6.0), "{hpa} hPa");
+            assert_eq!((l.levels[0], *l.levels.last().unwrap()), (first, last), "{hpa} hPa keeps its levels");
+        }
+        for row in HEIGHT_CONTOURS {
+            let l = layer(row.level_hpa);
+            let rules = rustwx_render::ContourRules {
+                halve_below_km: row.halve_below_km,
+                wide_every: row.wide_every,
+                wide_widths: row.wide_widths,
+                ..HEIGHT_LINE_RULES
+            };
+            assert_eq!((l.width, l.major_width, l.rules), (2, Some(3), Some(rules)), "{}", row.level_hpa);
+            assert_eq!(row.levels.2 * row.wide_every as f64, 6.0, "{} hPa on a wide map", row.level_hpa);
+            assert!(row.halve_below_km[1] < row.halve_below_km[0] && row.halve_below_km[0] < HEIGHT_LINE_RULES.wide_from_km);
+        }
+        let mut seen = 0;
+        for recipe in rustwx_models::built_in_plot_recipes() {
+            let Some(selector) = recipe.contours.as_ref().and_then(|c| c.selector) else { continue };
+            if selector.field == CanonicalField::GeopotentialHeight && matches!(selector.vertical, rustwx_core::VerticalSelector::IsobaricHpa(_)) {
+                assert!(height_contours(selector).is_some(), "{}: no height row", recipe.slug);
+                seen += 1;
+            }
+        }
+        assert!(seen > 20, "{seen} height maps");
     }
 
     #[test]
@@ -3740,21 +3843,6 @@ mod held_scale_tests {
     }
 
     #[test]
-    fn the_surface_wind_is_held_from_its_first_frame() {
-        let recipe = rustwx_models::plot_recipe("10m_wind_speed_and_direction").unwrap();
-        let selector = FieldSelector::height_agl(CanonicalField::WindSpeed, 10);
-        let ColorScale::Discrete(fixed) = operational_fill_scale_for_recipe(recipe, selector) else { panic!() };
-        let hold = ScaleHold::new(None);
-        // An ordinary run: the fixed ladder, kept when a later frame blows past its top.
-        assert_eq!(held_surface_wind_scale(&hold, "calm", fixed.clone(), &[5.0, 30.0]), fixed);
-        assert_eq!(held_surface_wind_scale(&hold, "calm", fixed.clone(), &[5.0, 95.0]), fixed);
-        // A run that starts in a storm: extended past its first frame's 85 kt to 100, and 20 kt more (120).
-        let storm = held_surface_wind_scale(&hold, "storm", fixed.clone(), &[5.0, 85.0]);
-        assert_eq!(*storm.levels.last().unwrap(), 120.0);
-        assert_eq!(held_surface_wind_scale(&hold, "storm", fixed, &[5.0, 140.0]), storm);
-    }
-
-    #[test]
     fn a_hold_folder_gives_every_process_the_first_frames_scale() {
         let dir = private_folder("shared");
         let fixed = ladder_2m();
@@ -3770,7 +3858,7 @@ mod held_scale_tests {
         let scales: Vec<DiscreteColorScale> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8).map(|i| {
                 let (race, fixed) = (race.clone(), fixed.clone());
-                scope.spawn(move || ScaleHold::new(Some(race)).hold("k", || {
+                rustwx_render::threads::spawn_scoped(scope, move || ScaleHold::new(Some(race)).hold("k", || {
                     run_narrow_scale(fixed, &frame(30.0 + 3.0 * i as f32, 36.0 + 3.0 * i as f32), row_2m())
                 }))
             }).collect();

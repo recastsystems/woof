@@ -73,14 +73,35 @@ def test_shortwave_batches_of_eight_ranks_sum_to_one_callers_cap(monkeypatch):
     assert 8 * eight <= one
 
 
-def test_compact_shortwave_is_divided_too(monkeypatch):
-    # The compact policy (the default) caps one caller at 1,024 columns; eight ranks get the 256-column quantum.
+@pytest.mark.parametrize("policy, wide", [("compact", "0"), ("shared-card", "1"), ("shared-card", None)])
+def test_compact_shortwave_is_divided_too(monkeypatch, policy, wide):
+    # The 1,024-column cap (compact with WOOF_HEX_RADIATION_WIDE=0, and members sharing a card): eight ranks get the
+    # 256-column quantum.
     pytest.importorskip("woof.core.rrtmg_sw")
-    monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", "compact")
+    monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", policy)
+    if wide is None:
+        monkeypatch.delenv("WOOF_HEX_RADIATION_WIDE", raising=False)
+    else:
+        monkeypatch.setenv("WOOF_HEX_RADIATION_WIDE", wide)
     assert _sunlit_width(40962, 1) == 1024
     assert _sunlit_width(5120, 8) == 256
     assert _sunlit_width(5120, 8, processes=True) == 256
     assert _sunlit_width(5120, 2, processes=True) == 512
+
+
+def test_wide_compact_shortwave_is_divided_as_the_single_policy(monkeypatch):
+    # Since 0.7.10 a compact run alone on its card batches by free memory, as the single policy does
+    # (WOOF_HEX_RADIATION_WIDE, on by default); same-host ranks still divide the one caller's cap.
+    pytest.importorskip("woof.core.rrtmg_sw")
+    monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", "compact")
+    monkeypatch.delenv("WOOF_HEX_RADIATION_WIDE", raising=False)
+    one = _sunlit_width(40962, 1)
+    assert one == 4096
+    assert _sunlit_width(5120, 8) == 512
+    assert _sunlit_width(5120, 8, processes=True) == 512
+    assert 8 * _sunlit_width(5120, 8) <= one
+    monkeypatch.setenv("WOOF_HEX_MEMBER_MEMORY", "single")
+    assert _sunlit_width(40962, 1) == one
 
 
 def test_rank_processes_are_counted_like_rank_threads(monkeypatch):

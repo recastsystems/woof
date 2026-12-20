@@ -124,7 +124,8 @@ class RegionalMoistCompiledModel:
     def __init__(self, grid_nc: Path, init_nc: Path, start_nc: Path, *, dt: float,
                  boundary_series: Sequence[tuple[float, Path]] | None = None,
                  max_vram_bytes: int = 30 * 1024**3, use_tempo: bool = True, lagged_heating: bool = True,
-                 pinned_snapshots: bool = True, grad_precision: str = "f32", dycore_kernels: str = "stock") -> None:
+                 pinned_snapshots: bool = True, host_snapshots: bool = False,
+                 grad_precision: str = "f32", dycore_kernels: str = "stock") -> None:
         import netCDF4 as nc
         from ...config_v841 import V841DryDycoreConfig, V841MpasColumnPhysicsConfig
         from ...cuda_driver import CudaDryDycoreDriver, V841ReferenceWindProfiles
@@ -275,11 +276,12 @@ class RegionalMoistCompiledModel:
 
         self.phys_geom = self.prep_geom = self.phase2 = None
         if self.use_tempo:
+            from .. import tempo_sweep
             from woof.ad.tempo_gfs.phase2 import TempoPhase2
             self.phys_geom = CudaPhysicsGeometryV841.from_host(self.padded_mesh)
             self.prep_geom = CudaMpasToPhysGeometryV841.from_host(self.padded_mesh)
             with _env("WOOF_GFS_V17_ANALYTICAL_AD", "1"):   # the analytical binary32 twin of TEMPO v3.2.5
-                self.phase2 = TempoPhase2(self.nz, self.dt, tile=max(163842, self.n_cells_pad))
+                self.phase2 = tempo_sweep.install(TempoPhase2(self.nz, self.dt, tile=max(163842, self.n_cells_pad)))
 
         cell_keep, edge_keep = interior_masks(self.bdy_mask_cell, self.bdy_mask_edge)
         self.cell_keep_d, self.edge_keep_d = cp.asarray(cell_keep), cp.asarray(edge_keep)
@@ -294,6 +296,9 @@ class RegionalMoistCompiledModel:
         self._load_boundary_series(boundary_series)
 
         self.pinned_snapshots = bool(pinned_snapshots)
+        # Optional host storage for launch inputs above the device cache budget.
+        # The physics, dynamics and their transposes always execute on the card.
+        self.host_snapshots = bool(host_snapshots)
         self._zero_grid = self._zero_scalars = None
         if self.use_tempo:
             self._zero_grid = cp.zeros((self.nz, self.n_cells_pad), dtype=cp.float32)
@@ -493,7 +498,8 @@ class RegionalMoistCompiledModel:
 
     def forward_trajectory(self, x0: Mapping[str, cp.ndarray], n_steps: int, *,
                            on_step: Callable[[int, dict[str, cp.ndarray]], None] | None = None,
-                           store_for_adjoint: bool = True) -> dict[str, Any]:
+                           store_for_adjoint: bool = True, start_step: int = 0,
+                           initial_heating=None, carry_heating: bool = False) -> dict[str, Any]:
         """The model's forward over ``n_steps`` from ``x0`` (padded device arrays). With store_for_adjoint the
         step-start (and post-dynamics) states and the lagged heating are kept on the host for the reverse."""
         t0 = time.perf_counter()
@@ -502,14 +508,15 @@ class RegionalMoistCompiledModel:
             self._ensure_ring(n_steps)
         pre_ring = self._ring_pre if (store_for_adjoint and self.pinned_snapshots) else None
         mid_ring = self._ring_mid if (store_for_adjoint and self.pinned_snapshots and self.use_tempo) else None
-        self._restore(x0, 0.0, rebuild_saved=False)
-        self._clamp_boundary(0.0)
+        self._restore(x0, start_step * self.dt, rebuild_saved=False)
+        self._clamp_boundary(start_step * self.dt)
         self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
         pre, mid, rates = [], [], []
         if on_step is not None:
             on_step(0, {k: getattr(self.dycore.atmosphere.state, k) for k in PROG_KEYS})
-        diabatic = None
+        diabatic = initial_heating
         for k in range(n_steps):
+            step = start_step + k
             if store_for_adjoint:
                 pre.append(self._snapshot(pre_ring, k))
                 if diabatic is not None:
@@ -520,7 +527,7 @@ class RegionalMoistCompiledModel:
                         rates.append(cp.asnumpy(diabatic))
                 else:
                     rates.append(None)
-            self.dycore.atmosphere.state.time_seconds = k * self.dt
+            self.dycore.atmosphere.state.time_seconds = step * self.dt
             self._step_dynamics(diabatic)
             diabatic = None
             if self.use_tempo:
@@ -529,7 +536,7 @@ class RegionalMoistCompiledModel:
                 rate = self._tempo_forward()
                 if self.lagged_heating:
                     diabatic = rate * self.cell_keep_d[None, :]
-            self._clamp_boundary((k + 1) * self.dt)
+            self._clamp_boundary((step + 1) * self.dt)
             self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
             if on_step is not None:
                 on_step(k + 1, {kk: getattr(self.dycore.atmosphere.state, kk) for kk in PROG_KEYS})
@@ -541,7 +548,11 @@ class RegionalMoistCompiledModel:
         wall = time.perf_counter() - t0
         self.metrics["forward_steps"] += n_steps
         self.metrics["forward_s"] += wall
-        return {"endpoint": end, "n_steps": n_steps, "pre": pre, "mid": mid, "rates": rates, "wall_s": wall}
+        result = {"endpoint": end, "n_steps": n_steps, "pre": pre, "mid": mid, "rates": rates, "wall_s": wall}
+
+        if carry_heating:
+            result.update(start_step=start_step, final_heating=diabatic)
+        return result
 
     # -- the reverse -------------------------------------------------------------------------------------------
     def _get_engine(self):
@@ -553,7 +564,7 @@ class RegionalMoistCompiledModel:
                 max_vram_bytes=self.max_vram_bytes, cells_on_edge=m.cells_on_edge, edges_on_cell=m.edges_on_cell,
                 n_edges_on_cell=m.n_edges_on_cell, max_edges=int(m.edges_on_cell.shape[1]),
                 edges_on_vertex=m.edges_on_vertex, vertex_degree=int(m.edges_on_vertex.shape[1]),
-                offload_intermediates=True, strict_card=True, card_cache_frac=0.94, precision="f32",
+                offload_intermediates=True, strict_card=not self.host_snapshots, card_cache_frac=0.94, precision="f32",
                 grad_precision=self.grad_precision, pointer_tables=True, dycore_kernels=self.dycore_kernels)
         else:
             self._engine.reset_step()
@@ -689,28 +700,37 @@ class RegionalMoistCompiledModel:
                 "scalars": cp.zeros((self.n_scalars, self.nz, self.n_cells_pad), cp.float32)}
 
     def adjoint_trajectory(self, traj: Mapping[str, Any],
-                           cotangents_by_step: Mapping[int, Mapping[str, cp.ndarray]]) -> dict[str, cp.ndarray]:
+                           cotangents_by_step: Mapping[int, Mapping[str, cp.ndarray]], *,
+                           boundary_vjp=None, final_heating_grad=None, initial_heating_vjp=None) -> dict[str, cp.ndarray]:
         """The reverse sweep of ``traj`` (forward_trajectory with store_for_adjoint): ``cotangents_by_step[k]`` is
         added to the cotangent of the state after step k (k = 0: the start). Returns the gradient with respect to
         the window start, zero on the lateral-boundary zone."""
         t0 = time.perf_counter()
         n = int(traj["n_steps"])
         xbar = self.zero_cotangent()
-        a_rate = None
+        a_rate = final_heating_grad
+        offset = traj.get("start_step", 0)
         for k in range(n - 1, -1, -1):
+            step = offset + k
             c_t = cotangents_by_step.get(k + 1)
             if c_t:
                 for key in PROG_KEYS:
                     if c_t.get(key) is not None:
                         xbar[key] += c_t[key]
+            if boundary_vjp is not None:
+                boundary_vjp(step + 1, xbar)
             xbar = self.mask_boundary_cotangent(xbar)
-            xmid = self._tempo_reverse(traj["mid"][k], (k + 1) * self.dt, xbar, a_rate) if self.use_tempo else xbar
-            xbar, a_rate = self._dynamics_reverse(traj["pre"][k], k * self.dt, traj["rates"][k], xmid)
+            xmid = self._tempo_reverse(traj["mid"][k], (step + 1) * self.dt, xbar, a_rate) if self.use_tempo else xbar
+            xbar, a_rate = self._dynamics_reverse(traj["pre"][k], step * self.dt, traj["rates"][k], xmid)
         c0 = cotangents_by_step.get(0)
         if c0:
             for key in PROG_KEYS:
                 if c0.get(key) is not None:
                     xbar[key] += c0[key]
+        if boundary_vjp is not None:
+            boundary_vjp(offset, xbar)
+        if initial_heating_vjp is not None:
+            initial_heating_vjp(a_rate)
         xbar = self.mask_boundary_cotangent(xbar)
         cp.cuda.Stream.null.synchronize()
         self.metrics["adjoint_steps"] += n

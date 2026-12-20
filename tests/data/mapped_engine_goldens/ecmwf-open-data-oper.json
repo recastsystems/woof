@@ -2,7 +2,7 @@
   "decode": {
     "mapping": {
       "name": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
-      "sha256": "e3637e86c9998a1e49197206a13b7e5338651ae70f8efd5ebd7c8a4dfcffb6fb"
+      "sha256": "86dbb7cfdc63654756df03381461be288a2a81a699c254b2b46c6ae90ea6dc93"
     },
     "refusal": {
       "message": "fields ['sea_ice_fraction'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
@@ -27,6 +27,8 @@
             "northward_wind",
             "northward_wind_10m",
             "skin_temperature",
+            "snow_density",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity",
             "surface_pressure",
@@ -264,6 +266,40 @@
                 "20260816000000-0h-oper-fc.grib2:43"
               ]
             },
+            "snow_density": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 500.0003967285156,
+              "minimum": 82.20352172851562,
+              "missing": 0,
+              "sha256": "d85b6e758bbbbc2f3bcef60bc6154a25aad4ea1192acf341c665a913b7699420",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "20260816000000-0h-oper-fc.grib2:73"
+              ]
+            },
+            "snow_water_equivalent": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 10000.244140625,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "213478ec28854b67a53f09fdee533647421114325818986d01618af820367c4b",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "20260816000000-0h-oper-fc.grib2:129"
+              ]
+            },
             "soil_temperature": {
               "axes": [
                 "soil",
@@ -394,6 +430,8 @@
             "northward_wind",
             "northward_wind_10m",
             "skin_temperature",
+            "snow_density",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity",
             "surface_pressure",
@@ -630,6 +668,40 @@
                 "20260816000000-3h-oper-fc.grib2:24"
               ]
             },
+            "snow_density": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 499.9999694824219,
+              "minimum": 49.999969482421875,
+              "missing": 0,
+              "sha256": "84d2a2e6c47968762cc2957079e4de16eadba54294510fd614afb50f26ada9e2",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "20260816000000-3h-oper-fc.grib2:55"
+              ]
+            },
+            "snow_water_equivalent": {
+              "axes": [
+                "y",
+                "x"
+              ],
+              "maximum": 10000.0,
+              "minimum": 0.0,
+              "missing": 0,
+              "sha256": "bf4f97c1dc0ba075004bdf03cb655f0a74c2d16be466a48429ba4aa8be8b1582",
+              "shape": [
+                721,
+                1440
+              ],
+              "source_references": [
+                "20260816000000-3h-oper-fc.grib2:140"
+              ]
+            },
             "soil_temperature": {
               "axes": [
                 "soil",
@@ -753,7 +825,7 @@
       ],
       "mapping": {
         "name": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
-        "sha256": "e3637e86c9998a1e49197206a13b7e5338651ae70f8efd5ebd7c8a4dfcffb6fb"
+        "sha256": "86dbb7cfdc63654756df03381461be288a2a81a699c254b2b46c6ae90ea6dc93"
       },
       "materialization": {
         "error": "fields ['sea_ice_fraction'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",

@@ -306,13 +306,13 @@ def test_a_real_run_redraws_from_its_store_alone(tmp_path):
     store_out = tmp_path / "products"
     common = ["--mesh", case["mesh"], "--init", case["init"], "--simulation-start", case["start"],
               "--convert-exe", case["convert_exe"], "--renderer-exe", case["renderer_exe"]]
-    subprocess.run([sys.executable, "-m", "hexcore", "store", "--history", *map(str, histories), "--out",
+    subprocess.run([sys.executable, "-m", "woof.hex", "store", "--history", *map(str, histories), "--out",
                     str(store_out), "--case", "ca", *common], check=True, env=env)
     store = store_record.find_store(store_out)
     index = store_record.read_index(store)
     view = next(v for v in index["plan"]["views"] if v["role"] == "tier")
     old = tmp_path / "old"
-    subprocess.run([sys.executable, "-m", "hexcore", "render", "--history", *map(str, histories), "--out", str(old),
+    subprocess.run([sys.executable, "-m", "woof.hex", "render", "--history", *map(str, histories), "--out", str(old),
                     "--window", view["window"], "--view", view["name"], "--grid-label",
                     store_record._grid_label(view), "--size", "1400x1000", "--series", "--products",
                     "composite_reflectivity", *common], check=True, env=env)

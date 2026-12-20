@@ -1,0 +1,53 @@
+{
+ "schema": "gpuwm.compile-memory/v1",
+ "what": "Peak resident host memory (MiB) of one compile worker that compiles one kernel for sm_120, a fresh process each, its own ru_maxrss: from the kernels of recorded runs (1,146 units), every slow or long one and a sample of 80 others, with NVRTC 13.4, and those of 700 MiB and up with NVRTC 12.9 too. files: program file name; kernels: a kernel the program defines; by_source_bytes: the largest measured for an unlisted source up to that many bytes; a longer one counts as the last. Sizes up to 1,024 MiB are left out of files and kernels; a worker counts 1,024 at least.",
+ "measured": {
+  "date": "2026-12-19",
+  "kernels": 336
+ },
+ "files": {
+  "cam3_emissivity.cu": 1471,
+  "fast_sbm.cu": 1475,
+  "gfl_873b414.cu": 2317,
+  "gfl_873b414_lanes.cu": 4312,
+  "ntu.cu": 2132,
+  "wsm7.cu": 1201
+ },
+ "kernels": {
+  "bep_bem_class_init": 1244,
+  "bep_bem_columns": 1244,
+  "cam_log10_probe": 1772,
+  "cam_log10_variants": 1772,
+  "k_groundwater_cold_adjust": 2368,
+  "k_groundwater_cold_river": 2368,
+  "k_water": 1630,
+  "k_water_expf": 1630,
+  "noah_mosaic_column": 1059,
+  "snow_ad_probe": 2658,
+  "snow_column_probe": 2658,
+  "snow_forcing_pack": 2658,
+  "tempo_adapter_exner": 2199,
+  "tempo_classify_3bucket": 1071,
+  "tempo_columns_perm": 1071,
+  "tempo_gfs_radii": 2199
+ },
+ "by_source_bytes": [
+  [
+   110000,
+   1010
+  ],
+  [
+   250000,
+   1010
+  ],
+  [
+   500000,
+   1010
+  ],
+  [
+   1000000,
+   2132
+  ]
+ ],
+ "largest_mib": 4312
+}

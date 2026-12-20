@@ -10,6 +10,29 @@ from woof.hex.mpasphys import diagnostics_v842 as diagnostics
 from woof.hex.mpasphys.runtime_v842 import ResidentNativeCoupling
 
 
+@pytest.fixture(autouse=True)
+def _cell_launch_reads_through_prep(monkeypatch):
+    """The resident winds launch cuda_winds_cell_v841 by default (WOOF_HEX_WINDS_CELL_CHECK, on). Both launches take
+    reconstruct_winds_v841_f32's arguments, so these tests read either through prep._launch: the cell launch is routed
+    there with its cell count, and each test's checks of the arguments hold for the default path."""
+    from woof.hex import cuda_winds_cell_v841 as cell
+    calls = []
+
+    def through_prep(cache, args):
+        calls.append(len(args))
+        return prep._launch(cache, "reconstruct_winds_v841_f32", int(args[1]), args)
+    monkeypatch.setattr(cell, "launch_reconstruct_winds_cell", through_prep)
+    return calls
+
+
+def test_the_default_wind_launch_is_the_cell_kernel(monkeypatch):
+    from woof.hex import cuda_winds_cell_v841 as cell
+    monkeypatch.delenv("WOOF_HEX_WINDS_CELL_CHECK", raising=False)
+    assert cell.winds_cell_check_on()
+    monkeypatch.setenv("WOOF_HEX_WINDS_CELL_CHECK", "0")
+    assert not cell.winds_cell_check_on()
+
+
 @pytest.mark.parametrize('forcing', ['none', 'stochastic', 'iau'])
 def test_scalar_publication_is_preserved_before_in_place_forcing(monkeypatch, forcing):
     from woof.hex.cuda_physics_v841 import CudaMpasStageSourcesV842
@@ -214,6 +237,12 @@ def test_resident_winds_match_aggregate_kernel_words(monkeypatch, tmp_path, nume
     import cupy as cp
     from woof.hex.mpasphys.compile_v842 import MpasPhysicsKernelCache
     monkeypatch.setenv('WOOF_HEX_NUMERICS', numerics)
+    # One process runs one numerics mode on hex's side and the engine's (woof.hex.numerics._check_engine): the
+    # parameter is set on both, unbound, as --numerics does at launch (hex 0.7.7 device run).
+    monkeypatch.setenv('GPUWM_NUMERICS', numerics)
+    from woof.hex import numerics as hex_numerics
+    monkeypatch.setattr(hex_numerics, '_mode', None)
+    monkeypatch.setattr(hex_numerics, '_bound', False)
     rng = np.random.default_rng(7731)
     nl, nc, ne, me = 5, 9, 16, 3
     live = dict(edges_on_cell=cp.asarray(rng.integers(0, ne, (nc, me), dtype=np.int32)),

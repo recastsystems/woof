@@ -70,7 +70,8 @@ def model_dt(frame: Path) -> float | None:
         import netCDF4
     except ImportError:
         return None
-    with netCDF4.Dataset(frame) as ds:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), netCDF4.Dataset(frame) as ds:
         return float(ds.getncattr("DT")) if "DT" in ds.ncattrs() else None
 
 

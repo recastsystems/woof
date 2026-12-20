@@ -1,6 +1,6 @@
 """A geography root holding a directory link to its own ancestor is refused by name before any static.
 
-THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, a test host, 8 Dec 2026): a test host's WPS_GEOG held
+THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, test host, 8 Dec 2026): test host's WPS_GEOG held
 `landuse_30s/landuse_30s -> landuse_30s`.  A plain regional run stopped in its static step with exit 2, and
 regional.log and status.json said only "the mesh stage exited 2".  A tree without cycles keeps the same
 static cache manifest and key bytes.

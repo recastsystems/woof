@@ -590,15 +590,7 @@
       }
     },
     "sea_surface_temperature": {
-      "selectors": [
-        {
-          "format": "grib2",
-          "discipline": 10,
-          "category": 3,
-          "parameter": 0,
-          "level_type": 1
-        }
-      ],
+      "selectors": [],
       "units": {
         "source": "K",
         "target": "K"
@@ -615,35 +607,8 @@
       "staggering": "none",
       "missing": {
         "kind": "preserve_mask"
-      }
-    },
-    "sea_ice_fraction": {
-      "selectors": [
-        {
-          "format": "grib2",
-          "discipline": 10,
-          "category": 2,
-          "parameter": 0,
-          "level_type": 1
-        }
-      ],
-      "units": {
-        "source": "1",
-        "target": "1"
       },
-      "source_axes": [
-        "y",
-        "x"
-      ],
-      "target_axes": [
-        "y",
-        "x"
-      ],
-      "location": "surface",
-      "staggering": "none",
-      "missing": {
-        "kind": "preserve_mask"
-      }
+      "derivation": "surface-water-temperature-from-skin"
     },
     "snow_water_equivalent": {
       "selectors": [
@@ -697,6 +662,11 @@
       "dewpoint": "dewpoint_temperature_2m",
       "temperature": "air_temperature_2m",
       "pressure": "surface_pressure"
+    },
+    {
+      "name": "surface-water-temperature-from-skin",
+      "operation": "copy",
+      "source": "skin_temperature"
     }
   ],
   "target": {

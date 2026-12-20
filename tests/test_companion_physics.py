@@ -459,9 +459,17 @@ def test_a_refusal_another_choice_would_clear_leaves_its_option_reachable(
     from types import SimpleNamespace
     from woof.config import microphysics_lookup_table_precondition
     conus = ask(shipped(tmp_path, "conus3km.toml"), 0)
-    closed = [option for _, option in every_option(conus) if not option["available"]]
+    closed = [(where, option) for where, option in every_option(conus)
+              if not option["available"]]
     assert closed, "this shipped setup refuses some options"
-    for option in closed:
+    for where, option in closed:
+        if (where, option["id"]) == ("land_surface", "pleim-xiu"):
+            # No other choice opens it: woof cannot build this land
+            # surface's soil from any forcing source.
+            assert kinds_of(option)[0] == SOURCE_ROUTE, option["reasons"]
+            assert option["reasons"][0]["closes"] is True
+            assert "--wrfinput" in option["reasons"][0]["reason"]
+            continue
         assert not any(reason["closes"] for reason in option["reasons"]), option["id"]
         if option["id"] == "thompson-graupel-hail-mp38" and kinds_of(option) != [COMBINATION]:
             machine = microphysics_lookup_table_precondition(SimpleNamespace(mp_physics=38))

@@ -158,12 +158,12 @@ interior and every owned row on both sides of the cut. This comparison
 covers the two saved frames. The same strict comparison on the MPAS
 `convection_permitting` suite with LES disabled matched 256 history and 238
 diagnostic array hashes.
-[Kentucky strict comparison receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-3km-strict.json)
+[Kentucky strict comparison receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-3km-strict.json)
 
 Use the same numerics setting for both card counts. On the one-card
 3 km HRRRv5 case, changing from strict to fast changed 54 of 146 terminal
 history hashes and 119 of 165 terminal diagnostic hashes.
-[Precision control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-3km-precision-control.json)
+[Precision control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-3km-precision-control.json)
 
 To repeat the comparison, use the [Kentucky regional command](../hex-point-hrrr.md#kentucky-from-hrrr)
 with `--fine-dx-m 3000 --background-km 96` and add
@@ -220,14 +220,14 @@ On the 1 km Kentucky HRRRv5 disk, both forecasts completed 300 six-second
 steps. All 292 history and 330 diagnostic array hashes matched across the
 initial and 06:30 UTC frames. The cut crossed all lateral boundary rings,
 and NCCL's startup peer test passed.
-[Kentucky 1 km half-hour strict receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-30m-strict.json)
+[Kentucky 1 km half-hour strict receipts](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-30m-strict.json)
 
 The one-card default also has a separate control. On the 1 km HRRRv5
 disk, fresh processes using the published wheel and the wheel with the
 experimental card-selection code each finished 50 steps on the same
 card. With no device list, all 146 saved arrays matched in the terminal
 frame.
-[One-card default control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-default-control.json)
+[One-card default control](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-default-control.json)
 
 In a separate full-hour test with fast numerics on the same Kentucky
 disk, the one-card published wheel and both split doors finished 600
@@ -235,7 +235,7 @@ steps. All 146 terminal history arrays matched across the three runs.
 The one-card wheel and direct split also matched all 165 terminal
 diagnostic arrays. The mapped fields had zero error near the cut and
 where it crossed the lateral boundary.
-[Fast comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-1h-fast.json)
+[Fast comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.13/tree/benchmarks/receipts/kentucky-regional-r250-1h-fast.json)
 
 See [regional benchmarks](../benchmarks.md#kentucky-regional-scaling-and-capacity)
 for measurements of forecast speed and capacity.

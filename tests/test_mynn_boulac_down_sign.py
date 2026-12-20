@@ -147,8 +147,9 @@ def test_receipts_say_where_ml1_did_not_reach():
     block = correct_mode.run_receipt({1: cfg})["domains"]["1"]
     assert "ML1" not in block["applied_findings"]
     # WRF 4.8.0's MYNN also carries the dew limiter (MY1), which only the
-    # wrf_461 generation corrects, so it is listed there beside ML1.
-    assert block["uncorrected"] == ["MY1", "ML1"]
+    # wrf_461 generation corrects, and the moisture repair that heats its
+    # layer twice (MY3, 3.0.18), so both are listed there beside ML1.
+    assert block["uncorrected"] == ["MY1", "ML1", "MY3"]
 
 
 def test_driver_passes_ml1_only_where_the_length_kernels_read_it():

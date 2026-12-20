@@ -157,10 +157,10 @@ def test_heartbeat_replace_survives_a_concurrent_reader(tmp_path):
 
     reader = threading.Thread(target=hold_reader)
     reader.start()
-    assert opened.wait(timeout=2.0)
+    assert opened.wait(timeout=60.0)
     write_heartbeat(path, _heartbeat(
         updated_at_utc="2026-07-16T00:00:02Z", outer_step=2))
-    reader.join(timeout=2.0)
+    reader.join(timeout=60.0)
     assert not reader.is_alive()
     assert read_heartbeat(path).outer_step == 2
 

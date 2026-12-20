@@ -515,33 +515,18 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # exists to close, reopened by the merge that adopted its fix.
     "run.mp28_aerosol_source", "run.wif_climatology_path",
     "run.ntiedtke_tiedtke_closure",
-    # Correct-mode keys (woof/correct_mode.py, WB5/WB4): False is the
-    # matched arithmetic every prepared tree written before them describes.
+    # Correct-mode keys (woof/correct_mode.py): HN1 alone is ruled here.
     # thompson_cloud_surface_booking (WB1) is output-only
     # (correct_mode.OUTPUT_ONLY_KEYS) and so is ruled on once, in
-    # INERT_DIAGNOSTIC_IDENTITY_FIELDS through CONFIG_DIAGNOSTIC_FIELDS.
-    "run.wsm6_conservative_surface", "run.ntiedtke_dry_mass_coupling",
-    "run.wdm6_conservative_surface",
-    "run.wsm3_conservative_surface", "run.wsm5_conservative_surface",
-    "run.wsm7_conservative_surface",
+    # INERT_DIAGNOSTIC_IDENTITY_FIELDS through CONFIG_DIAGNOSTIC_FIELDS.  The
+    # step-time keys (WB4, WB5, SN1, MY1, ML1 and its second key) were ruled
+    # here until 3.0.17 and are PREPARATION_INERT_RUN_FIELDS now, which
+    # tolerates their absence a fortiori.
     # HN1 (2.9.7), read by preparation (the handover closure on every
-    # forcing frame).  An older tree was prepared with it off; as for the
-    # keys above, its absence is tolerated at the RunConfig default, and an
-    # exact-mode run (off) against an older header re-prepares.
+    # forcing frame).  An older tree was prepared with it off; its absence
+    # is tolerated at the RunConfig default, and an exact-mode run (off)
+    # against an older header re-prepares.
     "run.hydrometeor_handover_numbers",
-    # SN1 (2.9.14), Noah-MP snowmelt reset: a step-time key; an older tree
-    # was prepared before it existed and preparation never reads it.
-    "run.noahmp_melt_reset_esat",
-    # MY1 (3.0.3), the MYNN v6.1 fixes, now on by default: a step-time key;
-    # a tree prepared while it defaulted off never recorded it, and
-    # preparation never reads it.
-    "run.mynn_fixes_v61",
-    # ML1 (3.0.3), MYNN BouLac downward length sign: a step-time key;
-    # preparation never reads it.
-    "run.mynn_boulac_down_sign",
-    # ML1's second key (3.0.3), the BouLac and k-epsilon PBL length sign:
-    # step-time; preparation never reads it.
-    "run.pbl_boulac_down_sign",
     # The New SAS knobs (cu_physics = 96 port), on the p3_backend argument
     # below: scheme-scoped (woof.config refuses a non-default value under
     # any other cumulus scheme), so a tree prepared before they existed
@@ -738,6 +723,12 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # header and is compared strictly: its prepared state carries chem_<row>
     # fields and chem boundary tables a chem-off cache does not.
     "run.chem_sets", "run.chem_sources",
+    # The isobaric ground floor (experimental, opt-in), on argument (b):
+    # false (the default) is real.exe's stencil, exactly what every prepared
+    # state before the field was built with.  A tree prepared with it on
+    # holds true in its header and is compared strictly: its start and every
+    # boundary table on an isobaric source differ above the lowest levels.
+    "run.vinterp_ground_floor",
     # The downscaled child's relaxation time scale and w treatment, on
     # argument (c): both choose how the FORECAST applies the boundary
     # tables, and neither is read while the tables or the initial state
@@ -1056,6 +1047,13 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # forecast SERVES the ring (lateral_bc._held_resident_interval), never
     # while the tables are prepared: one prepared boundary serves any value.
     "run.lbc_hydrometeor_envelope_km",
+    # The RUC snow energy closure is read by forecast physics only (its
+    # start-pack consistency runs at the forecast's cold start).
+    "run.ruc_snow_closure",
+    "run.qv_relaxation_mass",
+    # Theta relaxed on inflow cells only: read when the forecast relaxes the
+    # zone (lateral_bc.outflow_free_bit), never while tables are prepared.
+    "run.relax_theta_inflow_only",
     # The slab snow switch is read by forecast physics only; preparation
     # writes the same initial snow fields under either value. It remains
     # part of the slab checkpoint identity.
@@ -1089,6 +1087,7 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # diffusion step (ingest/real.py). One verified preparation therefore
     # serves these policies. They remain strict restart/trajectory identity.
     "run.epssm", "run.diff_6th_opt", "run.diff_6th_factor",
+    "run.rain_mix6_off",
     "run.diff_6th_slopeopt",
     # The horizontal scalar transport marker (2582c065c9): whether an
     # order-2 run keeps the historical phi-2 / transport-5 path or runs
@@ -1123,6 +1122,25 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     "run.bl_mynn_version",
     "run.bl_mynn_gsd41_unsquared_qtke",
     "run.bl_mynn_cloud_tendency_form",
+    # Correct-mode MY2 (3.0.16), the column water of the same solver.
+    "run.mynn_column_mass",
+    # MY3 (3.0.18), the MYNN repair's fill heat: a step-time key;
+    # preparation never reads it.
+    "run.mynn_fill_heat_once",
+    # The other step-time correct-mode keys (woof/correct_mode.py): each is
+    # compiled into, or read by, one forecast scheme (MYNN's length kernels
+    # and v6.1 fixes, the BouLac and k-epsilon PBL, New Tiedtke, the WSM/WDM
+    # sedimentation, Noah-MP's snowmelt reset); nothing under woof/ingest
+    # reads any of them, so one prepared bundle serves either value, and the
+    # HRRR route can take them from the forecast's TOML
+    # (hrrr_route_inputs.ROUTE_FORECAST_TOML_FIELDS).  Until 3.0.17 they were
+    # DEFAULT_TOLERANT_IDENTITY_FIELDS, which compared a set value.  They
+    # stay in the restart and trajectory identity.
+    "run.mynn_boulac_down_sign", "run.mynn_fixes_v61", "run.pbl_boulac_down_sign",
+    "run.ntiedtke_dry_mass_coupling",
+    "run.wsm3_conservative_surface", "run.wsm5_conservative_surface",
+    "run.wsm6_conservative_surface", "run.wsm7_conservative_surface",
+    "run.wdm6_conservative_surface", "run.noahmp_melt_reset_esat",
     # cycling decides only what the first MYNN call keeps from the loaded
     # start; preparation computes nothing from it.
     "run.cycling",
@@ -1266,6 +1284,10 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # radiation and surface calls (woof.core.topo_radiation), from the
     # prepared terrain; no prepared array depends on them.
     "run.slope_rad", "run.topo_shading", "run.shadlen",
+    # The experimental physics options (docs/physics-options.md): read by the
+    # forecast's surface layer and PBL, after its radiation calls and at its
+    # reflectivity output; no prepared array depends on them.
+    "run.pbl3d_opt", "run.cloud_shadow_3d", "run.p3_wet_ice_refl",
     # THE CHEM OPERATOR'S SWITCHES (smoke / GOCART-lite / CAMS program,
     # woof/config.py after adaptive_nest_lattice).  Each is read by the
     # forecast's chem step or chem transport and by nothing that builds a
@@ -2653,6 +2675,14 @@ class PreparedCacheStream:
         if vertical_velocity_initialization.get("policy") == "carried-from-source":
             cache_metadata["vertical_velocity_initialization"] = (
                 vertical_velocity_initialization)
+        # The start's column assembly, by the same emptiness contract: the
+        # row is written only when a model-level source kept its levels near
+        # the surface, so an isobaric or exact-mode cache canonicalizes to the
+        # bytes it did before.
+        column_assembly = _json_copy(
+            getattr(initial_result, "vertical_column_assembly", {}) or {})
+        if column_assembly.get("zap_close_levels_pa", 500.0) != 500.0:
+            cache_metadata["vertical_column_assembly"] = column_assembly
         # The water surface's receipt, and the skin temperatures taken from
         # the other surface because the source held none of the target's
         # own, ride the bundle only when there is something to say, by the

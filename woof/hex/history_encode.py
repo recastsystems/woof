@@ -45,6 +45,7 @@ import time
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 import numpy as np
+from .netcdf_lock import NETCDF
 
 ENCODER_ENVIRONMENT = "WOOF_HEX_HISTORY_ENCODER_MIB"
 #: ``on`` (experimental, off by default): the chunks HDF5 would hold in its chunk cache at a variable's end are
@@ -130,7 +131,7 @@ def cache_order(library, shape: tuple[int, int], chunks: list[int], cache: tuple
     total = -(-cells // cc) * nl
     block = np.zeros((cc, lc) if three_d else (cc,), dtype=np.float32)
     tags = (ctypes.c_uint64 * max(1, total))()
-    with Dataset("hex-history-cache-order.nc", "w", format="NETCDF4_CLASSIC", diskless=True, persist=False) as ds:
+    with NETCDF, Dataset("hex-history-cache-order.nc", "w", format="NETCDF4_CLASSIC", diskless=True, persist=False) as ds:
         ds.createDimension("Time", 1)
         ds.createDimension("cells", cells)
         dims = ("Time", "cells")

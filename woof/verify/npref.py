@@ -4070,7 +4070,7 @@ def np_wrf_real_vert_interp(field, surface_value, source_pressure,
                             surface_pressure, target_pressure, *,
                             interp_in_logp=True, extrap="constant",
                             force_sfc_in_vinterp=1, zap_close_levels=500.0,
-                            vboundb=4):
+                            vboundb=4, ground_floor=False):
     """Float64 authority for WRF real's default vertical interpolation.
 
     Transcription of ``module_initialize_real.F:vert_interp`` (v4.6.1) with
@@ -4105,6 +4105,13 @@ def np_wrf_real_vert_interp(field, surface_value, source_pressure,
       Both start from the deepest column entry (a below-ground isobaric
       level when one is retained, otherwise the surface).
     * A target above the source top is fatal (:6495-6502).
+
+    ``ground_floor`` (RunConfig ``vinterp_ground_floor``, experimental, not
+    WRF): a target above the ground never takes the lower of the two
+    overlapping parabolas when that parabola reaches a level the source
+    placed below the ground; it takes the upper one alone, as WRF does
+    wherever the lower one does not fit.  Targets below the ground and the
+    linear band are unchanged.
 
     ``field``/``source_pressure`` are ``(nsource, ny, nx)`` bottom-up
     (strictly descending pressure) WITHOUT the surface; ``surface_value``/
@@ -4145,6 +4152,7 @@ def np_wrf_real_vert_interp(field, surface_value, source_pressure,
             m_above = int(above[0])
             ox: list[float] = []
             oy: list[float] = []
+            isfc = 0
             if m_above > 0:
                 # Surface sits inside the column: below-ground levels first.
                 ox = list(pd[:m_above])
@@ -4152,6 +4160,7 @@ def np_wrf_real_vert_interp(field, surface_value, source_pressure,
                 if ox[-1] - psfc < zap_close_levels:
                     ox.pop()
                     oy.pop()
+                isfc = len(ox)
                 ox.append(psfc)
                 oy.append(float(sfc_value[j, i]))
                 knext = m_above
@@ -4209,7 +4218,8 @@ def np_wrf_real_vert_interp(field, surface_value, source_pressure,
                         raise ValueError("target pressure lies above source top")
                 elif kt + 1 >= 1 + vboundb:
                     fits_upper = found + 2 <= count - 1
-                    fits_lower = found - 1 >= 0
+                    floor = isfc if (ground_floor and found >= isfc) else 0
+                    fits_lower = found - 1 >= floor
                     if fits_upper and fits_lower:
                         upper = _np_lagrange_interp(
                             x[found:found + 3], oy[found:found + 3], 2, xt)

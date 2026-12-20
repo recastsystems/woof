@@ -82,7 +82,7 @@ class PhysicsBackendRow:
     """
 
     #: The capability this row names.  Never a case name, a programme, a site
-    #: or a customer (project law): a row is what the physics DOES.
+    #: or a user (project law): a row is what the physics DOES.
     name: str
     #: The hex adapter module that binds the batch and owns the call contract.
     adapter_module: str

@@ -140,10 +140,10 @@ class GSFCSWShortwaveRadiation:
                 cf=grid(cal_cldfra1(cols(atmosphere['qv']),cols(qc),cols(qi),cols(zero if qs is None else qs),cols(t),cols(atmosphere['pressure']),f_qc=int(cfg.mp_physics)!=0,f_qi=f_qi,f_qs=f_qs,mp_physics=int(cfg.mp_physics),f_ice_phy=cols(state.f_ice_phy) if int(cfg.mp_physics)==95 else None))
         else:
             cf=zero;qc=zero;qi=zero
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds,mynn_bl_cloud_active,wrf_itimestep
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds,mynn_bl_cloud_active,wrf_itimestep,phase_elapsed
         if self.icloud == 1 and mynn_bl_cloud_active(cfg.bl_pbl_physics,cfg.icloud_bl):
             qc=qc.copy();qi=qi.copy()
-            qc,qi,cf=merge_mynn_bl_clouds(qc,qi,cf,qc_bl=fields['qc_bl'],qi_bl=fields['qi_bl'],cldfra_bl=fields['cldfra_bl'],bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(state.elapsed_seconds,cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=t)
+            qc,qi,cf=merge_mynn_bl_clouds(qc,qi,cf,qc_bl=fields['qc_bl'],qi_bl=fields['qi_bl'],cldfra_bl=fields['cldfra_bl'],bl_pbl_physics=cfg.bl_pbl_physics,icloud_bl=cfg.icloud_bl,itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt),bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),temperature=t)
         if cfg.shcu_physics == 5:
             from woof.core.column_cumulus import merge_column_cumulus_clouds
             qc,qi,cf=merge_column_cumulus_clouds(qc,qi,cf,fields=fields,cfg=cfg,columns=lambda a:a)

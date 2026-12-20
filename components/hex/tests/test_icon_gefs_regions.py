@@ -90,7 +90,8 @@ def test_init_source_remaps_with_the_source_cycle_not_the_valid_time():
     import inspect
 
     text = inspect.getsource(src.run_init_source_command)
-    assert 'remap(row, receipt["products"], source_cycle, out_dir, remapper)' in text
+    assert 'remap(row, receipt["products"], source_cycle, out_dir, remapper,' in text
+    assert 'window=getattr(arguments, "remap_window", None))' in text
 
 
 def test_a_remap_lead_other_than_the_template_is_refused():

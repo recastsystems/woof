@@ -28,9 +28,31 @@ def grade(out, ref):
             reference_sha256=hashlib.sha256(b.tobytes()).hexdigest())
     return rows
 
+def card():
+    """What the default arithmetic's words depend on besides the source: the card architecture and the compiler."""
+    import cupy as cp
+    device = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
+    return dict(compute_capability=f"{device['major']}.{device['minor']}",
+                nvrtc=list(cp.cuda.nvrtc.getVersion()), cupy=cp.__version__)
+
+
+def record_default(rows, path):
+    """Write this card's block of the default-arithmetic receipt, leaving the other cards' blocks alone."""
+    receipt = json.loads(path.read_text())
+    here = card()
+    keep = ('words', 'different_bits', 'max_abs', 'actual_sha256', 'reference_sha256')
+    receipt['cards'][here['compute_capability']] = dict(
+        recorded_with=here, different_bits=sum(r['different_bits'] for r in rows.values()),
+        fields={name: {key: row[key] for key in keep} for name, row in rows.items()})
+    path.write_text(json.dumps(receipt, indent=2, allow_nan=False) + '\n')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--record-default', action='store_true',
+                    help="write this card's block of tests/data/oracles/ssib/default-field-receipt.json; add what moved "
+                         "it to the file's history")
     ap.add_argument('--work', type=Path, required=True)
     ap.add_argument('--fixes', type=int)
     ap.add_argument('--evidence', type=Path)
@@ -49,7 +71,11 @@ def main():
         errors, fixes, mode = 0, None, 'fortran-evidence'
     else:
         from woof import wrf_exact
-        fixes = ssib.fixes_for_run() if args.fixes is None else args.fixes
+        # The receipt grades the arithmetic alone: the canopy-level repair moves whole columns by design.
+        fixes = (ssib.FIXES_ALL & ~ssib.FIX_CANOPY_LEVEL if args.record_default
+                 else ssib.fixes_for_run() if args.fixes is None else args.fixes)
+        if args.record_default and wrf_exact.ENABLED:
+            ap.error('--record-default records the default arithmetic; unset GPUWM_WRF_EXACT')
         actual, errors = ssib.replay_columns(columns, fixes=fixes)
         mode = 'strict' if wrf_exact.ENABLED else 'default'
     rows = grade(actual, ref)
@@ -59,6 +85,8 @@ def main():
         reference='WRF 4.6.1 module_sf_ssib.F, -O0 -finit-local-zero',
         limitations=['The oracle driver transcribes the CASE arm, not the compiled surface driver.',
                     'Zero initialization defines reads that stock WRF leaves undefined.'])
+    if args.record_default:
+        record_default(rows, root / 'tests/data/oracles/ssib/default-field-receipt.json')
     args.out.write_text(json.dumps(receipt, indent=2, allow_nan=False) + '\n')
     print(json.dumps({k:v for k,v in receipt.items() if k != 'fields'}))
 

@@ -323,11 +323,11 @@ def score_pair(model: np.ndarray, source: np.ndarray, *,
             _pattern_correlation(model[region], source[region]))
 
 
-#: Panel size for every verification map, in pixels.  The renderer's
-#: own default aspect, matching ``woof render``'s ``--size``, so a
+#: Panel size for every verification map: ``None``, the canvas planned
+#: from the domain's shape.  That is ``woof render``'s own default, so a
 #: verification panel and a product panel of the same field are the same
 #: picture at the same scale.
-SYNOPTIC_MAP_SIZE = (1200, 900)
+SYNOPTIC_MAP_SIZE = None
 
 
 @dataclass(frozen=True)

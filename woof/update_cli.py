@@ -67,26 +67,90 @@ def _preserved_asset_dirs() -> list[Path]:
     return directories
 
 
-def upgrade_command(distribution: str) -> str:
-    """The upgrade line for THIS interpreter, pasteable as printed.
+def upgrade_command(distribution: str, tool: str = "pip") -> str:
+    """The upgrade line for THIS interpreter with ``tool``, pasteable as printed.
 
     ``sys.executable -m pip`` rather than a bare ``pip``: a machine with
     several interpreters has several ``pip`` entry points, and the one
     first on PATH is regularly not the one that owns the environment the
     reader just ran ``woof`` from.  Naming the interpreter removes the
-    guess.
+    guess.  ``tool="uv"`` names the same interpreter to ``uv pip
+    --python``: an environment uv made has no pip in it (``python -m pip``
+    there says "No module named pip").
 
     On Windows the line is a PowerShell one: PowerShell reads a quoted
     path as a string, not a program, and refuses the ``-m`` after it, so
     the interpreter is run with the call operator ``&`` and quoted the
-    PowerShell way (a single quote doubled).
+    PowerShell way (a single quote doubled).  ``uv`` is the program there,
+    and the quoted interpreter is only its argument.
     """
 
     if os.name == "nt":
         interpreter = "'" + sys.executable.replace("'", "''") + "'"
+    else:
+        interpreter = shlex.quote(sys.executable)
+    if tool == "uv":
+        return (f"uv pip install --python {interpreter} --upgrade "
+                f"{distribution}")
+    if os.name == "nt":
         return f"& {interpreter} -m pip install --upgrade {distribution}"
-    return (f"{shlex.quote(sys.executable)} -m pip install --upgrade "
-            f"{distribution}")
+    return f"{interpreter} -m pip install --upgrade {distribution}"
+
+
+def recorded_installer(distribution) -> str | None:
+    """The tool the distribution's ``INSTALLER`` record names, lower case.
+
+    pip and uv each write their own name into ``<dist-info>/INSTALLER``
+    when they install a distribution (the packaging spec's "Recording
+    installed projects").  ``None`` when there is no record, it is empty,
+    or the distribution cannot be read.
+    """
+
+    try:
+        text = distribution.read_text("INSTALLER")
+    except Exception:                                   # noqa: BLE001
+        return None
+    name = (text or "").strip().lower()
+    return name or None
+
+
+def _interpreter_has_pip() -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("pip") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def upgrade_tools(installer: str | None, *, has_pip: bool | None = None) -> tuple:
+    """Which upgrade lines to print: one when the install says who made it, both otherwise.
+
+    ``("uv",)`` when uv recorded the install; ``("pip",)`` when pip did and
+    this interpreter still imports pip.  Anything else -- no record, another
+    installer, or a pip record with pip since removed -- prints both lines
+    rather than guess.  Breakage prevented: every install was told
+    ``<venv>/bin/python3 -m pip``, which a uv environment does not have.
+    """
+
+    if installer == "uv":
+        return ("uv",)
+    if installer == "pip" and (_interpreter_has_pip() if has_pip is None
+                               else has_pip):
+        return ("pip",)
+    return ("pip", "uv")
+
+
+def upgrade_advice(distribution: str, installer: str | None, *,
+                   has_pip: bool | None = None) -> str:
+    """The commands :func:`upgrade_tools` picks, as one pasteable phrase."""
+
+    tools = upgrade_tools(installer, has_pip=has_pip)
+    if len(tools) == 1:
+        return upgrade_command(distribution, tools[0])
+    return (f"{upgrade_command(distribution, 'pip')} (pip), or "
+            f"{upgrade_command(distribution, 'uv')} (an environment uv made, "
+            "which has no pip)")
 
 
 def update_report() -> list[str]:
@@ -123,9 +187,18 @@ def update_report() -> list[str]:
     name = distribution.metadata["Name"]
     lines.append(f"woof update: {name} {__version__} is installed; "
                  "this command prints the upgrade and runs nothing.")
-    lines.append(f"  upgrade: {upgrade_command(name)}")
-    lines.append("  # the short form, when the right pip is on PATH:")
-    lines.append(f"  #   pip install --upgrade {name}")
+    tools = upgrade_tools(recorded_installer(distribution))
+    short = {"pip": ("when the right pip is on PATH",
+                     f"pip install --upgrade {name}"),
+             "uv": ("inside the activated environment",
+                    f"uv pip install --upgrade {name}")}
+    for tool in tools:
+        label = "upgrade:" if len(tools) == 1 else f"upgrade with {tool}:"
+        lines.append(f"  {label} {upgrade_command(name, tool)}")
+    for tool in tools:
+        where, command = short[tool]
+        lines.append(f"  # the short form, {where}:")
+        lines.append(f"  #   {command}")
     lines.append(
         "  Run it from your shell, not from here: replacing a package's "
         "files under the process importing them is how a half-upgraded "
@@ -161,5 +234,6 @@ def register_cli(subparsers) -> None:
     return parser
 
 
-__all__ = ["register_cli", "update_main", "update_report",
-           "upgrade_command"]
+__all__ = ["recorded_installer", "register_cli", "update_main",
+           "update_report", "upgrade_advice", "upgrade_command",
+           "upgrade_tools"]

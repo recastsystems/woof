@@ -76,18 +76,35 @@ def test_current_reader_is_accepted_by_resolution_and_staging(tmp_path, monkeypa
     current.write_bytes(b"gpuwm-rw-netcdf-dump-v1\tdtype\t<f8\t|S1\twater_layer_conversion\tsource_soil_recovery")
     monkeypatch.setattr(netcdf_bridge, "netcdf_candidates", lambda: (current,))
     monkeypatch.setattr(netcdf_bridge, "accept_resolved", lambda path: path)
+    calls = []
+
+    def answer(command, **kwargs):
+        calls.append(command)
+        output = (b"gpuwm-rw-netcdf-inventory-v1 " + current.read_bytes() +
+                  b" stored_words_v1 stored_words_record_v1 dump_window_v1 "
+                  b"dump_sample_window_v1 dump_sample_window_masked_v1")
+        return netcdf_bridge.subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(netcdf_bridge.subprocess, "run", answer)
     assert netcdf_bridge.resolve_netcdf_bin() == current
+    assert netcdf_bridge.resolve_netcdf_bin() == current
+    assert calls == [[str(current), "--abi"]]
     bridge_assets.verify_contract_marker("rw_netcdf", current)
+    current.write_bytes(b"old")
+    with pytest.raises(netcdf_bridge.NetcdfDecodeError, match="WRF Times"):
+        netcdf_bridge.resolve_netcdf_bin()
 
 
-def test_default_resolution_recovers_from_an_older_higher_priority_build(tmp_path, monkeypatch):
+def test_default_resolution_refuses_an_older_higher_priority_build(tmp_path, monkeypatch):
     old, current = tmp_path / "old", tmp_path / "current"
     old.write_bytes(b"gpuwm-rw-netcdf-dump-v1")
     current.write_bytes(b"gpuwm-rw-netcdf-dump-v1\tdtype\t<f8\t|S1\twater_layer_conversion\tsource_soil_recovery")
     monkeypatch.delenv(netcdf_bridge.NETCDF_ENV, raising=False)
     monkeypatch.setattr(netcdf_bridge, "netcdf_candidates", lambda: (old, current))
     monkeypatch.setattr(netcdf_bridge, "accept_resolved", lambda path: path)
-    assert netcdf_bridge.resolve_netcdf_bin() == current
+    with pytest.raises(netcdf_bridge.NetcdfDecodeError) as error:
+        netcdf_bridge.resolve_netcdf_bin()
+    assert str(old) in str(error.value)
 
 
 def test_an_explicit_old_reader_does_not_silently_select_different_bytes(tmp_path, monkeypatch):

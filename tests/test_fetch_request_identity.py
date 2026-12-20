@@ -40,6 +40,7 @@ import pytest
 import woof.cli as cli
 import woof.fetch as fetch
 from woof import runplan, rustwx_fetch
+from woof.preparation_assets import HRRR_START_EXTRAS
 from tools import download_gfs_native_subset as gfs_transport
 from tools import download_hrrr_native_subset as hrrr_transport
 
@@ -98,10 +99,10 @@ def _dated_gfs_download(downloads: list):
 
 
 def _dated_hrrr_product(downloads: list):
-    def product(request, *, workers, retries, expected_count=-1):
+    def product(request, *, workers, retries, expected_count=-1, extras=()):
         downloads.append(request.url)
         count = (hrrr_transport.SOIL_RECORD_COUNT if request.kind == "soil"
-                 else hrrr_transport.ATMOSPHERE_RECORD_COUNT)
+                 else hrrr_transport.atmosphere_record_count(extras=extras))
         request.destination.write_bytes(_stream(count, _stamp(request.url)))
         request.index_path.write_text("1:0:fixture\n", encoding="ascii")
         return {"kind": request.kind}
@@ -228,7 +229,7 @@ def test_fetch_gfs_fullfile_refuses_a_folder_of_grib_filter_crops(
 
 
 def test_fetch_hrrr_never_publishes_the_previous_days_files_under_a_new_date(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, python_engine):
     downloads: list[str] = []
     monkeypatch.setattr(hrrr_transport, "_download_product",
                         _dated_hrrr_product(downloads))
@@ -656,7 +657,8 @@ def test_a_complete_hrrr_folder_with_transport_auto_keeps_its_host(
     out = tmp_path / "hrrr"
     fetch.fetch_hrrr(cycle=datetime(2026, 1, 31, 6), hours=(0, 1),
                      area=None, out=out, transport=pinned,
-                     progress=lambda line: None)
+                     progress=lambda line: None,
+                     extras=HRRR_START_EXTRAS)
     downloads.clear()
     monkeypatch.setattr(fetch, "_head_ok", lambda url: False)
     _with_probe(monkeypatch, "require_published_cycle", lambda url: False)
@@ -859,13 +861,13 @@ def _retiring_hrrr_hosts(downloads: list, retired: set):
 
     serve = _dated_hrrr_product(downloads)
 
-    def product(request, *, workers, retries, expected_count=-1):
+    def product(request, *, workers, retries, expected_count=-1, extras=()):
         host = ("nomads" if "nomads.ncep.noaa.gov" in request.url
                 else "s3")
         if host in retired:
             raise HTTPError(request.url + ".idx", 404, "Not Found", {}, None)
         return serve(request, workers=workers, retries=retries,
-                     expected_count=expected_count)
+                     expected_count=expected_count, extras=extras)
 
     return product
 
@@ -895,7 +897,8 @@ def test_a_damaged_file_is_fetched_again_from_a_host_that_still_has_it(
     cycle = datetime(2026, 1, 31, 18)
     out = tmp_path / "hrrr"
     fetch.fetch_hrrr(cycle=cycle, hours=(0, 1), area=None, out=out,
-                     transport="nomads", progress=lambda line: None)
+                     transport="nomads", progress=lambda line: None,
+                     extras=HRRR_START_EXTRAS)
     first = _manifest(out)
     damaged = out / "hrrr.t18z.wrfnatf01.grib2"
     _damage_in_place(damaged)
@@ -941,7 +944,8 @@ def test_an_intact_folder_still_keeps_its_host_after_the_host_lets_go(
     out = tmp_path / "hrrr"
     fetch.fetch_hrrr(cycle=datetime(2026, 1, 31, 18), hours=(0, 1),
                      area=None, out=out, transport="nomads",
-                     progress=lambda line: None)
+                     progress=lambda line: None,
+                     extras=HRRR_START_EXTRAS)
     downloads.clear()
     retired.update(("nomads", "s3"))
 
@@ -1186,7 +1190,8 @@ def test_an_offline_hrrr_rerun_names_no_host_for_files_it_only_checks(
                         _dated_hrrr_product(downloads))
     out = tmp_path / "hrrr"
     fetch.fetch_hrrr(cycle=datetime(2026, 1, 31, 18), hours=(0, 1),
-                     area=None, out=out, progress=lambda line: None)
+                     area=None, out=out, progress=lambda line: None,
+                     extras=HRRR_START_EXTRAS)
     capsys.readouterr()
     monkeypatch.setattr(fetch, "_head_ok", lambda url: False)
     _with_probe(monkeypatch, "require_published_cycle", lambda url: False)

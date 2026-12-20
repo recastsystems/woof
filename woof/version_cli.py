@@ -127,6 +127,7 @@ def describe_install(package_root: Path, distribution) -> dict:
         "version": None,
         "editable": False,
         "site_dir": None,
+        "installer": None,
         "git": _git_identity(source_root),
     }
     if distribution is None:
@@ -138,6 +139,11 @@ def describe_install(package_root: Path, distribution) -> dict:
         return shape
     shape["distribution"] = str(distribution.metadata["Name"])
     shape["version"] = str(distribution.metadata["Version"])
+    from woof.update_cli import recorded_installer
+
+    # pip or uv, as the install itself records it: the upgrade line names
+    # the tool that can act on this environment.
+    shape["installer"] = recorded_installer(distribution)
     try:
         site_dir = Path(distribution.locate_file("")).resolve()
         shape["site_dir"] = site_dir
@@ -325,10 +331,10 @@ def _wheel_upgrade_advice(shape: dict) -> str | None:
 
     if shape["distribution"] is None or shape["editable"]:
         return None
-    from woof.update_cli import upgrade_command
+    from woof.update_cli import upgrade_advice
 
     return (f"  Installed as a wheel; upgrade with: "
-            f"{upgrade_command(shape['distribution'])}")
+            f"{upgrade_advice(shape['distribution'], shape.get('installer'))}")
 
 
 def _is_prerelease(version: str | None) -> bool:

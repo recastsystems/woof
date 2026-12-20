@@ -942,7 +942,7 @@ def test_the_refusal_names_why_a_child_cannot_be_continued(tmp_path):
                  explain=True)
     assert "parent history archive" in why
     assert "lateral boundaries" in why
-    assert "no flag that continues a child" in why
+    assert "`woof downscale --restart` that continues a child" in why
 
 
 # --- the two doors, through the front door -----------------------------
@@ -1020,6 +1020,11 @@ def test_cli_resume_refuses_a_blown_up_child_that_recorded_no_config(
     the checkpoint resolution, which answered "no gpuwmrst_d*.npz
     checkpoint files" -- true, and not what happened to the run.
     """
+    from woof import capabilities
+
+    installed = capabilities.is_installed
+    monkeypatch.setattr(capabilities, "is_installed",
+                        lambda module: module == "cupy" or installed(module))
     outdir = _child_run(tmp_path / "child-run", finished=False, frames=1,
                         records_config=False)
     _blown_up_report(outdir)

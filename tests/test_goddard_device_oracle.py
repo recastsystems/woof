@@ -76,3 +76,46 @@ def test_a_one_bit_band_mutation_is_caught(tmp_path, band):
     code, receipt = _run(tmp_path, band)
     assert code == 0, "the runner did not detect its planted mutation"
     assert receipt["mutation_band"] == band and not receipt["full_driver_pass"]
+
+
+def test_a_low_model_top_still_gets_the_sun():
+    """A top layer nearest 400 hPa put the high cloud border at 1 and the ground in the
+    dark at midday: SWDOWN was 0 under every model top at about 380 hPa or lower down."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    import cupy as cp
+    import numpy as np
+    from woof.core.radiation_composition import ColumnTableRadiation
+
+    cp.cuda.Device().synchronize()
+    cp.get_default_memory_pool().free_all_blocks()      # room for the band kernel's local memory
+
+    def sunlight(top, nz=30):
+        pi = np.linspace(1e5, top, nz + 1)
+        p = 0.5 * (pi[1:] + pi[:-1])
+        exner = (p / 1e5) ** 0.2857
+        t = np.maximum(300.0 * exner, 210.0)
+        rho = p / (287.0 * t)
+        dz = -np.diff(pi) / (rho * 9.81)
+
+        def grid(a):
+            return cp.asarray(np.broadcast_to(np.asarray(a, np.float32)[:, None, None], (len(a), 2, 2)).copy())
+
+        def flat(value):
+            return cp.full((2, 2), value, cp.float32)
+
+        half = np.full(nz, 0.5, np.float32)
+        atmosphere = dict(pressure=grid(p), temperature=grid(t), p_interface=grid(pi), exner=grid(exner), rho=grid(rho),
+                          dz=grid(dz), z_interface=grid(np.concatenate([[0.0], np.cumsum(dz)])))
+        state = SimpleNamespace(qv=grid(0.012 * (p / 1e5) ** 3), fnm=half, fnp=half, elapsed_seconds=0.0)
+        cfg = SimpleNamespace(mp_physics=1, icloud=1, cu_physics=0, radt=10.0, radt_minutes=10.0, bl_pbl_physics=0,
+                              icloud_bl=0, use_mp_re=0, shcu_physics=0, dt=15.0)
+        scheme = ColumnTableRadiation(datetime(2026, 6, 21, 18), flat(37.0), flat(-90.0))
+        result = scheme(atmosphere=atmosphere, state=state, cfg=cfg,
+                        fields=dict(tsk=flat(302.0), emiss=flat(0.98), albedo=flat(0.2)))
+        return float(result.swdown[0, 0])
+
+    reference = sunlight(30000.0)
+    assert reference > 800.0
+    for top in (80000.0, 70000.0, 50000.0, 40000.0):
+        assert abs(sunlight(top) / reference - 1.0) < 0.05, top

@@ -98,10 +98,19 @@ def analysis_sources(init: Path) -> dict:
         if not path.is_file():
             raise ValueError(f"the gfs_v17 start needs {path} ({key}); it has been removed")
     found["cycle"] = receipt.get("cycle")
+    grid = receipt_grid(receipt)
+    if grid is not None:
+        found["grid"] = grid
+    return found
+
+
+def receipt_grid(receipt: dict) -> Path | None:
+    """The mesh grid an init receipt names: ``init-source``'s own ``--grid``, or the ``grid`` the regional door
+    records beside a region's init (woof.hex.regional_door.write_start_source_receipt); None when it names none."""
     argv = receipt.get("init_argv") or []
     if "--grid" in argv:
-        found["grid"] = Path(argv[argv.index("--grid") + 1])
-    return found
+        return Path(argv[argv.index("--grid") + 1])
+    return Path(receipt["grid"]) if receipt.get("grid") else None
 
 
 def orography_files(grid: Path, mesh_name: str | None = None) -> list[Path]:
@@ -284,9 +293,16 @@ def soil_color_tiles() -> list[Path]:
                 raise FileNotFoundError(f"gfs_v17 start: soil-colour tile {name} is not in {folder} and WOOF_OFFLINE=1 "
                                         f"forbids fetching it from {url}")
             tmp = path.with_name(f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
-            try:
+
+            def _fetch() -> None:
                 with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as fh:
                     fh.write(response.read())
+
+            try:
+                # Tried again on a transient failure, as the O3MR ranges are. THE BREAKAGE IT PREVENTS: the 0.7.10
+                # release door's two-rank gfs_v17 run stopped at "Remote end closed connection without response" when
+                # the server dropped one of the six parallel tile requests (tile 2), each tried once.
+                _o3mr_retrying(_fetch)
                 bad = _check(tmp, size, digest)
                 if bad:
                     tmp.unlink(missing_ok=True)
@@ -534,6 +550,131 @@ def start_failure_text(returncode: int, stderr: str | None, log: Path) -> str:
             + f" (whole log: {log})")
 
 
+#: A per-cell sea-surface temperature change (K, a .npy over the start's cells) added on open water to the gfs_v17
+#: start's ocean temperatures.  THE BREAKAGE THIS PREVENTS (hillclimb edit 5-day 60 km set, 18 Dec 2026): the gfs_v17
+#: start takes its sea from the GFS surface analysis, not from the init's sst and skintemp, so a +2 K Gulf patch
+#: written into the init left the run identical to its control (0 hPa difference at 24, 72 and 120 h).
+SEA_PATCH_ENV = "WOOF_HEX_START_SEA_PATCH"
+SEA_FIELDS = ("gfs_tsfco", "gfs_tref", "gfs_tsfc")
+
+
+def apply_sea_patch(start: Path, patch: str | None) -> dict | None:
+    """Add the patch's per-cell change to the start's ocean skin, foundation and surface temperatures on open water
+    (the start's own land-sea mask, slmsk 0), and return what moved; None when no patch is named."""
+    if not patch:
+        return None
+    import numpy as np
+    from netCDF4 import Dataset
+    delta = np.load(patch).astype(np.float64)
+    moved = {}
+    with Dataset(start, "r+") as ds:
+        mask = None
+        if "gfs_slmsk" in ds.variables:
+            mask = np.rint(np.asarray(ds["gfs_slmsk"][...], np.float64)).reshape(-1) == 0
+        for name in SEA_FIELDS:
+            if name not in ds.variables:
+                continue
+            var = ds[name]
+            values = np.asarray(var[...], np.float64)
+            flat = values.reshape(-1, values.shape[-1]) if values.ndim > 1 else values[None, :]
+            if flat.shape[-1] != delta.size:
+                raise ValueError(f"{SEA_PATCH_ENV}: {patch} has {delta.size} cells; {name} has {flat.shape[-1]}")
+            change = np.where(mask, delta, 0.0) if mask is not None and mask.size == delta.size else delta
+            flat = flat + change[None, :]
+            var[...] = flat.reshape(values.shape).astype(var.dtype)
+            moved[name] = {"cells": int(np.count_nonzero(change)), "max_abs_K": float(np.abs(change).max())}
+    return {"patch": str(patch), "fields": moved}
+
+
+#: A run's own land and sea-ice state beside an init made from one of its frames (hillclimb investigate's mid-run start).
+RUN_SURFACE_FILE = "run-surface.npz"
+#: An ice cell's skin is taken out of the frame's mean over ice and water only where ice covers at least this much of it
+RUN_SURFACE_LEAST_ICE = 0.5
+
+
+def apply_run_surface(start: Path, surface: Path, table_path: Path, month: int) -> dict | None:
+    """The start's soil temperature and water, snow, land skin and sea-ice skin set to a run's own at the start's hour
+    (``surface``, written with the mid-run init), and Noah-MP's state made again from them by its cold start.  None when
+    there is no such file, so every other start is unchanged.  Cells whose surface type differs from the start's keep the
+    start's values and are counted.
+
+    THE BREAKAGE THIS PREVENTS (120 km, 19 Dec 2026): a window at hour 69, 21Z, opened on the land of the run's own 00Z
+    analysis: against the run's frame the land skin was 7.8 K off (rms over 11,458 cells) and the top soil layer 3.7 K."""
+    surface = Path(surface)
+    if not surface.is_file():
+        return None
+    import numpy as np
+    from netCDF4 import Dataset
+    from woof import gfs_v17_start as engine
+    with np.load(surface) as z:
+        run = {k: np.asarray(z[k], np.float64) for k in z.files}
+    table = engine.read_noahmp_table(table_path)
+    with Dataset(start, "r+") as d:
+        d.set_auto_mask(False)
+        get = lambda name: np.asarray(d[name][:], np.float64).reshape(-1)
+        n = get("gfs_slmsk").size
+        if run["tsk"].size != n:
+            raise ValueError(f"{surface} has {run['tsk'].size} cells; the gfs_v17 start has {n}")
+        kind = np.rint(get("gfs_slmsk"))
+        ice_now = run["ice_fraction"].reshape(-1)
+        land = (kind == 1) & (run["xland"].reshape(-1) < 1.5) & (ice_now < 0.02)
+        sea_ice = (kind == 2) & (ice_now >= RUN_SURFACE_LEAST_ICE)
+        tsk = run["tsk"].reshape(-1)
+        before = {"tsfcl": get("gfs_tsfcl"), "stc": np.stack([get(f"gfs_stc{k}") for k in range(1, 5)]),
+                  "smc": np.stack([get(f"gfs_smc{k}") for k in range(1, 5)]),
+                  "slc": np.stack([get(f"gfs_slc{k}") for k in range(1, 5)]),
+                  "snowd": get("gfs_snowd"), "weasd": get("gfs_weasd")}
+        stc = np.where(land, run["soil_temperature"].reshape(n, -1).T[:4], before["stc"])
+        smc = np.where(land, run["soil_water"].reshape(n, -1).T[:4], before["smc"])
+        # the frame holds the total soil water, not how much of it is liquid: a thawed layer is all liquid, a frozen one
+        # keeps the start's liquid share (all liquid where the start's layer was thawed: Noah-MP freezes it in its step)
+        share = np.where(before["smc"] > 0.0, before["slc"] / np.maximum(before["smc"], 1e-12), 1.0)
+        slc = np.where(land, smc * np.where(stc >= engine.CON_T0C, 1.0, np.clip(share, 0.0, 1.0)), before["slc"])
+        after = {"tsfcl": np.where(land, tsk, before["tsfcl"]), "stc": stc, "slc": slc,
+                 "snowd": np.where(land, 1000.0 * run["snow_depth_m"].reshape(-1), before["snowd"]),
+                 "weasd": np.where(land, run["snow_water_mm"].reshape(-1), before["weasd"])}
+        is_land = kind == 1
+        vtype, stype = get("gfs_vtype").astype(np.int32), get("gfs_stype").astype(np.int32)
+        after["smc"], after["slc"], clamped = engine.clamp_soil_to_porosity(smc, after["slc"], vtype, stype, is_land, table)
+        made = engine.noahmp_cold_start(
+            {"landfrac": get("gfs_landfrac"), "tsfcl": after["tsfcl"], "snowd": np.where(is_land, after["snowd"], 0.0),
+             "canopy": get("gfs_canopy"), "weasd": np.where(is_land, after["weasd"], 0.0), "vtype": vtype, "stype": stype,
+             "tg3": get("gfs_tg3"), "stc": after["stc"], "smc": after["smc"], "slc": after["slc"]}, table, int(month))
+        if made["errflg"]:
+            raise RuntimeError("Noah-MP cold start from the run's own land: snow-layer logic failed on a column")
+        after.update(stc=made["stc"], smc=made["smc"], slc=made["slc"], weasd=made["weasd"])
+
+        def put(name, values, where):
+            old = np.asarray(d[name][:], np.float64)
+            mask = where if old.ndim == 1 else where[:, None]
+            d[name][:] = np.where(mask, values, old)
+        for k in range(4):
+            put(f"gfs_stc{k + 1}", after["stc"][k], land)
+            put(f"gfs_smc{k + 1}", after["smc"][k], land)
+            put(f"gfs_slc{k + 1}", after["slc"][k], land)
+        for name in ("tsfcl", "snowd", "weasd"):
+            put("gfs_" + name, after[name], land)
+        put("gfs_tsfc", tsk, land)
+        for name in engine.NOAHMP_SCALARS:
+            put("gfs_" + name, made[name], land)
+        for name, _ in engine.NOAHMP_LAYERED:
+            put("gfs_" + name, made[name].T, land)
+        frac, water = get("gfs_fice"), get("gfs_tsfco")
+        sea_ice &= frac >= RUN_SURFACE_LEAST_ICE
+        ice_skin = np.minimum((tsk - (1.0 - frac) * water) / np.maximum(frac, 1e-6), engine.CON_T0C)
+        before["tisfc"] = get("gfs_tisfc")
+        put("gfs_tisfc", ice_skin, sea_ice)
+        put("gfs_tsfc", tsk, sea_ice)
+    rms = lambda a, b, m: float(np.sqrt(np.mean((a - b)[m] ** 2))) if m.any() else 0.0
+    return {"source": str(surface), "land_cells_set": int(land.sum()), "land_cells_left": int((is_land & ~land).sum()),
+            "ice_cells_set": int(sea_ice.sum()), "ice_cells_left": int(((kind == 2) & ~sea_ice).sum()),
+            "soil_cells_held_to_porosity": int(clamped),
+            "moved_rms_K": {"land skin": rms(after["tsfcl"], before["tsfcl"], land),
+                            "top soil layer": rms(after["stc"][0], before["stc"][0], land),
+                            "ice skin": rms(ice_skin, before["tisfc"], sea_ice)},
+            "not_in_the_frame": "the ocean's warm layer and cool skin, canopy water and liquid soil water under frozen ground"}
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
@@ -545,8 +686,8 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
         date = start_time or sources["cycle"]
     else:
         receipt_in = json.loads(init.with_name("init-source-receipt.json").read_text())
-        argv_in = receipt_in.get("init_argv") or []
-        sources = {"grid": Path(argv_in[argv_in.index("--grid") + 1])} if "--grid" in argv_in else {}
+        grid_in = receipt_grid(receipt_in)
+        sources = {"grid": grid_in} if grid_in is not None else {}
         date = start_time or receipt_in.get("valid_time") or receipt_in.get("cycle")
     if not date:
         raise ValueError("the gfs_v17 start needs the initial state's valid time")
@@ -605,6 +746,20 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
             except Exception:
                 pass
 
+    # The water table in balance with the start's deepest soil layer (woof.hex.gfs_v17_water_table): the cold start's
+    # 2.5 m on every land cell wetted the 1-2 m layer of dry columns from the first step (ICON start of 4 Dec 2026 00Z:
+    # land mean 0.340 to 0.385 in 6 h) and drained wet ones.  After the cache, so a restored start is balanced too.
+    from .gfs_v17_water_table import balance_start, first_line
+    # A start made from a run's own frame takes the run's land (after the cache, whose copy is the analysis's own, and
+    # before the water table, which is balanced against the soil water).  No file beside the init: nothing is read.
+    month = int("".join(c for c in str(date) if c.isdigit())[4:6])
+    run_surface = apply_run_surface(start, init.with_name(RUN_SURFACE_FILE), table, month)
+    water_table = balance_start(start, table)
+    print(first_line(water_table), file=sys.stderr, flush=True)
+    # A sea-surface temperature patch (woof hex hillclimb edit's sst edit; experimental, off by default), after the
+    # cache so a restored start is patched too and the cached copy stays the analysis's own. Unset, nothing is read.
+    sea_patch = apply_sea_patch(start, os.environ.get(SEA_PATCH_ENV))
+
     # Single-copy private working init: copy original init ONCE into a private working file,
     # inject analysis o3mr if absent, augment in place via ordinary(..., in_place=True, source_init=init),
     # and promote the result atomically to destination (fixing both double whole-init copying and
@@ -636,10 +791,77 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
             working.unlink(missing_ok=True)
     receipt = json.loads(receipt_path.read_text())
     receipt.update(source_init=str(init), suite=SUITE, argv=argv, start_fields=str(start),
-                   radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit)
+                   radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit,
+                   water_table=water_table)
+    if sea_patch is not None:
+        receipt["sea_patch"] = sea_patch
+    if run_surface is not None:
+        receipt["run_surface"] = run_surface
     if ordinary_receipt is not None:
         receipt['ordinary_physics_init'] = ordinary_receipt
     receipt["gfs_v17_sources"] = sources_report if sources_report is not None else {
         "source": source or "gfs", "passthrough": True, "substitutes": {}}
     destination.with_name(destination.name + ".provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return destination, receipt
+
+
+def limited_area_start_cells(mesh, n_columns: int):
+    """The start file's cell for each of one card's ``n_columns`` host columns, and the mesh's cell count, for a
+    limited-area mesh; None when the host holds exactly the mesh's columns (a global mesh: nothing to register).
+
+    A limited-area host holds the mesh's ``nCells`` columns and one garbage column last, a copy of the donor cell
+    (``cuda_regional_forecast_v841.pad_regional_physics_column``). The gfs_v17 start beside the init holds the
+    mesh's cells only, in the mesh's original order (``cell_order_original`` when the preparation reordered it). The
+    garbage column reads the donor's start, as a limited-area rank and a local time-step class already do
+    (``samehost_rank_group_v841.op_construct``, ``gfs_v17_lts.class_cells``); the mesh width stays ``nCells``.
+    """
+    import numpy as np
+
+    total = int(mesh.dimensions["nCells"])
+    if int(n_columns) == total:
+        return None
+    if int(n_columns) != total + 1:
+        raise ValueError(f"gfs_v17 on a limited-area mesh: the host holds {int(n_columns)} columns, the mesh "
+                         f"{total} cells and one garbage column")
+    original = mesh.arrays.get("cell_order_original")
+    order = (np.arange(total, dtype=np.int64) if original is None
+             else np.asarray(original, dtype=np.int64).reshape(-1))
+    donor = int((getattr(mesh, "attrs", None) or {}).get("regional_garbage_donor_cell", total - 1))
+    return np.append(order, order[donor]), total
+
+
+def register_one_card_limited_area(host) -> dict | None:
+    """Register the gfs_v17 start's cells for one card's limited-area host, just before its backend is built.
+
+    THE BREAKAGE THIS PREVENTS: the one-card driver registered the start with no cells, and the host read the
+    start's first ``ncol`` values, one more than the file holds (the garbage column), so every limited-area gfs_v17
+    forecast on one card stopped at construction on "cannot reshape array of size 51671 into shape (1, 51672)"
+    (3 km Iowa region, 18 Dec 2026). None for a global mesh, another suite or a host with no start registered.
+    """
+    if host.get("regional") is None:
+        return None
+    try:
+        from woof.core import gfs_v17_host
+    except ImportError:
+        return None
+    path = gfs_v17_host.registered_start_file()
+    if path is None:
+        return None
+    found = limited_area_start_cells(host["prepared"].mesh, int(host["constructor_values"]["n_columns"]))
+    if found is None:
+        return None
+    cells, total = found
+    gfs_v17_host.register_start_file(path, cells=cells, nmesh=total)
+    # The drag's resolution row from the mesh's own cell areas, the array limited-area ranks register
+    # (samehost_forecast_v841._whole_mesh_cell_area), not from the host's columns with the garbage copy in the mean.
+    import numpy as np
+    from woof.core import gfs_v17_whole_mesh
+
+    mesh = host["prepared"].mesh
+    area = getattr(mesh, "areaCell", None)
+    if area is None:
+        area = (getattr(mesh, "arrays", None) or {}).get("areaCell")
+    if area is not None:
+        gfs_v17_whole_mesh.register(cell_area=np.array(area, dtype=np.float64, copy=True))
+    return {"start": str(path), "columns": int(cells.size), "mesh_cells": int(total),
+            "garbage_reads_cell": int(cells[-1]), "mesh_cell_areas": area is not None}

@@ -1,0 +1,1377 @@
+--- a/mynn_pbl.cu
++++ b/mynn_pbl.cu
+@@ -1154,6 +1154,10 @@
+     dfq[idx] = dfm[idx];
+ }
+ 
++// GPUWM_MYNN_W30: a column that cannot go on returns a NaN whose low bits name why
++// (gpuwm/core/mynn_w30.py, STOPS); the host reads it and stops the run with that cause.
++__device__ __forceinline__ real mynn_w30_stop(int cause) { return __int_as_float(0x7fc00000 | cause); }
++
+ // Default closure-2.6 WRF mym_predict. The two tridiagonal systems are
+ // sequential within a column; independent columns run in parallel.
+ extern "C" __global__
+@@ -1205,55 +1209,18 @@
+     int zbase = 0;
+     real step = delt[column];
+ 
+-#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+-    // MYNN_COLUMN_MASS (correct-mode MY2, gpuwm/correct_mode.py): the fork's
+-    // solve with the density of the layer and of its interfaces, so TKE
+-    // mixing moves rho*qke between layers instead of making or losing it.
+-    // Still no EDMF minimum diffusivity.
+-    qkw[base] = sqrtf(fmaxf(qke_in[base], 0.0f));
+-    rhoinv[base] = MYNN_DIV(1.0f, rho[base]);
+-    kqdz[base] = MYNN_MUL(rho[base], 3.0f * dfq[base]);
+-    kmdz[base] = MYNN_MUL(rho[base], dfq[base]);
+-    real rhoz = rho[base];
+-    for (int k = 1; k < nz; ++k) {
+-        int idx = base + k;
+-        qkw[idx] = sqrtf(fmaxf(qke_in[idx], 0.0f));
+-        rhoinv[idx] = MYNN_DIV(1.0f, rho[idx]);
+-        rhoz = MYNN_DIV(MYNN_ADD(MYNN_MUL(rho[idx], dz[idx - 1]),
+-                                 MYNN_MUL(rho[idx - 1], dz[idx])),
+-                        MYNN_ADD(dz[idx - 1], dz[idx]));
+-        kqdz[idx] = MYNN_MUL(rhoz, 3.0f * dfq[idx]);
+-        kmdz[idx] = MYNN_MUL(rhoz, dfq[idx]);
+-    }
+-    real kqdz_top = kqdz[base + nz - 1];
+-    real kmdz_top = kmdz[base + nz - 1];
+-#elif defined(MYNN_GSD41)
+-    // Fork mym_predict :2044-2114: diffusion is not density weighted and
+-    // has no EDMF minimum diffusivity.
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        qkw[idx] = sqrtf(fmaxf(qke_in[idx], 0.0f));
+-        rhoinv[idx] = 1.0f;
+-        kqdz[idx] = 3.0f * dfq[idx];
+-        kmdz[idx] = dfq[idx];
+-    }
+-    real kqdz_top = 3.0f * dfq[base + nz - 1];
+-    real kmdz_top = dfq[base + nz - 1];
+-#else
+     for (int k = 0; k < nz; ++k) {
+         int idx = base + k;
+         qkw[idx] = sqrtf(fmaxf(qke_in[idx], 0.0f));
+-        rhoinv[idx] = 1.0f / fmaxf(rho[idx], 1.0e-4f);
++        rhoinv[idx] = 1.f/rho[idx];
+     }
+     rhoinv[base] = 1.0f / rho[base];
+     real rhoz = rho[base];
+-    kqdz[base] = rhoz * (3.0f * dfq[base]);
+-    kmdz[base] = rhoz * dfq[base];
++    kqdz[base] = kmdz[base] = 0.f;
+     for (int k = 1; k < nz; ++k) {
+         int idx = base + k;
+         rhoz = (rho[idx] * dz[idx - 1] + rho[idx - 1] * dz[idx])
+             / (dz[idx - 1] + dz[idx]);
+-        rhoz = fmaxf(rhoz, 1.0e-4f);
+         kqdz[idx] = rhoz * (3.0f * dfq[idx]);
+         kmdz[idx] = rhoz * dfq[idx];
+     }
+@@ -1261,17 +1228,6 @@
+     // is consumed only as k+1 while solving the penultimate row.
+     real kqdz_top = rhoz * (3.0f * dfq[base + nz - 1]);
+     real kmdz_top = rhoz * dfq[base + nz - 1];
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k;
+-        kqdz[idx] = fmaxf(kqdz[idx], 0.5f * s_aw[zbase + k]);
+-        kqdz[idx] = fmaxf(
+-            kqdz[idx], -0.5f * (s_aw[zbase + k] - s_aw[zbase + k + 1]));
+-        kmdz[idx] = fmaxf(kmdz[idx], 0.5f * s_aw[zbase + k]);
+-        kmdz[idx] = fmaxf(
+-            kmdz[idx], -0.5f * (s_aw[zbase + k] - s_aw[zbase + k + 1]));
+-    }
+-
+-#endif
+ #if defined(MYNN_GSD41)
+     // Fork mym_predict :2030-2094. The upper row is x(top)-x(top-1)=0,
+     // the floor is 1e-4, and there is no upper TKE limit. Use the same
+@@ -1287,18 +1243,17 @@
+         real bp = MYNN_DIV(MYNN_MUL(2.0f, qkw[idx]), b1l);
+         real pdk_here = k == 0 ? pdk_bottom : pdk[idx];
+         real rp = MYNN_ADD(pdk[idx + 1], pdk_here);
+-        real dtz = MYNN_DIV(step, dz[idx]);
+-#if defined(MYNN_COLUMN_MASS)
+-        dtz = MYNN_MUL(dtz, rhoinv[idx]);
+-#endif
++        real dtz = step*rhoinv[idx]/dz[idx];
+         a[idx] = -MYNN_MUL(dtz, kqdz[idx]);
+         b[idx] = MYNN_ADD(MYNN_ADD(1.0f,
+             MYNN_MUL(dtz, MYNN_ADD(kqdz[idx], next_kqdz))), MYNN_MUL(bp, step));
+         c[idx] = -MYNN_MUL(dtz, next_kqdz);
+-        d[idx] = MYNN_ADD(MYNN_MUL(rp, step), qke_in[idx]);
++        if(rp<0.f) { if(qke_in[idx]>0.f) b[idx]+=step*(-rp)/qke_in[idx]; d[idx]=qke_in[idx]; }
++        else d[idx]=qke_in[idx]+step*rp;
+     }
+     int top = base + nz - 1;
+-    a[top] = -1.0f; b[top] = 1.0f; c[top] = 0.0f; d[top] = 0.0f;
++    a[top] = -step*rhoinv[top]*kqdz_top/dz[top];
++    b[top] = 1.f-a[top]; c[top] = 0.f; d[top] = qke_in[top];
+     cp[base] = MYNN_DIV(c[base], b[base]);
+     dp[base] = MYNN_DIV(d[base], b[base]);
+     for (int k = 1; k < nz; ++k) {
+@@ -1314,7 +1269,8 @@
+     }
+     for (int k = 0; k < nz; ++k) {
+         int idx = base + k;
+-        qke_out[idx] = mynn_max2(d[idx], 1.0e-4f);
++        // The fork's floor; it has no ceiling.
++        qke_out[idx] = isfinite(d[idx]) ? mynn_max2(d[idx], 1.0e-4f) : mynn_w30_stop(1);
+     }
+ #else
+     real vkz = 0.4f * 0.5f * dz[base];
+@@ -1333,10 +1289,12 @@
+         b[idx] = 1.0f + dtz * (kqdz[idx] + next_kqdz) * rhoinv[idx]
+             + bp * step;
+         c[idx] = -dtz * next_kqdz * rhoinv[idx];
+-        d[idx] = rp * step + qke_in[idx];
++        if(rp<0.f) { if(qke_in[idx]>0.f) b[idx]+=step*(-rp)/qke_in[idx]; d[idx]=qke_in[idx]; }
++        else d[idx]=qke_in[idx]+step*rp;
+     }
+     int top = base + nz - 1;
+-    a[top] = 0.0f; b[top] = 1.0f; c[top] = 0.0f; d[top] = qke_in[top];
++    a[top] = -step*rhoinv[top]*kqdz_top/dz[top];
++    b[top] = 1.f-a[top]; c[top] = 0.f; d[top] = qke_in[top];
+ 
+     cp[base] = c[base] / b[base];
+     dp[base] = d[base] / b[base];
+@@ -1353,7 +1311,8 @@
+     }
+     for (int k = 0; k < nz; ++k) {
+         int idx = base + k;
+-        qke_out[idx] = fminf(fmaxf(d[idx], 1.0e-3f), 150.0f);
++        // WRF 4.6.1's floor and ceiling.
++        qke_out[idx] = isfinite(d[idx]) ? fminf(fmaxf(d[idx], 1.0e-3f), 150.0f) : mynn_w30_stop(1);
+     }
+ 
+ #endif
+@@ -1392,9 +1351,11 @@
+         b[idx] = 1.0f + dtz * (kmdz[idx] + next_kmdz) * rhoinv[idx]
+             + bp * step;
+         c[idx] = -dtz * next_kmdz * rhoinv[idx];
+-        d[idx] = rp * step + qsq_in[idx];
++        if(rp<0.f) { if(qsq_in[idx]>0.f) b[idx]+=step*(-rp)/qsq_in[idx]; d[idx]=qsq_in[idx]; }
++        else d[idx]=qsq_in[idx]+step*rp;
+     }
+-    a[top] = -1.0f; b[top] = 1.0f; c[top] = 0.0f; d[top] = 0.0f;
++    a[top] = -step*rhoinv[top]*kmdz_top/dz[top];
++    b[top] = 1.f-a[top]; c[top] = 0.f; d[top] = qsq_in[top];
+     cp[base] = c[base] / b[base];
+     dp[base] = d[base] / b[base];
+     for (int k = 1; k < nz; ++k) {
+@@ -1410,7 +1371,7 @@
+     }
+     for (int k = 0; k < nz; ++k) {
+         int idx = base + k;
+-        qsq_out[idx] = fmaxf(d[idx], 1.0e-17f);
++        qsq_out[idx] = isfinite(d[idx]) ? fmaxf(d[idx], 1.0e-17f) : mynn_w30_stop(2);
+     }
+ 
+     for (int k = 0; k < nz - 1; ++k) {
+@@ -1740,90 +1701,7 @@
+         x[k] = MYNN_SUB(dpw[k], MYNN_MUL(cpw[k], x[k + 1]));
+ }
+ 
+-// module_bl_mynn.F:5137 moisture_check.  A borrow-from-below repair, not a
+-// clip: a condensate deficit is paid out of the vapour in the same layer (and
+-// warms it), a vapour deficit is paid out of the layer below weighted by the
+-// pressure-thickness ratio, and any residue left in the bottom layer is
+-// spread over every layer still holding more than 2*qvmin.  The caller hands
+-// thl to the ``th`` argument, which is what WRF does at line 5020.
+-__device__ void mynn_moisture_check_column(
+-    real delt, MynnColumn<const real> dp, MynnColumn<const real> exner,
+-    MynnColumn<real> qv, MynnColumn<real> qc, MynnColumn<real> qi,
+-    MynnColumn<real> qs, MynnColumn<real> th, MynnColumn<real> dqv,
+-    MynnColumn<real> dqc, MynnColumn<real> dqi, MynnColumn<real> dqs,
+-    MynnColumn<real> dth, int nz)
+-{
+-    // module_bl_mynn.F:5162-5164 floors.
+-    const real qvmin = 1.0e-20f, qcmin = 0.0f, qimin = 0.0f;
+-    // module_bl_mynn_common.F:85-86; xlscp is derived from (xlv+xlf).
+-    const real xlvcp = XLV / CP;
+-    const real xlscp = (XLV + 3.50e5f) / CP;
+-
+-    real dqv2 = 0.0f;
+-    for (int k = nz - 1; k >= 0; --k) {
+-        real dqc2 = mynn_max2(0.0f, MYNN_SUB(qcmin, qc[k]));
+-        real dqi2 = mynn_max2(0.0f, MYNN_SUB(qimin, qi[k]));
+-        real dqs2 = mynn_max2(0.0f, MYNN_SUB(qimin, qs[k]));
+-        real xlvcp_ex = MYNN_DIV(xlvcp, exner[k]);
+-        real xlscp_ex = MYNN_DIV(xlscp, exner[k]);
+-        dqc[k] = MYNN_ADD(dqc[k], MYNN_DIV(dqc2, delt));
+-        dqi[k] = MYNN_ADD(dqi[k], MYNN_DIV(dqi2, delt));
+-        dqs[k] = MYNN_ADD(dqs[k], MYNN_DIV(dqs2, delt));
+-        dqv[k] = MYNN_SUB(
+-            dqv[k], MYNN_DIV(MYNN_ADD(MYNN_ADD(dqc2, dqi2), dqs2), delt));
+-        dth[k] = MYNN_ADD(
+-            MYNN_ADD(dth[k], MYNN_MUL(xlvcp_ex, MYNN_DIV(dqc2, delt))),
+-            MYNN_MUL(xlscp_ex, MYNN_DIV(MYNN_ADD(dqi2, dqs2), delt)));
+-        qc[k] = MYNN_ADD(qc[k], dqc2);
+-        qi[k] = MYNN_ADD(qi[k], dqi2);
+-        qs[k] = MYNN_ADD(qs[k], dqs2);
+-        qv[k] = MYNN_SUB(MYNN_SUB(MYNN_SUB(qv[k], dqc2), dqi2), dqs2);
+-        th[k] = MYNN_ADD(
+-            MYNN_ADD(th[k], MYNN_MUL(xlvcp_ex, dqc2)),
+-            MYNN_MUL(xlscp_ex, MYNN_ADD(dqi2, dqs2)));
+-        dqv2 = mynn_max2(0.0f, MYNN_SUB(qvmin, qv[k]));
+-        dqv[k] = MYNN_ADD(dqv[k], MYNN_DIV(dqv2, delt));
+-        qv[k] = MYNN_ADD(qv[k], dqv2);
+-        if (k != 0) {
+-            real borrow = MYNN_DIV(MYNN_MUL(dqv2, dp[k]), dp[k - 1]);
+-            qv[k - 1] = MYNN_SUB(qv[k - 1], borrow);
+-            dqv[k - 1] = MYNN_SUB(dqv[k - 1], MYNN_DIV(borrow, delt));
+-        }
+-        qv[k] = mynn_max2(qv[k], qvmin);
+-        qc[k] = mynn_max2(qc[k], qcmin);
+-        qi[k] = mynn_max2(qi[k], qimin);
+-        qs[k] = mynn_max2(qs[k], qimin);
+-    }
+-    if (dqv2 > 1.0e-20f) {
+-        real total = 0.0f;
+-        for (int k = 0; k < nz; ++k)
+-            if (qv[k] > MYNN_MUL(2.0f, qvmin))
+-                total = MYNN_ADD(total, MYNN_MUL(qv[k], dp[k]));
+-        real aa = MYNN_DIV(MYNN_MUL(dqv2, dp[0]), mynn_max2(1.0e-20f, total));
+-        if (aa < 0.5f) {
+-            for (int k = 0; k < nz; ++k) {
+-                if (qv[k] > MYNN_MUL(2.0f, qvmin)) {
+-                    real dum = MYNN_MUL(aa, qv[k]);
+-                    qv[k] = MYNN_SUB(qv[k], dum);
+-                    dqv[k] = MYNN_SUB(dqv[k], MYNN_DIV(dum, delt));
+-                }
+-            }
+-        }
+-    }
+-}
+-
+-// module_bl_mynn.F:4027 mynn_tendencies with bl_mynn_cloudmix=1,
+-// bl_mynn_mixqt=0, bl_mynn_mixscalars=0, FLAG_QC/FLAG_QI true and every other
+-// species flag false.  One thread owns one column: the matrices, the
+-// tridiagonal sweeps, and the moisture-check borrow chain are all sequential
+-// in the vertical.
+-//
+-// onoff is the Fortran factor built at module_bl_mynn.F:4130-4134 from
+-// bl_mynn_edmf_mom.  It multiplies the mass flux in the u and v systems only;
+-// the thl, sqc and sqv systems take s_aw*/sd_aw* unconditionally, so
+-// onoff=0.0f does not turn the mass flux off, it turns off momentum transport
+-// by the mass flux.  The mass-flux-free lane is this same kernel launched with
+-// onoff=0.0f and an all-zero forcing, which the host gate enforces there.
++// Native column inputs use dry-air mass, dry ratios and kinematic surface fluxes.
+ extern "C" __global__
+ void mynn_tendencies_columns(
+     const real* __restrict__ dz_raw, const real* __restrict__ rho_raw,
+@@ -1847,6 +1725,7 @@
+     const real* __restrict__ sd_aw_raw, const real* __restrict__ sd_awthl_raw,
+     const real* __restrict__ sd_awqv_raw, const real* __restrict__ sd_awqc_raw,
+     const real* __restrict__ sd_awu_raw, const real* __restrict__ sd_awv_raw,
++    const real* __restrict__ ice_flux,
+     const real* __restrict__ delt_col, const real* __restrict__ psfc_col,
+     const real* __restrict__ ust_col, const real* __restrict__ wspd_col,
+     const real* __restrict__ uoce_col, const real* __restrict__ voce_col,
+@@ -1958,475 +1837,123 @@
+     const real flqv = flqv_col[column];
+     const real flqc = flqc_col[column];
+ 
+-    // ---- module_bl_mynn.F:4136-4163 diffusion "constants" ----------------
+-#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+-    // MYNN_COLUMN_MASS (correct-mode MY2): the fork's system with the layer
+-    // and interface densities, and the surface flux (flq = qfx/rho(kts))
+-    // returned to a mass flux, so the column's water, theta_l and momentum
+-    // change by what crosses the surface.
+-    real rhosfc = rho[base];
+-    dtz[base] = MYNN_DIV(delt, dz[base]);
+-    real rhoz = rho[base];
+-    rhoinv[base] = MYNN_DIV(1.0f, rho[base]);
+-    khdz[zbase] = 0.0f;
+-    kmdz[zbase] = 0.0f;
+-#elif defined(MYNN_GSD41)
+-    // Fork mynn_tendencies :2835-3108 uses DFm/DFh directly, including
+-    // surface forcing. Density still enters the separate moisture repair.
+-    real rhosfc = 1.0f;
+-    dtz[base] = MYNN_DIV(delt, dz[base]);
+-    real rhoz = rho[base];
+-    rhoinv[base] = 1.0f;
+-    // The fork's bottom row uses only the upper interface (:2968, :3112).
+-    khdz[zbase] = 0.0f;
+-    kmdz[zbase] = 0.0f;
+-#else
+-    real rhosfc = MYNN_DIV(
+-        psfc,
+-        MYNN_MUL(RD, MYNN_ADD(tk[base], MYNN_MUL(p608, qv[base]))));
+-    dtz[base] = MYNN_DIV(delt, dz[base]);
+-    real rhoz = rho[base];
+-    rhoinv[base] = MYNN_DIV(1.0f, rho[base]);
+-    khdz[zbase] = MYNN_MUL(rhoz, dfh[base]);
+-    kmdz[zbase] = MYNN_MUL(rhoz, dfm[base]);
+-#endif
+-    delp[base] = MYNN_SUB(
+-        psfc,
+-        MYNN_DIV(MYNN_ADD(MYNN_MUL(p[base + 1], dz[base]),
+-                          MYNN_MUL(p[base], dz[base + 1])),
+-                 MYNN_ADD(dz[base], dz[base + 1])));
+-    for (int k = 1; k < nz; ++k) {
+-        int idx = base + k;
+-        dtz[idx] = MYNN_DIV(delt, dz[idx]);
+-#if defined(MYNN_GSD41) && !defined(MYNN_COLUMN_MASS)
+-        rhoinv[idx] = 1.0f;
+-        khdz[zbase + k] = dfh[idx];
+-        kmdz[zbase + k] = dfm[idx];
+-#else
+-        rhoz = MYNN_DIV(
+-            MYNN_ADD(MYNN_MUL(rho[idx], dz[idx - 1]),
+-                     MYNN_MUL(rho[idx - 1], dz[idx])),
+-            MYNN_ADD(dz[idx - 1], dz[idx]));
+-        rhoz = mynn_max2(rhoz, 1.0e-4f);
+-        rhoinv[idx] = MYNN_DIV(1.0f, mynn_max2(rho[idx], 1.0e-4f));
+-        khdz[zbase + k] = MYNN_MUL(rhoz, dfh[idx]);
+-        kmdz[zbase + k] = MYNN_MUL(rhoz, dfm[idx]);
+-#endif
++    const double dt=delt;
++    const double drag=double(rho[0])*ust*ust/wspd;
++    MynnColumn<const real> fi={ice_flux ? ice_flux+column : nullptr,(size_t)ncol};
++
++    for(int k=0;k<=nz;++k){
++        if(k==0 || k==nz){
++            khdz[k]=kmdz[k]=0;
++            if(s_aw[k]!=0 || sd_aw[k]!=0 || s_awthl[k]!=0 || sd_awthl[k]!=0 ||
++               s_awqv[k]!=0 || sd_awqv[k]!=0 || s_awqc[k]!=0 || sd_awqc[k]!=0 ||
++               s_awu[k]!=0 || sd_awu[k]!=0 || s_awv[k]!=0 || sd_awv[k]!=0 ||
++               (ice_flux && fi[k]!=0)) { du[0]=mynn_w30_stop(3); return; }
++        } else {
++            real rf=(rho[k]*dz[k-1]+rho[k-1]*dz[k])/(dz[k-1]+dz[k]);
++            khdz[k]=rf*dfh[k]; kmdz[k]=rf*dfm[k];
++            if(isnan(s_aw[k])) { du[0]=s_aw[k]; return; }   // the plumes' own stop, cause and all
++            if(!(khdz[k]>=0 && kmdz[k]>=0 && s_aw[k]>=0 && sd_aw[k]<=0)){
++                du[0]=mynn_w30_stop(4); return;
++            }
++        }
+     }
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k;
+-        delp[idx] = MYNN_SUB(
+-            MYNN_DIV(MYNN_ADD(MYNN_MUL(p[idx], dz[idx - 1]),
+-                              MYNN_MUL(p[idx - 1], dz[idx])),
+-                     MYNN_ADD(dz[idx], dz[idx - 1])),
+-            MYNN_DIV(MYNN_ADD(MYNN_MUL(p[idx + 1], dz[idx]),
+-                              MYNN_MUL(p[idx], dz[idx + 1])),
+-                     MYNN_ADD(dz[idx], dz[idx + 1])));
+-    }
+-    delp[top] = delp[top - 1];
+-    // rhoz(kte+1)=rhoz(kte): rhoz still holds the top mass-level value.
+-#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+-    // The top layer's row is x(kte) = x(kte): it takes no part in the solve,
+-    // so the layer below it exchanges nothing with it.
+-    khdz[top] = 0.0f;
+-    kmdz[top] = 0.0f;
+-    khdz[zbase + nz] = 0.0f;
+-    kmdz[zbase + nz] = 0.0f;
+-#elif defined(MYNN_GSD41)
+-    khdz[zbase + nz] = dfh[top];
+-    kmdz[zbase + nz] = dfm[top];
+-#else
+-    khdz[zbase + nz] = MYNN_MUL(rhoz, dfh[top]);
+-    kmdz[zbase + nz] = MYNN_MUL(rhoz, dfm[top]);
+-#endif
+-
+-    // module_bl_mynn.F:4165-4171 mass-flux stability floors.  Inert while
+-    // s_aw is zero, but they are why khdz/kmdz cannot simply be reused from
+-    // mym_predict once DMP_mf is live.
+-#if !defined(MYNN_GSD41)
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int zk = zbase + k;
+-        khdz[zk] = mynn_max2(khdz[zk], MYNN_MUL(0.5f, s_aw[zk]));
+-        khdz[zk] = mynn_max2(
+-            khdz[zk], -MYNN_MUL(0.5f, MYNN_SUB(s_aw[zk], s_aw[zk + 1])));
+-        kmdz[zk] = mynn_max2(kmdz[zk], MYNN_MUL(0.5f, s_aw[zk]));
+-        kmdz[zk] = mynn_max2(
+-            kmdz[zk], -MYNN_MUL(0.5f, MYNN_SUB(s_aw[zk], s_aw[zk + 1])));
+-    }
+-#endif
+-
+-    // 0.5*dtz(k)*rhoinv(k) and dtz(k)*rhoinv(k) are the shared prefactors of
+-    // every mass-flux term; the surface pair is reused by all six systems.
+-    const real hdz0 = MYNN_MUL(MYNN_MUL(0.5f, dtz[base]), rhoinv[base]);
+-    const real dzinv0 = MYNN_MUL(dtz[base], rhoinv[base]);
+-
+-    // ---- module_bl_mynn.F:4176-4296 momentum -----------------------------
+-    real drag = MYNN_DIV(MYNN_MUL(rhosfc, MYNN_MUL(ust, ust)), wspd);
+-    a[base] = -MYNN_MUL(MYNN_MUL(dtz[base], kmdz[zbase]), rhoinv[base]);
+-    b[base] = MYNN_SUB(
+-        MYNN_ADD(1.0f,
+-                 MYNN_MUL(MYNN_MUL(dtz[base],
+-                                   MYNN_ADD(kmdz[zbase + 1], drag)),
+-                          rhoinv[base])),
+-        MYNN_MUL(MYNN_MUL(hdz0, s_aw[zbase + 1]), onoff));
+-    b[base] = MYNN_SUB(b[base],
+-                       MYNN_MUL(MYNN_MUL(hdz0, sd_aw[zbase + 1]), onoff));
+-    c[base] = MYNN_SUB(
+-        -MYNN_MUL(MYNN_MUL(dtz[base], kmdz[zbase + 1]), rhoinv[base]),
+-        MYNN_MUL(MYNN_MUL(hdz0, s_aw[zbase + 1]), onoff));
+-    c[base] = MYNN_SUB(c[base],
+-                       MYNN_MUL(MYNN_MUL(hdz0, sd_aw[zbase + 1]), onoff));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real hdz = MYNN_MUL(MYNN_MUL(0.5f, dtz[idx]), rhoinv[idx]);
+-        a[idx] = MYNN_ADD(
+-            -MYNN_MUL(MYNN_MUL(dtz[idx], kmdz[zk]), rhoinv[idx]),
+-            MYNN_MUL(MYNN_MUL(hdz, s_aw[zk]), onoff));
+-        a[idx] = MYNN_ADD(a[idx],
+-                          MYNN_MUL(MYNN_MUL(hdz, sd_aw[zk]), onoff));
+-        b[idx] = MYNN_ADD(
+-            MYNN_ADD(1.0f,
+-                     MYNN_MUL(MYNN_MUL(dtz[idx],
+-                                       MYNN_ADD(kmdz[zk], kmdz[zk + 1])),
+-                              rhoinv[idx])),
+-            MYNN_MUL(MYNN_MUL(hdz, MYNN_SUB(s_aw[zk], s_aw[zk + 1])), onoff));
+-        b[idx] = MYNN_ADD(
+-            b[idx],
+-            MYNN_MUL(MYNN_MUL(hdz, MYNN_SUB(sd_aw[zk], sd_aw[zk + 1])),
+-                     onoff));
+-        c[idx] = MYNN_SUB(
+-            -MYNN_MUL(MYNN_MUL(dtz[idx], kmdz[zk + 1]), rhoinv[idx]),
+-            MYNN_MUL(MYNN_MUL(hdz, s_aw[zk + 1]), onoff));
+-        c[idx] = MYNN_SUB(c[idx],
+-                          MYNN_MUL(MYNN_MUL(hdz, sd_aw[zk + 1]), onoff));
+-    }
+-    a[top] = 0.0f;
+-    b[top] = 1.0f;
+-    c[top] = 0.0f;
+-
+-    d[base] = MYNN_SUB(
+-        MYNN_ADD(u[base],
+-                 MYNN_DIV(MYNN_MUL(MYNN_MUL(dtz[base], uoce),
+-                                   MYNN_MUL(ust, ust)),
+-                          wspd)),
+-        MYNN_MUL(MYNN_MUL(dzinv0, s_awu[zbase + 1]), onoff));
+-    d[base] = MYNN_ADD(d[base],
+-                       MYNN_MUL(MYNN_MUL(dzinv0, sd_awu[zbase + 1]), onoff));
+-    d[base] = MYNN_ADD(MYNN_ADD(d[base], MYNN_MUL(sub_u[base], delt)),
+-                       MYNN_MUL(det_u[base], delt));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real dzinv = MYNN_MUL(dtz[idx], rhoinv[idx]);
+-        d[idx] = MYNN_ADD(
+-            u[idx],
+-            MYNN_MUL(MYNN_MUL(dzinv, MYNN_SUB(s_awu[zk], s_awu[zk + 1])),
+-                     onoff));
+-        d[idx] = MYNN_SUB(
+-            d[idx],
+-            MYNN_MUL(MYNN_MUL(dzinv, MYNN_SUB(sd_awu[zk], sd_awu[zk + 1])),
+-                     onoff));
+-        d[idx] = MYNN_ADD(MYNN_ADD(d[idx], MYNN_MUL(sub_u[idx], delt)),
+-                          MYNN_MUL(det_u[idx], delt));
+-    }
+-    d[top] = u[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, du + base, nz);
+-    for (int k = 0; k < nz; ++k)
+-        du[base + k] = MYNN_DIV(MYNN_SUB(du[base + k], u[base + k]), delt);
+ 
+-    d[base] = MYNN_SUB(
+-        MYNN_ADD(v[base],
+-                 MYNN_DIV(MYNN_MUL(MYNN_MUL(dtz[base], voce),
+-                                   MYNN_MUL(ust, ust)),
+-                          wspd)),
+-        MYNN_MUL(MYNN_MUL(dzinv0, s_awv[zbase + 1]), onoff));
+-    d[base] = MYNN_ADD(d[base],
+-                       MYNN_MUL(MYNN_MUL(dzinv0, sd_awv[zbase + 1]), onoff));
+-    d[base] = MYNN_ADD(MYNN_ADD(d[base], MYNN_MUL(sub_v[base], delt)),
+-                       MYNN_MUL(det_v[base], delt));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real dzinv = MYNN_MUL(dtz[idx], rhoinv[idx]);
+-        d[idx] = MYNN_ADD(
+-            v[idx],
+-            MYNN_MUL(MYNN_MUL(dzinv, MYNN_SUB(s_awv[zk], s_awv[zk + 1])),
+-                     onoff));
+-        d[idx] = MYNN_SUB(
+-            d[idx],
+-            MYNN_MUL(MYNN_MUL(dzinv, MYNN_SUB(sd_awv[zk], sd_awv[zk + 1])),
+-                     onoff));
+-        d[idx] = MYNN_ADD(MYNN_ADD(d[idx], MYNN_MUL(sub_v[idx], delt)),
+-                          MYNN_MUL(det_v[idx], delt));
+-    }
+-    d[top] = v[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, dv + base, nz);
+-    for (int k = 0; k < nz; ++k)
+-        dv[base + k] = MYNN_DIV(MYNN_SUB(dv[base + k], v[base + k]), delt);
++    // Explicit plume exchange and local phase reactions at fixed theta_l.
++    for(int k=0;k<nz;++k){
++        double w=dt/(double(rho[k])*dz[k]);
+ 
+-    // ---- module_bl_mynn.F:4318-4335 shared heat/moisture matrix ----------
+-    a[base] = -MYNN_MUL(MYNN_MUL(dtz[base], khdz[zbase]), rhoinv[base]);
+-    b[base] = MYNN_SUB(
+-        MYNN_ADD(1.0f,
+-                 MYNN_MUL(MYNN_MUL(dtz[base],
+-                                   MYNN_ADD(khdz[zbase + 1], khdz[zbase])),
+-                          rhoinv[base])),
+-        MYNN_MUL(hdz0, s_aw[zbase + 1]));
+-    b[base] = MYNN_SUB(b[base], MYNN_MUL(hdz0, sd_aw[zbase + 1]));
+-    c[base] = MYNN_SUB(
+-        -MYNN_MUL(MYNN_MUL(dtz[base], khdz[zbase + 1]), rhoinv[base]),
+-        MYNN_MUL(hdz0, s_aw[zbase + 1]));
+-    c[base] = MYNN_SUB(c[base], MYNN_MUL(hdz0, sd_aw[zbase + 1]));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real hdz = MYNN_MUL(MYNN_MUL(0.5f, dtz[idx]), rhoinv[idx]);
+-        a[idx] = MYNN_ADD(
+-            -MYNN_MUL(MYNN_MUL(dtz[idx], khdz[zk]), rhoinv[idx]),
+-            MYNN_MUL(hdz, s_aw[zk]));
+-        a[idx] = MYNN_ADD(a[idx], MYNN_MUL(hdz, sd_aw[zk]));
+-        b[idx] = MYNN_ADD(
+-            MYNN_ADD(1.0f,
+-                     MYNN_MUL(MYNN_MUL(dtz[idx],
+-                                       MYNN_ADD(khdz[zk], khdz[zk + 1])),
+-                              rhoinv[idx])),
+-            MYNN_MUL(hdz, MYNN_SUB(s_aw[zk], s_aw[zk + 1])));
+-        b[idx] = MYNN_ADD(b[idx],
+-                          MYNN_MUL(hdz, MYNN_SUB(sd_aw[zk], sd_aw[zk + 1])));
+-        c[idx] = MYNN_SUB(
+-            -MYNN_MUL(MYNN_MUL(dtz[idx], khdz[zk + 1]), rhoinv[idx]),
+-            MYNN_MUL(hdz, s_aw[zk + 1]));
+-        c[idx] = MYNN_SUB(c[idx], MYNN_MUL(hdz, sd_aw[zk + 1]));
+-    }
+-    a[top] = 0.0f;
+-    b[top] = 1.0f;
+-    c[top] = 0.0f;
+-
+-    // ---- module_bl_mynn.F:4298-4372 liquid-water potential temperature ---
+-    d[base] = MYNN_ADD(
+-        MYNN_ADD(thl_in[base],
+-                 MYNN_MUL(MYNN_MUL(MYNN_MUL(dtz[base], rhosfc), flt),
+-                          rhoinv[base])),
+-        MYNN_MUL(tcd[base], delt));
+-    d[base] = MYNN_SUB(
+-        MYNN_SUB(d[base], MYNN_MUL(dzinv0, s_awthl[zbase + 1])),
+-        MYNN_MUL(dzinv0, sd_awthl[zbase + 1]));
+-    d[base] = MYNN_ADD(
+-        MYNN_ADD(MYNN_ADD(d[base], MYNN_MUL(diss_heat[base], delt)),
+-                 MYNN_MUL(sub_thl[base], delt)),
+-        MYNN_MUL(det_thl[base], delt));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real dzinv = MYNN_MUL(dtz[idx], rhoinv[idx]);
+-        d[idx] = MYNN_ADD(thl_in[idx], MYNN_MUL(tcd[idx], delt));
+-        d[idx] = MYNN_ADD(
+-            d[idx],
+-            MYNN_MUL(dzinv, MYNN_SUB(s_awthl[zk], s_awthl[zk + 1])));
+-        d[idx] = MYNN_ADD(
+-            d[idx],
+-            MYNN_MUL(dzinv, MYNN_SUB(sd_awthl[zk], sd_awthl[zk + 1])));
+-        d[idx] = MYNN_ADD(
+-            MYNN_ADD(MYNN_ADD(d[idx], MYNN_MUL(diss_heat[idx], delt)),
+-                     MYNN_MUL(sub_thl[idx], delt)),
+-            MYNN_MUL(det_thl[idx], delt));
+-    }
+-    d[top] = thl_in[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, thl + base, nz);
+-
+-    // ---- module_bl_mynn.F:4432-4489 cloud water --------------------------
+-    d[base] = MYNN_ADD(
+-        MYNN_ADD(sqc[base],
+-                 MYNN_MUL(MYNN_MUL(MYNN_MUL(dtz[base], rhosfc), flqc),
+-                          rhoinv[base])),
+-        MYNN_MUL(qcd[base], delt));
+-    d[base] = MYNN_SUB(
+-        MYNN_SUB(d[base], MYNN_MUL(dzinv0, s_awqc[zbase + 1])),
+-        MYNN_MUL(dzinv0, sd_awqc[zbase + 1]));
+-    d[base] = MYNN_ADD(d[base], MYNN_MUL(det_sqc[base], delt));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real dzinv = MYNN_MUL(dtz[idx], rhoinv[idx]);
+-        d[idx] = MYNN_ADD(sqc[idx], MYNN_MUL(qcd[idx], delt));
+-        d[idx] = MYNN_ADD(
+-            d[idx], MYNN_MUL(dzinv, MYNN_SUB(s_awqc[zk], s_awqc[zk + 1])));
+-        d[idx] = MYNN_ADD(
+-            d[idx], MYNN_MUL(dzinv, MYNN_SUB(sd_awqc[zk], sd_awqc[zk + 1])));
+-        d[idx] = MYNN_ADD(d[idx], MYNN_MUL(det_sqc[idx], delt));
+-    }
+-    d[top] = sqc[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, sqc2 + base, nz);
+-
+-    // ---- module_bl_mynn.F:4491-4553 water vapour -------------------------
+-    // module_bl_mynn.F:4514-4518 limits an unreasonably large *negative*
+-    // surface moisture flux.  For any positive sqv(kts) the MIN collapses to
+-    // 0.0, so a downward flux is not limited but deleted.
+-    real qvflux = flqv;
+-#if !defined(MYNN_GSD41)
+-    if (qvflux < 0.0f) {
+-        qvflux = mynn_max2(
+-            qvflux,
+-            MYNN_DIV(
+-                mynn_min2(MYNN_SUB(MYNN_MUL(0.9f, sqv[base]), 1.0e-8f), 0.0f),
+-                dtz[base]));
+-    }
+-#else
+-    // MYNN_GSD41 (bl_mynn_version = "gsd_41"): the GSD MYNN v4.1 vapour
+-    // equation adds dtz*flqv with whatever sign it has (NOAA-EMC WRF 3.9
+-    // module_bl_mynn.F:4408 flqv = qfx/rho, :3114), so dew and frost take
+-    // their water from the lowest layer, as the land model's negative QFX
+-    // says they do.
+-#endif
+-    d[base] = MYNN_ADD(
+-        MYNN_ADD(sqv[base],
+-                 MYNN_MUL(MYNN_MUL(MYNN_MUL(dtz[base], rhosfc), qvflux),
+-                          rhoinv[base])),
+-        MYNN_MUL(qcd[base], delt));
+-    d[base] = MYNN_SUB(
+-        MYNN_SUB(d[base], MYNN_MUL(dzinv0, s_awqv[zbase + 1])),
+-        MYNN_MUL(dzinv0, sd_awqv[zbase + 1]));
+-    d[base] = MYNN_ADD(MYNN_ADD(d[base], MYNN_MUL(sub_sqv[base], delt)),
+-                       MYNN_MUL(det_sqv[base], delt));
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        real dzinv = MYNN_MUL(dtz[idx], rhoinv[idx]);
+-        d[idx] = MYNN_ADD(sqv[idx], MYNN_MUL(qcd[idx], delt));
+-        d[idx] = MYNN_ADD(
+-            d[idx], MYNN_MUL(dzinv, MYNN_SUB(s_awqv[zk], s_awqv[zk + 1])));
+-        d[idx] = MYNN_ADD(
+-            d[idx], MYNN_MUL(dzinv, MYNN_SUB(sd_awqv[zk], sd_awqv[zk + 1])));
+-        d[idx] = MYNN_ADD(MYNN_ADD(d[idx], MYNN_MUL(sub_sqv[idx], delt)),
+-                          MYNN_MUL(det_sqv[idx], delt));
+-    }
+-    d[top] = sqv[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, sqv2 + base, nz);
+-
+-    // ---- module_bl_mynn.F:4566-4611 cloud ice: pure diffusion ------------
+-    a[base] = -MYNN_MUL(MYNN_MUL(dtz[base], khdz[zbase]), rhoinv[base]);
+-    b[base] = MYNN_ADD(
+-        1.0f,
+-        MYNN_MUL(MYNN_MUL(dtz[base], MYNN_ADD(khdz[zbase + 1], khdz[zbase])),
+-                 rhoinv[base]));
+-    c[base] = -MYNN_MUL(MYNN_MUL(dtz[base], khdz[zbase + 1]), rhoinv[base]);
+-    d[base] = sqi[base];
+-    for (int k = 1; k < nz - 1; ++k) {
+-        int idx = base + k, zk = zbase + k;
+-        a[idx] = -MYNN_MUL(MYNN_MUL(dtz[idx], khdz[zk]), rhoinv[idx]);
+-        b[idx] = MYNN_ADD(
+-            1.0f,
+-            MYNN_MUL(MYNN_MUL(dtz[idx], MYNN_ADD(khdz[zk], khdz[zk + 1])),
+-                     rhoinv[idx]));
+-        c[idx] = -MYNN_MUL(MYNN_MUL(dtz[idx], khdz[zk + 1]), rhoinv[idx]);
+-        d[idx] = sqi[idx];
+-    }
+-    a[top] = 0.0f;
+-    b[top] = 1.0f;
+-    c[top] = 0.0f;
+-    d[top] = sqi[top];
+-    mynn_tridiag2_column(a + base, b + base, c + base, d + base,
+-                         cpw + base, dpw + base, sqi2 + base, nz);
+-    // Snow mixing is hard-disabled at module_bl_mynn.F:4618.
+-    for (int k = 0; k < nz; ++k) sqs2[base + k] = sqs[base + k];
++        double v0=sqv[k]+dt*(sub_sqv[k]+det_sqv[k]+qcd[k])
++            +w*((k?0.:double(rho[0])*flqv)
++                +double(s_awqv[k])-s_awqv[k+1]+sd_awqv[k]-sd_awqv[k+1]);
+ 
+-    // ---- module_bl_mynn.F:4931-4993 species tendencies -------------------
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        dqv[idx] = MYNN_DIV(MYNN_SUB(sqv2[idx], sqv[idx]), delt);
+-        dqc[idx] = MYNN_DIV(MYNN_SUB(sqc2[idx], sqc[idx]), delt);
+-        dqi[idx] = MYNN_DIV(MYNN_SUB(sqi2[idx], sqi[idx]), delt);
+-        dqs[idx] = 0.0f;
+-        // module_bl_mynn.F:4173 zeroes dth so moisture_check can accumulate
+-        // into it; the theta block below then overwrites it, but the repair's
+-        // mutation of thl, sqc2, and sqi2 still reaches the answer.  That
+-        // asymmetry is WRF's, not a transcription slip.
+-        dth[idx] = 0.0f;
+-    }
+-#if defined(MYNN_FILL_HEAT_ONCE)
+-    // Correct-mode MY3 (RunConfig.mynn_fill_heat_once; NCAR/MYNN-EDMF
+-    // e4476911, v6.1.0): theta from the mixed thl and the mixed condensate
+-    // BEFORE the repair, which then adds the latent heat of its own fill to
+-    // dth, once.  WRF 4.6.1 builds theta AFTER the repair, from thl (to which
+-    // the repair, handed thl as its ``th``, has added that heat) and from the
+-    // filled condensate (which carries it again): every fill heated its layer
+-    // twice.  The fork's defect form never calls the repair and keeps its own
+-    // theta below.
+-#if defined(MYNN_GSD41)
+-    if (!old_cloud_tendencies)
+-#endif
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        dth[idx] = MYNN_DIV(
+-            MYNN_SUB(
+-                MYNN_ADD(
+-                    MYNN_ADD(thl[idx],
+-                             MYNN_MUL(MYNN_DIV(xlvcp, exner[idx]),
+-                                      sqc2[idx])),
+-                    MYNN_MUL(MYNN_DIV(xlscp, exner[idx]), sqi2[idx])),
+-                th[idx]),
+-            delt);
+-    }
+-#endif
+-#if defined(MYNN_GSD41)
+-    if (!old_cloud_tendencies) {
+-#endif
+-    mynn_moisture_check_column(
+-        delt, delp + base, exner + base, sqv2 + base, sqc2 + base,
+-        sqi2 + base, sqs2 + base, thl + base, dqv + base, dqc + base,
+-        dqi + base, dqs + base, dth + base, nz);
+-#if defined(MYNN_GSD41)
++        double l0=sqc[k]+dt*det_sqc[k]+w*((k?0.:double(rho[0])*flqc)
++                +double(s_awqc[k])-s_awqc[k+1]+sd_awqc[k]-sd_awqc[k+1]);
++
++        double i0=sqi[k]+(ice_flux?w*(double(fi[k])-fi[k+1]):0.);
++        double total=v0+l0+i0;
++
++        if(!(total>=0 && isfinite(total))) { du[0]=mynn_w30_stop(5); return; }
++
++        // KKT multiplier for min ||b-b0||^2, sum b=total, b>=0.
++        double low=fmin(v0,fmin(l0,i0)), high=fmax(v0,fmax(l0,i0));
++        double mu=fmax(0.,fmax(-low*.5,high-total));
++
++        sqv2[k]=real(fmax(0.,v0-mu));
++        sqc2[k]=real(fmax(0.,l0-mu));
++        sqi2[k]=real(fmax(0.,i0-mu));
+     }
+-    // Fork :3404, :3417 and :3449: convert the updated specific humidity
+-    // with updated vapour, then subtract the actual original mixing ratio.
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-#if defined(MYNN_COLUMN_MASS)
+-        // MYNN_COLUMN_MASS (correct-mode MY2): the solve moves rho*sqx at
+-        // fixed rho, and rho/rho_dry is 1/(1 - sqv) of the state it started
+-        // from, so that factor (WRF 4.6.1's own wrapper, :587-607) turns the
+-        // moved mass into the dry-mass rate; the updated vapour's does not.
+-        if (!old_cloud_tendencies) {
+-            real dry = MYNN_DIV(1.0f, MYNN_SUB(1.0f, sqv[idx]));
+-            dqv[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqv2[idx], sqv[idx]), delt), dry);
+-            dqc[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqc2[idx], sqc[idx]), delt), dry);
+-            dqi[idx] = MYNN_MUL(MYNN_DIV(MYNN_SUB(sqi2[idx], sqi[idx]), delt), dry);
+-            continue;
+-        }
+-#endif
+-        real denominator = MYNN_SUB(1.0f, sqv2[idx]);
+-        if (denominator == 0.0f) {
+-            // The source divides by zero at all-vapour specific humidity.
+-            // Defined fallback: keep the original three mixing ratios.
+-            dqv[idx] = 0.0f; dqc[idx] = 0.0f; dqi[idx] = 0.0f;
+-        } else {
+-            dqv[idx] = MYNN_DIV(MYNN_SUB(MYNN_DIV(sqv2[idx], denominator), qv[idx]), delt);
+-            dqc[idx] = MYNN_DIV(MYNN_SUB(MYNN_DIV(sqc2[idx], denominator), qc_original[idx]), delt);
+-            dqi[idx] = MYNN_DIV(MYNN_SUB(MYNN_DIV(sqi2[idx], denominator), qi_original[idx]), delt);
+-            if (old_cloud_tendencies) {
+-                // Fork :3418-3421 and :3450-3453, a defined water-creating
+-                // clip. Only the explicit source-defect option takes it.
+-                if (MYNN_ADD(MYNN_MUL(dqc[idx], delt), qc_original[idx]) < 0.0f)
+-                    dqc[idx] = MYNN_DIV(-qc_original[idx], delt);
+-                if (MYNN_ADD(MYNN_MUL(dqi[idx], delt), qi_original[idx]) < 0.0f)
+-                    dqi[idx] = MYNN_DIV(-qi_original[idx], delt);
++
++    MynnColumn<const real> x0[]={u,v,thl_in,sqv,sqc,sqi};
++    MynnColumn<real> x[]={du,dv,thl,sqv2,sqc2,sqi2};
++    MynnColumn<const real> pup[]={s_awu,s_awv,s_awthl};
++    MynnColumn<const real> pdn[]={sd_awu,sd_awv,sd_awthl};
++    MynnColumn<const real> sub[]={sub_u,sub_v,sub_thl};
++    MynnColumn<const real> det[]={det_u,det_v,det_thl};
++
++    for(int j=0;j<6;++j){
++        bool mom=j<2, heat=j==2;
++        auto K=mom?kmdz:khdz;
++        double g=mom?onoff:1.;
++
++        for(int k=0;k<nz;++k){
++            int h=k+1;
++            double mass=double(rho[k])*dz[k];
++            double w=dt/(mass*(heat?exner[k]:1.));
++            double l=1.,r=1.;
++
++            if(heat && k)
++                l=(double(exner[k])*dz[k-1]+double(exner[k-1])*dz[k])
++                    /(dz[k-1]+dz[k]);
++
++            if(heat && h<nz)
++                r=(double(exner[k])*dz[h]+double(exner[h])*dz[k])
++                    /(dz[h]+dz[k]);
++
++            double A=w*l*(K[k]-g*sd_aw[k]);
++            double B=w*(l*(K[k]+g*s_aw[k])+r*(K[h]-g*sd_aw[h]));
++            double R=w*r*(K[h]+g*s_aw[h]);
++
++            if(mom && !k) B+=w*drag;
++
++            a[k]=real(-A);
++            b[k]=real(1.+B);
++            c[k]=real(-R);
++
++            if(j>=3){
++                d[k]=x[j][k];
++                continue;
+             }
++
++            // Solve increments for momentum and liquid potential temperature.
++            double y=x0[j][k], rhs=dt*(sub[j][k]+det[j][k]);
++
++            if(heat) rhs+=dt*(tcd[k]+diss_heat[k]);
++
++            if(!k) rhs+=w*(heat?double(rho[0])*exner[0]*flt:
++                                      drag*((j==0?uoce:voce)-y));
++
++            if(k) rhs+=A*(x0[j][k-1]-y);
++            if(h<nz) rhs+=R*(x0[j][h]-y);
++
++            double fl=double(pup[j][k])+pdn[j][k]-y*(double(s_aw[k])+sd_aw[k]);
++            double fr=double(pup[j][h])+pdn[j][h]-y*(double(s_aw[h])+sd_aw[h]);
++
++            d[k]=real(rhs+w*g*(l*fl-r*fr));
+         }
+-    }
+-#endif
+ 
+-    // ---- module_bl_mynn.F:5024-5031 ozone --------------------------------
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        dozone[idx] = 0.0f;
+-        if (MYNN_ADD(MYNN_MUL(dozone[idx], delt), ozone[idx]) < 0.0f)
+-            dozone[idx] = MYNN_DIV(-MYNN_MUL(ozone[idx], 0.99f), delt);
++        mynn_tridiag2_column(a,b,c,d,cpw,dpw,x[j],nz);
+     }
+ 
+-#if defined(MYNN_GSD41)
+-    // Fork :3487-3497 under the explicit defect form; conserving heat otherwise.
+-#if defined(MYNN_FILL_HEAT_ONCE)
+-    // MY3: the conserving form was written before the repair, above.
+-    if (old_cloud_tendencies)
+-#endif
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        dth[idx] = MYNN_DIV(
+-            MYNN_SUB(
+-                MYNN_ADD(
+-                    MYNN_ADD(thl[idx],
+-                             MYNN_MUL(MYNN_DIV(xlvcp, exner[idx]),
+-                                      old_cloud_tendencies ? sqc[idx] : sqc2[idx])),
+-                    MYNN_MUL(MYNN_DIV(xlscp, exner[idx]),
+-                             old_cloud_tendencies ? sqi[idx] : sqi2[idx])),
+-                th[idx]),
+-            delt);
+-    }
+-#elif !defined(MYNN_FILL_HEAT_ONCE)
+-    // ---- module_bl_mynn.F:5033-5046 theta --------------------------------
+-    // (Under MY3 it was written before the repair, above.)
+-    for (int k = 0; k < nz; ++k) {
+-        int idx = base + k;
+-        dth[idx] = MYNN_DIV(
+-            MYNN_SUB(
+-                MYNN_ADD(
+-                    MYNN_ADD(thl[idx],
+-                             MYNN_MUL(MYNN_DIV(xlvcp, exner[idx]),
+-                                      sqc2[idx])),
+-                    MYNN_MUL(MYNN_DIV(xlscp, exner[idx]), sqi2[idx])),
+-                th[idx]),
+-            delt);
++    for(int k=0;k<nz;++k){
++        du[k]/=delt;
++        dv[k]/=delt;
++        dqv[k]=(sqv2[k]-sqv[k])/delt;
++        dqc[k]=(sqc2[k]-sqc[k])/delt;
++        dqi[k]=(sqi2[k]-sqi[k])/delt;
++        dqs[k]=dozone[k]=0;
++        dth[k]=thl[k]/delt+(xlvcp*dqc[k]+xlscp*dqi[k])/exner[k];
++        thl[k]+=thl_in[k];
+     }
+-#endif
+ }
+ 
+ // ===========================================================================
+@@ -3820,46 +3347,38 @@
+                     MYNN_ADD(dz_k1, dz_k));
+ }
+ 
+-// module_bl_mynn.F:6827-6884 condensation_edmf.  qc is intent(inout): the
+-// plume carries its condensate up as the first guess.
+-__device__ void mynn_condensation_edmf(
++// Returns ice. qc_io is total suspended condensate for the plume PDF.
++__device__ real mynn_condensation_edmf(
+     real qt, real thl, real p, real zagl, real* qc_io, real* thv_o)
+ {
+-    const real xlvcp = XLV / CP;
+-    const real rcp = RD / CP;
+-    const real rvovrd = RV / RD;
+-    real qc = *qc_io;
+-    real exn = mynn_powf(MYNN_DIV(p, 100000.0f), rcp);
+-    for (int it = 0; it < 50; ++it) {
+-        real t = MYNN_ADD(MYNN_MUL(exn, thl), MYNN_MUL(xlvcp, qc));
+-#if defined(MYNN_GSD41)
+-        real qs = mynn_gsd41_qsat_blend(t, p);
+-#else
+-        real qs = mynn_qsat_blend_rn(t, p);
+-#endif
+-        real qcold = qc;
+-        qc = MYNN_ADD(MYNN_MUL(0.5f, qc),
+-                      MYNN_MUL(0.5f, mynn_max2(MYNN_SUB(qt, qs), 0.0f)));
+-#if defined(MYNN_GSD41)
+-        // NOAA-EMC WRF 3.9 module_bl_mynn.F:5954, :5960-5968.
+-        if (fabsf(MYNN_SUB(qc, qcold)) < 2.0e-5f) break;
+-#else
+-        if (fabsf(MYNN_SUB(qc, qcold)) < 1.0e-6f) break;
+-#endif
+-    }
+-    real t = MYNN_ADD(MYNN_MUL(exn, thl), MYNN_MUL(xlvcp, qc));
+-#if defined(MYNN_GSD41)
+-    real qs = mynn_gsd41_qsat_blend(t, p);
+-#else
+-    real qs = mynn_qsat_blend_rn(t, p);
+-#endif
+-    qc = mynn_max2(MYNN_SUB(qt, qs), 0.0f);
+-    if (zagl < 100.0f) qc = 0.0f;
+-    *qc_io = qc;
+-    *thv_o = MYNN_MUL(
+-        MYNN_ADD(thl, MYNN_MUL(xlvcp, qc)),
+-        MYNN_SUB(MYNN_ADD(1.0f, MYNN_MUL(qt, MYNN_SUB(rvovrd, 1.0f))),
+-                 MYNN_MUL(rvovrd, qc)));
++    const double pi=pow(double(p)/100000.,double(RD)/CP);
++    const double t0=pi*thl, tf=273.16, lv=XLV, ls=lv+350000.;
++    if (!(qt>=0 && isfinite(qt) && p>0 && isfinite(p) &&
++          t0>0 && isfinite(t0))) {
++        *qc_io=*thv_o=mynn_w30_stop(6); return mynn_w30_stop(6);
++    }
++
++    // Equilibrium phase partition at fixed moist enthalpy.
++    double lo=0, hi=qt, x=0, t=t0, ice=0;
++
++    for(int j=0;j<=48;++j){
++        double tl=t0+lv*x/CP, ti=t0+ls*x/CP;
++        if(ti<=tf){t=ti; ice=x;}
++        else if(tl>=tf){t=tl; ice=0;}
++        else {t=tf; ice=(CP*(tf-t0)-lv*x)/(ls-lv);}
++
++        double v=double(qt)-x;
++        double e=p*v/(double(RD)/RV+v);
++        double es=611.2*exp(((t<tf?ls:lv)/RV)*(1./tf-1./t));
++
++        if((j==0 && e<=es) || j==48) break;
++        if(e>es) lo=x; else hi=x;
++        x=(lo+hi)*0.5;
++    }
++
++    *qc_io=real(x);
++    *thv_o=real((t/pi)*(1.+double(RV)/RD*(qt-x))/(1.+qt));
++    return real(ice);
+ }
+ #if defined(MYNN_GSD41)
+ // Leaf probe for the fork's condensation_edmf (:5933-5981).  The plume
+@@ -3906,7 +3425,7 @@
+     real* __restrict__ s_aw_o_raw, real* __restrict__ s_awthl_o_raw,
+     real* __restrict__ s_awqt_o_raw, real* __restrict__ s_awqv_o_raw,
+     real* __restrict__ s_awqc_o_raw, real* __restrict__ s_awu_o_raw,
+-    real* __restrict__ s_awv_o_raw, real* __restrict__ maxwidth_o,
++    real* __restrict__ s_awv_o_raw, real* __restrict__ ice_o, real* __restrict__ maxwidth_o,
+     int* __restrict__ ktop_o, real* __restrict__ ztop_o,
+     real* __restrict__ maxmf_o, real* __restrict__ plume_scratch_raw,
+ #ifdef MYNN_EXPORT_PLUME_EDGE
+@@ -3966,6 +3485,7 @@
+     MynnColumn<real> s_awqc_o = {s_awqc_o_raw + column, (size_t)ncol};
+     MynnColumn<real> s_awu_o = {s_awu_o_raw + column, (size_t)ncol};
+     MynnColumn<real> s_awv_o = {s_awv_o_raw + column, (size_t)ncol};
++    MynnColumn<real> fi = {ice_o + column, (size_t)ncol};
+     MynnColumn<real> plume_scratch = {plume_scratch_raw + column, (size_t)ncol};
+     MynnColumn<real> work_scratch = {work_scratch_raw + column, (size_t)ncol};
+     const int nup = MYNN_DMP_NUP;
+@@ -3976,7 +3496,7 @@
+         + 0;
+     MynnColumn<real> up_w = plume;
+     MynnColumn<real> up_thl = plume + (size_t)nup * (nz + 1);
+-    MynnColumn<real> up_thv = plume + (size_t)2 * nup * (nz + 1);
++    MynnColumn<real> plume_ice = plume + (size_t)2 * nup * (nz + 1);
+     MynnColumn<real> up_qt = plume + (size_t)3 * nup * (nz + 1);
+     MynnColumn<real> up_qc = plume + (size_t)4 * nup * (nz + 1);
+     MynnColumn<real> up_a = plume + (size_t)5 * nup * (nz + 1);
+@@ -4023,6 +3543,7 @@
+         for (int i = 0; i < nup; ++i) ent[(size_t)i * nz + k] = 0.001f;
+     }
+     for (int k = 0; k <= nz; ++k) {
++        fi[k] = 0.f;
+         s_aw_o[ibase + k] = 0.0f;
+         s_awthl_o[ibase + k] = 0.0f;
+         s_awqt_o[ibase + k] = 0.0f;
+@@ -4032,7 +3553,7 @@
+         s_awv_o[ibase + k] = 0.0f;
+         for (int i = 0; i < nup; ++i) {
+             size_t s = (size_t)i * (nz + 1) + k;
+-            up_w[s] = 0.0f; up_thl[s] = 0.0f; up_thv[s] = 0.0f;
++            up_w[s] = 0.0f; up_thl[s] = 0.0f; plume_ice[s] = 0.0f;
+             up_qt[s] = 0.0f; up_qc[s] = 0.0f; up_a[s] = 0.0f;
+             up_u[s] = 0.0f; up_v[s] = 0.0f;
+         }
+@@ -4066,10 +3587,8 @@
+ #endif
+     }
+ #if defined(MYNN_GSD41)
+-    // Fork :5284-5293 uses svp1, not the full surface virtual heat flux.
+     maxw = mynn_max2(0.0f, MYNN_SUB(maxw, 0.5f));
+     real psig_w = mynn_max2(0.0f, MYNN_SUB(1.0f, MYNN_DIV(maxw, 0.5f)));
+-    fltv = MYNN_ADD(flt, MYNN_MUL(0.6112f, flq));
+ #else
+     maxw = mynn_max2(0.0f, MYNN_SUB(maxw, 1.0f));
+     real psig_w = mynn_max2(0.0f, MYNN_SUB(1.0f, maxw));
+@@ -4261,14 +3780,17 @@
+             up_qc[s] = 0.0f;
+             real exc_heat = MYNN_DIV(
+                 MYNN_MUL(MYNN_MUL(exc_fac, up_w[s]), sigma_th), sigma_w);
+-            up_thv[s] = MYNN_ADD(mynn_up(thv[base], thv[base + 1],
+-                                         dz[base], dz[base + 1]), exc_heat);
+             up_thl[s] = MYNN_ADD(mynn_up(thl[base], thl[base + 1],
+                                          dz[base], dz[base + 1]), exc_heat);
+             real exc_moist = MYNN_DIV(
+                 MYNN_MUL(MYNN_MUL(exc_fac, up_w[s]), sigma_qt), sigma_w);
+             up_qt[s] = MYNN_ADD(mynn_up(qt[base], qt[base + 1],
+                                         dz[base], dz[base + 1]), exc_moist);
++            real tv;
++            plume_ice[s] = mynn_condensation_edmf(up_qt[s],up_thl[s],
++                mynn_up(p[0],p[1],dz[0],dz[1]),zw[1],&up_qc[s],&tv);
++            if(!isfinite(tv)) { s_aw_o[1]=mynn_w30_stop(6); return; }
++            if(up_a[s]>0 && up_w[s]>0 && ktop==0) ktop=1;
+         }
+ 
+         for (int k = 0; k < nz - 1; ++k)
+@@ -4283,7 +3805,6 @@
+         for (int i = 0; i < nup; ++i) {
+ #if defined(MYNN_GSD41)
+             if (i >= (int)nup2) break;
+-            int overshoot = 0;
+ #endif
+             real plume_qc = 0.0f;
+             real len = MYNN_ADD(minwidth, MYNN_MUL(dl, (real)i));
+@@ -4308,8 +3829,7 @@
+                     e = MYNN_ADD(e, MYNN_MUL(
+                         MYNN_SUB(zw[zbase + k], ramp), 5.0e-6f));
+                 e = MYNN_MUL(e, MYNN_SUB(1.0f, rstoch[base + k]));
+-                e = mynn_min2(e, MYNN_DIV(0.9f, MYNN_SUB(
+-                    zw[zbase + k + 1], zw[zbase + k])));
++                if (!(e>=0 && isfinite(e))) { s_aw_o[1]=mynn_w30_stop(7); return; }
+                 ent[ebase + k] = e;
+ 
+                 // pgfac is 0, so the pressure-gradient term is an exact zero;
+@@ -4322,12 +3842,11 @@
+                                   dz[base + k], dz[base + k + 1]);
+                 real vkm1 = mynn_up(v[base + k - 1], v[base + k],
+                                     dz[base + k - 1], dz[base + k]);
+-                real ent_exp = MYNN_MUL(e, MYNN_SUB(zw[zbase + k + 1],
+-                                                    zw[zbase + k]));
++                real ent_exp = -expm1f(-e*(zw[k+1]-zw[k]));
+ #if defined(MYNN_GSD41)
+                 real ent_exm = ent_exp;
+ #else
+-                real ent_exm = MYNN_MUL(ent_exp, 0.3333f);
++                real ent_exm = -expm1f(-e*(zw[k+1]-zw[k])/3.f);
+ #endif
+                 real qtn = MYNN_ADD(
+                     MYNN_MUL(up_qt[pbase + k - 1], MYNN_SUB(1.0f, ent_exp)),
+@@ -4347,57 +3866,25 @@
+                 real pk = mynn_up(p[base + k], p[base + k + 1],
+                                   dz[base + k], dz[base + k + 1]);
+                 real thvn;
+-                mynn_condensation_edmf(qtn, thln, pk, zw[zbase + k + 1],
++                real ice = mynn_condensation_edmf(qtn, thln, pk, zw[k+1],
+                                       &plume_qc, &thvn);
++                if (!isfinite(thvn)) { s_aw_o[1]=mynn_w30_stop(6); return; }
+                 real thvk = mynn_up(thv[base + k], thv[base + k + 1],
+                                     dz[base + k], dz[base + k + 1]);
+                 real buoyancy = MYNN_MUL(grav,
+                                          MYNN_SUB(MYNN_DIV(thvn, thvk), 1.0f));
+                 real bcoeff = buoyancy > 0.0f ? 0.15f : 0.2f;
+-                real previous = up_w[pbase + k - 1];
+-                real step = mynn_min2(MYNN_SUB(zw[zbase + k],
+-                                              zw[zbase + k - 1]), 250.0f);
+-                real divisor = previous < 0.2f
+-                    ? mynn_max2(previous, 0.2f) : previous;
+-                real wn = MYNN_ADD(previous, MYNN_MUL(MYNN_ADD(
+-                    MYNN_MUL(MYNN_MUL(-2.0f, e), previous),
+-                    MYNN_DIV(MYNN_MUL(bcoeff, buoyancy), divisor)), step));
+-                real limit = mynn_min2(MYNN_DIV(MYNN_MUL(1.25f, MYNN_SUB(
+-                    zw[zbase + k], zw[zbase + k - 1])), 200.0f), 2.0f);
+-                if (wn > MYNN_ADD(previous, limit))
+-                    wn = MYNN_ADD(previous, limit);
+-                if (wn < MYNN_SUB(previous, limit))
+-                    wn = MYNN_SUB(previous, limit);
+-                wn = mynn_min2(mynn_max2(wn, 0.0f), 3.0f);
+-#if defined(MYNN_GSD41)
+-                // Fork :5547-5565 permits one layer of energetic overshoot.
+-                if (fltv2 > 0.05f && wn <= 0.0f && overshoot == 0) {
+-                    overshoot = 1;
+-                    real thvkm1 = mynn_up(thv[base + k - 1], thv[base + k],
+-                                         dz[base + k - 1], dz[base + k]);
+-                    if (MYNN_SUB(thvk, thvkm1) > 0.0f) {
+-                        real bvf = sqrtf(MYNN_DIV(
+-                            MYNN_MUL(gtr, MYNN_SUB(thvk, thvkm1)), dz[base + k]));
+-                        real frz = MYNN_DIV(previous, MYNN_MUL(bvf, dz[base + k]));
+-                        if (frz >= 0.5f) wn = MYNN_MUL(mynn_min2(frz, 1.0f), previous);
+-                    }
+-                } else if (fltv2 > 0.05f && overshoot == 1) {
+-                    wn = 0.0f;
+-                }
+-                wn = MYNN_MUL(wn, mynn_expf_rn(-MYNN_DIV(mynn_max2(MYNN_SUB(
+-                    zw[zbase + k + 1], mynn_min2(MYNN_ADD(pblh, 2000.0f),
+-                    3000.0f)), 0.0f), 1000.0f)));
+-                if (zw[zbase + k + 1] >= mynn_min2(MYNN_ADD(pblh, 3000.0f),
+-                                                   4500.0f)) wn = 0.0f;
+-#else
+-                if (k == 1 && wn == 0.0f) {
+-                    nup2 = 0.0f;
+-                    break;
+-                }
+-#endif
++                // Integrate d(w^2)/dz = 2*bcoeff*B - 4*e*w^2.
++                double depth=zw[k+1]-zw[k], drag=4.*e;
++                double w0=up_w[pbase+k-1];
++                double reach=drag>0 ? -expm1(-drag*depth)/drag : depth;
++                double w2=w0*w0*exp(-drag*depth)+2.*bcoeff*buoyancy*reach;
++                if(!isfinite(w2)) { s_aw_o[1]=mynn_w30_stop(8); return; }
++                if(w2<=0) break;
++                real wn=real(sqrt(w2));
+                 if (wn > 0.0f) {
+                     up_w[pbase + k] = wn;
+-                    up_thv[pbase + k] = thvn;
++                    plume_ice[pbase+k] = ice;
+                     up_thl[pbase + k] = thln;
+                     up_qt[pbase + k] = qtn;
+                     up_qc[pbase + k] = plume_qc;
+@@ -4420,7 +3907,7 @@
+             up_a_pre[(size_t)k * nup + i] = up_a[(size_t)i * (nz + 1) + k]; // MF-EXPORT
+ #endif
+     if (ktop > nz - 1) ktop = nz - 1;
+-    ztop = ktop == 0 ? 0.0f : zw[zbase + ktop - 1];
++    ztop = zw[ktop];
+ 
+     if (nup2 > 0.0f) {
+         // ---- module_bl_mynn.F:6404-6425 interface fluxes --------------
+@@ -4430,11 +3917,7 @@
+ #if defined(MYNN_GSD41)
+                 if (k >= ktop) break;
+ #endif
+-#if defined(MYNN_GSD41)
+-                real raw = up_a[pbase + k];
+-#else
+                 real raw = MYNN_MUL(rhoz[k], up_a[pbase + k]);
+-#endif
+                 real aw = MYNN_MUL(raw, up_w[pbase + k]);
+                 s_aw_o[ibase + k + 1] = MYNN_ADD(
+                     s_aw_o[ibase + k + 1], MYNN_MUL(aw, psig_w));
+@@ -4444,11 +3927,11 @@
+                 s_awqt_o[ibase + k + 1] = MYNN_ADD(
+                     s_awqt_o[ibase + k + 1],
+                     MYNN_MUL(MYNN_MUL(aw, up_qt[pbase + k]), psig_w));
+-                s_awqc_o[ibase + k + 1] = MYNN_ADD(
+-                    s_awqc_o[ibase + k + 1],
+-                    MYNN_MUL(MYNN_MUL(aw, up_qc[pbase + k]), psig_w));
+-                s_awqv_o[ibase + k + 1] = MYNN_SUB(
+-                    s_awqt_o[ibase + k + 1], s_awqc_o[ibase + k + 1]);
++                real m = aw*psig_w;
++                real cloud = up_qc[pbase+k], ice = plume_ice[pbase+k];
++                fi[k+1] += m*ice;
++                s_awqc_o[k+1] += m*(cloud-ice);
++                s_awqv_o[k+1] += m*(up_qt[pbase+k]-cloud);
+             }
+         }
+         // momentum_opt is 1.
+@@ -4458,12 +3941,8 @@
+ #if defined(MYNN_GSD41)
+                 if (k >= ktop) break;
+ #endif
+-#if defined(MYNN_GSD41)
+-                real aw = MYNN_MUL(up_a[pbase + k], up_w[pbase + k]);
+-#else
+                 real aw = MYNN_MUL(MYNN_MUL(rhoz[k], up_a[pbase + k]),
+                                    up_w[pbase + k]);
+-#endif
+                 s_awu_o[ibase + k + 1] = MYNN_ADD(
+                     s_awu_o[ibase + k + 1],
+                     MYNN_MUL(MYNN_MUL(aw, up_u[pbase + k]), psig_w));
+@@ -4473,60 +3952,7 @@
+             }
+         }
+ 
+-        // ---- module_bl_mynn.F:6462-6496 heat-flux limiter -------------
+-        real flx1;
+-        if (s_aw_o[ibase + 1] != 0.0f) {
+-            dzi[0] = MYNN_MUL(0.5f, MYNN_ADD(dz[base], dz[base + 1]));
+-            flx1 = mynn_max2(MYNN_DIV(MYNN_MUL(s_aw_o[ibase + 1],
+-                MYNN_SUB(th[base], th[base + 1])), dzi[0]), 1.0e-5f);
+-        } else {
+-            flx1 = 0.0f;
+-        }
+-        real adjustment = 1.0f;
+-#if defined(MYNN_GSD41)
+-        real flt2 = flt;
+-#else
+-        real flt2 = mynn_max2(flt, 0.0f);
+-#endif
+-        real threshold = MYNN_DIV(MYNN_MUL(fluxportion, flt2), dz[base]);
+-        if (flx1 > threshold && flx1 > 0.0f) {
+-            adjustment = MYNN_DIV(threshold, flx1);
+-            for (int k = 0; k <= nz; ++k) {
+-                s_aw_o[ibase + k] = MYNN_MUL(s_aw_o[ibase + k], adjustment);
+-                s_awthl_o[ibase + k] = MYNN_MUL(s_awthl_o[ibase + k],
+-                                                adjustment);
+-                s_awqt_o[ibase + k] = MYNN_MUL(s_awqt_o[ibase + k],
+-                                               adjustment);
+-                s_awqc_o[ibase + k] = MYNN_MUL(s_awqc_o[ibase + k],
+-                                               adjustment);
+-                s_awqv_o[ibase + k] = MYNN_MUL(s_awqv_o[ibase + k],
+-                                               adjustment);
+-                s_awu_o[ibase + k] = MYNN_MUL(s_awu_o[ibase + k], adjustment);
+-                s_awv_o[ibase + k] = MYNN_MUL(s_awv_o[ibase + k], adjustment);
+-            }
+-            for (int k = 0; k <= nz; ++k)
+-                for (int i = 0; i < nup; ++i) {
+-                    size_t s = (size_t)i * (nz + 1) + k;
+-                    up_a[s] = MYNN_MUL(up_a[s], adjustment);
+-                }
+-        }
+-
+-#if defined(MYNN_GSD41) && defined(MYNN_COLUMN_MASS)
+-        // MYNN_COLUMN_MASS (correct-mode MY2): the fork's fluxes are area
+-        // times velocity; the solve above takes them as mass fluxes, with
+-        // the interface density rhoz(k) between layers k and k+1.  The last
+-        // interface is closed, as the diffusion's is.
+-        for (int k = 0; k < nz - 1; ++k) {
+-            real face = k == nz - 2 ? 0.0f : rhoz[k];
+-            s_aw_o[ibase + k + 1] = MYNN_MUL(s_aw_o[ibase + k + 1], face);
+-            s_awthl_o[ibase + k + 1] = MYNN_MUL(s_awthl_o[ibase + k + 1], face);
+-            s_awqt_o[ibase + k + 1] = MYNN_MUL(s_awqt_o[ibase + k + 1], face);
+-            s_awqv_o[ibase + k + 1] = MYNN_MUL(s_awqv_o[ibase + k + 1], face);
+-            s_awqc_o[ibase + k + 1] = MYNN_MUL(s_awqc_o[ibase + k + 1], face);
+-            s_awu_o[ibase + k + 1] = MYNN_MUL(s_awu_o[ibase + k + 1], face);
+-            s_awv_o[ibase + k + 1] = MYNN_MUL(s_awv_o[ibase + k + 1], face);
+-        }
+-#endif
++        const real adjustment = 1.f;
+ 
+ #ifdef MYNN_EXPORT_PLUME_EDGE
+         limiter_adjustment_o[column] = adjustment; // MF-EXPORT
+@@ -4585,10 +4011,14 @@
+ 
+         // ---- module_bl_mynn.F:6619-6625 interface exner, plume theta --
+         for (int k = 0; k < nz - 1; ++k) {
+-            real exneri = mynn_up(exner[base + k], exner[base + k + 1],
+-                                  dz[base + k], dz[base + k + 1]);
+-            edmf_th[k] = MYNN_ADD(edmf_thl_o[base + k],
+-                MYNN_MUL(MYNN_DIV(xlvcp, exneri), edmf_qc_o[base + k]));
++            real exneri = mynn_powf(mynn_up(p[k],p[k+1],dz[k],dz[k+1])/100000.f,RD/CP);
++            real ai=0, area=0;
++            for(int j=0;j<nup;++j){
++                int s=j*(nz+1)+k;
++                ai+=up_a[s]*plume_ice[s]; area+=up_a[s];
++            }
++            edmf_th[k]=edmf_thl_o[k]+(XLV*edmf_qc_o[k]+
++                350000.f*(area>0?ai/area:0.f))/(CP*exneri);
+             dzi[k] = MYNN_MUL(0.5f, MYNN_ADD(dz[base + k],
+                                              dz[base + k + 1]));
+         }
+@@ -4876,20 +4306,12 @@
+         real qi = sqi[base + k];
+         real qv = sqv[base + k];
+         real theta = th[base + k];
+-        qv1[base + k] = MYNN_DIV(qv, MYNN_SUB(1.0f, qv));
++        qv1[k] = qv;
+         sqw[base + k] = MYNN_ADD(MYNN_ADD(qv, qc), qi);
+         thl[base + k] = MYNN_SUB(
+             MYNN_SUB(theta, MYNN_MUL(MYNN_DIV(xlvcp, e), qc)),
+             MYNN_MUL(MYNN_DIV(xlscp, e), qi));
+-#if defined(MYNN_GSD41)
+-        // The fork's warm-step thetav (module_bl_mynn.F:4268) is
+-        // th*(1+0.608*sqv), a literal, not p608 = Rv/Rd - 1; DMP_mf reads it.
+-        thetav[base + k] = MYNN_MUL(
+-            theta, MYNN_ADD(1.0f, MYNN_MUL(0.608f, qv)));
+-#else
+-        thetav[base + k] = MYNN_MUL(
+-            theta, MYNN_ADD(1.0f, MYNN_MUL(p608, qv)));
+-#endif
++        thetav[k] = theta*(1.f+(RV/RD)*qv)/(1.f+qv+qc+qi);
+         qke_seed[base + k] = MYNN_MUL(lead, mynn_max2(
+             MYNN_DIV(MYNN_SUB(reach, zw[wbase + k]), denom), 0.01f));
+     }
+@@ -4934,7 +4356,7 @@
+     real rho0 = rho[base];
+     real exner0 = exner[base];
+     real ustar = ust[column];
+-    real cpm = MYNN_MUL(CP, MYNN_ADD(1.0f, MYNN_MUL(0.84f, qv1[base])));
++    real cpm = CP*exner0;
+     real qflux = MYNN_DIV(qfx[column], rho0);
+     real cflux = 0.0f;
+     real surface_theta = MYNN_DIV(ts[column], exner0);
+@@ -5071,34 +4493,6 @@
+     sqs[index] = MYNN_DIV(qs[index], denominator);
+ }
+ 
+-// :587-607.  The moisture tendencies and the subgrid cloud water come back
+-// in specific units and are divided by (1 - sqv).  RTHBLTEN, RUBLTEN and
+-// RVBLTEN are NOT converted, and CLDFRA_BL is not either -- it is a fraction.
+-extern "C" __global__
+-void mynn_wrapper_from_specific(
+-    const real* __restrict__ sqv, real* __restrict__ rqvblten,
+-    real* __restrict__ rqcblten, real* __restrict__ rqiblten,
+-    real* __restrict__ qc_bl, real* __restrict__ qi_bl, int count)
+-{
+-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+-    if (index >= count) return;
+-    real denominator = MYNN_SUB(1.0f, sqv[index]);
+-#if !defined(MYNN_GSD41)
+-    rqvblten[index] = MYNN_DIV(rqvblten[index], denominator);
+-    rqcblten[index] = MYNN_DIV(rqcblten[index], denominator);
+-    rqiblten[index] = MYNN_DIV(rqiblten[index], denominator);
+-#endif
+-#if !defined(MYNN_GSD41)
+-    qc_bl[index] = MYNN_DIV(qc_bl[index], denominator);
+-    qi_bl[index] = MYNN_DIV(qi_bl[index], denominator);
+-#else
+-    // GSD MYNN v4.1 writes its in-cloud QC_BL as computed
+-    // (module_bl_mynn.F:4692); the generation has no QI_BL.
+-    (void)qc_bl;
+-    (void)qi_bl;
+-#endif
+-}
+-
+ // Correct-mode MY2 on the generated WRF 4.7.1 and 4.8.0 routes
+ // (mynn471_gpu.py, mynn480_gpu.py post_run).  WRF's post_run returns cloud
+ // water and ice to mixing ratio as s*(1 + sqv) where the wrapper divided by
+@@ -5131,41 +4525,6 @@
+ }
+ #if defined(MYNN_GSD41)
+ 
+-// GSD MYNN v4.1 module_bl_mynn.F:4690-4713, at the write-back: subgrid cloud
+-// fraction may fall by at most 0.25*delt/ts_decay per call, ts_decay =
+-// MIN(1800 s, 3*dx/MAX(|V|, 1 m/s)) with the layer's wind; a decayed
+-// fraction under 0.005 clears both fields; QC_BL is floored at 1e-8 where
+-// the fraction exceeds 0.005.  cldfra_old is the field carried into the
+-// call (:4221).  Every element of the (ncol, nz) Fortran-order arrays.
+-extern "C" __global__
+-void mynn_gsd41_cloud_decay(
+-    real* __restrict__ cldfra_bl, real* __restrict__ qc_bl,
+-    const real* __restrict__ cldfra_old, const real* __restrict__ u,
+-    const real* __restrict__ v, const real* __restrict__ dx,
+-    const real* __restrict__ delt, int nz, int ncol)
+-{
+-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+-    if (index >= ncol * nz) return;
+-    int column = index % ncol;
+-    real cf = cldfra_bl[index];
+-    real old = cldfra_old[index];
+-    if (cf < old) {
+-        real speed = sqrtf(MYNN_ADD(MYNN_MUL(u[index], u[index]),
+-                                    MYNN_MUL(v[index], v[index])));
+-        real ts_decay = mynn_min2(1800.0f, MYNN_DIV(MYNN_MUL(3.0f, dx[column]),
+-                                                    mynn_max2(speed, 1.0f)));
+-        cf = mynn_max2(cf, MYNN_SUB(old, MYNN_DIV(MYNN_MUL(0.25f,
+-                                                           delt[column]),
+-                                                  ts_decay)));
+-        cldfra_bl[index] = cf;
+-        if (cf < 0.005f) {
+-            cldfra_bl[index] = 0.0f;
+-            qc_bl[index] = 0.0f;
+-        }
+-    }
+-    if (qc_bl[index] < 1.0e-8f && cldfra_bl[index] > 0.005f)
+-        qc_bl[index] = 1.0e-8f;
+-}
+ 
+ // GSD MYNN v4.1 module_bl_mynn.F:4084-4096, :4236-4264: the PBL height
+ // reads theta-v of the liquid-water potential temperature, with the

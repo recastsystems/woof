@@ -3845,7 +3845,7 @@ def _gpu_module():
         import cupy as cp
         from woof import nvrtc_ptx_cache as _cc
         ptx, _mapping = _cc.compile_using_nvrtc(
-            _gpu_source(),
+            _float_math(_gpu_source()),
             ("-std=c++17", "--ftz=false"),
             None, "rrtmg_lw.cu")
         mod = cp.cuda.function.Module()
@@ -3867,6 +3867,15 @@ _GPU_MODULE_FAST = {}
 _GPU_KERNELS_FAST = {}
 
 
+def _float_math(source):
+    """``source``; under ``ARWEN_PLUS`` (experimental, opt-in) with its math library in binary32."""
+    from woof.core import arwen_plus
+    if not arwen_plus.on("ARWEN_PLUS_RADIATION"):
+        return source
+    from woof.core.arwen_plus_acoustic import scrub_rrtmg_lw_f64
+    return scrub_rrtmg_lw_f64(source)
+
+
 def _gpu_module_fast():
     """GPUWM_RRTMG_FAST's longwave module (experimental, opt-in;
     woof/core/rrtmg_fast.py), assembled from :func:`_gpu_source` and
@@ -3876,7 +3885,7 @@ def _gpu_module_fast():
     if device not in _GPU_MODULE_FAST:
         from woof import nvrtc_ptx_cache as _cc
         from woof.core import rrtmg_fast
-        source = rrtmg_fast.lw_fast_source(_gpu_source())
+        source = _float_math(rrtmg_fast.lw_fast_source(_gpu_source()))
         ptx, _mapping = _cc.compile_using_nvrtc(
             source, ("-std=c++17", "--ftz=false"), None, "rrtmg_lw_fast.cu")
         mod = cp.cuda.function.Module()
@@ -4509,7 +4518,8 @@ def lw_batched_const_bytes(C):
     return total + _r512(16 * 8)
 
 
-def lw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gpoint"):
+def lw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gpoint",
+                          fused=False):
     """Peak transient device bytes of ONE chunk of the batched LW chain.
 
     ``mcica_layout="column"`` prices resident contiguous float32 slabs;
@@ -4567,20 +4577,24 @@ def lw_batched_vram_bytes(ncol_chunk, nlay, ncol_total=None, *, mcica_layout="gp
                + s_nl1 + s_b                 # plev emis
                + tiny + out_b)
     # stage M: rtrn march (the peak): cldfmc + fracs/taut + odcld/efclfrac
-    # + 4 radiance profiles + iclddn (u8) + sfc lanes + planks + secdiff
+    # + 4 radiance profiles + iclddn (u8) + sfc lanes + planks + secdiff.
+    # ``fused``: GPUWM_RRTMG_FAST's rlw_rtrn_march_accum_fused keeps the
+    # radiances in the block and takes none of the march slots, so none
+    # are held between chunks either.
+    march = (0 if fused else
+             4 * s140                        # radld radclrd radlu radclru
+             + _r512(nc * NGPTLW * nl)       # iclddn_p (uint8)
+             + 2 * _r512(nc * NGPTLW * f))   # radlu_sfc radclru_sfc
     stage_m = (copied * s140                  # copied cldfmc
                + 2 * s140                    # fracs taut
                + 2 * s140                    # odcld efclfrac
-               + 4 * s140                    # radld radclrd radlu radclru
-               + _r512(nc * NGPTLW * nl)     # iclddn_p (uint8)
-               + 2 * _r512(nc * NGPTLW * f)  # radlu_sfc radclru_sfc
+               + march
                + s_lnb + s_lnb1 + s_b        # planklay planklev plankbnd
                + s_b                         # secdiff
                + _r512(nc * nl * f)          # icldlyr
                + s_nl1 + s_b                 # plev emis
                + tiny + out_b)
-    held = (4 * s140 + _r512(nc * NGPTLW * nl)
-            + 2 * _r512(nc * NGPTLW * f))
+    held = march
     return max(stage_u + held, stage_b + held, stage_m)
 
 

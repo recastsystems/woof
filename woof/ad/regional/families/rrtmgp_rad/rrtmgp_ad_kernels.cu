@@ -111,6 +111,32 @@ extern "C" __global__ void rrtmgp_cloud_optics_bwd(
     const double den_t = tot_gt ? total : flr_d;
     const double den_s = scat_gt ? scat : flr_d;
 
+#ifdef AD_SINGLE
+    {
+      // Single precision.  The albedo and the asymmetry are weighted means of the liquid's and the ice's, so more of
+      // one phase moves them by its difference from the other phase alone; in the form below that is what is left of
+      // two terms of 1 / depth, and in a cell of one phase, where it is zero, only their rounding was.
+      const double ssa_w = tot_gt ? bs * ((wl - wi) / total) / total : 0.0;
+      const double asy_g = scat_gt ? ba * ((gl - gi) / scat) / scat : 0.0;
+      if (has_liq) {
+        const double bar_lscat = scat_gt ? asy_g * iscat : ba * gl / flr_d;
+        const double bar_gl = ba * (lscat / den_s);
+        const double bar_ltau = bt + (tot_gt ? ssa_w * itau : bs * wl / flr_d) + bar_lscat * wl;
+        const double bar_wl = bs * (ltau / den_t) + bar_lscat * ltau;
+        acc_clwp += bar_ltau * el;
+        acc_reliq += bar_ltau * clwp_d * del + bar_wl * dwl + bar_gl * dgl;
+      }
+      if (has_ice) {
+        const double bar_iscat = scat_gt ? -asy_g * lscat : ba * gi / flr_d;
+        const double bar_gi = ba * (iscat / den_s);
+        const double bar_itau = bt + (tot_gt ? -ssa_w * ltau : bs * wi / flr_d) + bar_iscat * wi;
+        const double bar_wi = bs * (itau / den_t) + bar_iscat * itau;
+        acc_ciwp += bar_itau * ei;
+        acc_dgice += bar_itau * ciwp_d * dei + bar_wi * dwi + bar_gi * dgi;
+      }
+      continue;
+    }
+#endif
     double bar_total = bt;
     double bar_scat = bs / den_t;
     if (tot_gt) bar_total -= bs * scat / (den_t * den_t);
@@ -167,6 +193,9 @@ extern "C" __global__ void rrtmgp_cloud_optics_jvp(
   const double flr_d = 1.1920928955078125e-7;
 
   double ltau = 0.0, d_ltau = 0.0, lscat = 0.0, d_lscat = 0.0, lgscat = 0.0, d_lgscat = 0.0;
+#ifdef AD_SINGLE
+  double wl_s = 0.0, wi_s = 0.0, gl_s = 0.0, gi_s = 0.0, d_wl = 0.0, d_wi = 0.0, d_gl = 0.0, d_gi = 0.0;
+#endif
   if (has_liq) {
     const float pos_f = (reliq[cell] - liq_offset) / liq_step;
     const int isize = max(0, min((int)floorf(pos_f), nliq - 2));
@@ -183,6 +212,9 @@ extern "C" __global__ void rrtmgp_cloud_optics_jvp(
     d_lscat = d_ltau * wl + ltau * dwl * dr;
     lgscat = lscat * gl;
     d_lgscat = d_lscat * gl + lscat * dgl * dr;
+#ifdef AD_SINGLE
+    wl_s = wl; gl_s = gl; d_wl = dwl * dr; d_gl = dgl * dr;
+#endif
   }
 
   double itau = 0.0, d_itau = 0.0, iscat = 0.0, d_iscat = 0.0, igscat = 0.0, d_igscat = 0.0;
@@ -202,6 +234,9 @@ extern "C" __global__ void rrtmgp_cloud_optics_jvp(
     d_iscat = d_itau * wi + itau * dwi * dr;
     igscat = iscat * gi;
     d_igscat = d_iscat * gi + iscat * dgi * dr;
+#ifdef AD_SINGLE
+    wi_s = wi; gi_s = gi; d_wi = dwi * dr; d_gi = dgi * dr;
+#endif
   }
 
   const double total = ltau + itau;
@@ -216,6 +251,16 @@ extern "C" __global__ void rrtmgp_cloud_optics_jvp(
   const double den_s = scat_gt ? scat : flr_d;
 
   j_tau[idx] = d_total;
+#ifdef AD_SINGLE
+  // the same form as the adjoint's
+  j_ssa[idx] = tot_gt ? ((wl_s - wi_s) / total) * ((itau * d_ltau - ltau * d_itau) / total)
+                            + (ltau / total) * d_wl + (itau / total) * d_wi
+                      : d_scat / flr_d;
+  j_asym[idx] = scat_gt ? ((gl_s - gi_s) / scat) * ((iscat * d_lscat - lscat * d_iscat) / scat)
+                              + (lscat / scat) * d_gl + (iscat / scat) * d_gi
+                        : d_gscat / flr_d;
+  return;
+#endif
   j_ssa[idx] = d_scat / den_t - (tot_gt ? scat * d_total / (den_t * den_t) : 0.0);
   j_asym[idx] = d_gscat / den_s - (scat_gt ? gscat * d_scat / (den_s * den_s) : 0.0);
 }
@@ -514,7 +559,11 @@ extern "C" __global__ void rrtmgp_gas_optics_bwd_cells(
       const bool tot_gt = ((float)total > flr_f);
       const double den = tot_gt ? total : (3.0 * RRTMGP_TINY_D);
 
+#ifdef AD_SINGLE
+      const double bar_total = b_tau - (tot_gt ? (b_ssa / den) * (tau_ray / den) : 0.0);
+#else
       const double bar_total = b_tau - (tot_gt ? b_ssa * tau_ray / (den * den) : 0.0);
+#endif
       bar_tau_abs = bar_total;
       const double bar_tau_ray = bar_total + b_ssa / den;
       const double bar_ray_k = bar_tau_ray * col_dry * (1.0 + h2o_vmr);
@@ -586,7 +635,20 @@ extern "C" __global__ void rrtmgp_gas_optics_bwd_cells(
     const double col1 = (gas1 == 0) ? col_dry : (double)v[gas1] * col_dry;
     double bar_col1 = bcmix;
     double bar_col2 = bcmix * ratio;
+#ifdef AD_SINGLE
+    // Single precision.  cmix is about 1e24 molecules per cm2 and its square has no single-precision value.  The
+    // binary mixing fraction eta = col1 / cmix does not depend on the dry column (both columns scale with it), so
+    // its share goes to the two gases alone; summed through bar_col_dry the two parts only cancel in double.
     if (fl_eta_act[f]) {
+      const double col2 = (gas2 == 0) ? col_dry : (double)v[gas2] * col_dry;
+      const double be = bar_eta / cmix;
+      if (gas1 != 0) bar_v[gas1] += be * (ratio * col2 / cmix) * col_dry;
+      if (gas2 != 0) bar_v[gas2] += -be * (col1 / cmix) * ratio * col_dry;
+    }
+    if (false) {
+#else
+    if (fl_eta_act[f]) {
+#endif
       const double bc_from_eta = -bar_eta * col1 / (cmix * cmix);
       bar_col1 += bar_eta / cmix + bc_from_eta;
       bar_col2 += bc_from_eta * ratio;
@@ -784,7 +846,14 @@ extern "C" __global__ void rrtmgp_gas_optics_jvp(
     const double dcmix = dcol1 + ratio * dcol2;
     const bool act = ((float)cmix > 2.0f * RRTMGP_TINY_F);
     const double eta = act ? (col1 / cmix) : 0.5;
+#ifdef AD_SINGLE
+    // eta does not depend on the dry column: the gases' own tangents alone (as in the adjoint above)
+    const double own1 = (gas1 == 0) ? 0.0 : (dv ? dv[gas1] : 0.0) * col_dry;
+    const double own2 = (gas2 == 0) ? 0.0 : (dv ? dv[gas2] : 0.0) * col_dry;
+    const double deta = act ? ((ratio * col2 / cmix) * (own1 / cmix) - (col1 / cmix) * ratio * (own2 / cmix)) : 0.0;
+#else
     const double deta = act ? ((dcol1 * cmix - col1 * dcmix) / (cmix * cmix)) : 0.0;
+#endif
     const double loceta = eta * (double)(neta - 1);
     const float loceta_f = (float)eta * (float)(neta - 1);
     const int je = min((int)loceta_f, neta - 2);
@@ -858,7 +927,11 @@ extern "C" __global__ void rrtmgp_gas_optics_jvp(
       const bool tot_gt = ((float)total > flr_f);
       const double den = tot_gt ? total : (3.0 * RRTMGP_TINY_D);
       j_tau[out] = dtotal;
+#ifdef AD_SINGLE
+      if (j_ssa) j_ssa[out] = dtau_ray / den - (tot_gt ? (tau_ray / den) * (dtotal / den) : 0.0);
+#else
       if (j_ssa) j_ssa[out] = dtau_ray / den - (tot_gt ? tau_ray * dtotal / (den * den) : 0.0);
+#endif
     } else {
       j_tau[out] = d_tau_abs;
     }

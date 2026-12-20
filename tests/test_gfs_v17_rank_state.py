@@ -37,9 +37,9 @@ REDUCERS = {"mean", "average", "sum", "max", "min", "amax", "amin", "any", "all"
 #: Every reduction in the host's three modules: (file, function, call) -> the whole-mesh reader its operand must
 #: come from. Each feeds a value every column of the forecast reads (the drag's coordinate and resolution row),
 #: so a rank must form it from the whole mesh's columns.
+#: (The drag coordinate's reduction left the hosts: gfs_v17_whole_mesh.drag_sigma forms it from a registered whole mesh,
+#: or from static heights with a rank refused, test_gfs_v17_drag_sigma.py.)
 WHOLE_MESH_REDUCTIONS = {
-    ("core/gfs_v17_host.py", "GfsV17Host.phase_one", "mean"): "interface_pressure",
-    ("core/gfs_v17_pool_f32.py", "GfsV17HostF32.phase_one", "mean"): "interface_pressure",
     ("core/gfs_v17_bind.py", "GfsV17Bindings._drag_from_pool", "mean"): "cell_area",
     ("core/gfs_v17_pool_f32.py", "GfsV17BindingsF32.ugwpv1_gsldrag", "mean"): "cell_area",
 }

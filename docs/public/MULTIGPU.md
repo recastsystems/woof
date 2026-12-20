@@ -40,7 +40,9 @@ use their logical positions in `ids`.
 A prepared bundle binds its experiment TOML byte for byte, so a split for an
 existing bundle travels beside it: `woof sim PREPARED --devices-table JSON`
 takes the table as JSON (for example `{"count": 2, "ids": [0, 1]}`), for a
-single domain or a tree. Neither relay changes the restart identity.
+single domain or a tree. It replaces the case file's whole table, so
+`'{"count": 1}'` runs a case that names a split on one card. Neither relay
+changes the restart identity.
 
 ## Nested trees
 
@@ -88,13 +90,39 @@ split through `woof sim PREPARED --devices-table JSON`, as a single domain does.
 List the grids active at initialization in `domains` to leave delayed grids
 resident on the lead card.
 
-### Uneven cut (experimental)
+### How a split nest is cut beside its parents
+
+With no `shares`, the axis is cut so that every slab computes the same width
+(see "Halo and seam"), and that cut is kept whenever it fits every card. The
+resident parents of a tree live on the first card in `ids`, so an even slab
+beside them can be too much for that card while another has room. Then the
+split grids are cut by the memory left on each card instead. `woof check`,
+the `woof go` gate and the run's own admission use the same rule; each prints
+what the even cut needs, what each card has left and the shares it chose:
+
+```text
+[devices] d04: the even cut needs 80.24 GiB on card 0 (72.50 GiB left after the resident grids), 80.21 GiB on card 1 (94.49 GiB left after the resident grids); cut by the memory left on each card: shares = [43.0, 57.0]
+```
+
+The run uses the cut it was admitted at. A nest born during the run reads the
+free memory of each card again just before its birth, keeps the admitted cut
+if it fits, and is cut again by the same rule if it does not. The receipt
+names the shares in `devices.admission.fitted_shares`, and a cut fitted at the
+birth in `devices.admission.birth_cuts`. The forecast is refused, before it
+starts, when no cut of this kind fits. `shares` you name, a `grid` that splits
+both axes and a split over several hosts keep the cut you gave.
+
+`woof check` reads the configuration, not the terrain. Over steep ground the
+run can take six acoustic substeps where the configuration says four, which
+widens the halo and raised the price of the 1505 × 1135 × 118 nest above by
+0.3 GiB a card; leave that much room before relying on a check that only just
+fits.
+
+### Uneven cut by hand (experimental)
 
 `shares` lists the relative width of each slab along the one split axis, in
-rank order. It is opt-in, and without it the axis is cut so that every slab
-computes the same width (see "Halo and seam"). When the resident parents of a
-tree live on the first card, a smaller first share moves nest columns off
-that card:
+rank order. A smaller first share moves nest columns off the card that also
+holds the parents:
 
 ```toml
 [devices]
@@ -138,13 +166,20 @@ woof sim les-prepared --experiment-config les.toml --wps-namelist les.namelist.w
 
 ### Experimental time-triggered birth
 
-Refused by default in 3.0.11: a nest born split over cards differs from the
-same nest on one card (up to 0.30 K; on an ERA5 12/3/1 km tree with strict
-numerics the born state matched in every history field and every interior
-cell differed from the first minute after the birth). Leave the grid out of
-`[devices] domains` and it is born on one card; a nest that starts with the
-run splits and matches one card. To run the experimental split birth anyway,
-set `WOOF_EXPERIMENTAL_SPLIT_BIRTH=1`.
+A nest born split over cards takes the same steps as the same nest born on
+one card, from its first. Through 3.0.15 it did not (up to 2.6 K in 2 m
+temperature within 25 minutes on a summer afternoon), so 3.0.11 refused it
+unless `WOOF_EXPERIMENTAL_SPLIT_BIRTH=1` was set; that variable is gone and
+needs no replacement. Measured on a 3 km HRRR parent (188 x 152 x 49) with a
+1 km nest (282 x 228) born at 300 s, two slabs on one card against one card:
+every history file of 30 minutes is the same bytes.
+
+Through 3.0.15, two slabs on one card in a process that had already run
+another forecast could differ from one card at rounding level or stop on an
+illegal memory access: the buffers of the first halo exchange were used
+before the slab's queued kernels had let go of that memory. They now wait
+once, at the first exchange of a run. In a small test tree with the adaptive
+clock, 60 of 60 such runs match one card.
 
 For a fixed one-way leaf nest with `spawn = { trigger = "time", at_s = 14400.0 }`,
 list its grid explicitly in `[devices] domains`. `woof go` and `woof prep`
@@ -184,10 +219,10 @@ the supervisor does not mistake a birth of several minutes for a stalled
 worker. Once the tree integrates, every domain step in `progress.jsonl` counts
 as a sign of life. One outer step of a deep tree can take minutes: one 45 s
 step of a 9 km parent is 45 steps of a 200 m nest. A worker that writes
-nothing is still stopped. `woof go` on an ERA5 case file refuses a
-time-triggered nest during preparation, because the ERA5-direct
-prepared-cache route does not implement spawn-triggered nests. Use
-`woof run` for such a file.
+nothing is still stopped. `woof go` prepares a time-triggered nest from HRRR.
+With ERA5 or GFS as the source it refuses one before the forecast, because
+those prepared-cache routes do not implement spawn-triggered nests. Use
+`woof run` with `[case_data]` for such a case.
 
 ## Halo and seam
 
@@ -354,7 +389,8 @@ Split grids with `slope_rad = 1` are refused before restoring or allocating
 ranks: terrain-shadow radiation needs full-domain terrain and held radiation
 state that slabs do not carry. It remains available on resident grids. Leave
 an affected grid out of `[devices] domains`, or run the experiment without a
-split.
+split. `cloud_shadow_3d = 1` and `pbl3d_opt = 1` (experimental) are refused the
+same way: both read neighbouring columns a slab does not hold.
 
 Noah mosaic (`sf_surface_mosaic = 1`) and the revised MM5 form drag
 (`kim_tofd = .true.`) split (experimental, 3.0.10). Each slab builds its
@@ -373,9 +409,9 @@ template on the first card. Host pricing includes the pinned store, geography,
 retained forcing tables, and explicit host staging buffers. Before preparation,
 the host carrier census is a conservative bound; at the forecast stage the
 prepared store supplies its actual array inventory. On a tree, each split grid
-is priced that way, each resident grid as a resident domain on the first card,
+is priced that way, the resident grids together as one tree on the first card,
 and each card shares one device context and kernel-local backing allocation
-across grids. The resulting totals are compared with each card's free memory.
+across grids. Each card is priced on its own shader count. The resulting totals are compared with each card's free memory.
 
 `woof check CONFIG --devices N` prices the run split into `N` slabs and prints
 every card's envelope and the host store before a run. `woof check` on a config
@@ -543,13 +579,20 @@ with a 200 m nest born at 16Z.
 | --- | --- | --- |
 | Same answer through `woof run` | 303 × 273 × 118 at 3 km, 720 steps of 15 s, full physics, strict numerics, one card against `[devices] count = 2` | All 80 history fields identical, and the four hourly files equal as whole files |
 | A nest born split, one hour | 200 m nest 1505 × 1135 × 118 (201.6 M cells) born at 16Z under the resident tree on card 0, split `shares = [0.42, 0.58]` over two cards, default numerics, 3600 steps of 1 s | Median 1.465 s per nest step, mean 1.561 s; the whole tree ran at 1.62 s wall per model second. Pool high water 85.2 and 87.6 GiB. `transport = "auto"` chose peer copies |
-| Even cut, two cards | the same nest, even cut, 135 steps | Median 1.324 s per nest step, 10% faster than the 0.42 / 0.58 cut. Peaks 86,196 and 69,981 MiB, so the even cut fits these cards although `woof check` refuses it (113.36 GiB on card 0) |
+| Even cut, two cards | the same nest, even cut, 135 steps | Median 1.324 s per nest step, 10% faster than the 0.42 / 0.58 cut. Peaks 86,196 and 69,981 MiB, so the even cut fits these cards although that version's `woof check` refused it (113.36 GiB on card 0) |
 | Four cards | the same nest, `grid = "1x4"`, `shares = [0.16, 0.28, 0.28, 0.28]`, 135 steps | Median 0.864 s per nest step, 1.53 times the even two-card cut. Another job shared two of the cards |
 | Same answer across cuts | the same nest, default numerics, two cards even against four cards 1x4 | Every nest field in the frames at birth and 90 s later is identical, and the files are equal as whole files. The 0.42 / 0.58 cut writes the same birth frame. `transport = "staged"` gives the same bytes as peer copies, at the same speed (1.321 s) |
-| Memory estimate against use | the same run | `woof check` prices the two cards at 102.05 and 91.71 GiB and refuses card 0 on a 94.4 GiB budget. The run's pools held 85.2 and 87.6 GiB, of which 61.8 and 64.1 GiB were in use. One card would need 181.22 GiB |
+| Memory estimate against use | the same run | That version's `woof check` priced the two cards at 102.05 and 91.71 GiB and refused card 0 on a 94.4 GiB budget. The run's pools held 85.2 and 87.6 GiB, of which 61.8 and 64.1 GiB were in use. One card would need 181.22 GiB |
 
-At the nest's birth each card's free memory is checked against its estimate,
-and the birth is refused if another process holds the difference.
+A later run of the same nest named no `shares`, on two of the same cards, with
+a development build of 3.0.18 and default numerics through `woof run`. The
+memory gate admitted it at shares 43 / 57 (92.17 and 90.26 GiB priced, 94.48
+and 94.49 GiB free), and the nest was born at that cut and ran its 180 steps of
+1 s at a median 1.402 s. Peaks were 80,753 and 78,085 MiB.
+
+At the nest's birth each card's free memory is checked against its estimate.
+If another process has taken the difference, a nest with no `shares` is cut
+again to what is free, and the birth is refused when that does not fit either.
 
 ## Radiation
 
@@ -605,6 +648,70 @@ health and checkpoints read the child back from the store. A split beside
 `--tiles` or `[tiles]` is refused, and so is physics the slabs cannot build.
 Because the whole child is built on the first card, that card must hold it
 once; the split spreads the stepping, not the build.
+
+## Several machines (experimental)
+
+`[devices] hosts` (or `--hosts` on `woof go`, `woof sim` and the forecast
+runner) puts the ranks of one split domain on several machines. It is off
+unless given; without it a split runs on one machine exactly as before.
+
+```toml
+[devices]
+count = 16
+hosts = "hostA:0-7,hostB:0-7"
+```
+
+```sh
+woof go hrrr_v4_gsd41.toml --hosts hostA:0-7,hostB:0-7 ...
+```
+
+- One rank per card listed. Ranks are dealt in rank order (row-major over the
+  slab grid): the first host's cards take the first ranks. `count` must equal
+  the cards listed; `ids` is not given. A card may appear once per host.
+- The command runs on the first host. Every other host is started with `ssh`
+  running the same forecast command, so each host needs the same installation,
+  the same prepared inputs and the same paths, and must accept `ssh` from the
+  first host without a password. `WOOF_MULTIHOST_SSH` replaces the `ssh`
+  command (for example a script that starts the host inside a card queue; it is
+  called as `SCRIPT HOST COMMAND`). The other hosts meet the first at its
+  address on the route to the second host (an ssh alias is resolved as ssh
+  resolves it); `WOOF_MULTIHOST_ADDRESS` names that address instead, and
+  `WOOF_MULTIHOST_TIMEOUT` (seconds, default 3600) bounds the wait for them. A host named `local<N>` is a virtual host:
+  another process on the first machine whose halos still take NCCL's network
+  path. That is how the cross-machine code is proven without a second machine.
+- Every host needs NCCL: `pip install nvidia-nccl-cu13` (CUDA 13 builds) or
+  `nvidia-nccl-cu12`, or `WOOF_NCCL_LIBRARY=/path/libnccl.so.2`. NCCL is loaded
+  at run time and is not shipped. `NCCL_SOCKET_IFNAME` names the network
+  interface when a host has several (`NCCL_DEBUG=INFO` shows the transport:
+  `NET/Socket` is TCP, `NET/IB` or `NET/Libfabric` the fast fabric). On AWS EFA,
+  put the aws-ofi-nccl plugin on `LD_LIBRARY_PATH` and set `FI_PROVIDER=efa`.
+- `GPUWM_*`, `NCCL_*`, `PYTHON*`, `OMP_*`, `CUPY_*` and `FI_*` variables are
+  passed to the other hosts (names containing TOKEN, KEY, SECRET or PASSWORD are
+  not).
+
+What crosses machines. Each host builds the same pinned host store and the
+same boundary tables from its own copy of the inputs and builds and steps only
+its own ranks. A seam between two hosts keeps the packed band a one-machine
+seam copies between cards, and moves it with NCCL send and receive: after every
+step, between Runge-Kutta stages, and in the radiation call. When a rank's
+interior lands in the host store (history frames, drains, checkpoints), every
+host sends the windows its ranks wrote, so every host's store is the store one
+machine holds. A history frame's windows cross on a thread of their own, both
+ways at once, while the model steps on; the frame's writer waits for them. The WRF CFL fold of the adaptive clock, the stability fold and
+the radiation agreement read every rank on every host. Each host admits memory
+for its own ranks on its own cards. The first host writes the run's files; each
+other host writes the same files into `<outdir>.multihost/host<N>/`, which must
+equal the first host's word for word. To resume, pass the first host's
+checkpoint; each other host resumes from its own copy beside it.
+
+A host that reaches a different operation than the first host stops the run
+rather than mixing bytes, and a host that exits stops the others.
+
+Not built on several machines: nested trees, fire (`ifire`), chemistry,
+stochastic perturbation, and the sequential step mode; each is refused by name.
+
+Proven (record `arwen-multihost`, branch `feat/arwen-multihost`): see the
+measured section below.
 
 ## Byte identity gate
 

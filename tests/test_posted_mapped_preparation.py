@@ -537,11 +537,11 @@ def _two_lead_windows():
             (STAGING / "aifs" / "20260817000000-6h-oper-fc.grib2",)),
             (STAGING / "aifs" / "20260817000000-0h-oper-fc.grib2",), ()),
         "aigfs": ((
-            (STAGING / "aigfs" / "NOMADS.aigfs.t00z.pres.f000.grib2",
-             STAGING / "aigfs" / "NOMADS.aigfs.t00z.sfc.f000.grib2"),
-            (STAGING / "aigfs-hybrid" / "NOMADS.aigfs.t00z.pres.f006.grib2",
-             STAGING / "aigfs" / "NOMADS.aigfs.t00z.sfc.f006.grib2")),
-            (STAGING / "crosssource" / "gdas.t00z.pgrb2.0p25.f000",), ()),
+            (STAGING / "aigfs" / "aigfs.20261219.t12z.pres.f000.grib2",
+             STAGING / "aigfs" / "aigfs.20261219.t12z.sfc.f000.grib2"),
+            (STAGING / "aigfs" / "aigfs.20261219.t12z.pres.f006.grib2",
+             STAGING / "aigfs" / "aigfs.20261219.t12z.sfc.f006.grib2")),
+            (STAGING / "crosssource" / "gdas.20261219.t12z.pgrb2.0p25.f000",), ()),
         "icon-eu": ((
             tuple(path for path in icon_objects if "_000_" in path.name),
             tuple(path for path in icon_objects if "_001_" in path.name)),
@@ -554,7 +554,8 @@ def _recipe(source):
     from woof.source_adapters import get_source_adapter
     from woof.source_authorities import (packaged_authorities,
                                           packaged_contributing_mappings,
-                                          packaged_profile)
+                                          packaged_profile,
+                                          packaged_provenance_files)
 
     name = str(get_source_adapter(source).packaged_profile)
     profile = packaged_profile(name)
@@ -563,15 +564,20 @@ def _recipe(source):
         "mapping": Path(authorities["mapping"]),
         "composition": Path(authorities["composition"]),
         "data_role": str(profile["data_role"]),
-        "provenance": {str(profile["provenance_role"]):
-                       Path(authorities["provenance"])},
+        "provenance": {str(role): Path(path) for role, path
+                       in packaged_provenance_files(name).items()},
         "contributing": {str(role): Path(path) for role, path
                          in packaged_contributing_mappings(name).items()},
         "format": str(profile["source_format"]),
     }
 
 
-def _decode(recipe, primary, supplement, work, name, *, lead_batch=False):
+def _ice_and_snow_donor(source):
+    """AIFS publishes neither sea ice nor snow: its composition takes both from the same-cycle GFS analysis."""
+    return {"aifs": {"seaice_data": (STAGING / "crosssource" / "gfs.20260817.t00z.pgrb2.0p25.f000",)}}.get(source, {})
+
+
+def _decode(recipe, primary, supplement, work, name, *, lead_batch=False, donors=None):
     from woof.mapped_authoring import author_input_manifest
     from woof.mapped_composition import decode_composed_source
 
@@ -579,13 +585,13 @@ def _decode(recipe, primary, supplement, work, name, *, lead_batch=False):
     authored = author_input_manifest(
         manifest, mapping_path=recipe["mapping"],
         composition_path=recipe["composition"], primary_files=primary,
-        supplement_files={recipe["data_role"]: supplement},
+        supplement_files={recipe["data_role"]: supplement, **(donors or {})},
         provenance_files=recipe["provenance"],
         contributing_mappings=recipe["contributing"] or None,
         expected_format=recipe["format"])
     return decode_composed_source(
         recipe["composition"], recipe["mapping"], primary,
-        {recipe["data_role"]: supplement}, recipe["provenance"],
+        {recipe["data_role"]: supplement, **(donors or {})}, recipe["provenance"],
         input_manifest=manifest,
         input_manifest_sha256=authored["manifest"]["sha256"],
         contributing_mappings=recipe["contributing"] or None,
@@ -599,7 +605,9 @@ def test_a_lead_batch_decode_equals_the_whole_decode(source, tmp_path):
         PostedFrames, mapped_composition_receipt, posted_composition_bundle)
 
     leads, supplement_rule, common = _two_lead_windows()[source]
+    donors = _ice_and_snow_donor(source)
     files = [path for lead in leads for path in lead] + list(common)
+    files += [path for paths in donors.values() for path in paths]
     if not all(Path(path).is_file() for path in files) or not all(leads):
         pytest.skip(f"{source}'s two-lead window is not staged under {STAGING}")
     recipe = _recipe(source)
@@ -609,14 +617,15 @@ def test_a_lead_batch_decode_equals_the_whole_decode(source, tmp_path):
         whole_supplement = whole_primary
     else:
         whole_supplement = tuple(supplement_rule)
-    whole = _decode(recipe, whole_primary, whole_supplement, tmp_path, "whole")
+    whole = _decode(recipe, whole_primary, whole_supplement, tmp_path, "whole",
+                    donors=donors)
     batches = []
     for index, lead in enumerate(leads):
         primary = common + tuple(lead)
         supplement = (primary if supplement_rule == "every"
                       else tuple(supplement_rule))
         batches.append(_decode(recipe, primary, supplement, tmp_path,
-                               f"batch-{index}", lead_batch=True))
+                               f"batch-{index}", lead_batch=True, donors=donors))
     try:
         where = {}
         position = 0
@@ -645,7 +654,7 @@ def test_a_lead_batch_decode_equals_the_whole_decode(source, tmp_path):
         seal = posted_composition_bundle(
             batches, frames, input_manifest_path=whole.input_manifest_path,
             input_manifest_sha256=whole.input_manifest_sha256,
-            supplement_files={recipe["data_role"]: whole_supplement},
+            supplement_files={recipe["data_role"]: whole_supplement, **donors},
             shared_primary=bool(common))
         assert mapped_composition_receipt(seal) \
             == mapped_composition_receipt(whole)

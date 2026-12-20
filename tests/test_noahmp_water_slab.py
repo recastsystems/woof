@@ -302,7 +302,11 @@ def test_the_slab_evaluation_is_byte_identical():
     """Every output, including the mutated column, bit for bit."""
     import cupy as cp
 
-    from woof.core.noahmp_water_gpu import evaluate_water_calls
+    from woof.core.kernels import get_kernel
+    from woof.core.noahmp_water_gpu import (NSTATE, OUT_DIAGNOSTIC,
+                                             OUT_STRIDE, THREADS,
+                                             evaluate_water_calls,
+                                             pack_water_calls)
     from woof.core.noahmp_water_slab import (ABSENT_OUTPUTS, OUTPUT_NAMES,
                                               evaluate_water_slab)
 
@@ -310,6 +314,20 @@ def test_the_slab_evaluation_is_byte_identical():
     fluxes = evaluate_water_calls(calls)
     want = _host_outputs(calls, fluxes)
     got = evaluate_water_slab(_slab_fields(cp), len(CASES))
+
+    # The device diagnostics (soldrain, 485b468bdf) are not WaterFluxes
+    # members; the per-column packer's own row carries them.
+    par, fin, iin = pack_water_calls(_calls())
+    count = par.shape[0]
+    row = cp.zeros((count, OUT_STRIDE), dtype=cp.float32)
+    get_kernel("noahmp_water", "k_water")(
+        ((count + THREADS - 1) // THREADS,), (THREADS,),
+        (cp.asarray(par), cp.asarray(fin), cp.asarray(iin), row,
+         cp.zeros(count, dtype=cp.int32), np.int32(count)))
+    row = cp.asnumpy(row)
+    for name, slot in OUT_DIAGNOSTIC.items():
+        assert name not in want
+        want[name] = np.ascontiguousarray(row[:, NSTATE + slot])
 
     assert set(got) == set(OUTPUT_NAMES)
     assert set(got) == set(want), (

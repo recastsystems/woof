@@ -1,6 +1,6 @@
 """A hex export from a run on a RUC land surface prepares a WOOF-ArWen child (the hex-history RUC nine-node variant).
 
-THE BREAKAGE THIS PREVENTS (WOOF run_0368311be596aa52, 2026-11-10): a WOOF-ArWen downscale of a hex run on the RRFS v2 suite
+THE BREAKAGE THIS PREVENTS (a recorded run, 2026-11-10): a WOOF-ArWen downscale of a hex run on the RRFS v2 suite
 was refused at prep, "soil_temperature selector layer_value=10.0 matches 0 entries of 'soil_layers_stag' ([0.0, 0.5,
 3.0, 7.5, 20.5, 45.5, 80.5, 130.5, 230.5])": the only hex-history profile named Noah's four layers.
 """

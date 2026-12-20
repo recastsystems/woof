@@ -3,8 +3,8 @@
 THE DEFECT THIS PINS (hex 0.4.14, 2026-11-07). A uniform global spec (``"regions": []``) has a steepest gradient of
 0 %/cell, so its transition band is ``ln 2 / ln 1 = inf`` cells, and ``json.dumps`` wrote the bare token
 ``Infinity`` into ``global-vr-receipt.json`` (``sizing.gates_applied_by_hexcore.transition_band.band_cells``).
-That is not JSON: JavaScript's ``JSON.parse``, jq and the WOOF site's customer copy of a run's receipt refuse the
-whole file, so a uniform 15 km run (run_c20529382a29ebc8) showed its customer "This file is not available".
+That is not JSON: JavaScript's ``JSON.parse``, jq and the published copy of a run's receipt refuse the
+whole file, so a uniform 15 km run (the recorded run) showed its user "This file is not available".
 Real command, published 0.4.14 wheel vs the fix: ``woof hex mesh-plan --global-mesh --spec uniform15.json
 --card 96gib-188sm --cards 8 --hours 6 --out R.json``: 0.4.14 writes ``"band_cells": Infinity``; the fix writes
 ``null`` and nothing else in the receipt changes; a variable-resolution zoom receipt is identical.

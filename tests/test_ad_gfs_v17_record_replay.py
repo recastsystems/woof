@@ -85,7 +85,7 @@ def test_five_dynamic_outputs_for_slots_are_not_skipped_under_analytical_ad(monk
     st.shapes = {}
     st._has_trajectory = False
 
-    monkeypatch.setattr(S, "snapshot", lambda f, names: {n: f[n].copy() for n in names if n in f})
+    monkeypatch.setattr("woof.ad.gfs_v17.pool.snapshot", lambda f, names: {n: f[n].copy() for n in names if n in f})
     monkeypatch.setattr(S, "pool_shapes", lambda f: {S.OWN: frozenset(f.keys())})
     state = SimpleNamespace(fields={"x": np.ones(4, np.float64), "y": np.zeros(4, np.float64)})
     ctx = SimpleNamespace(iteration=0)
@@ -108,7 +108,7 @@ def test_five_dynamic_outputs_for_slots_are_not_skipped_under_analytical_ad(monk
 def test_failed_record_invalidates_trajectory_and_restores_ctx_iteration(monkeypatch):
     """If a binding raises mid-step, _has_trajectory stays False, records stay empty, and ctx.iteration resets to 0."""
     monkeypatch.setenv("WOOF_GFS_V17_ANALYTICAL_AD", "1")
-    monkeypatch.setattr(S, "snapshot", lambda f, names: {n: f[n].copy() for n in names if n in f})
+    monkeypatch.setattr("woof.ad.gfs_v17.pool.snapshot", lambda f, names: {n: f[n].copy() for n in names if n in f})
     monkeypatch.setattr(S, "pool_shapes", lambda f: {S.OWN: frozenset(f.keys())})
 
     class _Twin:

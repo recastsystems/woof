@@ -349,7 +349,16 @@ def test_sealing_preserves_live_writer_revision_and_reuses_only_sealed_inodes(tm
     history = tmp_path / "wrfout_d01_frame"
     history.write_bytes(b"writer-owned history")
     published = publication_revision(history)
-    first = restart_roster.seal(tmp_path, collector_files=[history.name])
+
+    class KeptHistory:
+        # The collector names a kept member history in member_files: the
+        # seal copies it after the hold and never links it.
+        def save_resume(self):
+            document = {"files": [history.name], "member_files": [{"path": history.name, "member_id": 0}]}
+            restart_roster.atomic_json(tmp_path / ".ensemble-resume" / "collector.json", document)
+            return document
+
+    first = restart_roster.seal(tmp_path, collector=KeptHistory())
     item = next(row for row in first["files"] if row["path"] == history.name)
     snapshot = tmp_path / item["snapshot"]
     sealed_inode = snapshot.stat().st_ino
@@ -357,10 +366,11 @@ def test_sealing_preserves_live_writer_revision_and_reuses_only_sealed_inodes(tm
     # A different member can seal after publication and before this writer's
     # completion hash. Linking the live inode made this exact call fail.
     completed_file_record(history, published=published)
-    second = restart_roster.seal(tmp_path, collector_files=[history.name])
+    second = restart_roster.seal(tmp_path, collector=KeptHistory())
     item = next(row for row in second["files"] if row["path"] == history.name)
     assert (tmp_path / item["snapshot"]).stat().st_ino == sealed_inode
-    assert not snapshot.exists()
+    # One kept tree for the run: the second seal keeps the first kept copy.
+    assert tmp_path / item["snapshot"] == snapshot
     completed_file_record(history, published=published)
     # Later live writes cannot mutate the durable copy.
     history.write_bytes(b"changed live history")
@@ -368,7 +378,7 @@ def test_sealing_preserves_live_writer_revision_and_reuses_only_sealed_inodes(tm
 
 
 def test_seal_survives_a_reader_hard_linking_the_live_source_during_the_copy(tmp_path, monkeypatch):
-    # WoFS run_8dd42875d520e1d3 (2026-10-26): a reader hard-linked a member's
+    # a WoFS run (2026-10-26): a reader hard-linked a member's
     # live restart files once a second. A link changes ctime, not a byte, and
     # the seal counted ctime, so it repeated its copy and then failed the
     # member with "ensemble snapshot source changed during copy".
@@ -737,7 +747,7 @@ def test_resume_reuses_only_exact_prepared_bindings(tmp_path, monkeypatch):
 
 
 def test_member_completion_seal_defers_when_the_product_drain_is_busy(tmp_path, identity):
-    # run_4a75cc2fe19d92f7 (WOOF, 2026-10-28): both members of a 6 h HRRR
+    # the recorded run (WOOF, 2026-10-28): both members of a 6 h HRRR
     # WoFS run finished, but the roster seal at member completion hit the
     # 60 s bounded product drain (TimeoutError from save_resume) and failed
     # the run. It now defers like CheckpointProgress: the previous roster
@@ -904,8 +914,14 @@ def test_memo_rechecks_replaced_checkpoint_and_changed_sealed_copy(tmp_path, mon
     # Break the sealed link only, leaving the live source revision unchanged.
     replacement.write_bytes(b"tampered")
     os.replace(replacement, sealed)
-    with pytest.raises(ValueError, match="sealed copy changed"):
-        restart_roster.seal(tmp_path)
+    # A seal keeps an unchanged source's entry and kept copy on one stat (the
+    # folded seal reads nothing it sealed before); the changed kept copy is
+    # refused where the run restores from it.
+    third = restart_roster.seal(tmp_path)
+    assert next(row for row in third["files"] if row["path"].endswith(".npz"))["snapshot"] == checkpoint["snapshot"]
+    identities = json.loads((tmp_path / restart_roster.IDENTITIES).read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="hash-mismatched"):
+        restart_roster.verify_roster(tmp_path / restart_roster.ROSTER, identities, root=tmp_path)
 
 
 def test_concurrent_same_inode_memo_has_one_reader_and_forgets_failures(tmp_path, monkeypatch):

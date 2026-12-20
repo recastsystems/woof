@@ -2,7 +2,7 @@
 
 WOOF-ArWen's `woof` command creates configurations, acquires forcing, prepares model inputs, integrates forecasts, and renders saved history. You can run the complete workflow with `go` or use each stage independently.
 
-This manual describes the 2.7 interface. Check your executing version with `woof version`; the command makes no network request unless `--check-pypi` is given. For the keyboard-and-mouse interface, see the [terminal workspace user manual](TUI-USER-MANUAL.md).
+This manual describes the 2.7 interface. Check your executing version with `woof version`; the command makes no network request unless `--check-pypi` is given.
 
 ## Contents
 
@@ -123,7 +123,7 @@ woof go configs/first.toml --outdir runs/first --products t2,refl
 
 `domain` writes the TOML and companion authorities, including its WPS namelist, and prints the actual geometry and next steps. `check` evaluates configuration and resource readiness. `go --dry-run` validates the route and shows the launch without fetching or integrating. Removing `--dry-run` starts the chain.
 
-On a fresh install, `domain` still exits 0 when its memory checks pass and only static geography is missing. It names the missing datasets and prints `woof fetch-geog --config CONFIG.toml` for the file it created. Stage that geography before launching. A failing memory check still makes configuration creation exit nonzero.
+On a fresh install without static geography, `domain` still exits 0 when its memory checks pass. It names the missing datasets and their size, and `go` fetches them before its first stage. To stage them beforehand, run `woof fetch-geog --config CONFIG.toml`. A failing memory check still makes configuration creation exit nonzero.
 
 Bare `woof domain` opens guided questions. Specify `--source` in scripts: its default need not be GFS. For an 8 GiB planning target, add `--vram-gib 8`; this declares capacity rather than measuring current free memory. Check again on the machine that will run it.
 
@@ -255,7 +255,7 @@ woof check CONFIG.toml --json
 
 The concise report gives the outcome and actionable diagnostics. `--explain` adds detailed estimates and evidence; JSON is available for programs. GPU capacity, currently free VRAM, allocation budget, forecast peak, initialization requirements, and host RAM are different measurements. A large nominal card can be busy. Read measured physical capacity separately from any declared target capacity, and requested allocation budget separately from the effective budget.
 
-When the memory checks pass but the configuration needs unstaged geography, `check` exits 6 and names the missing datasets with the remedy `woof fetch-geog --config CONFIG.toml`. A failing memory check keeps its own exit code. `go`, including `--dry-run`, refuses missing geography before downloading forcing data.
+When the configuration needs geography that is not on the machine, `go` fetches it before downloading forcing data, and says what it downloads and how large it is first. `check` and `go --dry-run` download nothing and print what the run would fetch. This applies to the machine's default geography folder. Where the configuration or `--geog-root` names another folder, or `WOOF_GEOG_FETCH=off` is set, nothing is fetched: `go` refuses, and `check` exits 6 when its memory checks pass and names the missing datasets with the remedy `woof fetch-geog --config CONFIG.toml`. A failing memory check keeps its own exit code.
 
 An estimate can report **INCOMPLETE** when only some gates could be evaluated. Exit zero then means those evaluated gates fit; it does not qualify an absent GPU or unevaluated requirements. An unpriced source-decode RAM requirement is unknown, not zero.
 
@@ -426,7 +426,7 @@ Supply `wrfinput_d0*`, `wrfbdy_d01`, and the producing `namelist.input`. For a W
 woof run --met-em MET_EM_DIR --outdir runs/from-met-em
 ```
 
-Supply `met_em.d0*.nc` and the producing `namelist.input`. When its eta levels are absent and you intend native eta initialization, the met_em route accepts `--vertical-grid native`. `--run-seconds` can shorten a directory-input run within its forcing coverage.
+Supply `met_em.d0*.nc` and the producing `namelist.input`. When its eta levels are absent and you intend native eta initialization, the met_em route accepts `--vertical-grid native`. `--run-seconds` can shorten a directory-input run within its forcing coverage. `--tiles auto` streams a domain the card cannot hold through host memory, and `woof check --met-em MET_EM_DIR --tiles auto` prices it first. A nest may start later than d01: give it its later `start_*` and its met_em at that time (WRF-INPUTS.md).
 
 The directory's geometry, times, and physics evidence are checked. `run --wrfinput` and `run --met-em` use the producing namelist rather than a separate positional TOML. Inspect any radiation substitution before explicitly changing `--rrtmg-variant`.
 
@@ -479,10 +479,12 @@ woof render FRAME_00.nc FRAME_01.nc FRAME_02.nc --series --engine rust --list-pr
 
 Replace the file operands with real paths. The second form combines compatible files into a timeline. `--series` keeps distinct runs, domains, grids, and lifecycle episodes separate. Listing the global catalog without a file only tells you names; it does not establish that your history can supply them.
 
+`--series` needs the Rust renderer (`--engine rust`; the default, `auto`, uses it whenever it is installed). It reads the whole timeline into one renderer store, so that multi-hour products can be differenced across frames: `qpf_6h` at forecast hour 12 is F012 minus F006. The matplotlib engine renders one file at a time, carries no windowed product, and takes `--timeidx` as an index inside each file, so it refuses `--series` instead of drawing a timeline it did not build. To draw each file on its own with it, drop `--series`.
+
 Render a compact selection:
 
 ```text
-woof render FRAME_00.nc FRAME_01.nc FRAME_02.nc --series --engine rust --products t2,refl,wind10 --size 1200x900 --out pictures
+woof render FRAME_00.nc FRAME_01.nc FRAME_02.nc --series --engine rust --products t2,refl,wind10 --out pictures
 ```
 
 For hourly files forming a sufficient rain window, request `qpf_1h` or `qpf_6h`. A forecast directory containing separate hourly files must be supplied as actual file operands; the TUI's Plot history guide can discover and review them for you.
@@ -508,7 +510,8 @@ Replace `runs/case` with the actual run directory. Review the selection before d
 | `--products all` | Request the native catalog's available products; output can be large. |
 | `--timeidx N` | Select an index within each file, or each timeline with `--series`; default is all. |
 | `--source-label "Stock WRF"` | Label files produced by a model other than WOOF-ArWen correctly. |
-| `--size 1600x1200` | Change native PNG dimensions. |
+| `--size 1600x1200` | Draw a fixed canvas of that many pixels. Without it every picture is sized from the domain, so a wide or tall domain fills its picture. |
+| `--compare hrrr` | Draw the run beside HRRR's own fields for the same time, with the difference. `--compare mrms,hrrr --strip` (experimental) draws the observations, HRRR and the run as one picture on one colour scale with one bar; docs/render-output-layout.md. |
 | `--barbs` / `--streamlines` | Choose a wind overlay style. |
 | `--heavy` | Compute additional heavy ECAPE diagnostics at import, with extra CPU cost; this does not supply every absent diagnostic. |
 | `--theme dark` | Use the built-in dark theme. |
@@ -557,13 +560,15 @@ forecast, `captured-config-<run id>.toml` for a supervised run. `--explain`
 prints which of those answered and which did not; when none of them is a
 readable configuration file the refusal names every path it tried.
 
-A downscaled child's run directory is refused instead of resumed. A child is
-integrated by `woof downscale` from an archived parent, and no door
-continues one from its own checkpoint. A child that reached its last frame is
-told there is nothing to resume and given the render line for the frames it
-left; one that stopped inside its forecast is re-run with `woof downscale`.
-Its checkpoints remain useful: they are what the next downscale reads as
-parent evidence.
+A downscaled child's run directory is refused by `woof resume`. A child is
+integrated by `woof downscale` from an archived parent, and that is the
+door that continues one from its own checkpoint: repeat the command that
+started it with `--restart latest` (DOWNSCALE.md, "Continuing a stopped
+child"). A child that reached its last frame is told there is nothing to
+resume and given the render line for the frames it left; one that stopped
+inside its forecast is sent to `woof downscale --restart latest` when it
+wrote a checkpoint, and re-run with `woof downscale` when it did not. Its
+checkpoints are also what the next downscale reads as parent evidence.
 
 The explicit direct-run form is:
 
@@ -655,7 +660,7 @@ woof remote logs --host NODE_ALIAS --python /path/to/venv/bin/python --workspace
 
 Use the log result's cursor with `--cursor` for the next bounded chunk. `--limit` controls the maximum requested bytes; it is not an instruction to download an unbounded log.
 
-To stop the identified job, run `woof remote stop` with the same host, Python, workspace, and `--job` operands. This is an action, not a preview. To review continuation into new output:
+To stop the identified job, run `woof remote stop` with the same host, Python, workspace, and `--job` operands. This is an action, not a preview. The node answers once every process the job owns is gone: interrupted, then terminated, then killed, a few seconds apart. On a busy node that can take up to a minute, and the command waits for it. To review continuation into new output:
 
 ```text
 woof remote resume --host NODE_ALIAS --python /path/to/venv/bin/python --workspace /path/to/workspace --job JOB_ID --outdir /path/to/workspace/runs/continued-case --from latest --dry-run --json
@@ -725,7 +730,7 @@ Specialist surfaces such as ensembles, observations, verification campaigns, cyc
 | Wrong version or missing command | `woof version`; ensure the intended environment is activated. Use `python -m woof.cli` to bind the interpreter explicitly. |
 | Missing or mismatched `recast-woof-data` | Install the companion matching the main package's exact version. In a checkout, install the local `recast-woof-data` before the main editable package. |
 | Missing native tool or wrong render contract | Run Doctor and stage the release's matching artifacts with `fetch-bridges`, or build the correct checkout workspace. |
-| Missing geography | Use `fetch-geog` or point the route at a valid existing WPS_GEOG tree. |
+| Missing geography | `go` fetches it into the machine's default folder. For another folder or command, use `fetch-geog` or point the route at a valid existing WPS_GEOG tree. |
 | Source/cycle unavailable | Inspect its coverage, cycle hours, lead horizon, publication state, and acquisition requirements. A calendar entry does not prove file availability. |
 | Configuration or companion already exists | Use a new filename and stem. Preserve the previous configuration and its authorities. |
 | GPU memory refused | Read the binding phase and actual free budget. Fit a new copy, use planned streaming with enough RAM, or free the intended GPU. Declaring more capacity is not a repair. |

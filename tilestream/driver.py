@@ -139,7 +139,7 @@ that working and looking like it works:
   (legacy RRTMG, Noah-MP) are HOST numpy rather than device.
 
 :func:`assert_geography_gathered` refuses anything the gather cannot reach.
-Its one known customer is legacy RRTMG's ozone cache, which is interpolated
+Its one known user is legacy RRTMG's ozone cache, which is interpolated
 to the domain's latitudes at CONSTRUCTION and stored ``(ny*nx, 59, 12)`` --
 horizontal axes FLATTENED and LEADING, so the transport cannot window it and
 gathering ``latitude_deg`` would not fix it.  That configuration is refused,
@@ -515,7 +515,11 @@ _SCHEME_GEOGRAPHY: tuple[tuple[str, str], ...] = (
     ("farms", "farms"),
 )
 _SCHEME_GEOGRAPHY_ATTRS: tuple[str, ...] = (
-    "latitude_deg", "longitude_deg", "column_indices")
+    # momentum_v_active: selector 31 relaxes no v face on a domain boundary.
+    # A tile builds its own mask, zero on its WINDOW edges, so without this
+    # gather a tile relaxed the domain boundary faces a resident run leaves
+    # alone (the 2 Nov 2026 port/all merge 4a48eeca68 dropped it here).
+    "latitude_deg", "longitude_deg", "column_indices", "momentum_v_active")
 
 
 def _scheme_geography_owners(driver):
@@ -828,8 +832,19 @@ def assert_geography_gathered(state, driver=None, *, keys=None,
             value = members.get(field)
             if isinstance(value, (cp.ndarray, np.ndarray)):
                 note(value, f"{path}.{field}", "scheme lat/lon")
+        # A cache an owner derives from CARRIERS and compares with them on
+        # every read, refusing when they changed, is not geography: every
+        # tile gathers those carriers, and a list built for another footprint
+        # refuses before a step uses it.  Noah-MP's compacted land list is one
+        # (NoahmpRuntimeParameters.carrier_checked_caches); on an all-land
+        # domain its length is the column count, so the walk took it for a
+        # flattened-column geography cache and refused the parent of every
+        # Noah-MP row of tilestream.test_gate (3.0.12 to 3.0.15).
+        checked = set(getattr(obj, "carrier_checked_caches", ()))
         for key, value in list(members.items()):
             if depth == 0 and key in _physics.OUTPUT_ONLY_DRIVER_ATTRS:
+                continue
+            if key in checked:
                 continue
             walk(value, f"{path}.{key}", depth + 1)
 
@@ -1749,6 +1764,20 @@ class TiledRun:
                     "tile buffers must be built from a state that has "
                     "already run one step.")
 
+        # Noah-MP's compacted land list (woof.core.noahmp_surface_device)
+        # belongs to the footprint a buffer last stepped: its own neutral
+        # surface after a factory warm-up step, or another plan's tile when
+        # lent.  Neither is this run's, so every buffer drops it here, before
+        # the geography walk below would find it.  A buffer handed between
+        # footprints keeps the full-grid layout (compacts); a buffer serving
+        # one tile compacts again from that tile's gathered surface.
+        from woof.core.noahmp_surface_device import forget_compact_layout
+        for t in tiles:
+            params = getattr(getattr(t, "physics", None), "noahmp_params", None)
+            if params is not None:
+                params.surface_footprints_rotate = len(specs) > nbuffers
+                forget_compact_layout(params)
+
         # GEOGRAPHY. Bound before any buffer is stepped, because a step reads
         # msft/f/ht on its very first kernel. Never scattered: it is INPUT, and
         # MEASURED read-only across 8 steps at the 229-carrier rung with a real
@@ -1800,12 +1829,12 @@ class TiledRun:
             b = itile % nbuffers
             physics = getattr(tiles[b], "physics", None)
             params = getattr(physics, "noahmp_params", None)
-            if params is not None and len(specs) > nbuffers:
-                # This buffer's identity fields are re-gathered for each tile
-                # it serves, so its device layout must not be compacted once
-                # (woof.core.noahmp_surface_device.compacts).
-                params.surface_footprints_rotate = True
-            if params is None or not getattr(params, "static_surface_identity", False):
+            # The device-resident layout needs no footprint (the buffers were
+            # marked above), so its identity fields are not gathered here: the
+            # store's carriers reach them with each tile, and a store that
+            # does not hold them (a carrier-subset control) is not a KeyError.
+            if (params is None or not getattr(params, "static_surface_identity", False)
+                    or params.uses_device_surface_layout()):
                 continue
             identity_names = ("xland", "xice", "ivgtyp", "isltyp")
             source = {name: home["fields/" + name] for name in identity_names}
@@ -3174,7 +3203,8 @@ def _advance_clock(clock, tiles, last_b, _physics, *, fire_records=()) -> dict:
         fires += int(got.get("ysu_nan_guard_fires", 0)) \
             - int(clock.get("ysu_nan_guard_fires", 0))
         for key in ("elapsed_seconds", "call_counts", "microphysics_updates", "fire_clocks",
-                    "wrf_mass_carriers_cold", "radiation_owned", "lightning_clock"):
+                    "wrf_mass_carriers_cold", "radiation_owned", "lightning_clock",
+                    *_physics.SCHEME_STEP_COUNTERS):
             if key in ref and got.get(key) != ref[key]:
                 raise TiledRunError(
                     f"tile buffers disagree on the scalar carrier {key!r} "

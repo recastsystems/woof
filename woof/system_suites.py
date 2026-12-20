@@ -249,6 +249,21 @@ def source_declaration_problems(doc: Mapping, suite_id: str) -> list[str]:
                     problems.append(f"{where}: {setting} is declared refused at "
                                     f"{entry.get('source_value')!r}; the source "
                                     f"runs {value!r}")
+    # A runnable suite that runs a governed setting at a value its own
+    # source does not set, with no declared-refused row, is a silent
+    # downgrade of the imitation: the rows above only catch it while a
+    # stale row still declares it.
+    run_settings = row.get("settings") or {}
+    if row.get("runnable"):
+        for name in sorted({rule["when_setting"] for rule in rules
+                            if "when_setting" in rule}):
+            if name not in run_settings or name in refused or name not in defaults:
+                continue
+            value = _effective_source_value(row, defaults, name)
+            if run_settings[name] != value:
+                problems.append(f"{where}: runs {name} = {run_settings[name]!r}, "
+                                f"but its source sets {value!r} and no "
+                                "declared-refused row says why")
     for part in missing:
         if part not in governed_missing:
             problems.append(f"{where}: declared-missing {part!r} has no source rule")

@@ -816,7 +816,7 @@ fn finite_or_zero(value: f32) -> f64 {
     }
 }
 
-/// Lanczos gamma approximation; all PSD calls use positive arguments.
+/// Lanczos gamma approximation for positive arguments; a hail or graupel shape below -0.5 asks for one under a half.
 pub(crate) fn gamma(value: f64) -> f64 {
     let integer = value.round();
     if (value - integer).abs() < 1.0e-12 && (1.0..=32.0).contains(&integer) {
@@ -839,7 +839,7 @@ pub(crate) fn gamma(value: f64) -> f64 {
         9.984_369_578_019_572e-6,
         1.505_632_735_149_311_6e-7,
     ];
-    debug_assert!(value >= 0.5);
+    debug_assert!(value > 0.0);
     let z = value - 1.0;
     let mut series = 0.999_999_999_999_809_9;
     for (index, coefficient) in COEFFICIENTS.iter().enumerate() {
@@ -852,6 +852,19 @@ pub(crate) fn gamma(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamma_holds_below_one_half() {
+        // Gamma(x) = Gamma(x + 1) / x, the right side well inside the series' range.
+        for value in [0.05, 0.2, 0.200_000_002_980_232_24, 1.0 / 3.0, 0.49] {
+            let expected = gamma(value + 1.0) / value;
+            assert!(
+                (gamma(value) / expected - 1.0).abs() < 1.0e-12,
+                "Gamma({value}) = {}, expected {expected}",
+                gamma(value)
+            );
+        }
+    }
 
     fn full_scheme() -> SchemeProfile {
         SchemeProfile {

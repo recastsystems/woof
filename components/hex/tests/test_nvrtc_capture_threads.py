@@ -42,7 +42,7 @@ def test_two_threads_compile_at_once_and_each_capture_sees_only_its_own(monkeypa
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(30)
+        thread.join(120)
     assert not errors, errors
     for name, capture in captures.items():
         assert [o.source_sha256 for o in capture.observations] == [

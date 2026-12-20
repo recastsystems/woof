@@ -5,6 +5,10 @@ the reference model's own field for the same cycle and lead on the right,
 and -- for the continuous fields -- the run minus the reference in a third
 panel.  Same grid, same projection and extent, same colour scale.
 
+``--strip`` (experimental, opt-in) draws the observations, the references
+and the run as one picture instead: one map size, one colour bar, nothing
+written on a map.
+
 This module orchestrates and nothing else.  Every number and every pixel
 is ``rw_compare``'s (``tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs``):
 the wrfout import, the GRIB2 decode of the reference's messages, the
@@ -274,8 +278,13 @@ def selected_references(text: str, catalog: dict[str, dict]) -> list[str]:
 
 
 def engine_command(engine: Path, args: argparse.Namespace, *, store: Path,
-                   frames, context, size: tuple[int, int]) -> list[str]:
-    """The exact ``rw_compare`` invocation for one run nest."""
+                   frames, context,
+                   size: tuple[int, int] | None) -> list[str]:
+    """The exact ``rw_compare`` invocation for one run nest.
+
+    ``size`` ``None`` names no pixels: the engine plans every panel's canvas
+    from the run's grid.
+    """
 
     command = [
         str(engine), "--store-root", str(store), "--out-dir", str(args.out),
@@ -283,12 +292,15 @@ def engine_command(engine: Path, args: argparse.Namespace, *, store: Path,
         "--products", str(args.products or "all"),
         "--difference", str(args.compare_difference),
         "--layout", str(args.layout),
-        "--width", str(size[0]), "--height", str(size[1]),
         "--source-label", args.source_label or default_source_label(),
         "--run-label", args.compare_label or RUN_LABEL,
         "--reference-cache",
         str(args.compare_cache or default_reference_cache()),
     ]
+    if size is not None:
+        command += ["--width", str(size[0]), "--height", str(size[1])]
+    if getattr(args, "strip", None):
+        command += ["--strip", "--strip-shape", str(args.strip)]
     if args.compare_reference_dir is not None:
         command += ["--reference-dir", str(args.compare_reference_dir)]
     if args.compare_cycle:
@@ -331,6 +343,8 @@ def _relay(line: str, tally: dict) -> None:
         what = "every product" if fields[1] == "*" else fields[1]
         print(f"render: FAILED {what} for {Path(fields[2]).name}: "
               f"{fields[3]}", file=sys.stderr)
+    elif word == "LEFT_OUT" and len(fields) >= 4:
+        print(f"render: {fields[1]} strip without {fields[2]}: {fields[3]}")
     elif word == "SOURCE" and len(fields) >= 6:
         if fields[2] == "observed":
             print(f"render: reference {fields[1]} observed {fields[3]} "
@@ -381,10 +395,18 @@ def compare_main(args: argparse.Namespace) -> int:
                              + (listing.stderr.strip() or str(listing.returncode)))
         catalog = reference_catalog(listing.stdout)
         args.compare = ",".join(selected_references(args.compare, catalog))
-        # The reference-model renderer has a fixed-canvas contract.
-        # The single-run renderer's automatic canvas keeps that existing
-        # comparison default at the reference renderer's native size.
-        size = render.parse_size(args.size) or (1200, 900)
+        # No size: each panel's canvas follows the run's domain, as the
+        # run's own maps do, so a wide or tall domain fills its panels.
+        size = render.parse_size(args.size)
+        if getattr(args, "strip", None):
+            if size is not None:
+                raise ValueError("--strip plans its canvas from the domain; "
+                                 "--size sizes the panels of a sheet")
+            if args.compare_difference == "on":
+                raise ValueError(
+                    "--strip draws every map on one colour scale and a "
+                    "difference has its own; drop --compare-difference on, "
+                    "or draw the sheet without --strip")
         frames = expand_inputs(args.wrfout)
     except ValueError as error:
         print(f"render: {error}", file=sys.stderr)
@@ -436,7 +458,8 @@ def compare_main(args: argparse.Namespace) -> int:
     finally:
         render._publish_run_dir(args)
     status = 1 if statuses else 0
-    print(f"render: {len(tally['rendered'])} comparison sheet(s) -> "
+    made = "strip(s)" if getattr(args, "strip", None) else "comparison sheet(s)"
+    print(f"render: {len(tally['rendered'])} {made} -> "
           f"{args.out}"
           + (f" ({tally['skipped']} skipped)" if tally["skipped"] else "")
           + (f" ({tally['failed']} FAILED)" if tally["failed"] else ""))
@@ -459,6 +482,20 @@ def register_arguments(parser: argparse.ArgumentParser) -> None:
              "CUDA card: the first one CUDA_VISIBLE_DEVICES exposes (CUDA's "
              "device 0 when it is unset; the run names the card it uses). "
              "RUSTWX_RASTER_DEVICE=cpu fills them on the CPU")
+    parser.add_argument(
+        "--strip", nargs="?", const="auto", default=None,
+        choices=("auto", "row", "column"),
+        help="EXPERIMENTAL, with --compare: draw one strip per product and "
+             "time instead of a sheet of finished panels: the observations, "
+             "the forecast references, then the run, each map at one size on "
+             "the run's grid, one shared colour scale and bar, and no text "
+             "on a map. 'auto' (the default) sets them side by side, or "
+             "stacked when the domain is so wide that a row would be a thin "
+             "band; 'row' and 'column' force one. A reference with no such "
+             "product is left out of that product's strip and named. A .json "
+             "record beside each picture holds every map's place and "
+             "projection. The canvas follows the domain, so --size does not "
+             "apply")
     parser.add_argument(
         "--compare-difference", choices=("auto", "on", "off"),
         default="auto",

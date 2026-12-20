@@ -517,7 +517,7 @@ class ColumnTableRadiation:
         if cup_active:
             from woof.core.kfcup_radiation import merge_kfcup_clouds
             moist['qc'],cf=merge_kfcup_clouds(moist['qc'].copy(),cf,flags,fields,cfg,level_major=True)
-        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep
+        from woof.core.mynn_radiation import merge_mynn_bl_clouds, mynn_bl_cloud_active, wrf_itimestep, phase_elapsed
         active_bl=(int(cfg.icloud)!=3 and mynn_bl_cloud_active(
             getattr(cfg,'bl_pbl_physics',0),getattr(cfg,'icloud_bl',0)))
         if active_bl:
@@ -528,7 +528,7 @@ class ColumnTableRadiation:
             cldfra_bl=grid(fields['cldfra_bl']) if active_bl else None,
             bl_pbl_physics=getattr(cfg,'bl_pbl_physics',0),
             icloud_bl=0 if int(cfg.icloud)==3 else getattr(cfg,'icloud_bl',0),
-            itimestep=wrf_itimestep(state.elapsed_seconds,cfg.dt) if active_bl else 1,
+            itimestep=wrf_itimestep(phase_elapsed(state),cfg.dt) if active_bl else 1,
             bl_mynn_version=getattr(cfg,'bl_mynn_version','wrf_461'),
             temperature=t if active_bl else None)
         from woof.core.column_cumulus import merge_column_cumulus_clouds

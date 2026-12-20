@@ -2148,8 +2148,8 @@ def _wrfbdy_hydrometeor_plan(cache: PreparedCache, inventory,
     Now: every hydrometeor mass and paired number the prepared boundary
     carries and the wrfbdy contract has a table for is written as the ring
     SERVES it -- the same function, at the cache's own
-    ``lbc_hydrometeor_envelope_km`` and grid spacing (held: value at the
-    smaller frame eroded along the edge, zero tendency; at 0 the linear
+    ``lbc_hydrometeor_envelope_km`` and grid spacing (held: each frame
+    capped at its stretch's median, linear between them; at 0 the linear
     table).  Stock WRF reads them only under ``&bdy_control have_bcs_moist
     = .true.`` (masses) and ``have_bcs_scalar = .true.`` (numbers); at its
     default ``.false.`` it ignores them (WRF run/README.namelist).  The
@@ -2193,8 +2193,9 @@ def _wrfbdy_hydrometeor_plan(cache: PreparedCache, inventory,
     rule = ("the linear table as prepared (lbc_hydrometeor_envelope_km = 0)"
             if radius == 0 else
             f"held as the forecast serves them (lbc_hydrometeor_envelope_km = "
-            f"{km:g}: the smaller of the two bracketing frames, the minimum "
-            f"over {radius} columns either way along the edge, zero tendency)")
+            f"{km:g}: each bracketing frame capped at the median, over {radius} "
+            "columns either way along the edge, of the two frames' mean; linear "
+            "between them)")
     # The key is preparation-inert (prepared_cache), so one cache serves
     # forecasts at any envelope; this file is written once, from the
     # cache's own value, and says so (item 10 review: it claimed to be what
@@ -2514,7 +2515,8 @@ def _open_for_validation(path: Path, engine: str):
         with netcdf_bridge.open_dataset(path) as dataset:
             yield dataset
     else:
-        with netCDF4.Dataset(path) as dataset:
+        from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+        with netcdf4_session(), netCDF4.Dataset(path) as dataset:
             yield dataset
 
 
@@ -2547,7 +2549,8 @@ def _nonfinite_variables(path: Path, contract: Mapping[str, object],
 
         return list(nc_writer_bridge.scan_nonfinite(path))
     nonfinite = []
-    with netCDF4.Dataset(path) as dataset:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), netCDF4.Dataset(path) as dataset:
         for name, variable in dataset.variables.items():
             if np.dtype(variable.dtype).kind == "f":
                 if not np.isfinite(variable[:]).all():
@@ -3137,6 +3140,42 @@ def export_prepared_wrf_namelists(
     )
 
 
+def prepared_profile_selection(
+        physics_profile: str,
+        run_document: Mapping[str, object],
+        *,
+        expert_acknowledgements: Sequence[str] = (),
+        acknowledgement_provenance: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """The named-profile selection receipt from a prepared cache's own run identity.
+
+    ``run_document`` is the cache's ``identity.domain_config.run``, which
+    leaves out keys at their default and keys no selected scheme reads.  It
+    is read back through :func:`woof.experiment.public_run_settings`, so a
+    profile value the identity left out compares as recorded, and the
+    receipt equals the one the front door computed from the full run config
+    (the GFS door compares the two byte for byte).  Before, every left-out
+    key read as ``None`` and three shipped profiles were refused at
+    preparation on a run that is exactly the profile.
+    """
+
+    from woof.experiment import public_run_settings
+    from woof.physics_compat import (
+        single_domain_runtime_switches,
+        validate_single_domain_physics_profile,
+    )
+
+    try:
+        switches = single_domain_runtime_switches(physics_profile)
+    except ValueError:
+        # Not a shipped profile: the validator refuses it in its own words.
+        switches = {}
+    return validate_single_domain_physics_profile(
+        physics_profile, config=public_run_settings(run_document, switches),
+        expert_acknowledgements=tuple(expert_acknowledgements),
+        acknowledgement_provenance=acknowledgement_provenance)
+
+
 def export_prepared_wrf(prepared_cache, static_cache, geometry_receipt,
                         output_dir, *, valid_time: datetime,
                         boundary_interval_seconds: int = 3600,
@@ -3181,12 +3220,8 @@ def export_prepared_wrf(prepared_cache, static_cache, geometry_receipt,
     cfg = identity["domain_config"]["run"]
     physics_selection = None
     if physics_profile is not None:
-        from woof.physics_compat import (
-            validate_single_domain_physics_profile,
-        )
-
-        physics_selection = validate_single_domain_physics_profile(
-            physics_profile, config=cfg,
+        physics_selection = prepared_profile_selection(
+            physics_profile, cfg,
             expert_acknowledgements=tuple(expert_acknowledgements),
             acknowledgement_provenance=acknowledgement_provenance)
     elif experiment_config_suite:

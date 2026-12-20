@@ -27,6 +27,7 @@ def test_graph_replay_reports_count_failure_at_existing_ledger_drain():
     values=fields(cp)
     status=cp.zeros(1,cp.uint32)
     ledger=health_ledger.HealthLedger()
+    cp.cuda.get_current_stream().synchronize()  # the arrays above are ready before another stream reads them
     stream=cp.cuda.Stream(non_blocking=True)
     with stream,health_ledger.deferring(ledger):
         launch(values,count_status=status)

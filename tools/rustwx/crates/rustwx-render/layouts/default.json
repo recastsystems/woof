@@ -4,8 +4,8 @@
   "map_w_max": 1400,
   "map_h_max": 1000,
   "map_short_min": 360,
-  "aspect_min": 0.40,
-  "aspect_max": 3.00,
+  "aspect_min": 0.20,
+  "aspect_max": 5.00,
   "margin": 16,
   "canvas_min_w": 480,
   "header": {
@@ -42,7 +42,27 @@
     "label_px": 14,
     "leg_label_px": 16,
     "target_aspect": 1.5,
-    "empty_cell_weight": 0.5
+    "empty_cell_weight": 0.5,
+    "fixed": {
+      "_doc": "A sheet on a canvas whose size the caller named. Margins, gaps and the bar scale with the canvas against the sheet auto layout plans for the same maps; text scales with them down to text_min_scale and a text row is never less than row_min_per_px times its text. A sheet whose maps would be under map_short_min px on their short side is refused with the smallest size that holds it. A map past counties_max_km_per_px carries no county mesh, and past lakes_max_km_per_px no lake outlines (the lakes keep their fill).",
+      "text_min_scale": 0.68,
+      "row_min_per_px": 1.3,
+      "map_short_min": 64,
+      "counties_max_km_per_px": 5,
+      "lakes_max_km_per_px": 30,
+      "label_lines_max": 3,
+      "empty_cell_factor": 0.9
+    }
+  },
+  "strip": {
+    "_doc": "A side-by-side strip (observations, a reference, the run): one row of maps, or one column when the maps are wide, each under its own name and facts, with one shared colour bar. map_area_px is one map's budget.",
+    "map_area_px": 480000,
+    "width_max": 2880,
+    "gutter": 16,
+    "name_row_h": 26,
+    "name_px": 18,
+    "fact_row_h": 22,
+    "fact_px": 14
   },
   "layers": {
     "_doc": "Map layers chosen by the frame's short side in km, never by where the frame is. Place tiers name the place catalog's density: none, major, major_and_aux, dense.",

@@ -211,8 +211,14 @@ def launch_mynn_surface_layer(
     pattern_spp_pbl=None,
     variant: str = MYNN_SFCLAY_DEFAULT,
     ocean_z0=None,
+    anisotropic: bool = False,
 ) -> None:
-    """Launch the MYNN surface kernel into preallocated outputs."""
+    """Launch the MYNN surface kernel into preallocated outputs.
+
+    ``anisotropic`` (``pbl3d_opt = 1``) compiles the same unit with
+    ``MYNN_SFCLAY_ANISO``: stability functions whose slopes follow the
+    turbulence's anisotropy over stable land (woof.core.pbl3d).
+    """
 
     _validate_options(dx, itimestep, isfflx, isftcflx)
     variant = mynn_sfclay_variant_form(variant)
@@ -233,6 +239,8 @@ def launch_mynn_surface_layer(
             )
     ocean_args = ()
     defines = MYNN_SFCLAY_DEFINES[variant]
+    if anisotropic:
+        defines += (("MYNN_SFCLAY_ANISO", 1),)
     if ocean_z0 is not None:
         if ocean_z0.shape != shape or ocean_z0.dtype != DTYPE or not ocean_z0.flags.c_contiguous:
             raise ValueError("wave roughness requires contiguous FP32 on the surface grid")
@@ -255,6 +263,9 @@ def launch_mynn_surface_layer(
             "mynn_surface", defines=defines,
         ).get_function("mynn_surface_column")
     elif ocean_z0 is not None:
+        from woof.core.kernels import get_kernel_int_defines
+        kernel = get_kernel_int_defines("mynn_surface", "mynn_surface_column", defines, (1, 1, n))
+    elif anisotropic:
         from woof.core.kernels import get_kernel_int_defines
         kernel = get_kernel_int_defines("mynn_surface", "mynn_surface_column", defines, (1, 1, n))
     else:

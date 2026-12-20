@@ -199,6 +199,12 @@ init stages fetch the MPAS mesh archive and the public GFS 0.25 degree analysis 
 `GPUWM_FWD_SPEED=1` for the forecast stage. The rows at 60, 30 and 24 km, 55 and 127 levels, default and fast,
 are measured in the benchmark campaign on 0.7.6; no number yet.
 
+## Forecast skill: the hillclimb benchmark
+
+The rows above time forecasts. The forecast-skill benchmark (`woof hex hillclimb bench`, experimental) scores a
+recipe on a frozen set of 30 global gfs_v17 60 km cases with one versioned scorer, and writes a receipt that
+`woof hex hillclimb verify` re-runs: [hillclimb-bench.md](hillclimb-bench.md).
+
 ## Repository tools
 
 `tools/bench/run_row.py` and `tools/bench/render_benchmarks.py` ship in the source distribution. They are

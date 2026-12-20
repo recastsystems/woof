@@ -155,7 +155,7 @@ pub(crate) fn compute(
     // the import-priority rule exists for, so run every kernel inside a pool
     // whose workers drop themselves to below-normal priority first. If the
     // pool can't be built, fall back to the global pool rather than skip.
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = rustwx_render::threads::pool_builder()
         .thread_name(|index| format!("postproc-severe-{index}"))
         .start_handler(|_| crate::wrf_process::lower_import_thread_priority())
         .build()

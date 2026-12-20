@@ -73,19 +73,19 @@ def test_the_runner_and_all_three_case_files_exist() -> None:
         assert path.is_file(), f"{path} is missing"
 
 
-def test_both_legs_are_registered_on_the_gpu_shard_with_distinct_legs() -> None:
-    """Two entries, same module, DIFFERENT ``LEG``.
+def test_every_leg_is_registered_on_the_gpu_shard_with_its_own_leg() -> None:
+    """Three entries, same module, DIFFERENT ``LEG``.
 
     Same module twice is exactly what the manifest's own header allows
     ("two entries may share a module when they differ in environment"), and
-    the environment column is what makes them two gates instead of one run
-    twice.
+    the environment column is what makes them three gates instead of one run
+    three times.
     """
     ours = [(shard, env) for shard, module, env in _gate_entries()
             if module == MODULE]
-    assert len(ours) == 2, ours
+    assert len(ours) == 3, ours
     assert all(shard == "gpu" for shard, _env in ours), ours
-    assert sorted(env for _shard, env in ours) == [("LEG=A",), ("LEG=B",)]
+    assert sorted(env for _shard, env in ours) == [("LEG=A",), ("LEG=B",), ("LEG=C",)]
 
 
 def test_no_committed_case_file_names_a_machine() -> None:
@@ -193,3 +193,52 @@ def test_the_runner_drives_the_documented_front_door() -> None:
     # The receipt check, which is what separates "streamed" from "ran".
     assert "_streamed_any" in source
     assert "streamed_any" in source
+
+
+def _leg_c(monkeypatch, tmp_path, *, differs=(), streams=True, suite="3", frames=2):
+    """Leg C with the two runs replaced: what it asks the door for, and its verdict."""
+    from tools import tiles_door_legs as legs
+
+    (tmp_path / "namelist.input").write_text(
+        f"&physics\n sf_surface_physics = {suite},\n bl_pbl_physics = 5,\n/\n", encoding="utf-8")
+    monkeypatch.setenv("WOOF_TILES_METEM_DIR", str(tmp_path))
+    asked = []
+    monkeypatch.setattr(legs, "_door", lambda *args, outdir, cwd: asked.append(args))
+    tiled = lambda outdir: outdir.name.endswith("-tiled")
+    monkeypatch.setattr(legs, "_streamed_any", lambda outdir: (tiled(outdir) and streams, ""))
+    monkeypatch.setattr(legs, "_wrfout_digests", lambda outdir: {
+        f"wrfout_{frame}": {"T2": "other" if tiled(outdir) and any(v in outdir.name for v in differs) else "one"}
+        for frame in range(frames)})
+    return legs._real_start_leg(tmp_path), asked
+
+
+def test_leg_c_runs_one_met_em_start_whole_and_tiled_under_each_radiation(monkeypatch, tmp_path) -> None:
+    verdict, asked = _leg_c(monkeypatch, tmp_path)
+    assert verdict == 0
+    assert [(args[args.index("--rrtmg-variant") + 1], args[-2:] == ("--tiles", "on")) for args in asked] == [
+        ("rte-rrtmgp", False), ("rte-rrtmgp", True), ("rrtmg_legacy", False), ("rrtmg_legacy", True)]
+
+
+@pytest.mark.parametrize("broken", (dict(differs=("rte-rrtmgp",)), dict(streams=False), dict(frames=1)),
+                         ids=("a-variable-differs", "nothing-streamed", "first-frame-only"))
+def test_leg_c_fails_on_what_it_exists_to_catch(monkeypatch, tmp_path, broken) -> None:
+    assert _leg_c(monkeypatch, tmp_path, **broken)[0] == 1
+
+
+def test_leg_c_refuses_a_case_of_another_suite(monkeypatch, tmp_path) -> None:
+    with pytest.raises(SystemExit, match="sf_surface_physics = 3"):
+        _leg_c(monkeypatch, tmp_path, suite="4")
+
+
+def test_the_digests_read_the_frames_and_not_their_ready_markers(monkeypatch, tmp_path) -> None:
+    """A run leaves ``ready/wrfout_....json`` beside every frame, and the gate
+    stopped opening one as NetCDF."""
+    import tilestream.output
+    from tools import tiles_door_legs as legs
+
+    frame = "wrfout_d01_2014-02-15_00_00_00"
+    (tmp_path / "ready").mkdir()
+    (tmp_path / frame).write_bytes(b"frame")
+    (tmp_path / "ready" / f"{frame}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tilestream.output, "file_var_digests", lambda path: {"T2": path.read_bytes().hex()})
+    assert legs._wrfout_digests(tmp_path) == {frame: {"T2": b"frame".hex()}}

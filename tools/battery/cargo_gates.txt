@@ -351,6 +351,18 @@ cpu  tools/rustwx  rw-wrfbatch  115
 # with the dual-pol PPI field and echo mask tests, 2026-10-03.
 cpu  tools/rustwx  rw-simradar  31
 
+# rw-awips: THIS project's crate, the radar-display export behind
+# `export-awips` (3.0.16, experimental).  Its files are read by an office's
+# own decoders, so a wrong code, level, projection or missing-value rule
+# draws a false echo there and nothing here.  The suite decodes every catalog
+# row back from GRIB2 (code, level, centre, window, values within half the
+# packing step, missing cells), compares both formats on every level of a
+# whole P3 export, refuses each missing input and each scheme by name, holds
+# interpolation in additive moments, MESH against a hand-worked column, the
+# Lambert plane against Snyder's printed example, and P3 ice's shape rule.
+# Floor: its green run of 2026-12-15: 25 lib + 8 in tests/end_to_end.rs.
+cpu  tools/rustwx  rw-awips  33
+
 # rw-mpas: THIS project's crate too, and the DEFAULT route from an MPAS
 # history frame to a picture -- `rw_mpas_convert` gathers an unstructured
 # mesh onto a structured render window and writes the wrfout-shaped
@@ -627,8 +639,9 @@ cpu  tools/rw_wps  projected-intermediate  8
 cpu  tools/zarr_bridge  rw-zarr  3
 
 # Fire danger (cap-fire-indices, 2026-10-20): FWI, KBDI and NFDRS 2016 with carried state,
-# rw_fire_indices. Unit tests plus tests/restart.rs (state carried across a restart).
-cpu  tools/rustwx  fire-indices  9
+# rw_fire_indices. Unit tests plus tests/restart.rs (state carried across a restart) and tests/land_mask.rs (the
+# land mask carried to the output and the state, with no index changed).
+cpu  tools/rustwx  fire-indices  13
 
 # History-field projections and IEEE packing.
 cpu  tools/rustwx  rw-history-grib2  1

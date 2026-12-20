@@ -24,6 +24,7 @@ import math
 import numpy as np
 
 from woof.ad.regional import options as _options
+from woof.ad.regional import precision as _precision
 from woof.ad.regional.cases import (StateCheckpointSlot, borrow_pinned_slab, return_pinned_slab,
                                      roots_by_path as _roots_by_path, snapshot)
 from woof.ad.regional.suite import (CHECKPOINTS, HELD, HELD_PREFIXES, HELD_RADIATION, HELD_SWITCHES,
@@ -127,6 +128,14 @@ def attach(*, allow_unproven_arch: bool = False):
     kernels were not measured on gets one log line (``woof.ad.regional.proven``)
     and runs; ``woof adjoint-test CASE`` is its check.  A later call returns the
     recorder already attached.
+
+    Attaching enters WOOF-ArWen's door scope (``regional_speed.arwen_door_scope``), so the
+    process runs the physics a plain forecast runs.  THE BREAKAGE THIS PREVENTS
+    (3.0.16 cut, 15 Dec 2026): the PyTorch front and the Python API start in no
+    ``woof`` command, so their process never had the mark; Thompson's closed limiter,
+    on by default in every forecast, stayed off in them, they ran and differentiated
+    WRF's limiter, and ``python -m woof.ad.torch.check`` failed G1 by 353,649 bytes.
+    A ``WOOF_FAST_DEFAULTS`` already set is kept.
     """
     from woof import wrf_exact
     from woof.ad.kernels import WRF_EXACT_REFUSAL
@@ -142,6 +151,8 @@ def attach(*, allow_unproven_arch: bool = False):
         raise RuntimeError("woof.ad.regional.attach() must run before the first model step in this "
                            "process: kernels are already loaded, and handles kept from before would not "
                            "be watched. Start a new process and attach first.")
+    from woof.core import regional_speed
+    regional_speed.arwen_door_scope()    # no kernel is loaded yet: the whole process runs one arithmetic
     from woof.ad import observer
     from woof.core import ad_seams
     from woof.ad.regional import seams
@@ -248,6 +259,14 @@ class Adjoint:
     ``radiation="held"`` a window that holds radiation heating is not refused,
     since no derivative of radiation is taken.
 
+    ``precision`` (experimental, opt-in; ``woof.ad.regional.precision``) is the
+    arithmetic of the derivative: ``"f64"``, ``"f32"`` or ``"auto"`` (single on a
+    card whose double rate is 1/16 of its single rate or less).  None, the
+    default, reads ``WOOF_AD_GRAD_PREC`` and then takes ``"f64"``, which is the
+    derivative of every release before it, byte for byte.  The recorded forecast
+    is the same bytes in each.  The gradients are returned as float64 arrays in
+    each, and ``info["precision"]`` says which ran.
+
     ``checkpoints="host"`` keeps the checkpoint schedule's stored states
     (``slots``) in host memory the card reads directly, instead of on the card;
     the gradient is the same byte for byte.
@@ -273,8 +292,9 @@ class Adjoint:
                  microphysics: str = "exact", radiation: str = "exact", checkpoints: str = "card",
                  sgs_k="exact", eddy_viscosity="exact", filter6="exact", lowpass="exact", damping="exact",
                  tke: str = "allow", cloud_water: str = "allow", rain_water: str = "allow",
-                 allow_unproven_arch: bool = False):
+                 allow_unproven_arch: bool = False, precision: str | None = None):
         from woof.ad.regional import les
+        self.precision = _precision.resolve(precision)
         if held_radiation not in HELD_RADIATION:
             raise ValueError(f"held_radiation must be one of {HELD_RADIATION}, not {held_radiation!r}")
         switches = {"pbl_top": pbl_top, "cloud_top_mixing": cloud_top_mixing, "limiters": limiters,
@@ -307,6 +327,9 @@ class Adjoint:
         else:
             check_config(cfg)
         self.arch = require_proven_families(cfg, allow_unproven_arch=allow_unproven_arch)
+        if self.precision == "f32":
+            from woof.ad.regional import proven
+            proven.require_single([f for f in FAMILIES if f not in proven.SEPARATELY_PROVEN] + list(families_for(cfg)))
         check_state(state)
         if self.stabilisers.lowpass > 0.0 and (getattr(cfg, "specified", False) or getattr(cfg, "nested", False)
                                                or getattr(cfg, "open_x", False) or getattr(cfg, "open_y", False)):
@@ -483,17 +506,56 @@ class Adjoint:
         if slots is not None and les.is_les(self.cfg):
             self._refuse_checkpoint_memory(int(slots))
         self.rec._reset_tape_counters()
-        with _options.use(self.regularisation):
+        self.rec.close()                      # the registry is empty before its type is set
+        self.rec.precision = self.precision
+        self.rec.double_launches = {}
+        seeds, unscale = self._scaled_seeds(seeds)
+        with _options.use(self.regularisation), _precision.use(self.precision):
             if slots is not None:
-                return self._responses(self._gradient_checkpointed(int(steps), seeds, int(slots)))
-            return self._responses(self._gradient_whole(int(steps), seeds))
+                grads = self._gradient_checkpointed(int(steps), seeds, int(slots))
+            else:
+                grads = self._gradient_whole(int(steps), seeds)
+        return self._responses(self._reported(grads, unscale))
+
+    def _scaled_seeds(self, seeds: dict) -> tuple[dict, float]:
+        """In single precision: the seeds times the power of two that brings their largest word to [1, 2),
+        and the factor that undoes it (in double precision: the seeds themselves, and 1).
+
+        THE BREAKAGE THIS PREVENTS: a measure over a 3 km domain has weights near 1e-7, and its gradient with
+        respect to a number concentration is twelve orders smaller again: the products inside the radiation and
+        microphysics adjoints then fell under 1.2e-38, where single precision has no normal numbers, and came out
+        zero.  The adjoint is linear in its seed and a power of two is exact, so nothing is rounded.
+        """
+        if self.precision != "f32":
+            return seeds, 1.0
+        import cupy as cp
+        big = 0.0
+        for w in seeds.values():
+            if getattr(w, "size", 0):
+                big = max(big, float(abs(w).max()))
+        if not (big > 0.0 and math.isfinite(big)):
+            return seeds, 1.0
+        exponent = math.frexp(big)[1] - 1
+        scale = math.ldexp(1.0, -exponent)
+        return ({f: cp.asarray(w, dtype=cp.float64) * scale for f, w in seeds.items()},
+                math.ldexp(1.0, exponent))
+
+    def _reported(self, grads: dict, unscale: float) -> dict:
+        """The gradients as float64 arrays in the seeds' own units, with ``info`` naming the precision that ran."""
+        import cupy as cp
+        self.info["precision"] = self.precision
+        if self.precision != "f32":
+            return grads
+        if self.rec.double_launches:
+            self.info["double_launches"] = dict(self.rec.double_launches)
+        return {f: g.astype(cp.float64) * unscale for f, g in grads.items()}
 
     def _gradient_whole(self, steps: int, seeds: dict) -> dict:
         import cupy as cp
         start = self._record(steps)
         rec = self.rec
         for f, w in seeds.items():
-            rec.add_grad(get_field(self.state, f), cp.asarray(w, dtype=cp.float64))
+            rec.add_grad(get_field(self.state, f), cp.asarray(w, dtype=rec.grad_dtype))
         rec.reverse()
         out = {f: rec.grad_view(start[f]).copy() for f in self.fields}
         rec.close()
@@ -600,7 +662,7 @@ class Adjoint:
                 else:
                     end.append(st)
                 for f, w in seeds.items():
-                    rec.add_grad(get_field(st, f), cp.asarray(w, dtype=cp.float64))
+                    rec.add_grad(get_field(st, f), cp.asarray(w, dtype=rec.grad_dtype))
             else:
                 after = _roots_by_path(st)
                 if carry_on_host:
@@ -613,7 +675,7 @@ class Adjoint:
                                                "the same way across a step")
                         buf = stage_dev[0]
                         if buf is None or buf.size < sz:
-                            buf = cp.empty(sz, dtype=cp.float64)
+                            buf = cp.empty(sz, dtype=rec.grad_dtype)
                             stage_dev[0] = buf
                         cp.cuda.runtime.memcpyAsync(
                             int(buf.data.ptr), base_ptr + off, nb,

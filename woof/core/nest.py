@@ -409,6 +409,22 @@ class NestCoupler:
             for stagger in ("m", "x", "y")
         })
 
+    def remember_rain_window(self) -> None:
+        """Keep the feedback window this child leaves at a live move.
+
+        Called before :meth:`relocate` for a live move (never a checkpoint
+        rebuild). The next feedback then records what it replaces in the
+        parent's precipitation totals on the cells newly inside the window
+        (woof.core.nest_rain_relocation). With two moves before one
+        feedback the earliest window is kept: the cells outside it are the
+        ones whose parent totals that feedback replaces.
+        """
+        if not self.feedback or getattr(self, "_rain_window_before_move", None) is not None:
+            return
+        from woof.core.nest_interp import feedback_parent_bounds
+        self._rain_window_before_move = tuple(int(value) for value in feedback_parent_bounds(
+            self.registrations["m"], spec_zone=self.child_node.cfg.run.spec_zone))
+
     def relocate(self) -> dict:
         """Rebuild the SINT donor tables for a new placement generation.
 
@@ -1590,37 +1606,7 @@ class NestCoupler:
                 _rebase_feedback_theta(parent.state, reg, run.spec_zone)
             written.append(_state_attr(kind))
 
-        # The slab's surface fields carry Registry u but no s: masked
-        # point restriction for TSK/TSLB, averages for ACHFX/ACLHF, and
-        # no smoother. Keep this scheme-specific inventory separate from
-        # the atmospheric inventory above.
-        if 1 in (int(parent.cfg.run.sf_surface_physics),
-                 int(run.sf_surface_physics)):
-            if int(parent.cfg.run.num_soil_layers) != int(run.num_soil_layers):
-                raise ValueError("WRF num_soil_layers is global; a slab nest and its parent require five layers")
-            from woof.core.slab_nest import feedback_slab_surface
-            feedback_slab_surface(
-                parent.state, node.state, self.registrations["m"],
-                spec_zone=run.spec_zone,
-                chunk_shape=(self._transaction_chunk_shape()
-                             if bounded_operands else None))
-
-        from woof.core.noahmp_nest import feedback_selected_noahmp, selected_noahmp
-        if selected_noahmp(parent.cfg.run) or selected_noahmp(run):
-            surface_feedback = feedback_selected_noahmp(
-                node, self.registrations["m"], spec_zone=run.spec_zone,
-                chunk_shape=(self._transaction_chunk_shape()
-                             if bounded_operands else (32, 32)))
-            payload["noahmp_fields"] = surface_feedback["fields"]
-            self.feedback_sync_bytes += surface_feedback["sync_bytes"]
-        if (int(parent.cfg.run.sf_surface_physics) == 8
-                and int(run.sf_surface_physics) == 8):
-            from woof.core.ssib_nesting import feedback as ssib_feedback
-            self.feedback_sync_bytes += ssib_feedback(
-                parent.state, node.state, self.registrations["m"],
-                spec_zone=run.spec_zone,
-                chunk_shape=(self._transaction_chunk_shape()
-                             if bounded_operands else None)) or 0
+        self._feedback_scheme_surfaces(node, payload, bounded=bounded_operands)
 
         # Strict mode, per-step: WRF also restricts the base state (phb,
         # mub, alb and pb carry the Registry ``u`` flag,
@@ -1736,21 +1722,84 @@ class NestCoupler:
                 cp.add(parent.state.al, parent.state.alb, out=parent.state.alt)
             self._wrf_base_fed_back = base_key
             parent.state._feedback_base_children[str(node.cfg.grid_id)] = list(base_key)
+        def after_surface():
+            if streamed_parent and not canonical_parent:
+                _sync_out(parent.state, tuple(dict.fromkeys(written)))
+
+        def after_physics():
+            if bounded_operands:
+                self.feedback_sync_bytes += (
+                    child_source.host_to_device_bytes + parent_source.host_to_device_bytes
+                    + parent_source.device_to_host_bytes)
+                self.feedback_host_scratch_bytes = max(
+                    self.feedback_host_scratch_bytes, parent_source.max_host_scratch_bytes)
+
+        self._feedback_registry_surface(node, payload, start=start,
+                                        after_surface=after_surface,
+                                        after_physics=after_physics)
+        self.feedback_count += 1
+        self.last_feedback_ticks = int(node.clock.ticks)
+
+    def _feedback_scheme_surfaces(self, node, payload, *, bounded):
+        """Scheme-scoped Registry u surface state: slab, Noah-MP and SSiB."""
+        parent, run = node.parent, node.cfg.run
+        # The slab's surface fields carry Registry u but no s: masked
+        # point restriction for TSK/TSLB, averages for ACHFX/ACLHF, and
+        # no smoother. Keep this scheme-specific inventory separate from
+        # the atmospheric inventory above.
+        if 1 in (int(parent.cfg.run.sf_surface_physics),
+                 int(run.sf_surface_physics)):
+            if int(parent.cfg.run.num_soil_layers) != int(run.num_soil_layers):
+                raise ValueError("WRF num_soil_layers is global; a slab nest and its parent require five layers")
+            from woof.core.slab_nest import feedback_slab_surface
+            feedback_slab_surface(
+                parent.state, node.state, self.registrations["m"],
+                spec_zone=run.spec_zone,
+                chunk_shape=(self._transaction_chunk_shape()
+                             if bounded else None))
+
+        from woof.core.noahmp_nest import feedback_selected_noahmp, selected_noahmp
+        if selected_noahmp(parent.cfg.run) or selected_noahmp(run):
+            surface_feedback = feedback_selected_noahmp(
+                node, self.registrations["m"], spec_zone=run.spec_zone,
+                chunk_shape=(self._transaction_chunk_shape()
+                             if bounded else (32, 32)))
+            payload["noahmp_fields"] = surface_feedback["fields"]
+            self.feedback_sync_bytes += surface_feedback["sync_bytes"]
+        if (int(parent.cfg.run.sf_surface_physics) == 8
+                and int(run.sf_surface_physics) == 8):
+            from woof.core.ssib_nesting import feedback as ssib_feedback
+            self.feedback_sync_bytes += ssib_feedback(
+                parent.state, node.state, self.registrations["m"],
+                spec_zone=run.spec_zone,
+                chunk_shape=(self._transaction_chunk_shape()
+                             if bounded else None)) or 0
+
+    def _feedback_registry_surface(self, node, payload, *, start,
+                                   after_surface=None, after_physics=None):
+        """Registry u surface, geography and carried physics feedback.
+
+        Map factors, Coriolis and rotation (copy_fcnm picks), the land and
+        soil carriers, the physics carriers and the scheme surface rows,
+        after the prognostic restriction and its smoother.
+        """
+        parent, run = node.parent, node.cfg.run
+        from woof.core.nest_rain_relocation import begin_move_capture
+        # The first feedback after a move replaces the parent's own
+        # precipitation totals on the cells newly inside the window with the
+        # nest's (WRF's "avg" rule); record what it replaces. None otherwise.
+        rain_move = None if start else begin_move_capture(self, node)
         self._feedback_surface(payload["surface"])
-        if streamed_parent and not canonical_parent:
-            _sync_out(parent.state, tuple(dict.fromkeys(written)))
+        if after_surface is not None:
+            after_surface()
         feedback_done = set(self.surface_feedback_fields)
         if not start:
             # Registry u-marked surface, soil and carried physics fields
             # follow the same runtime feedback transaction at either theta.
             from woof.core.nest_physics_feedback import feedback_physics
             feedback_done.update(feedback_physics(self, node, skip_names=feedback_done))
-        if bounded_operands:
-            self.feedback_sync_bytes += (
-                child_source.host_to_device_bytes + parent_source.host_to_device_bytes
-                + parent_source.device_to_host_bytes)
-            self.feedback_host_scratch_bytes = max(
-                self.feedback_host_scratch_bytes, parent_source.max_host_scratch_bytes)
+        if after_physics is not None:
+            after_physics()
         from woof.core.surface_nests import commit_surface_feedback
         surface = commit_surface_feedback(
             parent.state, node.state, run, self.registrations["m"],
@@ -1766,8 +1815,74 @@ class NestCoupler:
             from woof.core.pxlsm_runtime import feedback_surface
             feedback_surface(parent, node, self.registrations["m"],
                              spec_zone=run.spec_zone, skip_names=feedback_done)
-        self.feedback_count += 1
-        self.last_feedback_ticks = int(node.clock.ticks)
+        if rain_move is not None:
+            rain_move.commit()
+
+    def feedback_commit_beside_packed_edge(self, node, *, start: bool = False) -> None:
+        """Everything feedback_commit writes besides the packed prognostics.
+
+        A packed member edge (woof.ensemble.batch_nesting) restricts and
+        smooths the prognostic fields of every member at once. The rest of
+        this coupler's transaction runs here on the member's own resident
+        states: trajectories, the scheme surface rows, the strict base
+        state, then the Registry surface, geography and physics rows. Each
+        writes fields the packed prognostic restriction neither reads nor
+        writes, so the order relative to it is free. Without this a packed
+        parent kept its own map factors, terrain, surface state and rain
+        inside the nest, where the single forecast takes the child's.
+        """
+        if node is not self.child_node:
+            raise ValueError("feedback node does not match this coupler")
+        if self.feedback == 0:
+            return
+        payload = self._prepared_feedback
+        if payload is None:
+            raise RuntimeError("feedback commit has no prepared transaction")
+        if int(node.clock.ticks) != int(payload["ticks"]):
+            raise RuntimeError("feedback clock changed after prepare")
+        from woof.core.trajectory import feedback as trajectory_feedback
+        trajectory_feedback(node.parent.state, node.state)
+        self._bind_geometry()
+        self._feedback_scheme_surfaces(node, payload, bounded=False)
+        self._feedback_strict_base_resident(node, start=start)
+        self._feedback_registry_surface(node, payload, start=start)
+
+    def _feedback_strict_base_resident(self, node, *, start):
+        """feedback_commit's strict base-state rows for resident endpoints.
+
+        The same restriction, smoother and carried totals as the resident
+        arm of feedback_commit (phb, mub, alb and pb carry Registry u).
+        """
+        from woof.wrf_exact import ENABLED as wrf_exact
+        parent, run = node.parent, node.cfg.run
+        reg = self.registrations["m"]
+        base_key = (int(reg.i_parent_start), int(reg.j_parent_start))
+        if not (wrf_exact and not start and parent.state.phb.ndim == 3
+                and getattr(self, "_wrf_base_fed_back", None) != base_key):
+            return
+        from woof.state_serialization_contract import retain_feedback_setup
+        retain_feedback_setup(parent.state, None)
+        base_kinds = ("mub2d", "alb", "pb", "phb")
+        for attr in base_kinds:
+            target = getattr(parent.state, attr)
+            source = getattr(node.state, attr)
+            copy_fcn(target if target.ndim == 3 else target[None],
+                     source if source.ndim == 3 else source[None],
+                     reg, spec_zone=run.spec_zone)
+        if self.smooth_option != 0:
+            for attr in base_kinds:
+                field = getattr(parent.state, attr)
+                smoother(field if field.ndim == 3 else field[None], reg,
+                         smooth_option=self.smooth_option,
+                         scratch=self._scratch("nest_parent_field"))
+        parent.state.set_base_geopotential(parent.state.phb)
+        p_pert = getattr(parent.state, "p_perturbation", None)
+        if p_pert is not None:
+            import cupy as cp
+            cp.add(parent.state.pb, p_pert, out=parent.state.p)
+            cp.add(parent.state.al, parent.state.alb, out=parent.state.alt)
+        self._wrf_base_fed_back = base_key
+        parent.state._feedback_base_children[str(node.cfg.grid_id)] = list(base_key)
 
     def feedback_finalize(self, node, *, start: bool = False) -> None:
         if node is not self.child_node:

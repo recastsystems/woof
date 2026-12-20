@@ -1717,6 +1717,34 @@ def fresh_chained_head(root, *, since: float) -> dict | None:
     return head
 
 
+def published_heads(folder, *, skip: Sequence[str] = ()) -> list[Path]:
+    """Every PUBLISHED ``boundary-stream/head.json`` under ``folder``.
+
+    Each route writes its head inside a staging sibling whose name starts
+    with a dot (``.tmp-<hex>``, ``.d-<hex>``) and publishes the tree by
+    renaming that folder to its output root (:meth:`PreparedTreeWriter
+    .write_head`).  A head still under a dot folder is not published: a
+    reader that keeps its path finds nothing there once the rename lands.
+    The breakage this prevents: a 10-member GEFS ensemble (gpuwm 3.0.16,
+    2026-12-17) bound member 3's
+    forecast to ``prepare/chain/.tmp-7bcb45f8``, seen between the head's
+    write and the rename, and the run failed "head.json is not a readable
+    gpuwm-boundary-stream-head-v1".  Dot folders and folders named in
+    ``skip`` are not entered at all, so a scan never walks a staging
+    tree's arrays either.
+    """
+
+    found = []
+    for directory, names, _files in os.walk(Path(folder)):
+        names[:] = sorted(name for name in names
+                          if not name.startswith(".") and name not in skip)
+        if os.path.basename(directory) == STREAM_DIRNAME:
+            head = Path(directory) / HEAD_NAME
+            if head.is_file():
+                found.append(head)
+    return sorted(found)
+
+
 def _mark_failed_if_unsealed(root, error: BaseException, *,
                              since: float) -> None:
     """Write ``failed.json`` for a head this run published and never sealed.
@@ -2541,7 +2569,9 @@ class PreparedTreeWriter:
         intervals are still added, written and released here in index order.
         Each time's build is the same call on the same inputs, so the
         written bytes are those of the serial loop; at most ``workers`` + 1
-        times are held.  Named breakage: a GEFS member preparation on a
+        times are held.  Time 1 is built alone and interval 0 written before
+        the others start, so a chained forecast's first step waits for one
+        time's build, not for a share of all of them.  Named breakage: a GEFS member preparation on a
         rented RTX PRO 6000 spent 42 s of its 70 s here on one core, nine
         independent forcing times in a row, with the card at 39 % and 17 of
         30 cores idle (KCCX 2026-10-16).
@@ -2590,22 +2620,39 @@ class PreparedTreeWriter:
         following = 1
         with ThreadPoolExecutor(max_workers=workers,
                                 thread_name_prefix="forcing-time") as pool:
-            def submit_next():
+            def submit_next(*, beside_others=True):
                 nonlocal following
                 if following < count:
                     # A fresh copy per task: the preparation's math scope,
                     # setup owners and posted context are context variables.
                     context = contextvars.copy_context()
-                    context.run(_CONCURRENT_FORCING_BUILD.set, True)
+                    context.run(_CONCURRENT_FORCING_BUILD.set, beside_others)
                     pending[following] = pool.submit(context.run, timed, following)
                     following += 1
 
-            try:
+            def fill():
                 while len(pending) < workers and following < count:
                     submit_next()
+
+            try:
+                # Interval 0 first: time 1 is built ALONE, with the whole
+                # card and host, and interval 0 is written before any later
+                # time starts; only then do the other times fan out.  A
+                # chained forecast waits on interval 0 and on nothing after
+                # it until its first seam, so this is the one time its start
+                # depends on.  Named breakage: built 16-wide beside the other
+                # fifteen, forcing time 1 of a 518 x 380 x 49 area at 3 km
+                # took 87.9 s against 13.9 s for time 0 alone, and the
+                # forecast's first step waited 80.8 s for interval 0
+                # (storm-scale member a8ifs, 2026-12-10, waits.jsonl and
+                # preparation-runtime.json; 195.8 s on m2).  The bytes are
+                # unchanged: the same builds, added and written in index
+                # order.
+                submit_next(beside_others=False)
                 for index in range(1, count):
                     (met, initialized), seconds = pending.pop(index).result()
-                    submit_next()
+                    if index > 1:
+                        fill()
                     forcing.add_state(initialized.state, index=index)
                     del met, initialized
                     if release is not None:
@@ -2617,6 +2664,8 @@ class PreparedTreeWriter:
                     forcing.release(index - 1)
                     prep_progress("root_boundaries", label="Boundary times",
                                   done=index, count=count - 1)
+                    if index == 1:
+                        fill()
             except BaseException:
                 for future in pending.values():
                     future.cancel()
@@ -2799,6 +2848,12 @@ class PreparedTreeWriter:
     def _stop_heartbeat(self, *, final: str) -> None:
         if self._heartbeat is not None:
             self._heartbeat.stop(final=final)
+            # Joined, not dropped: a thread whose last reference goes on
+            # another thread while it exits is detached there by CPython,
+            # and glibc before 2.40 (BZ #19951; the live image has 2.39)
+            # can read freed memory in that pthread_detach.  The beat loop
+            # wakes at once on the stop, so the join waits one file write.
+            self._heartbeat.join()
             self._heartbeat = None
 
 
@@ -4624,7 +4679,8 @@ __all__ = [
     "STOP_NAME", "STREAM_DIRNAME", "StreamedIntervals", "bind_head",
     "chained_enabled", "forecast_host_bytes", "forecast_installed",
     "head_sha256", "host_admission", "live_chained_head",
-    "fresh_chained_head", "prepared_tree_complete", "proof_document_name",
+    "fresh_chained_head", "published_heads", "prepared_tree_complete",
+    "proof_document_name",
     "process_memory_bytes", "read_head", "remove_unfinished_tree",
     "SEALED_REASONS", "request_stop", "run_chained", "say_prepared_sealed",
     "segment_marker_path", "stream_dir", "streamed_boundaries",

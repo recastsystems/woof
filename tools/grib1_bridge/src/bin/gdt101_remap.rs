@@ -210,11 +210,7 @@ fn job(plan: &Plan, mesh: Mesh, line: &str) -> Result<()> {
 }
 fn apply(args: &[String]) -> Result<()> {
     if args.len() != 2 { return Err("apply requires PLAN.bin JOBS.tsv".into()); }
-    let plan_file = File::open(&args[0]).map_err(|e|e.to_string())?;
-    if plan_file.metadata().map_err(|e|e.to_string())?.len() > 128 * 1024 * 1024 {
-        return Err("oversized remap plan file".into());
-    }
-    let p = Plan::read(BufReader::new(plan_file))?;
+    let p = read_plan(&args[0])?;
     // The plan IS the mesh identity: it was built from the coordinate records
     // of this exact grid, and every field is compared to its Section 3 bytes.
     let mesh = Mesh { cells: p.source_count, centre: p.centre };
@@ -232,15 +228,91 @@ fn apply(args: &[String]) -> Result<()> {
     if count==0 {return Err("empty remap job list".into());}
     Ok(())
 }
+fn read_plan(path: &str) -> Result<Plan> {
+    let plan_file = File::open(path).map_err(|e|e.to_string())?;
+    if plan_file.metadata().map_err(|e|e.to_string())?.len() > 128 * 1024 * 1024 {
+        return Err("oversized remap plan file".into());
+    }
+    Plan::read(BufReader::new(plan_file))
+}
+/// One wind pair: both components at one level and lead, remapped together
+/// as one Earth-relative vector (core101::apply_vector).  A row is the U
+/// record's input, output and seven selector values, the V record's, then
+/// the method, cycle and lead seconds.
+fn vector_job(plan: &Plan, mesh: Mesh, lat: &[f64], lon: &[f64], line: &str) -> Result<()> {
+    let p: Vec<_> = line.split('\t').collect();
+    if p.len() != 21 {
+        return Err("a wind-pair job must have the U input, output and seven selector values, the same for V, then method, cycle and lead seconds".into());
+    }
+    let (su, sv) = (spec_from(&p[2..9])?, spec_from(&p[11..18])?);
+    if (su.first_type, su.second_type) != (sv.first_type, sv.second_type)
+        || !(su.first == sv.first || same_value(su.first, sv.first))
+        || !(su.second == sv.second || same_value(su.second, sv.second))
+    {
+        return Err("the two components of a wind pair must be at the same level".into());
+    }
+    let method = Method::parse(p[18])?;
+    if !level_type_admits(su.first_type, method) {
+        return Err(format!(
+            "remap method {} cannot be used on level type {}: {}; declare a method the level admits",
+            p[18], su.first_type, level_type_reason(su.first_type)));
+    }
+    let lead = token(p[20], "forecast seconds")?;
+    let u = decode(Path::new(p[0]), mesh, su, p[19], lead)?;
+    let v = decode(Path::new(p[9]), mesh, sv, p[19], lead)?;
+    if u.grid != plan.source_grid || v.grid != plan.source_grid {
+        return Err("native field grid identity/UUID does not match the remapping plan".into());
+    }
+    let (ou, ov) = core101::apply_vector(plan, lat, lon, &u.values, &v.values, method)?;
+    for (raw, values, destination) in [(&u.raw, &ou, p[1]), (&v.raw, &ov, p[10])] {
+        let output = core101::encode_regular(raw, plan.target, values)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).open(destination).map_err(|e|e.to_string())?;
+        file.write_all(&output).map_err(|e|e.to_string())?;
+        file.sync_all().map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+fn apply_vector(args: &[String]) -> Result<()> {
+    if args.len() != 7 {
+        return Err("apply-vector requires PLAN LATITUDE LAT_SELECTOR LONGITUDE LON_SELECTOR CYCLE JOBS".into());
+    }
+    let p = read_plan(&args[0])?;
+    let mesh = Mesh { cells: p.source_count, centre: p.centre };
+    // The donors' own frames come from the same coordinate records the
+    // plan was built from, checked against the plan's grid identity.
+    let lat = decode(Path::new(&args[1]), mesh, selector(&args[2])?, &args[5], 0)?;
+    let lon = decode(Path::new(&args[3]), mesh, selector(&args[4])?, &args[5], 0)?;
+    if lat.grid != p.source_grid || lon.grid != p.source_grid {
+        return Err("the coordinate records are not the plan's mesh".into());
+    }
+    let jobs = File::open(&args[6]).map_err(|e|e.to_string())?;
+    if jobs.metadata().map_err(|e|e.to_string())?.len() > 16 * 1024 * 1024 {
+        return Err("oversized remap job list".into());
+    }
+    let mut count = 0;
+    for line in BufReader::new(jobs).lines() {
+        let line = line.map_err(|e|e.to_string())?;
+        if line.is_empty() { return Err("blank remap job row".into()); }
+        vector_job(&p, mesh, &lat.values, &lon.values, &line)?; count += 1;
+        if count > 10_000 { return Err("too many remap jobs".into()); }
+    }
+    if count == 0 { return Err("empty remap job list".into()); }
+    Ok(())
+}
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--contract") if args.len()==1 => {println!("{}",core101::CONTRACT);Ok(())},
         Some("plan") => plan(&args[1..]),
         Some("apply") => apply(&args[1..]),
-        _ => Err(format!("{}\nusage: gdt101_remap plan LATITUDE LAT_SELECTOR LONGITUDE LON_SELECTOR LAND_FRACTION LAND_SELECTOR TARGET PLAN CYCLE CELLS CENTRE\n       gdt101_remap apply PLAN JOBS\n       a SELECTOR is discipline,category,parameter,first_level_type,first_level_value,second_level_type,second_level_value",core101::CONTRACT)),
+        Some("apply-vector") => apply_vector(&args[1..]),
+        _ => Err(format!("{}\nusage: gdt101_remap plan LATITUDE LAT_SELECTOR LONGITUDE LON_SELECTOR LAND_FRACTION LAND_SELECTOR TARGET PLAN CYCLE CELLS CENTRE\n       gdt101_remap apply PLAN JOBS\n       {}\n       a SELECTOR is discipline,category,parameter,first_level_type,first_level_value,second_level_type,second_level_value",core101::CONTRACT,VECTOR_USAGE)),
     }
 }
+/// The wind-pair mode's usage line, compiled in as one literal: the caller
+/// reads it in the executable's bytes to know this build has the mode
+/// (gpuwm.source_normalization.VECTOR_MODE_MARKER).
+const VECTOR_USAGE: &str = "gdt101_remap apply-vector PLAN LATITUDE LAT_SELECTOR LONGITUDE LON_SELECTOR CYCLE JOBS";
 fn main() {
     // Keep the release owner's build.rs stamp in the executable even under
     // LTO/section stripping, from the crate's one declaration of it rather
@@ -375,6 +447,46 @@ mod integration_tests {
         assert!(plan(&wrong).is_err());
         let _ = fs::remove_file(&target_path);
         let _ = fs::remove_file(&plan_path);
+    }
+    /// The wind-pair mode end to end: the plan's own coordinate records
+    /// give the donors' frames, both components are written, and a pair
+    /// whose components sit at different levels is refused.
+    #[test]
+    fn a_wind_pair_is_remapped_together_from_the_plan_s_coordinates() {
+        let lat = Fixture::new(&coded_record(&[0, 0, 125, 125], 30_000., 3, 0, 200, 7, 1, 0));
+        let lon = Fixture::new(&coded_record(&[0, 125, 0, 125], -100_000., 3, 0, 200, 8, 1, 0));
+        let land = Fixture::new(&constant_record(4, 1., 1, 3, 9, 1, 0));
+        let target_path = scratch("target.txt");
+        fs::write(&target_path, "-100 30 0.125 0.125 2 2").unwrap();
+        let plan_path = scratch("weights.bin");
+        let args: Vec<String> = [
+            lat.0.to_str().unwrap(), "0,200,7,1,0,255,0",
+            lon.0.to_str().unwrap(), "0,200,8,1,0,255,0",
+            land.0.to_str().unwrap(), "1,3,9,1,0,255,0",
+            target_path.to_str().unwrap(), plan_path.to_str().unwrap(),
+            "2026091500", "4", "78",
+        ].iter().map(|s| s.to_string()).collect();
+        plan(&args).unwrap();
+        let u = Fixture::new(&constant_record(4, 3., 0, 2, 2, 100, 85000));
+        let v = Fixture::new(&constant_record(4, 4., 0, 2, 3, 100, 85000));
+        let v500 = Fixture::new(&constant_record(4, 4., 0, 2, 3, 100, 50000));
+        let (out_u, out_v) = (scratch("u.grib2"), scratch("v.grib2"));
+        let row = |v_path: &std::path::Path, level: &str| format!(
+            "{}\t{}\t0\t2\t2\t100\t85000\t255\t0\t{}\t{}\t0\t2\t3\t100\t{level}\t255\t0\tidw4\t2026091500\t0",
+            u.0.display(), out_u.display(), v_path.display(), out_v.display());
+        let jobs = scratch("jobs.tsv");
+        fs::write(&jobs, row(&v500.0, "50000") + "\n").unwrap();
+        let call = |jobs: &std::path::Path| apply_vector(&[plan_path.to_str().unwrap(),
+            lat.0.to_str().unwrap(), "0,200,7,1,0,255,0", lon.0.to_str().unwrap(), "0,200,8,1,0,255,0",
+            "2026091500", jobs.to_str().unwrap()].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(call(&jobs).unwrap_err().contains("same level"));
+        fs::write(&jobs, row(&v.0, "85000") + "\n").unwrap();
+        call(&jobs).unwrap();
+        for (path, expected) in [(&out_u, 3.), (&out_v, 4.)] {
+            let file = Grib2File::from_bytes(&fs::read(path).unwrap()).unwrap();
+            for x in unpack_message(&file.messages[0]).unwrap() { assert!((x - expected).abs() < 1e-5, "{x}"); }
+        }
+        for p in [&target_path, &plan_path, &out_u, &out_v, &jobs] { let _ = fs::remove_file(p); }
     }
     /// Code Table 4.5, not a field list: an isobaric level refuses a
     /// land-class method and a soil depth refuses a class-free one, and

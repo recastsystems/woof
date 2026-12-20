@@ -36,8 +36,9 @@ def publish_build(build, destination, core, recipe):
                'executable.sha256', 'flag-audit.json', 'compile-commands.jsonl', 'build.log',
                'namelist.*', 'streams.*', 'stream_list.*']
     if core == 'atmosphere':
+        # No Noah-MP v5 file is ever published (UCAR terms; licences.md): NoahmpTable.TBL stays in the user's
+        # own MPAS checkout (tests/test_no_tool_reads_noahmp.py).
         include += ['build_tables', 'build_tables_tempo_v3', 'src/core_atmosphere/physics/physics_wrf/files/*',
-                    'src/core_atmosphere/physics/physics_noahmp/parameters/NoahmpTable.TBL',
                     'src/core_atmosphere/physics/physics_noaa/TEMPO/tables/*']
     return publish(build, destination / 'native' / key, include, destination / 'READY.md',
                    f'RRFS {pins.get("reference", "primary")} {pins["fork"][:8]} {core} {recipe}, single; all {len(audit["objects"])} objects audited; '

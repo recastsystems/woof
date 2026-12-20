@@ -1,0 +1,29 @@
+{
+ "rrfs_fork": {
+  "repository": "https://github.com/RRFSx/MPAS-Model.git",
+  "commit": "1d6e370e7b43a332074809f170532a216c2212fb",
+  "fetch": "git clone https://github.com/RRFSx/MPAS-Model.git MPAS-Model-rrfs && git -C MPAS-Model-rrfs checkout 1d6e370e7b43a332074809f170532a216c2212fb && git -C MPAS-Model-rrfs submodule update --init --recursive"
+ },
+ "never_opened": [
+  "src/core_atmosphere/physics/physics_noahmp"
+ ],
+ "refused_if_present": [
+  "stochastic_physics"
+ ],
+ "validate_base": {
+  "why": "tests/test_rrfs_validate_pass.py compares today's level-parallel validate/reconstruct kernels with the column-parallel ones they replaced; 0.4.9 is the last published gpuwm-hex with the column form (0.4.10 is level-parallel)",
+  "package": "gpuwm-hex",
+  "version": "0.4.9",
+  "wheel": "gpuwm_hex-0.4.9-py3-none-manylinux_2_28_x86_64.whl",
+  "sha256": "97f93129ffa741e2b49e85ba6eed87552d520c5e9d71228dcbe765f99f43e231",
+  "files": [
+   "hexcore/cuda_dynamics_v841.py",
+   "hexcore/cuda_physics_prep_v841.py"
+  ]
+ },
+ "interface_bank": {
+  "used": false,
+  "why": "tests/test_mpasphys_interface_rrfs.py replays a sealed native capture of the fork MPAS_to_physics boundary (r4.real-driver-bank/v1). The only capture that exists was taken from a native fork atmosphere_model that contained Noah-MP v5. HX11 uses no fixture captured from a build it did not make with the Noah-MP stub, so the test skips by name.",
+  "to_recapture": "a full fork atmosphere_model built with the Noah-MP interface stub (rrfs/build.py builds the physics library only, not the model), the case inputs the capture request pins (x1.2562 init and invariant files and the TEMPO v3 tables), the interface observer (tests/rrfs_driver_interface_watch.rs) bound to the new binary, and the bank sealing step (ordinary and observed runs, passivity receipt, manifest)"
+ }
+}

@@ -952,3 +952,20 @@ def test_restart_from_a_blank_initial_time_run_keeps_the_blank_and_its_time_word
     native.clock_state = SimpleNamespace(start_time=SimpleNamespace(stamp=lambda: '2023-03-31_18:00:00'))
     assert restore_state_time(native) == 21600.0
     assert float(pool['state', 'Time']) == 21600.0
+
+
+def test_stream_file_ids_do_not_depend_on_launch_clock_or_output_path(tmp_path, monkeypatch):
+    from woof.hex.mpasphys import stream_metadata_v842 as metadata
+
+    def run(tick, path, cells=3):
+        monkeypatch.setattr(metadata, "time", lambda: tick)
+        state, _, _, start = session(resident=False)
+        state.layout.dimensions['nCells'] = cells
+        with PhysicsStreams(state, (stream(),), tmp_path / path,
+                            final_time=start + timedelta(minutes=2)) as writer:
+            return writer.file_ids.next(), writer.file_ids.next()
+
+    first = run(1000, "first")
+    assert first == run(2000, "second")
+    assert first[0] != first[1]
+    assert first != run(1000, "different", 6)

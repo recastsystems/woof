@@ -296,8 +296,11 @@ extern "C" __global__ void mynn480_post(int count,int nz,int scol,int slev,
 '''
 
 
-def post_run(stage,out,delt):
+def post_run(stage,out,delt,*,column_mass=False):
     import cupy as cp
+    if column_mass:
+        from woof.core.mynn471_gpu import post_run_mass
+        return post_run_mass(stage,out,cloud=True)
     n,nz=stage['qv'].shape
     module,_=image(nz,cp.cuda.Device().id,os.environ.get('GPUWM_WRF_EXACT')=='1')
     kernel=module.get_function('mynn480_post')

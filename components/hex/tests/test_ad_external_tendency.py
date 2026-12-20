@@ -283,3 +283,96 @@ def test_every_route_hands_the_slot_its_clock():
         window = text[at:at + 400]
         assert "dt=getattr(call, 'dt', None)" in window, rel
         assert "time_seconds=getattr(call, 'time_seconds', None)" in window, rel
+
+
+def test_partitioned_seam_wind_halo_exchange_and_global_table_slicing(tmp_path, monkeypatch):
+    """On a partitioned rank, ext_u/ext_v land on owned (nz, nCellsSolve) scratch copies and exchange halos
+    across the partition seam before edge projection, while scheme pools stay untouched."""
+    nz, n_global = 2, 6
+    # Two ranks: rank 0 owns [0,1,2] with halo [3]; rank 1 owns [3,4,5] with halo [2]
+    parts = [
+        type("Part", (), {"cell_l2g": np.array([0, 1, 2, 3], dtype=np.int64), "n_owned_cells": 3})(),
+        type("Part", (), {"cell_l2g": np.array([3, 4, 5, 2], dtype=np.int64), "n_owned_cells": 3})(),
+    ]
+    global_u = np.arange(2 * nz * n_global, dtype=np.float32).reshape(2, nz, n_global) + 10.0
+    global_v = global_u * np.float32(-0.5)
+    table = tmp_path / "global_wind.npz"
+    np.savez(table, u=global_u, v=global_v)
+    monkeypatch.setenv(et.ENV_TABLE, str(table))
+
+    slots = []
+    for r, part in enumerate(parts):
+        execution = type("Exec", (), {"rank": r, "partition": part})()
+        halo = type("Halo", (), {"execution": execution})()
+        glue = type("Glue", (), {"halo": halo})()
+        layout = type("Layout", (), {"dimensions": {"nCells": 4, "nCellsSolve": 3}})()
+        session = type("Sess", (), {"layout": layout, "resident_glue": glue})()
+        provider = type("Prov", (), {"session": session})()
+        slot = et.slot_for(cp=_FakeCP, cache=_Cache(), shape=(nz, 3), provider=provider)
+        assert slot is not None
+        assert slot.receipt["rank"] == r
+        assert slot.receipt["n_owned_cells"] == 3
+        np.testing.assert_array_equal(np.asarray(slot.tables["u"]), global_u[:, :, part.cell_l2g[:3]])
+        np.testing.assert_array_equal(np.asarray(slot.tables["v"]), global_v[:, :, part.cell_l2g[:3]])
+        slots.append(slot)
+
+    # Simulate ResidentDriverTendencies.run order: copy owned -> add ext -> pack into local -> halo exchange
+    scheme_u = [np.full((nz, 3), 100.0 + r, dtype=np.float32) for r in range(2)]
+    local_u = [np.zeros((nz, 4), dtype=np.float32) for _ in range(2)]
+    for r in range(2):
+        targets = {"u": scheme_u[r].copy().view(_Arr), "v": np.zeros((nz, 3), dtype=np.float32).view(_Arr)}
+        slots[r].add(targets)
+        local_u[r][:, :3] = np.asarray(targets["u"])
+    # Exchange halo across seam: rank 0's halo col 3 <- rank 1's owned col 0 (global cell 3);
+    # rank 1's halo col 3 <- rank 0's owned col 2 (global cell 2).
+    local_u[0][:, 3] = local_u[1][:, 0]
+    local_u[1][:, 3] = local_u[0][:, 2]
+    np.testing.assert_allclose(local_u[0][:, 3], 101.0 + global_u[0, :, 3])
+    np.testing.assert_allclose(local_u[1][:, 3], 100.0 + global_u[0, :, 2])
+    # Scheme rates remain completely unmodified
+    assert np.all(scheme_u[0] == 100.0) and np.all(scheme_u[1] == 101.0)
+
+
+@pytest.mark.parametrize("preload", (False, True))
+def test_static_theta_qv_reuses_the_same_physical_rates(tmp_path, monkeypatch, preload):
+    shape = (4, 6)
+    static = np.arange(24,dtype=np.float32).reshape(shape) * .0001
+    path = tmp_path / "static.npz"
+    np.savez(path, theta=static, qv=static*.0001)
+    monkeypatch.setenv(et.ENV_TABLE,str(path))
+    if preload:
+        et.preload(_FakeCP)
+    slot = et.slot_for(cp=_FakeCP, cache=_Cache(),shape=shape)
+    target = {k:np.zeros(shape, np.float32).view(_Arr) for k in ("theta","qv")}
+    for k in range(22):
+        for t in target.values(): t.fill(0)
+        slot.add(target)
+        np.testing.assert_array_equal(target["theta"],static)
+        np.testing.assert_array_equal(target["qv"],static*.0001)
+    assert slot.nsteps is None and slot.k == 22
+
+
+def test_rank_callback_bound_once_per_slot_before_first_add():
+    from types import SimpleNamespace as NS
+    seen = []
+
+    class Callback:
+        def __call__(self, *args):
+            raise AssertionError("a rank called the process-wide model")
+
+        def bind_partition(self, info):
+            seen.append(("bind", info["rank"], tuple(info["owned_l2g"])))
+            return lambda k, state: seen.append((k, info["rank"], state.ncol))
+
+    et.install(Callback())
+    slots = []
+    for rank, ids in enumerate(([3, 1, 0], [0, 2, 1])):
+        part = NS(rank=rank, n_owned_cells=2, cell_l2g=ids)
+        def missing(*args):
+            raise KeyError
+        provider = NS(session=NS(partition=part), level=1, field=missing)
+        slots.append(et.slot_for(cp=_FakeCP, cache=_Cache(), shape=(3, 2), provider=provider))
+    for slot in slots * 2:
+        slot.add({})
+    assert seen == [("bind", 0, (3, 1)), (0, 0, 2), ("bind", 1, (0, 2)), (0, 1, 2),
+                    (1, 0, 2), (1, 1, 2)]

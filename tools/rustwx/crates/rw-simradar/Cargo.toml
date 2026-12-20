@@ -22,6 +22,7 @@ recast-radar-core = { path = "../../vendor/recast-radar-tools/crates/recast-rada
 recast-radar-io-nexrad = { path = "../../vendor/recast-radar-tools/crates/recast-radar-io-nexrad", features = ["write"] }
 recast-radar-io-cfradial = { path = "../../vendor/recast-radar-tools/crates/recast-radar-io-cfradial" }
 recast-radar-io-odim = { path = "../../vendor/recast-radar-tools/crates/recast-radar-io-odim" }
+rw-awips = { path = "../rw-awips" }
 rw-wrfbatch = { path = "../rw-wrfbatch" }
 rw-host-memory = { path = "../rw-host-memory" }
 rustwx-core = { path = "../rustwx-core" }

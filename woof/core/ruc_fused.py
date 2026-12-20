@@ -61,6 +61,8 @@ def _runtime_sfctmp(values, *, run, delt, conflx, ivgtyp, iland, nroot, ilnb,
                                              stages=stages, arrays=arrays,
                                              soilprop=soilprop, snow=snow,
                                              **kwargs)
+    if "_swe" in take:
+        values["_swe"][index] = take["_swe"]
     output = {}
     for name in ruc.RucSurfaceTemperatureStep.__dataclass_fields__:
         part = cp.asarray(getattr(result, name))
@@ -134,6 +136,9 @@ class _Workspace:
         self.side = cp.cuda.Stream(non_blocking=True)
         self.start = cp.cuda.Event()
         self.power_ready = cp.cuda.Event()
+        # ARWEN_PLUS only: the cell census of the last step read back, and _defer_refusal's latch.
+        self.census = None
+        self.latch = None
 
 
 _WORKSPACES = {}
@@ -371,6 +376,13 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
                            np.float32(params.xice_threshold),
                            np.int32(params.fractional_seaice)))
     sfvalues = {name: w.arrays[source] for name, source in _SF_VALUES.items()}
+    from woof.core.ruc_tier import ruc_snow_closure_active
+    closure = ruc_snow_closure_active()
+    if closure:
+        from woof.core.ruc_runtime import _mass_commit, _mass_work
+        mass = _mass_work(fields)
+        mass += w.arrays["newsnms"].astype(cp.float64) * (1000. * float(timestep))
+        sfvalues["_swe"] = mass
     hook_kwargs = dict(run=w.run, delt=float(timestep), conflx=w.arrays["conflx"],
                        ivgtyp=w.integer[0], iland=w.integer[2], nroot=w.integer[3],
                        ilnb=w.integer[4], isice=isice, c1sn=0.026, c2sn=21.0,
@@ -433,7 +445,71 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
     w.cptr.set(w.chost, stream=stream)
     commit(grid, block, (w.sptr, w.cptr, w.flags, w.sflags,
                          np.int32(ruc_gpu._SFCTMP_FLAG_WORDS), np.int32(w.n)))
+    if closure:
+        _mass_commit(fields, mass, params, lakemodel)
+    from woof.core import arwen_plus
+    deferrable = arwen_plus.on("ARWEN_PLUS_LAND")
+    if deferrable and w.census is not None and _defer_refusal(w, params, sflags_key):
+        return dict(w.census)
     slab = w.flag_slab.get()
     _refusal(slab, params, sflags_key)
     census = slab[:_DRIVER_FLAG_SLOTS].view(np.uint32)[36:40]
-    return dict(zip(("land", "water", "lake", "sea_ice"), map(int, census)))
+    result = dict(zip(("land", "water", "lake", "sea_ice"), map(int, census)))
+    if deferrable:
+        w.census = dict(result)
+    return result
+
+
+_LATCH_CU = r"""
+extern "C" __global__ void ruc_latch_refusal(
+    const unsigned long long* __restrict__ slab, int driver_slots, int driver_words, int step_words, int slots,
+    unsigned int* __restrict__ status, unsigned int* __restrict__ latched,
+    unsigned long long* __restrict__ first)
+{
+    if (blockIdx.x || threadIdx.x) return;
+    const unsigned int* driver = reinterpret_cast<const unsigned int*>(slab);
+    unsigned long long any = 0ull;
+    for (int i = 0; i < driver_words; ++i) any |= driver[i];
+    for (int i = 0; i < step_words; ++i) any |= slab[driver_slots + i];
+    status[0] = any != 0ull;
+    if (any == 0ull || latched[0]) return;
+    latched[0] = 1u;
+    for (int i = 0; i < slots; ++i) first[i] = slab[i];
+}
+"""
+_LATCH_MODULES = {}
+
+
+def _defer_refusal(w, params, sflags_key) -> bool:
+    """``ARWEN_PLUS`` (experimental, opt-in): hand this step's refusal words to the forecast's health ledger.
+
+    The words are folded on the card into one status the ledger reads after the step, and before any history
+    frame, checkpoint or the run's end, so the land step does not wait for the card.  The first refusing step's
+    words are kept as they were, so the error names what it would have named.  False without a ledger: the
+    caller reads at once.
+    """
+    from woof.core import health_ledger
+    if health_ledger.active() is None:
+        return False
+    device = int(cp.cuda.Device().id)
+    if device not in _LATCH_MODULES:
+        module = cp.RawModule(code=_LATCH_CU, options=("-std=c++17",))
+        module.compile()
+        from woof.certify.kernel_manifest import record_module
+        record_module("woof.core.ruc_fused:latch", source=_LATCH_CU, options=("-std=c++17",), module=module)
+        _LATCH_MODULES[device] = module
+    if w.latch is None:
+        w.latch = (cp.zeros(1, cp.uint32), cp.zeros(1, cp.uint32), cp.zeros_like(w.flag_slab))
+    status, latched, first = w.latch
+    _LATCH_MODULES[device].get_function("ruc_latch_refusal")(
+        (1,), (1,), (w.flag_slab, np.int32(_DRIVER_FLAG_SLOTS), np.int32(FLAG_WORDS),
+                     np.int32(ruc_gpu._SFCTMP_FLAG_WORDS), np.int32(w.flag_slab.size), status, latched, first))
+
+    def describe(_bits):
+        words = first.get()
+        latched.fill(0)
+        _refusal(words, params, sflags_key)
+        raise FloatingPointError("the RUC land step refused a column" + health_ledger.deferred_note())
+
+    health_ledger.read_status(status, site="ruc-fused", describe=describe)
+    return True

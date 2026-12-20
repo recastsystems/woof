@@ -14,11 +14,15 @@ import numpy as np
 
 from woof.core import constants as _constants
 from woof.core.kernels import get_kernel
+from woof.core import thompson_deep as _thompson_deep
 from woof.core.state import DTYPE
 
 _COLUMN_TPB = 32
 _SHALLOW_KMAX = 64
 _KMAX = 256
+#: Deepest column the fallout admits: above ``_KMAX`` the ``*_256`` symbols
+#: compile at a deeper capacity (woof.core.thompson_deep).
+_MAX_LEVELS = _thompson_deep.MAX_LEVELS
 
 
 @lru_cache(None)
@@ -43,17 +47,23 @@ _LEVEL_BLOCK = (8, _SHALLOW_KMAX)
 
 
 def _launch_fallout(level_symbol, column_symbol, level_parallel: bool,
-                    ncol: int, arguments, *, columns_per_block: int = 8):
-    """Launch one fallout kernel over ``ncol`` columns."""
+                    ncol: int, arguments, *, columns_per_block: int = 8,
+                    nz: int = 0):
+    """Launch one fallout kernel over ``ncol`` columns.
+
+    A column deeper than ``_KMAX`` takes the same ``*_256`` symbol compiled
+    at the deeper capacity that holds it (woof.core.thompson_deep).
+    """
     if level_parallel:
         get_kernel("thompson", level_symbol)(
             ((ncol + columns_per_block - 1) // columns_per_block,),
             _LEVEL_BLOCK, arguments)
     else:
-        get_kernel("thompson", column_symbol)(
-            ((ncol + _COLUMN_TPB - 1) // _COLUMN_TPB,), (_COLUMN_TPB,),
-            arguments)
-VERTICAL_LEVEL_BOUNDS = (2, _KMAX)
+        kernel = (get_kernel("thompson", column_symbol) if nz <= _KMAX
+                  else _thompson_deep.classic_fallout_kernel(column_symbol, nz))
+        kernel(((ncol + _COLUMN_TPB - 1) // _COLUMN_TPB,), (_COLUMN_TPB,),
+               arguments)
+VERTICAL_LEVEL_BOUNDS = (2, _MAX_LEVELS)
 
 
 def _arrays_overlap(left, right) -> bool:
@@ -1509,9 +1519,9 @@ def launch_rain_sedimentation(
     if len(shape) != 3:
         raise ValueError(f"Thompson rain fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz < 2 or nz > _KMAX:
+    if nz < 2 or nz > _MAX_LEVELS:
         raise ValueError(f"Thompson rain sedimentation requires 2 <= nz <= "
-                         f"{_KMAX}, got {nz}")
+                         f"{_MAX_LEVELS}, got {nz}")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError(f"dt must be finite and positive, got {dt}")
     if not isinstance(accumulate_surface, (bool, np.bool_)):
@@ -1540,7 +1550,7 @@ def launch_rain_sedimentation(
     _launch_fallout(
         "thompson_rain_sediment_levels_64_with_presence", kernel_name,
         LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX
-        and density_carries_rain_presence, ny * nx, arguments)
+        and density_carries_rain_presence, ny * nx, arguments, nz=nz)
 
 
 def launch_ice_sedimentation(
@@ -1566,9 +1576,9 @@ def launch_ice_sedimentation(
     if len(shape) != 3:
         raise ValueError(f"Thompson ice fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz < 2 or nz > _KMAX:
+    if nz < 2 or nz > _MAX_LEVELS:
         raise ValueError(f"Thompson ice sedimentation requires 2 <= nz <= "
-                         f"{_KMAX}, got {nz}")
+                         f"{_MAX_LEVELS}, got {nz}")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError(f"dt must be finite and positive, got {dt}")
     surface_shape = (ny, nx)
@@ -1599,7 +1609,7 @@ def launch_ice_sedimentation(
     _launch_fallout(
         "thompson_ice_sediment_levels_64_with_density", kernel_name,
         LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX
-        and reference_density is not None, ny * nx, arguments)
+        and reference_density is not None, ny * nx, arguments, nz=nz)
 
 
 def launch_cloud_sedimentation(
@@ -1634,9 +1644,9 @@ def launch_cloud_sedimentation(
     if len(shape) != 3:
         raise ValueError(f"Thompson cloud fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz < 2 or nz > _KMAX:
+    if nz < 2 or nz > _MAX_LEVELS:
         raise ValueError(f"Thompson cloud sedimentation requires 2 <= nz <= "
-                         f"{_KMAX}, got {nz}")
+                         f"{_MAX_LEVELS}, got {nz}")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError(f"dt must be finite and positive, got {dt}")
 
@@ -1693,7 +1703,7 @@ def launch_cloud_sedimentation(
         "thompson_cloud_sediment_levels_64_with_density_and_masks",
         kernel_name,
         LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX
-        and cloud_active_columns is not None, ny * nx, arguments)
+        and cloud_active_columns is not None, ny * nx, arguments, nz=nz)
 
 
 def launch_snow_sedimentation(
@@ -1769,9 +1779,9 @@ def launch_snow_sedimentation(
     if len(shape) != 3:
         raise ValueError(f"Thompson snow fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz < 2 or nz > _KMAX:
+    if nz < 2 or nz > _MAX_LEVELS:
         raise ValueError(f"Thompson snow sedimentation requires 2 <= nz <= "
-                         f"{_KMAX}, got {nz}")
+                         f"{_MAX_LEVELS}, got {nz}")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError(f"dt must be finite and positive, got {dt}")
     if not isinstance(accumulate_surface, (bool, np.bool_)):
@@ -1832,7 +1842,7 @@ def launch_snow_sedimentation(
         "thompson_snow_sediment_levels_64_with_rain_profile_and_presence",
         kernel_name,
         LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX
-        and melt_rain_density_carries_presence, ny * nx, arguments)
+        and melt_rain_density_carries_presence, ny * nx, arguments, nz=nz)
 
 
 def launch_graupel_fallout_column_mask(
@@ -1983,9 +1993,9 @@ def launch_graupel_sedimentation(
     if len(shape) != 3:
         raise ValueError(f"Thompson graupel fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz < 2 or nz > _KMAX:
+    if nz < 2 or nz > _MAX_LEVELS:
         raise ValueError(f"Thompson graupel sedimentation requires "
-                         f"2 <= nz <= {_KMAX}, got {nz}")
+                         f"2 <= nz <= {_MAX_LEVELS}, got {nz}")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError(f"dt must be finite and positive, got {dt}")
     if not isinstance(accumulate_surface, (bool, np.bool_)):
@@ -2060,7 +2070,7 @@ def launch_graupel_sedimentation(
         "_and_shadow", kernel_name,
         LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX
         and graupel_number_shadow is not None, ny * nx, arguments,
-        columns_per_block=32)
+        columns_per_block=32, nz=nz)
 
 
 # Positive and negative ice-vapor exchange share the exact WRF rate equation.

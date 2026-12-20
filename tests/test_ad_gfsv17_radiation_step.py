@@ -253,15 +253,25 @@ def test_with_the_sampling_held_the_difference_is_of_the_forward_the_tangent_lin
         assert abs(r - 1) < 1e-4, (k, r)
 
 
-def test_run_forward_restores_state_on_setup_failure(monkeypatch):
+def test_run_forward_restores_state_on_setup_failure(monkeypatch, tmp_path):
     """Exception safety: if run_forward fails during setup (e.g. missing radius key) or inside _radiation,
     cached rad.mod, rad.run, and inp.k must be fully restored so a subsequent default call never inherits
     the factored module or capture wrappers."""
+    import sys
     import numpy as np
     from types import SimpleNamespace
     from datetime import datetime
     from woof.ad.gfs_v17.radiation import step as RS
     from woof.core import gfs_v17_host as HV
+
+    # These objects hold no device arrays and read no radiation tables.
+    # Supply the cache key without opening a card or fetching into the checkout.
+    from woof.core import gfs_radiation_fix
+
+    monkeypatch.setattr(gfs_radiation_fix, "ensure_radiation_data_dir",
+                        lambda directory, *, year: directory)
+    cuda = SimpleNamespace(Device=lambda: SimpleNamespace(id=-1))
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(cuda=cuda))
 
     orig_mod = object()
     factored_mod = object()
@@ -290,6 +300,8 @@ def test_run_forward_restores_state_on_setup_failure(monkeypatch):
     def fake_radiation(self, seam, valid):
         seen_mods.append(self._rad.mod)
         if fail_inside["on"]:
+            assert "run" in rad.__dict__
+            assert all(inp.k[name] is not value for name, value in orig_k.items())
             raise RuntimeError("injected _radiation failure")
 
     monkeypatch.setattr(RS, "_objects", fake_objects)
@@ -297,14 +309,16 @@ def test_run_forward_restores_state_on_setup_failure(monkeypatch):
     monkeypatch.setattr(HV.GfsV17Host, "_radiation", fake_radiation)
 
     f = {RS.TRC: np.zeros((1, 2, 2)), "latitude": np.zeros(2), "longitude": np.zeros(2)}
-    ctx = {"start_time": datetime(2024, 5, 21), "valid": datetime(2024, 5, 21), "dt": 60.0, "radiation_data": "."}
+    ctx = {"start_time": datetime(2024, 5, 21), "valid": datetime(2024, 5, 21), "dt": 60.0, "radiation_data": tmp_path}
     full_radii = {n: np.zeros((2, 2)) for _, n in RS.RADII}
     bad_radii = dict(full_radii)
     bad_radii.pop(RS.RADII[0][1])
 
     # 1. Setup failure (missing radius KeyError) with capture=True & factored_sw_beam=True
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError) as missing:
         RS.run_forward(f, ctx=ctx, radii=bad_radii, capture=True, factored_sw_beam=True)
+    assert missing.value.args == (RS.RADII[0][1],)
+    assert not seen_mods
     assert rad.mod is orig_mod
     assert "run" not in rad.__dict__
     assert inp.k == orig_k
@@ -313,6 +327,7 @@ def test_run_forward_restores_state_on_setup_failure(monkeypatch):
     fail_inside["on"] = True
     with pytest.raises(RuntimeError, match="injected _radiation failure"):
         RS.run_forward(f, ctx=ctx, radii=full_radii, capture=True, factored_sw_beam=True)
+    assert seen_mods == [factored_mod]
     assert rad.mod is orig_mod
     assert "run" not in rad.__dict__
     assert inp.k == orig_k
@@ -320,7 +335,7 @@ def test_run_forward_restores_state_on_setup_failure(monkeypatch):
     # 3. Subsequent default call (factored_sw_beam=False) sees orig_mod, never factored_mod
     fail_inside["on"] = False
     RS.run_forward(f, ctx=ctx, radii=full_radii)
-    assert seen_mods[-1] is orig_mod
+    assert seen_mods == [factored_mod, orig_mod]
     assert rad.mod is orig_mod
 
 

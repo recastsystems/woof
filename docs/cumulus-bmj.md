@@ -82,9 +82,7 @@ specific code behavior, rather than general forecast skill:
   the candidate: 158 serialized arrays, 427,392 bytes, plus public
   configuration and restart configuration were identical.
 
-Small replay, timing, default-off and allocation receipts are retained in
-[`evidence/port-cu2-bmj`](../evidence/port-cu2-bmj/). The allocation check
-measured BMJ at 315 descriptors on the root and 687 on each child of the
+The allocation check measured BMJ at 315 descriptors on the root and 687 on each child of the
 four-domain reference configuration, below the 1,024 descriptor limit.
 This is a targeted measurement at the recorded inventory-heavy
 configuration. The full constructor cross-product was not rerun.

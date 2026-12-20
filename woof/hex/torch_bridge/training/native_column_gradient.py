@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 import numpy as np
@@ -53,9 +54,9 @@ def maps(plan, receipt, steps, nz, cells, *, with_destinations=False):
                    for k in range(steps) for i,v in enumerate(("theta","qv"))):
             continue
         if "diagnostic_device_addresses" not in r:
-            raise SystemExit("native_column_gradient: the external-tendency receipt names no station diagnostic addresses. "
-                             "woof hex 0.7.4 keeps ad/external_tendency.py at the bytes woof 3.0.9 pins, and that file "
-                             "writes them only from its next re-pin (GPUWM_HEX_EXTERNAL_STATION_BINDING). Nothing ran")
+            raise SystemExit("native_column_gradient: the external-tendency receipt names no station diagnostic addresses: "
+                             "record the window with WOOF_HEX_EXTERNAL_STATION_BINDING=1 beside "
+                             "WOOF_HEX_EXTERNAL_TENDENCY_RECEIPT. Nothing ran")
         diag={k:find(r["diagnostic_device_addresses"][k],cells*4,True) for k in ("t2m","q2","surface_pressure")}
         if all(len(v)==1 for v in diag.values()):
             candidates.append({key:next(iter(value)) for key,value in diag.items()})
@@ -64,17 +65,29 @@ def maps(plan, receipt, steps, nz, cells, *, with_destinations=False):
     return (candidates[0],roster,destinations) if with_destinations else (candidates[0],roster)
 
 
+#: said by --help and when --seed is missing. THE BREAKAGE THIS PREVENTS (0.7.8): the guide asked for a station seed
+#: file as if a command made it; the reader ended in "the following arguments are required" or a FileNotFoundError.
+SEED_HINT=("--seed is the station seed file (the station loss gradient of t2m, q2 and surface_pressure, and those three "
+           "fields of the forecast). Run python -m woof.hex.torch_bridge.training.station_seed --help")
+
+
 def main():
-    import cupy as cp
-    from woof.hex.ad.torch_reverse import Reverse, _f32_view, _lib
     p=argparse.ArgumentParser(description=__doc__)
-    for name in ("plan","addresses","seed","lib","kernels","bundle","manifest","out","work"):
+    for name in ("plan","addresses","lib","kernels","bundle","manifest","out","work"):
         p.add_argument("--"+name,type=Path,required=True)
+    p.add_argument("--seed",type=Path,required=True,help=SEED_HINT.split(" is ",1)[1])
     p.add_argument("--boundary-ram-gib",type=float,default=32)
     p.add_argument("--require-ram-boundaries",action="store_true")
     p.add_argument("--check-rate-tap",action="store_true",
                    help="Compare all source slabs with the independent downstream rate-shadow tap used in the complete-window check.")
+    argv=sys.argv[1:]
+    if argv and not {"-h","--help"}&set(argv) and not any(a=="--seed" or a.startswith("--seed=") for a in argv):
+        raise SystemExit(f"native_column_gradient: {SEED_HINT}. Nothing ran")
     args=p.parse_args()
+    if not args.seed.is_file():
+        raise SystemExit(f"native_column_gradient: no file at --seed {args.seed}: {SEED_HINT}. Nothing ran")
+    import cupy as cp
+    from woof.hex.ad.torch_reverse import Reverse, _f32_view, _lib
     args.out.mkdir(parents=True,exist_ok=True)
     args.work.mkdir(parents=True,exist_ok=True)
     started=time.monotonic()
@@ -89,6 +102,9 @@ def main():
     day=receipt["limited_area_case"]["start_time"][:13].replace("_","T")
     if str(seed["date"])!=day or str(seed["init_sha256"])!=receipt["init_sha256"]:
         raise ValueError("ordinary station seed and recorded case differ")
+    if "lead_seconds" in seed and (int(seed["lead_seconds"]) != 3600 or
+                                    str(seed["start_time"]) != receipt["limited_area_case"]["start_time"][:19].replace("T","_")):
+        raise ValueError("this reverse needs a one-hour station seed at the recorded start time")
     mapping=maps(args.plan,args.addresses,steps,nz,n,with_destinations=args.check_rate_tap)
     diag,spans=mapping[:2]
     os.environ["AD_SLOT_ALLOCS"]=",".join(str(x) for x in sorted({v[0] for row in spans for v in row}))

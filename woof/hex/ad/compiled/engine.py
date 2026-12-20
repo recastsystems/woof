@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import shutil
+import sys
 import tempfile
 import time
 import weakref
@@ -38,6 +39,7 @@ import cupy as cp
 import numpy as np
 
 from ...cuda_backend import runtime as hrt
+from .step_parts import StepParts
 from .forward_forms import canonical_kernel, unfused_forward
 from .tape import StepTape
 from .kernels import mpas_dycore_ad
@@ -212,6 +214,10 @@ def release_module_state() -> None:
     fast_gather.release_module_state()
     hoisted.release_module_state()
     _det_scatter.release_module_state()
+    import sys
+    _tc = sys.modules.get(f"{__package__}.tape_codec")
+    if _tc is not None:
+        _tc.release_module_state()
 
 NOOP_KERNELS: set[str] = {
     "validate_prep_v841_f32",
@@ -241,6 +247,28 @@ _FWD_BRANCH_OUT_INDICES: dict[str, tuple[int, ...]] = {
     "fct_finish_elem_v841": (14,),
     "fct_vertical_low_order_v841": (10,),
 }
+
+_COMPRESSION_HOST_NOTED = False
+
+
+def _note_compression_not_on_host(tape_compression: str | None) -> None:
+    """One line a process when a compressed tape is asked for on an engine whose snapshots go to the host (host offload
+    and the card tape arena take the host route): those snapshots stay exact, uncompressed. THE BREAKAGE THIS
+    PREVENTS: HEX_AD_TAPE_COMPRESSION set on such a run changed nothing and said nothing."""
+    global _COMPRESSION_HOST_NOTED
+    asked = os.environ.get("HEX_AD_TAPE_COMPRESSION", "") if tape_compression is None else str(tape_compression)
+    if _COMPRESSION_HOST_NOTED or asked.strip().lower() in ("", "none"):
+        return
+    _COMPRESSION_HOST_NOTED = True
+    print(f"woof.hex.ad.compiled: tape compression {asked.strip()} applies to the card tape; this engine keeps its "
+          "snapshots on the host (host offload), and those stay exact and uncompressed", file=sys.stderr, flush=True)
+
+
+#: kernels whose reverse rules divide by near-zero flux-limiter denominators (FCT monotonic
+#: limiters on dry/zero-tracer cells), where lossy snapshot quantization amplifies 1/(P + eps)^2
+#: into large gradient errors. Their snapshots (~6.7% of a global 60 km step tape) stay lossless
+#: automatically when StepTape compression is enabled.
+_LOSSLESS_TAPE_KERNEL_PREFIXES: tuple[str, ...] = ("fct_",)
 
 
 #: kernels whose binary32 tangent rule is run in binary64 (the launch's float inputs and tangents widened, the result
@@ -548,6 +576,7 @@ class NativeCompiledAdjointEngine:
         freeze_fct_limiter_ad: bool = False,
         dead_tape_prune: bool | None = None,
         tape_arena_gib: float | str | None = None,
+        tape_compression: str | None = None,
     ):
         global _OPEN_ENGINE
         self.allow_multi_rank = bool(allow_multi_rank)
@@ -624,7 +653,11 @@ class NativeCompiledAdjointEngine:
         if self.offload_intermediates and offload_dir:
             os.makedirs(offload_dir, exist_ok=True)
             self._offload_dir = tempfile.mkdtemp(prefix="hex_ad_spill_", dir=offload_dir)
-        self.tape = None if self.offload_intermediates else StepTape(max_vram_bytes=max_vram_bytes)
+        self.tape = None if self.offload_intermediates else StepTape(
+            max_vram_bytes=max_vram_bytes, compression=tape_compression
+        )
+        if self.offload_intermediates:
+            _note_compression_not_on_host(tape_compression)
         self._offload_ops: list[Callable[[], None]] = []
         self._keep_offload_descriptors: bool = False
         self.use_fast_gather = bool(use_fast_gather)
@@ -700,6 +733,9 @@ class NativeCompiledAdjointEngine:
         self._finalizers: list[Any] = []
         #: offload mode: bytes of the non-static inputs the taped forward keeps on the card by reference, per buffer
         self._kept_on_card: dict[int, int] = {}
+        #: a step reversed in parts, each recorded by a forward of its own (step_parts); None: the step in one
+        self.parts: StepParts | None = None
+        self._parts_from: tuple[int, dict[int, int]] = (1, {})
 
         self.recorded_kernels: list[str] = []
         self.unhandled_kernels: list[str] = []
@@ -772,6 +808,8 @@ class NativeCompiledAdjointEngine:
                 self._keepalive.append(root)
             else:
                 self._finalizers.append(weakref.finalize(root, self._on_root_freed, rptr, bid))
+        if self.parts is not None and self.active:
+            self.parts.touched(bid)
         itemsize = arr.dtype.itemsize
         elem_off = (int(arr.data.ptr) - rptr) // itemsize
         return _BufToken(
@@ -899,6 +937,9 @@ class NativeCompiledAdjointEngine:
     def _capture_host_snapshot(self, arr: cp.ndarray, tok: _BufToken) -> Any:
         if tok.bid in self._static_bids:
             return arr
+        if self.parts is not None and not self.parts.keeping():   # another part's: its size, or nothing
+            self.parts.keeps(tok.bid, tok.elem_off, tok.shape, tok.strides, int(arr.nbytes))
+            return tok
         # Cache immutable snapshots by bid; invalidated whenever a kernel writes to tok.bid
         cached = self._host_val_by_bid.get(tok.bid)
         if isinstance(cached, _HbmSnap):
@@ -936,6 +977,45 @@ class NativeCompiledAdjointEngine:
             self._host_val_by_bid[tok.bid] = val
         return val
 
+    def keep_on_card(self, nbytes: int) -> None:
+        """Host offload: what the reverse reads stays on the card up to ``nbytes``, the rest goes to the host as before."""
+        if self.offload_intermediates and self._tape_arena is None and nbytes > 0:
+            self._tape_arena = _TapeBumpArena(nbytes)
+
+    def begin_parts(self) -> None:
+        """Host offload: the step that follows is reversed in parts (step_parts). Called once the arrays that never
+        change are marked; :meth:`rewind` then goes before every forward of the step."""
+        self._parts_from = (self._next_bid, dict(self._live_ptr_to_bid))
+        self.parts = StepParts(self._next_bid)
+
+    def rewind(self, part: tuple[int, int] | None, measured: list | None = None) -> None:
+        """Back to where the step's forward starts, keeping the gradients: its buffers are numbered again from the
+        same number, so each has the number it had in the forward before."""
+        for f in self._finalizers:
+            f.detach()
+        self._finalizers.clear()
+        self._next_bid, live = self._parts_from[0], self._parts_from[1]
+        self._live_ptr_to_bid = dict(live)
+        self._protected_grad_roots.clear()
+        self._written_ptrs.clear()
+        self._last_2d_written.clear()
+        self._host_val_by_bid.clear()
+        self._temp_arr_to_tok.clear()
+        self._kept_on_card.clear()
+        self._offload_ops.clear()
+        if self._tape_arena is not None:
+            self._tape_arena.reset()
+        self.parts.start(part, measured)
+
+    def _elsewhere(self) -> bool:
+        """Whether the launch being recorded belongs to another part of the step than the one kept now."""
+        return self.parts is not None and not self.parts.keeping()
+
+    def _wrote(self, bid: int) -> None:
+        self._host_val_by_bid.pop(bid, None)
+        if self.parts is not None:
+            self.parts.wrote(bid)
+
     def protect_state(self, arrays: dict[str, cp.ndarray]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for k, a in arrays.items():
@@ -960,7 +1040,7 @@ class NativeCompiledAdjointEngine:
             self._keepalive.append(root)
             if root.dtype in (cp.float32, cp.float64):
                 self._ptr_ranges.append((rptr, rptr + int(root.nbytes), rptr))
-                self.tape.register_buffer(rptr, int(root.nbytes), int(root.dtype.itemsize), "")
+                self.tape.register_buffer(rptr, int(root.nbytes), int(root.dtype.itemsize), "", dtype=root.dtype)
         if arr is not root:
             self._keepalive.append(arr)
         return arr
@@ -1092,7 +1172,8 @@ class NativeCompiledAdjointEngine:
             finally:
                 self._in_hook = prev
         if self.offload_intermediates:
-            self._offload_ops.append(_wrapped)
+            if self.parts is None or self.parts.takes(name):
+                self._offload_ops.append(_wrapped)
         else:
             self.tape.record_op(name, _wrapped, snapshot_ids=snapshot_ids, auto_restore=auto_restore)
 
@@ -1104,7 +1185,7 @@ class NativeCompiledAdjointEngine:
                 src_tok = self._tok(src)
                 dst_tok = self._tok(dst)
                 self._written_ptrs.add(dst_tok.bid)
-                self._host_val_by_bid.pop(dst_tok.bid, None)
+                self._wrote(dst_tok.bid)
                 def _rev():
                     cot = self.take_and_zero_grad(dst_tok)
                     if cot is not None:
@@ -1139,8 +1220,8 @@ class NativeCompiledAdjointEngine:
         try:
             if self.offload_intermediates:
                 tok = self._tok(arr)
-                self._host_val_by_bid.pop(tok.bid, None)
-                km_cpu = cp.asnumpy(keep_mask)
+                self._wrote(tok.bid)
+                km_cpu = None if self._elsewhere() else cp.asnumpy(keep_mask)
                 def _rev():
                     gv = self.grad_view(tok, create=False)
                     if gv is not None:
@@ -1386,15 +1467,17 @@ class NativeCompiledAdjointEngine:
                             saved_args.append(self._capture_host_snapshot(a, tk))
                     else:
                         saved_args.append(a)
-                ptr_rows_off = self._pointer_table_rows(kname, kargs_list)
-                out_rows_off = [(ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
+                elsewhere = self._elsewhere()
+                ptr_rows_off = {} if elsewhere else self._pointer_table_rows(kname, kargs_list)
+                out_rows_off = [] if elsewhere else [
+                    (ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
 
                 res = kernel_fn(grid, block, tuple(kargs_list), **kwargs)
                 for oi in out_idxs:
                     if oi in toks:
                         tk = toks[oi]
                         self._written_ptrs.add(tk.bid)
-                        self._host_val_by_bid.pop(tk.bid, None)
+                        self._wrote(tk.bid)
                         if len(tk.shape) == 2:
                             self._last_2d_written[tk.shape] = tk
 
@@ -1411,7 +1494,8 @@ class NativeCompiledAdjointEngine:
                             fwd_out_snaps_off[oi] = self._capture_host_snapshot(kargs_list[oi], toks[oi])
 
                 meta = self._build_meta(grid, block, kargs_list, kwargs)
-                self.recorded_kernels.append(kname)
+                if not elsewhere:
+                    self.recorded_kernels.append(kname)
 
                 def _rev_offload():
                     cots: dict[int, cp.ndarray] = {}
@@ -1546,7 +1630,7 @@ class NativeCompiledAdjointEngine:
             out_idxs = list(entry.active_out_indices)
 
             # Snapshot ONLY mutated buffers that are in-out or already known live (skip fresh write-only outputs!)
-            needs_snap: list[tuple[int, int]] = []
+            needs_snap: list[tuple[int, int, Any]] = []
             snapped_ptrs: set[int] = set()
             for oi in out_idxs:
                 if oi < len(kargs_list) and isinstance(kargs_list[oi], cp.ndarray):
@@ -1556,13 +1640,17 @@ class NativeCompiledAdjointEngine:
                     if ptr not in snapped_ptrs and a.nbytes > 0:
                         if (oi in in_set) or (rptr in self._root_by_ptr) or (rptr in self._protected_grad_roots):
                             snapped_ptrs.add(ptr)
-                            needs_snap.append((ptr, int(a.nbytes)))
+                            needs_snap.append((ptr, int(a.nbytes), a.dtype))
 
             for a in kargs_list:
                 if isinstance(a, cp.ndarray):
                     self.pin(a)
 
-            sids = [self.tape.snapshot_before_write(ptr, nb) for ptr, nb in needs_snap]
+            allow_compress = not kname.startswith(_LOSSLESS_TAPE_KERNEL_PREFIXES)
+            sids = [
+                self.tape.snapshot_before_write(ptr, nb, dtype=dt, compress=allow_compress)
+                for ptr, nb, dt in needs_snap
+            ]
 
             ptr_rows = self._pointer_table_rows(kname, kargs_list)
             out_rows = [(ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
@@ -1792,6 +1880,7 @@ class NativeCompiledAdjointEngine:
         self._host_val_by_bid.clear()
         self._temp_arr_to_tok.clear()
         self._kept_on_card.clear()
+        self.parts = None
         if self._hoisted is not None:
             self._hoisted.close()
         for f in self._finalizers:
@@ -1997,6 +2086,7 @@ def run_dycore_uncheckpointed_adjoint(
     freeze_fct_limiter_ad: bool = False,
     dead_tape_prune: bool | None = None,
     tape_arena_gib: float | str | None = None,
+    tape_compression: str | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Single-tape uncheckpointed multi-step reverse for woof hex dycore (also 1-step AD).
 
@@ -2032,6 +2122,7 @@ def run_dycore_uncheckpointed_adjoint(
         freeze_fct_limiter_ad=freeze_fct_limiter_ad,
         dead_tape_prune=dead_tape_prune,
         tape_arena_gib=tape_arena_gib,
+        tape_compression=tape_compression,
     ) as eng:
         return _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profile_kernels,
                                rebuild_saved_on_entry, return_saved_grads)
@@ -2093,6 +2184,13 @@ def _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profil
         "tape_peak_vram_bytes": int(eng.tape.peak_vram_bytes) if eng.tape is not None else 0,
         "tape_peak_host_bytes": int(eng.tape.peak_host_bytes) if eng.tape is not None else 0,
     }
+    if eng.tape is not None and eng.tape.compression != "none":   # opt-in; the default's info is unchanged
+        info.update({"tape_compression": eng.tape.compression,
+                     "tape_raw_bytes": int(eng.tape.raw_bytes_captured),
+                     "tape_stored_bytes": int(eng.tape.stored_bytes_captured),
+                     "tape_compression_ratio": round(eng.tape.compression_ratio, 4),
+                     "tape_snapshots_compressed": int(eng.tape.n_snapshots_compressed),
+                     "tape_snapshots_lossless": int(eng.tape.n_snapshots_lossless)})
     if eng.dead_tape_prune or eng._tape_arena is not None:   # opt-in; the default's info is unchanged
         info.update({"dead_tape_prune": eng.dead_tape_prune,
                      "dead_tape_unlisted_kernels": sorted(eng.dead_tape_unlisted),
@@ -2136,6 +2234,7 @@ def run_dycore_revolve_adjoint(
     freeze_fct_limiter_ad: bool = False,
     dead_tape_prune: bool | None = None,
     tape_arena_gib: float | str | None = None,
+    tape_compression: str | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Step-boundary checkpointed multi-step reverse of the dycore (each step's reverse re-records that step)."""
     restore_dycore_state(dycore, base_snap, rebuild_saved=True)
@@ -2174,6 +2273,7 @@ def run_dycore_revolve_adjoint(
             freeze_fct_limiter_ad=freeze_fct_limiter_ad,
             dead_tape_prune=dead_tape_prune,
             tape_arena_gib=tape_arena_gib,
+            tape_compression=tape_compression,
         )
         total_hoisted += info_s.get("hoisted_hits", 0)
         total_fast += info_s["fast_gather_hits"]

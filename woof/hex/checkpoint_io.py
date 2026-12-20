@@ -1,7 +1,19 @@
 """Publish complete forecast checkpoints at their discoverable filename."""
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import pickle
+
+
+def checkpoint_time(schedule, step):
+    """Read the forecast clock without inserting a history event or draining its buckets."""
+    if step in schedule["valid_times"]:
+        return schedule["valid_times"][step]
+    start = datetime.strptime(schedule["start_time"], "%Y-%m-%d_%H:%M:%S")
+    instant = start + timedelta(seconds=step * schedule["dt_seconds"])
+    if instant.microsecond:
+        raise ValueError("checkpoint time must resolve to a whole second")
+    return instant.strftime("%Y-%m-%d_%H:%M:%S")
 
 
 def write_checkpoint(path, payload):

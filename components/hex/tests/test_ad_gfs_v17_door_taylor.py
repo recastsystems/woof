@@ -309,14 +309,19 @@ def test_a_withheld_map_renames_only_the_map_this_run_rendered(toy_door, capsys,
 
 def test_a_forward_that_is_not_smooth_is_not_judgeable_and_not_offered(toy_door, capsys, tmp_path):
     """The 120 km sensitivity's case: the forward difference itself is not steady over the sizes. The old check
-    printed FAIL for it; the house test says it cannot judge, and the door offers nothing."""
+    printed FAIL for it; the house test says it cannot judge, and the door does not offer the gradient."""
+    from woof.hex.ad import gfs_v17_verdict as V
     r = toy_door("sensitivity", switch=1.0)
     code = g._sensitivity(r, _args())
     out = capsys.readouterr().out
     assert code == 4 and "gfs_v17 check NOT JUDGEABLE" in out and "not offered" in out
     assert "gfs_v17 check PASS" not in out and "gfs_v17 check FAIL" not in out
-    assert not (tmp_path / "sensitivity.nc").exists() and (tmp_path / "sensitivity.NOT-JUDGEABLE.nc").is_file()
-    check = r.receipts[-1]["check"]
+    assert (tmp_path / "sensitivity.NOT-JUDGEABLE.nc").is_file()
+    check, outputs = r.receipts[-1]["check"], r.receipts[-1]["outputs"]
+    assert "dJ_dtheta_m" in outputs["withheld"] and "dJ_dtheta_m" in outputs["fields"] and not check["offered"]
+    assert outputs["sensitivity"].endswith("sensitivity.NOT-JUDGEABLE.nc")
+    assert all(check["fields"][f]["verdict"] in V.OFFERED for f in outputs["offered"])     # each by its own check
+    assert (tmp_path / "sensitivity.nc").exists() is bool(outputs["offered"])
     assert check["verdict"] == "NOT JUDGEABLE" and check["taylor"]["outcome"] == "not-judgeable"
     assert r.receipts[-1]["exit"] == 4
 
@@ -697,8 +702,10 @@ def test_first_order_agreement_alone_is_never_a_pass():
     assert V.overall({"a": V.PASS, "b": V.AGREES}) == V.AGREES
     assert V.overall({"a": V.AGREES, "b": V.NOT_JUDGEABLE}) == V.NOT_JUDGEABLE
     assert V.overall({"a": V.AGREES, "b": V.FAIL}) == V.FAIL
-    assert V.EXIT == {"PASS": 0, "AGREES TO FIRST ORDER": 0, "FAIL": 3, "NOT JUDGEABLE": 4}
-    assert V.OFFERED == ("PASS", "AGREES TO FIRST ORDER")
+    assert V.EXIT == {"PASS": 0, "AGREES TO FIRST ORDER": 0, "STABILISED AGREES": 0,
+                      "RIGHT DERIVATIVE, THE FORWARD BENDS": 0, "HOLDS AT THE SIZE OF AN EDIT": 0, "FAIL": 3, "NOT JUDGEABLE": 4}
+    assert V.OFFERED == ("PASS", "AGREES TO FIRST ORDER", "STABILISED AGREES", "RIGHT DERIVATIVE, THE FORWARD BENDS",
+                         "HOLDS AT THE SIZE OF AN EDIT")
 
 
 def test_the_agreement_is_looked_for_over_the_whole_ladder_above_the_noise_floor():
@@ -841,7 +848,7 @@ def test_a_multiplier_is_judged_at_three_sizes_and_noise_is_not_called_a_wrong_g
     from woof.hex.ad import gfs_v17_verdict as V
     bar = 1e-2
     assert V.multiplier_verdict(_rows(5e-3, [1.002253, 1.000104, 0.999664]), bar)["verdict"] == V.AGREES
-    assert V.multiplier_verdict(_rows(-4e-2, [1.0004, 0.9951, 0.9790]), bar)["verdict"] == V.AGREES      # two sizes
+    assert V.multiplier_verdict(_rows(-4e-2, [0.9790, 0.9951, 1.0004]), bar)["verdict"] == V.AGREES      # two sizes
     vapour = V.multiplier_verdict(_rows(6.284212e-03, [0.950055, 0.945596, 0.906056]), bar)
     assert vapour["verdict"] == V.NOT_JUDGEABLE and "not steady" in vapour["reason"] and "0.906056" in vapour["reason"]
     assert V.multiplier_verdict(_rows(7.425551e-03, [0.011, 0.032, 0.131]), bar)["verdict"] == V.NOT_JUDGEABLE
@@ -854,6 +861,198 @@ def test_a_multiplier_is_judged_at_three_sizes_and_noise_is_not_called_a_wrong_g
     # --proof: the smallest size alone, PASS or FAIL, as before
     assert V.multiplier_verdict(_rows(1e-3, [0.906056], (0.03,)), bar, proof=True)["verdict"] == V.FAIL
     assert V.multiplier_verdict(_rows(1e-3, [1.004], (0.03,)), bar, proof=True)["verdict"] == V.PASS
+
+
+def test_a_multipliers_coarse_agreement_does_not_clear_a_finer_size_resolved_outside_the_bar():
+    """Two coarse sizes inside the bar offered a multiplier whose finest size, the one nearest the derivative, read 3
+    per cent off. It is read by the ladder's own rule: one finer size resolved outside the bar is NOT JUDGEABLE, two
+    that settle there are a FAIL, a size whose rounding share is over the bar does not speak."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    bar = 1e-2
+    for ratios in ([1.0, 1.0, 1.03], [1.0, 1.0, 0.97], [1.0004, 0.9951, 0.9790]):
+        for grad in (1.0, -4e-2):
+            doc = V.multiplier_verdict(_rows(grad, ratios), bar, floor=1e-9)
+            assert doc["verdict"] == V.NOT_JUDGEABLE, (ratios, doc["reason"])
+            assert "contradicted" in doc["reason"] and "agreement" not in doc
+            assert V.multiplier_verdict(_rows(grad, ratios), bar)["verdict"] == V.NOT_JUDGEABLE    # no floor given
+    four = V.multiplier_verdict(_rows(1.0, [1.0, 1.0, 1.03, 1.0301], (0.3, 0.1, 0.03, 0.01)), bar)
+    assert four["verdict"] == V.FAIL and "converges outside the bar" in four["reason"]
+    # floor / (h |J'd|) at h 0.03 is 0.0333, over the bar: that size reads the state's rounding, not the derivative
+    assert V.multiplier_verdict(_rows(1.0, [1.0, 1.0, 1.03]), bar, floor=1e-3)["verdict"] == V.AGREES
+    # the same rule on both readings of --branch-judge (whole mesh, and the smooth columns)
+    summary = {"total_columns": 100, "smooth_count": 100, "changed_count": 0, "changed_fraction": 0.0,
+               "changed_cells": [], "by_scheme": {}, "by_size": []}
+    rows = [{**row, "dJ_plus": row["h"], "dJ_minus": -row["h"]} for row in _rows(1.0, [1.0, 1.0, 1.03])]
+    kw = dict(measure_weight_share=0.0, deriv_full=1.0, deriv_smooth=1.0, bar=bar)
+    doc = V.branch_judged_multiplier(rows, rows, summary, floor_smooth=1e-9, floor_full=1e-9, **kw)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and doc["smooth_columns"]["verdict"] == V.NOT_JUDGEABLE
+
+
+def test_a_multiplier_the_model_does_not_follow_at_the_size_of_a_change_is_no_term_to_act_on(monkeypatch, capsys):
+    """The readings of the 120 km, 2-step window of 20 Dec 2026. THE BREAKAGE THIS PREVENTS: turbulence energy's multiplier, exact at
+    1 +/- 1e-6 and the second largest, gave -5 % to 11 % of its prediction at 0.1 and 0.3 and was offered like the others."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    read = {"theta": (-4.2224534e-2, {0.3: (-1.29074e-2, 1.24219e-2), 0.1: (-4.27435e-3, 4.21651e-3), 0.03: (-1.2669e-3, 1.26441e-3)}),
+            "sgs_tke": (7.4511202e-3, {0.3: (-7.94836e-5, -7.68206e-5), 0.1: (-4.03236e-5, -8.36827e-5), 0.03: (1.57258e-6, -5.63872e-5)}),
+            "qv": (6.1661410e-3, {0.3: (1.57492e-3, -1.7838e-3), 0.1: (5.47698e-4, -5.70089e-4), 0.03: (1.57888e-4, -1.9651e-4)}),
+            "qc": (-1.1058636e-3, {0.3: (-3.25523e-4, 3.30045e-4), 0.1: (-1.09665e-4, 1.10762e-4), 0.03: (-3.65459e-5, 3.32686e-5)})}
+    true = {**dict.fromkeys(g.PARAMS, 0.0), **{f: grad for f, (grad, _) in read.items()}}
+
+    def fs(run, alpha, only=None):
+        names = list(true) if only is None else ([only] if isinstance(only, str) else list(only))
+        d = round(alpha - 1.0, 9)
+        one = lambda f: read[f][1][abs(d)][0 if d > 0 else 1] if f in read and abs(d) in read[f][1] else true[f] * d
+        return {"j": 100.0 + sum(one(f) for f in names)}
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 0
+    out, check, params = capsys.readouterr().out, r.doc["check"], r.doc["params"]
+    assert check["verdict"] == V.RIGHT and check["alone"]["sgs_tke"]["verdict"] == V.RIGHT
+    assert set(params["gradient"]) == {"theta", "qv", "qc"} and check["not_followed"] == ["sgs_tke"]
+    assert params["not_offered"]["sgs_tke"]["value"] == pytest.approx(7.4511202e-3)
+    assert "1 + 0.1 gets -5 % and 1 - 0.1 11 %" in params["not_offered"]["sgs_tke"]["why"]
+    assert check["not_offered"] == [] and set(check["moved_together"]) == {"theta", "sgs_tke", "qv", "qc"}
+    last = out.strip().splitlines()[-1]
+    assert "so offered: alpha_theta" in last and "Not to act on: alpha_sgs_tke" in last and "Not checked: alpha_u" in last
+    near = {"reach": [{"h": 0.3, "up": 0.85, "down": 0.96}, {"h": 0.1, "up": 0.89, "down": 0.92}]}
+    assert V.follows_a_change(near) and V.follows_a_change({}) and not V.follows_a_change({"reach": [{"h": 0.1, "up": 0.6, "down": 0.9}]})
+
+
+def _pg_door(monkeypatch, r, fs, **words):
+    monkeypatch.setattr(g, "region_weights", lambda *a: (None, "toy", [0]))
+    monkeypatch.setattr(g, "_jfun", lambda *a, **k: (lambda x: x["j"]))
+    monkeypatch.setattr(g, "metric_seed", lambda *a, **k: {"j": 1.0})
+    monkeypatch.setattr(g, "tendency_dot", lambda a, b: a * b)
+    monkeypatch.setattr(g, "_forward_scaled", fs)
+    return g._param_grad(r, _args(**words))
+
+
+def test_param_grad_does_not_offer_a_multiplier_its_finest_size_contradicts(monkeypatch, capsys):
+    """Through the door: qv's forward follows its gradient at 1 +/- 0.3 and 0.1 and is 3 per cent off at 0.03 and below. The door
+    offered it as agreeing. The small sizes in binary64 find the derivative wrong: it is named, a FAIL and not offered, however
+    well the forward follows it at the size of a change."""
+    true = dict.fromkeys(g.PARAMS, 0.0)
+    true.update(zip(g.PARAMS[:4], [10.0, 9.0, 8.0, 7.0]))
+
+    def fs(run, alpha, only=None):
+        names = list(true) if only is None else ([only] if isinstance(only, str) else list(only))
+        d = alpha - 1.0
+        return {"j": 100.0 + sum(true[f] * d * (1.03 if f == "qv" and abs(d) < 0.05 else 1.0) for f in names)}
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs, proof=False) == 3
+    check = r.doc["check"]
+    assert check["verdict"] == "FAIL" and check["failing"] == ["qv"] and check["alone"]["qv"]["at_its_own_sizes"] == "NOT JUDGEABLE"
+    assert "alpha_qv in binary64" in check["alone"]["qv"]["reason"] and "the gradient is off" in check["alone"]["qv"]["reason"]
+    assert "qv" not in r.doc["params"]["gradient"] and "qv" not in check["moved_together"]
+    assert set(r.doc["params"]["gradient"]) == set(g.PARAMS[:4]) - {"qv"}
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs, proof=True) == 3 and "qv" not in r.doc["params"]["gradient"]
+    assert r.doc["check"]["alone"]["qv"]["verdict"] == "FAIL" and "small_sizes" not in r.doc["check"]["alone"]["qv"]
+
+
+def test_a_damped_window_s_multipliers_are_read_at_the_size_of_a_change(monkeypatch, capsys):
+    """A damped gradient is not the exact derivative: the small sizes would call every one of its multipliers wrong. Theta's here is
+    0.9 of the forward's own at every size, qv's twice it."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    true = {**dict.fromkeys(g.PARAMS, 0.0), "theta": 10.0, "qv": 9.0}
+    off, runs = {"theta": 0.9, "qv": 2.0}, []
+
+    def fs(run, alpha, only=None):
+        names = list(true) if only is None else ([only] if isinstance(only, str) else list(only))
+        runs.append((run.check_precision, round(abs(alpha - 1.0), 9), tuple(names)))
+        return {"j": 100.0 + sum(true[f] * off.get(f, 1.0) * (alpha - 1.0) for f in names)}
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 3 and r.doc["check"]["alone"]["theta"]["verdict"] == V.FAIL     # the exact reverse: wrong
+    monkeypatch.setattr(g, "stabilised", lambda r: True)
+    runs.clear()
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 0
+    check = r.doc["check"]
+    assert check["verdict"] == check["alone"]["theta"]["verdict"] == V.HOLDS
+    assert check["alone"]["qv"]["verdict"] == V.NOT_JUDGEABLE and set(r.doc["params"]["gradient"]) == {"theta"}
+    assert "particle size" in check["alone"]["theta"]["reason"]
+    assert {(p, h) for p, h, _ in runs} == {("f32", 0.3), ("f32", 0.1)} and len(runs) == 10               # four each, two together
+
+
+def test_a_multiplier_the_model_follows_at_the_size_of_a_change_is_offered_as_that(monkeypatch, capsys):
+    """The readings of the 240 km, 2-step window of 19 Dec 2026. THE BREAKAGE THIS PREVENTS: theta's, the largest by eleven times,
+    was withheld and u's offered, so a question about the physics would have changed u."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    read = {"theta": (2.862719, [(0.3, 8.605266e-1, -8.542953e-1), (0.1, 2.837168e-1, -3.103786e-1), (0.03, 8.565269e-2, -8.964934e-2)]),
+            "qv": (3.100405e-1, [(0.3, 8.802873e-2, -9.950085e-2), (0.1, 2.676334e-2, -3.414412e-2), (0.03, 1.019833e-2, -1.358200e-2)]),
+            "u": (2.526053e-1, [(0.3, 8.308900e-2, -7.918564e-2), (0.1, 2.539989e-2, -2.508347e-2), (0.03, 7.465516e-3, -7.789586e-3)]),
+            "v": (2.035470e-1, [(0.3, 5.462944e-2, -6.588692e-2), (0.1, 1.950191e-2, -2.090934e-2), (0.03, 6.156194e-3, -6.363507e-3)])}
+
+    def rows(grad, seen):
+        return [{"h": h, "dJ_plus": up, "dJ_minus": down, "centred": (up - down) / (2 * h), "ratio": (up - down) / (2 * h * grad)}
+                for h, up, down in seen]
+    got = {}
+    for f, (grad, seen) in read.items():
+        doc = V.multiplier_verdict(rows(grad, seen), 0.01, floor=3.206e-3)
+        got[f] = V.multiplier_holds(doc, grad)
+        assert (got[f] is doc) == (f == "u")                              # one its own sizes judged keeps that verdict
+    assert {f: d["verdict"] for f, d in got.items()} == {"theta": V.HOLDS, "qv": V.HOLDS, "u": V.AGREES, "v": V.HOLDS}
+    assert "1 + 0.1 gets 99 % and 1 - 0.1 108 %" in got["theta"]["reason"] and "could not be judged" in got["theta"]["reason"]
+    assert V.multipliers_overall(got) == (V.HOLDS, ["theta", "qv", "u", "v"], [])
+    # up and down each on its own: 1.35 and 0.75 average to 1.05, and the change up is outside the range
+    uneven = rows(1.0, [(0.3, 0.405, -0.225), (0.1, 0.1, -0.1), (0.03, 0.05, -0.05)])
+    doc = V.multiplier_verdict(uneven, 0.01)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and V.multiplier_holds(doc, 1.0)["verdict"] == V.NOT_JUDGEABLE
+    # the other way: the sign is wrong.  One size is not enough for a multiplier.  A gradient found wrong stays refused.
+    back = V.multiplier_verdict(rows(1.0, [(0.3, -0.3, 0.3), (0.1, -0.1, 0.1), (0.03, 0.01, -0.01)]), 0.01)
+    assert V.multiplier_holds(back, 1.0)["verdict"] == back["verdict"] != V.HOLDS
+    small = V.multiplier_verdict(rows(1.0, [(0.1, 0.1, -0.1), (0.03, 0.04, -0.04)]), 0.01)
+    assert small["verdict"] == V.NOT_JUDGEABLE == V.multiplier_holds(small, 1.0)["verdict"]
+    assert V.multiplier_holds(small, 1.0, at_least=1)["verdict"] == V.HOLDS                   # the offered ones together
+    steady = V.multiplier_verdict(rows(1.0, [(h, 1.05 * h, -1.05 * h) for h in (0.3, 0.1, 0.03)]), 0.01)
+    assert steady["verdict"] == V.FAIL == V.multiplier_holds(steady, 1.0)["verdict"]
+
+    # through the door: the small sizes in binary64 find every derivative right, so each is offered, with what a change gets beside it
+    true = {**dict.fromkeys(g.PARAMS, 0.0), **{f: grad for f, (grad, _) in read.items()}}
+    at = {f: {h: (up, down) for h, up, down in seen} for f, (_, seen) in read.items()}
+    runs, stops = [], []
+
+    def fs(run, alpha, only=None):
+        names = list(true) if only is None else ([only] if isinstance(only, str) else list(only))
+        d = round(alpha - 1.0, 9)
+        runs.append((run.check_precision, abs(d), tuple(names)))
+        if run.check_precision == "f64" and abs(d) in stops:
+            raise FloatingPointError("recovery refused non-finite candidate")
+        one = lambda f: at[f][abs(d)][0 if d > 0 else 1] if f in at and abs(d) in at[f] else true[f] * d
+        return {"j": 100.0 + sum(one(f) for f in names)}
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 0
+    out, check = capsys.readouterr().out, r.doc["check"]
+    assert check["verdict"] == V.RIGHT and check["offered"] is True and check["not_offered"] == []
+    assert {f: d["verdict"] for f, d in check["alone"].items()} == {"theta": V.RIGHT, "qv": V.RIGHT, "u": V.AGREES, "v": V.RIGHT}
+    assert max(r.doc["params"]["gradient"].items(), key=lambda kv: abs(kv[1]))[0] == "theta"
+    assert set(check["moved_together"]) == {"theta", "qv", "u", "v"} and check["parts"]["together"] == V.AGREES
+    assert "alpha_theta alone: RIGHT DERIVATIVE, THE FORWARD BENDS" in out and "1 + 0.1 gets 99 % and 1 - 0.1 108 %" in out
+    # 24 runs alone in binary32, 12 in binary64 for the three those could not judge and 4 together: no run of the old ladder
+    assert len(runs) == 40 and not [x for x in runs if x[0] == "f32" and len(x[2]) > 1]
+    assert r.check_precision == "f32"                                       # the run's own word is back
+
+    # the first small size stops the model: the next two decide
+    stops[:] = [1e-6]
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 0 and r.doc["check"]["verdict"] == V.RIGHT and "not read" in capsys.readouterr().out
+    # every small size stops it: offered by what the forward gives at the size of a change, said so, and the offered ones so too
+    stops[:] = list(g.MULTIPLIER_RIGHT_SIZES)
+    r, _ = _pg_case(true, true)
+    assert _pg_door(monkeypatch, r, fs) == 0
+    out, check = capsys.readouterr().out, r.doc["check"]
+    assert check["verdict"] == V.HOLDS == check["parts"]["together"] and check["alone"]["theta"]["verdict"] == V.HOLDS
+    assert "alpha_theta alone: HOLDS AT THE SIZE OF AN EDIT" in out and "could not be judged" in out and "stopped at h=1e-06" in out
+
+
+def test_the_real_small_sizes_of_the_240_km_multipliers_are_right():
+    """dJ up and down at 1 +/- 1e-6 in binary64 with the switches held, the 240 km, 2-step window, 19 Dec 2026, and the same at half
+    the change: each inside 1e-4 of its gradient, where 1 +/- 0.03 in binary32 read 1.021, 1.278 and 1.025."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    for grad, up, down in ((2.862719, 2.862624e-6, -2.862595e-6), (3.100405e-1, 3.100577e-7, -3.100286e-7),
+                           (2.526053e-1, 2.526067e-7, -2.526067e-7)):
+        ratio, uneven = (up - down) / (2e-6 * grad), abs(up + down) / (2e-6 * grad)
+        rows = [{"h": h, "ratio": ratio, "asymmetry": uneven, "q": 5.971e-12 / (h * grad), "resolved": True} for h in (1e-6, 1e-7)]
+        assert abs(ratio - 1.0) < 1e-4 and V.one_direction_verdict(rows, 0.01, "alpha")["verdict"] == V.AGREES
 
 
 def test_the_multipliers_together_offer_only_what_was_judged():
@@ -892,6 +1091,7 @@ def test_param_grad_names_what_it_cannot_judge_and_moves_only_the_rest_together(
         check_precision = "f32"
 
         def check_base(self, jf, j0, xN, **kw):
+            self.f64_parity = {"within": True} if getattr(self, "check_precision", "f32") == "f64" else None
             return j0, xN
 
         def forward(self):
@@ -907,8 +1107,8 @@ def test_param_grad_names_what_it_cannot_judge_and_moves_only_the_rest_together(
         names = list(g.PARAMS) if only is None else ([only] if isinstance(only, str) else list(only))
         calls.append((round(alpha - 1.0, 6), tuple(names)))
         j = 300.0 + sum(true.get(f, 0.0) * (alpha - 1.0) for f in names)
-        if "qv" in names:          # a jump of one absolute size, whatever the step: not a derivative
-            j += 2.0e-5 * (1.0 if alpha > 1.0 else -1.0)
+        if "qv" in names:          # a jump of one absolute size, whatever the step: not a derivative, at no size of a change
+            j += 3.0e-4 * (1.0 if alpha > 1.0 else -1.0)
         return {"J": j}
 
     def ladder(run, args, j_at, j0, slope, seed, xN, bar, top, realised=None):
@@ -932,7 +1132,7 @@ def test_param_grad_names_what_it_cannot_judge_and_moves_only_the_rest_together(
     assert check["not_offered"] == ["qv"] and "qv" not in doc["params"]["gradient"]
     assert doc["params"]["not_offered"]["qv"]["value"] == true["qv"] and doc["params"]["gradient"]["theta"] == true["theta"]
     assert "dJ/d(alpha_qv) is NOT OFFERED" in out and "not offered: alpha_qv" in out
-    # the together ladder moves the offered multipliers only: theta (every other one is not checked alone)
+    # the offered multipliers only are moved together: theta (every other one is not checked alone)
     assert check["moved_together"] == ["theta"] and check["not_checked_alone"] == [
         f for f in g.PARAMS if f not in ("theta", "qv")]
     assert check["verdict"] == V.AGREES and code == 0 and check["offered"] is True and check["failing"] == []
@@ -985,6 +1185,7 @@ def _pg_case(reported, true):
             return {"j": 100.0}
 
         def check_base(self, jf, j0, xN, **kw):
+            self.f64_parity = {"within": True} if getattr(self, "check_precision", "f32") == "f64" else None
             return j0, xN
 
         def adjoint(self, seed):
@@ -1193,7 +1394,8 @@ def test_a_binary64_comparison_forward_must_match_the_window_base_first(toy_door
     check = r.receipts[-1]["check"]
     assert code == 4 and check["verdict"] == "NOT JUDGEABLE" and check["offered"] is False
     assert r.f64_parity["within"] is False and r.f64_parity["roundings"] > 1e4 and r.forwards == 0
-    assert "not the window's model" in check["taylor"]["reason"]
+    assert "no comparison against it judges the window's derivative" in check["taylor"]["reason"]
+    assert "or rounding alone moves this measure by as much" in check["taylor"]["reason"]
     assert not (tmp_path / "tangent.nc").exists()
     r = _ShadowRun(tmp_path, off=0.0, tl_only=0.03)
     assert g._tangent(r, _args(proof=True)) == 3 and r.f64_parity["within"] is True
@@ -2021,6 +2223,7 @@ def test_v3_zero_smooth_signal_returns_not_judgeable_not_fail(monkeypatch, tmp_p
         column = None
 
         def check_base(self, jf, j0, xN, **kw):
+            self.f64_parity = {"within": True} if getattr(self, "check_precision", "f32") == "f64" else None
             return j0, xN
         steps = 2
         dt = 600.0
@@ -2136,6 +2339,7 @@ def test_v3_print_side_by_side_nonfinite_zero_baseline_j_and_short_taylor(capsys
         column = None
 
         def check_base(self, jf, j0, xN, **kw):
+            self.f64_parity = {"within": True} if getattr(self, "check_precision", "f32") == "f64" else None
             return j0, xN
 
         def nudged(self, d, h, branch_record=None):
@@ -2458,6 +2662,7 @@ def test_param_grad_common_recheck_fails_a_multiplier_that_agreed_only_on_its_ow
             return x0
 
         def check_base(self, jf, j0, xN, **kw):
+            self.f64_parity = {"within": True} if getattr(self, "check_precision", "f32") == "f64" else None
             return j0, xN
 
         def adjoint(self, seed_in):

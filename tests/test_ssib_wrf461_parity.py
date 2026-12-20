@@ -144,10 +144,28 @@ def test_planted_table_bit_is_caught_by_the_oracle(tmp_path):
     assert (_ulps(out, oracle) > 0).any()
 
 
-#: Measured float exp/log/pow and FMA arithmetic plus the sea-ice unit repair, with a
-#: 1 percent ceiling margin on the 78-column fixture, as max |gpu - oracle| over
-#: every step and column.  A field absent here must match exactly.
-DEFAULT_TOLERANCE = {'smois1': 0.0046347308158874514, 'smois2': 0.003751044869422913, 'smois3': 9.03010368347168e-07, 'tslb1': 2.664411315917969, 'tslb2': 4.838740844726563, 'tslb3': 0.11632507324218751, 'snow': 21.75841204403201, 'canwat': 0.00043716613203287124, 'sfcrunoff': 0.006525216884911061, 'sfcevp': 0.28994365602731703, 'tsk': 4.838710021972656, 't2': 4.838710021972656, 'q2': 0.0004888973385095596, 'albedo': 0.47974910601973536, 'ust': 0.04318130865693092, 'hfx': 92.1603963470459, 'lh': 32.864799880981444, 'grdflx': 137.1807194519043, 'qfx': 1.3041586516919778e-05, 'br': 0.4640210282802582, 'u10': 0.10086023807525635, 'v10': 0.04741659283638001, 'snowh': 9.519234299659729e-07, 'tsk_save': 4.838710021972656, 'ssib_br': 0.4640210282802582, 'ssib_fm': 1.7067863988876344, 'ssib_fh': 1.8146111345291138, 'ssib_cm': 0.0008808315871283412, 'ssib_lhf': 32.864799880981444, 'ssib_shf': 92.1603963470459, 'ssib_ghf': 137.1807194519043, 'ssib_egs': 6.343785095214844, 'ssib_eci': 4.714679260253907, 'ssib_ect': 7.454128570556641, 'ssib_egi': 0.21468433380126953, 'ssib_egt': 1.289108295168262e-06, 'ssib_sdn': 0.000123291015625, 'ssib_sup': 202.99058166503906, 'ssib_lup': 21.403104553222658, 'ssib_wat': 0.002992817163467407, 'ssib_shc': 4.3720207786560055, 'ssib_shg': 0.9641280364990235, 'ssib_lai': 9.632110595703125e-07, 'alswvisdir': 0.7070005071908235, 'alswvisdif': 0.7070005673915147, 'alswnirdir': 0.2525022876262665, 'alswnirdif': 0.2525023177266121, 'swe': 1.8248334527015686e-07, 'snowden': 1.5411376953125e-05, 'snowdepth': 9.519234299659729e-07, 'dzo1': 7.863715291023255e-07, 'wo1': 1.552049070596695e-07, 'tssn1': 0.00018493652343750002, 'tssno1': 0.00018493652343750002, 'bwo1': 0.00114044189453125, 'bto1': 0.00114044189453125, 'cto1': 2.39875, 'fio1': 7.82608985900879e-07, 'flo1': 7.82608985900879e-07, 'bio1': 0.001109619140625, 'blo1': 0.000123291015625, 'ho1': 49.995, 'dzo2': 2.709031105041504e-07, 'wo2': 5.267560482025147e-08, 'tssn2': 0.00027740478515625, 'tssno2': 0.00027740478515625, 'bwo2': 0.00064727783203125, 'bto2': 0.00064727783203125, 'cto2': 1.325625, 'fio2': 1.9866228103637694e-06, 'flo2': 1.9866228103637694e-06, 'bio2': 0.00058563232421875, 'blo2': 0.00021479606628417968, 'ho2': 29.29, 'dzo3': 1.3168901205062867e-08, 'wo3': 3.127614036202431e-08, 'tssn3': 0.00225006103515625, 'tssno3': 0.0022808837890625, 'bwo3': 0.0015642547607421875, 'bto3': 0.0015642547607421875, 'cto3': 3.219375, 'fio3': 1.583278179168701e-05, 'flo3': 1.583278179168701e-05, 'bio3': 0.0005548095703125, 'blo3': 0.0016080808639526367, 'ho3': 16.4125, 'gz1oz0': 4.816055297851563e-07}
+#: The default arithmetic's measured distance from WRF, one block per card architecture: NVRTC contracts and divides
+#: differently for each, so the words differ between compute 12.0 and 8.9 though strict is WRF's on both.  The file says
+#: what each block was recorded with and why it moved; ``python -m tools.ssib_wrf461_oracle.compare --record-default``
+#: writes the block of the card it runs on.
+DEFAULT_RECEIPT = json.loads(FIXTURE.with_name("default-field-receipt.json").read_text())
+
+
+def _default_bounds(card: str) -> dict[str, float]:
+    """Largest |gpu - WRF| allowed per field: the card's recorded one plus 1 percent, so a field recorded equal must be
+    equal.  A card architecture with no block is held to the largest over the recorded ones."""
+    blocks = DEFAULT_RECEIPT["cards"]
+    used = [blocks[card]] if card in blocks else list(blocks.values())
+    return {name: 1.01 * max(block["fields"][name]["max_abs"] for block in used) for name in ssib.STATE}
+
+
+def test_default_receipt_names_its_cards_compilers_and_reasons():
+    assert set(DEFAULT_RECEIPT["cards"]) == {"12.0", "8.9"}
+    for card, block in DEFAULT_RECEIPT["cards"].items():
+        assert set(block["fields"]) == set(ssib.STATE)
+        assert block["different_bits"] == sum(row["different_bits"] for row in block["fields"].values())
+        assert block["recorded_with"]["compute_capability"] == card and block["recorded_with"]["nvrtc"]
+    assert all(entry["commit"] and entry["why"] for entry in DEFAULT_RECEIPT["history"])
 
 
 @pytest.mark.gpu
@@ -155,14 +173,19 @@ def test_default_arm_within_measured_tolerance(tmp_path):
     from woof import wrf_exact
     if wrf_exact.ENABLED:
         pytest.skip("the default arm is graded without GPUWM_WRF_EXACT")
-    out, oracle, errors, meta = _replay(tmp_path, fixes=None)
+    # The canopy-level repair moves whole columns by design; its own tests
+    # below hold it, and this one grades the arithmetic on every column.
+    out, oracle, errors, meta = _replay(
+        tmp_path, fixes=ssib.FIXES_ALL & ~ssib.FIX_CANOPY_LEVEL)
     assert np.isfinite(out).all()
     assert np.isfinite(oracle).all()
     assert errors & ~ssib.ERR_ICASE_UNSET == 0
+    from tools.ssib_wrf461_oracle.compare import card
+    bounds = _default_bounds(card()["compute_capability"])
     for k, name in enumerate(ssib.STATE):
         err = float(np.max(np.abs(out[..., k].astype(np.float64)
                                   - oracle[..., k].astype(np.float64))))
-        assert err <= DEFAULT_TOLERANCE.get(name, 0.0), (name, err)
+        assert err <= bounds[name], (name, err)
 
 @pytest.mark.gpu
 def test_table_mutation_cannot_poison_a_later_default_launch():
@@ -200,14 +223,91 @@ def test_default_arm_reproduces_the_retained_field_receipt(tmp_path):
     from woof import wrf_exact
     if wrf_exact.ENABLED:
         pytest.skip("the retained default receipt uses ordinary arithmetic")
-    from tools.ssib_wrf461_oracle.compare import grade
-    expected = json.loads(FIXTURE.with_name("default-field-receipt.json").read_text())
-    out, oracle, errors, meta = _replay(tmp_path, fixes=None)
+    from tools.ssib_wrf461_oracle.compare import card, grade
+    here = card()
+    expected = DEFAULT_RECEIPT["cards"].get(here["compute_capability"])
+    if expected is None:
+        pytest.skip(f"no default receipt for compute {here['compute_capability']}; the tolerance test grades this card")
+    if here["nvrtc"] < [13, 1]:
+        pytest.skip("the receipt holds for NVRTC 13.1 and later: on compute 12.0, 12.9 and 13.0 count 621,261 differing "
+                    "words against its 621,262; the tolerance test grades this compiler")
+    out, oracle, errors, meta = _replay(
+        tmp_path, fixes=ssib.FIXES_ALL & ~ssib.FIX_CANOPY_LEVEL)
     assert errors == 0
     actual = grade(out, oracle)
     assert sum(row["different_bits"] for row in actual.values()) == expected["different_bits"]
     for name, row in expected["fields"].items():
         assert {key: actual[name][key] for key in row} == row, name
+
+
+def _canopy_top_and_level(cols, ref):
+    """Each oracle column's canopy top Z2 and lowest level, metres."""
+    ncol, nstep, nz = (int(v) for v in np.frombuffer(cols[:12], "<i4"))
+    nc, ns, nf = len(ssib.STATIC), len(ssib.STATE), len(ssib.FORCING) + nz
+    words = np.frombuffer(cols, "<f4", offset=12)
+    forcing = words[ncol * (nc + ns):].reshape(nstep, ncol, nf)
+    level = np.float32(0.5) * forcing[0, :, ssib.FORCING.index("dz8w1")]
+    veg = np.frombuffer(ref, np.float32).reshape(nstep, ncol, ns)[
+        0, :, ssib.STATE.index("ssib_veg")].astype(int)
+    tables = json.loads(ssib.TABLE_PATH.read_text())["tables"]
+    z2 = np.array([int(h, 16) for h in tables["z20"]["f32_hex"]],
+                  "<u4").view("<f4").reshape(12, 13)
+    assert (z2 == z2[0]).all()      # the canopy top does not vary by month
+    top = np.where(veg > 0, z2[0][np.maximum(veg, 1) - 1], np.float32(0.0))
+    return top.astype(np.float32), level.astype(np.float32)
+
+
+def test_native_wrf_friction_velocity_is_negative_below_the_canopy_top():
+    """What the canopy-level repair answers, read from WRF's own output."""
+    cols, ref, meta = _fixture()
+    top, level = _canopy_top_and_level(cols, ref)
+    ust = np.frombuffer(ref, np.float32).reshape(
+        -1, meta["ncol"], len(ssib.STATE))[..., ssib.STATE.index("ust")]
+    below = level <= top
+    assert 0 < below.sum() < meta["ncol"]
+    assert (ust[:, below] < 0.0).all()
+    assert (ust[:, ~below] >= 0.0).all()
+    assert ssib.FIXES_ALL & ssib.FIX_CANOPY_LEVEL
+
+
+@pytest.mark.gpu
+def test_a_level_below_the_canopy_top_is_measured_from_it(tmp_path):
+    """The repaired column IS WRF's column with its level at Z2 + level.
+
+    Before the repair the default arm returned WRF's negative friction
+    velocity here, and a 2.5 km forecast over the southeastern US (lowest
+    level near 9 m, 60,150 forest cells) stopped with "YSU returned
+    non-finite du tendency ... ust (60150 <= 0)".
+    Every other column keeps every word.
+    """
+    cols, ref, meta = _fixture()
+    top, level = _canopy_top_and_level(cols, ref)
+    below = level <= top
+    units = ssib.FIXES_ALL & ~ssib.FIX_CANOPY_LEVEL
+    path = tmp_path / "columns.bin"
+    path.write_bytes(cols)
+    repaired, errors = ssib.replay_columns(path, fixes=ssib.FIXES_ALL)
+    assert errors & ~ssib.ERR_ICASE_UNSET == 0
+    as_wrf, _ = ssib.replay_columns(path, fixes=units)
+
+    ncol, nstep, nz = (int(v) for v in np.frombuffer(cols[:12], "<i4"))
+    nc, ns, nf = len(ssib.STATIC), len(ssib.STATE), len(ssib.FORCING) + nz
+    words = np.frombuffer(cols, "<f4", offset=12).copy()
+    forcing = words[ncol * (nc + ns):].reshape(nstep, ncol, nf)
+    forcing[:, below, ssib.FORCING.index("dz8w1")] = (
+        np.float32(2.0) * (top + level))[below]
+    raised_path = tmp_path / "raised.bin"
+    raised_path.write_bytes(cols[:12] + words.tobytes())
+    raised, _ = ssib.replay_columns(raised_path, fixes=units)
+
+    np.testing.assert_array_equal(repaired.view(np.uint32), raised.view(np.uint32))
+    np.testing.assert_array_equal(repaired[:, ~below].view(np.uint32),
+                                  as_wrf[:, ~below].view(np.uint32))
+    ust = ssib.STATE.index("ust")
+    assert (as_wrf[:, below, ust] < 0.0).all()
+    assert np.isfinite(repaired[:, below]).all()
+    assert (repaired[:, below, ust] > 0.0).all()
+    assert (repaired[:, below, ust] < 3.0).all()
 
 
 def test_only_strict_compilation_disables_contraction():
@@ -222,9 +322,16 @@ def test_only_strict_compilation_disables_contraction():
 
 @pytest.mark.gpu
 def test_table_views_accept_both_cuda_module_interfaces():
+    import cupy as cp
     tab = ssib.load_tables()
     module = ssib._module_with_tables(tab.tobytes())
-    raw_view = ssib._table_view(module).get()
-    native_view = ssib._table_view(module.module).get()
-    np.testing.assert_array_equal(raw_view.view(np.uint32), tab.view(np.uint32))
-    np.testing.assert_array_equal(native_view.view(np.uint32), tab.view(np.uint32))
+    # The loader compiles SSiB on the direct no-FTZ route (A146 IEEE
+    # division, 2fe8903a99): a driver Module behind the loader's wrapper.
+    native = getattr(module, "_module", module)
+    assert isinstance(native, cp.cuda.function.Module)
+    # The other interface, a CuPy RawModule, holding the same symbol.
+    raw = cp.RawModule(code=f"__constant__ float ssib_tab[{ssib.NTAB}];")
+    ssib._table_view(raw).set(tab)
+    for owner in (module, native, raw):
+        view = ssib._table_view(owner).get()
+        np.testing.assert_array_equal(view.view(np.uint32), tab.view(np.uint32))

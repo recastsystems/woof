@@ -20,6 +20,7 @@ def test_a_stage_the_engine_taxonomy_rejects_is_left_out_without_an_error_line(t
     with time_ledger.member("run-1", card=0, root=tmp_path):
         time_ledger.emit("forecast.graph_fallback", attrs={"reason": "physics_stage_callback"})
         time_ledger.emit("forecast.first_step", "mark")
+    time_ledger.flush()
     assert "cannot append" not in capsys.readouterr().err
     stages = [json.loads(line)["stage"] for line in ledger.read_text().splitlines() if line.strip()]
     assert stages == ["forecast.first_step"]

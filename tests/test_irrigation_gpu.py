@@ -9,6 +9,12 @@ from conftest import requires_gpu
 
 pytestmark = requires_gpu
 
+#: woof/core/kernels/noah.cu as it stood at 839830f1cc, before the irrigation
+#: hooks, kept as a file so the comparison runs in a source tree without git
+#: history (a release archive, a box's bundle).  Its git blob id proves the bytes.
+ORIGINAL_NOAH = Path(__file__).resolve().parent / "data" / "irrigation" / "noah-839830f1cc.cu.orig"
+ORIGINAL_NOAH_BLOB = "6481d4a2a8ecd05f15008ae57cc33d6f9dd2bde3"
+
 
 def irrigation_state(cp, monkeypatch, option):
     import woof.core.physics as physics
@@ -54,10 +60,13 @@ def test_default_full_fields_equal_original_noah(monkeypatch,tmp_path):
     import woof.core.kernels as kernels
     from woof.core.dycore import run_steps
     from woof.io import restart
-    original=subprocess.check_output(['git','show','839830f1ccfe0ac7d211fe4a1ad66c5a7df5ecd9:woof/core/kernels/noah.cu'],text=True)
+    data=ORIGINAL_NOAH.read_bytes()
+    assert hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == ORIGINAL_NOAH_BLOB
+    original=data.decode("utf-8")
     unit=kernels._unit_text
-    def base(name,kernel_dir=kernels._KDIR):
-        return original if name=='noah' else unit(name,kernel_dir)
+    # _unit_text takes keywords (fast_libm since cd9ffe19ac); pass them through.
+    def base(name,kernel_dir=kernels._KDIR,**kw):
+        return original if name=='noah' else unit(name,kernel_dir,**kw)
     kernels.get_kernel.cache_clear(); kernels.load_module.cache_clear()
     with monkeypatch.context() as patch:
         patch.setattr(kernels,'_unit_text',base)

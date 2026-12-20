@@ -166,3 +166,27 @@ def test_the_mesh_is_built_on_the_ladder_the_caller_names(tmp_path, monkeypatch)
     assert argv[argv.index("--background-km") + 1] == "128.0" and argv[argv.index("--fine-dx-m") + 1] == "1000.0"
     # Not given: the mesh door's own default, as before.
     assert door.plan(arguments(tmp_path, folder))["background_km"] is None
+
+
+def test_a_parent_history_without_the_edge_wind_is_refused_in_one_plain_sentence(tmp_path):
+    """woof hex before 0.7.8 left normal_u out of a limited-area ArWen-route history; the region stopped after its mesh
+    was built with "u=None is refused"."""
+    from woof.hex import nest_boundary
+
+    folder = parent(tmp_path)
+    frame = folder / "history" / "cuda-history.2025-05-19_19.00.00.nc"
+    frame.unlink()
+    with Dataset(frame, "w") as data:
+        data.createDimension("nCells", 3)
+        data.createVariable("w", "f4", ("nCells",))[:] = 0.0
+    with pytest.raises(door.RegionalRefusal) as raised:
+        door.plan(arguments(tmp_path, folder))
+    text = str(raised.value)
+    assert "lacks the wind on cell edges" in text and "before 0.7.8" in text and "run the parent again" in text
+    assert "None" not in text and "\n" not in text
+    with pytest.raises(nest_boundary.ParentHistoryRefusal, match="lacks the wind on cell edges"):
+        nest_boundary.load_history(frame, folder / "init.nc", None, ())
+    with Dataset(frame, "a") as data:
+        data.createVariable("normal_u", "f4", ("nCells",))[:] = 0.0
+    nest_boundary.require_edge_wind(frame)
+    assert door.plan(arguments(tmp_path, folder))["parent"]["start"] == "2025-05-19T19:00"

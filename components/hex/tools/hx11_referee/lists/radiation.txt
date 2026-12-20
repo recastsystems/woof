@@ -1,0 +1,6 @@
+# HX11 radiation family: native RRTMG LW/SW referees (build_radiation.sh) and the SW resources packet (fetch_resources.sh)
+tests/test_mpas_rrtmg_lw_v842.py
+tests/test_mpas_rrtmg_sw_v842.py
+tests/test_mpas_rrtmg_sw_boundaries.py
+tests/test_mpas_rrtmg_sw_aerosol_passes.py
+tests/test_mpas_sw_chunk_memory.py

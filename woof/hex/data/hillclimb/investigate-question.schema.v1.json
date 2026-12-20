@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gpuwm-hex.investigate-question/v1",
+  "title": "woof hex hillclimb investigate: what a caller sends (the question)",
+  "description": "A question in words, and the fields that win over the words. A person types the words; an agent or the site may send the fields alone. Every value the planner read from the words is returned in the plan's question.parsed with the words it came from, and every value it assumed in question.assumed.",
+  "type": "object",
+  "required": [
+    "question"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "gpuwm-hex.investigate-question/v1"
+    },
+    "question": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "session": {
+      "type": "string",
+      "description": "Session folder on the machine that runs it. A site run maps to one session: the run's folder holds it."
+    },
+    "run_id": {
+      "type": "string",
+      "description": "Site only: the run the question is about. The site resolves it to fields.cycle, fields.source and the session folder; the engine never reads a site id."
+    },
+    "card_class": {
+      "enum": [
+        "24gb",
+        "32gb",
+        "48gb",
+        "80gb",
+        "96gb"
+      ],
+      "description": "Plan for this card class instead of the card in the machine (a plan made on a machine with no card)."
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cycle": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}$"
+        },
+        "source": {
+          "type": "string",
+          "description": "init-source row of the case's start (gfs, ifs, aifs, icon, era5, gefs)"
+        },
+        "other_sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+(:[0-9]+)?$"
+          },
+          "maxItems": 6
+        },
+        "mesh": {
+          "enum": [
+            "global-60km"
+          ],
+          "description": "This release investigates the 60 km gfs_v17 globe."
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^-?[0-9.]+,-?[0-9.]+$",
+          "description": "LAT,LON of the feature (a click on the map)"
+        },
+        "radius_km": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 5000
+        },
+        "box": {
+          "type": "string",
+          "pattern": "^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$",
+          "description": "S,N,W,E"
+        },
+        "lead_h": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 384
+        },
+        "kind": {
+          "enum": [
+            "start",
+            "physics",
+            "uncertainty",
+            "bias",
+            "whatif",
+            "cause",
+            "zoom",
+            "forecast"
+          ]
+        },
+        "template": {
+          "enum": [
+            "starts",
+            "physics",
+            "spread",
+            "bias",
+            "whatif",
+            "cause",
+            "zoom",
+            "forecast"
+          ]
+        },
+        "measure": {
+          "enum": [
+            "low_depth",
+            "high_strength",
+            "ps_box",
+            "rain_box",
+            "rain_centroid_lon",
+            "rain_centroid_lat",
+            "t2m_box",
+            "wind10_max"
+          ]
+        },
+        "direction": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "unit": {
+              "type": "string"
+            }
+          }
+        },
+        "edits": {
+          "type": "array",
+          "maxItems": 5,
+          "description": "What-if edits, as hillclimb edit's edit objects (gpuwm-hex.hillclimb-edit-set/v1 $defs/edit)."
+        },
+        "fine_km": {
+          "type": "number",
+          "enum": [
+            15,
+            30
+          ]
+        },
+        "products": {
+          "type": "boolean",
+          "default": false,
+          "description": "also draw the run's standard product set"
+        }
+      }
+    }
+  }
+}

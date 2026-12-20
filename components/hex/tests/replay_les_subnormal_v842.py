@@ -16,7 +16,7 @@ def run(reference,receipt):
             binary,_=compiler.compile_using_nvrtc(les._cuda_source(),options=options,
                 arch=cp.cuda.Device().compute_capability)
             forced=cp.cuda.function.Module();forced.load(binary)
-            les._module=lambda device_id:forced
+            les._module=lambda device_id,*options:forced  # _module also takes the viscosity-floor and warp-level options
         try:
             for routine,case,values in subnormal_fixtures():
                 spec=les.ROUTINES[routine]

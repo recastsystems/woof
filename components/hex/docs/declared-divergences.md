@@ -374,6 +374,15 @@ The rule now has three bands:
 - 3 to 20 km, Grell-Freitas (unchanged);
 - 20 km and coarser, New Tiedtke (`woof.hex.convection_admission.NTIEDTKE_AT_OR_ABOVE_M`).
 
+**2026-12-15: P3 and ISHMAEL at 3 km on regional meshes.** On a limited-area mesh whose finest cell is under 4 km,
+P3 and ISHMAEL (mp 50 to 53 and 55) take no cumulus scheme under `auto`, where the second band would run Grell-Freitas.
+HRRR and RRFS run no convection scheme at 3 km. With P3, Grell-Freitas made false bands of echo and a weak stratiform
+shield: in Oklahoma on 6 May 2024 (3 km core graded to 7.7 km, HRRR start, 3 h, against MRMS) FSS at 20 dBZ was 0.56
+with it and 0.69 without (HRRR's own forecast 0.76); in Iowa on 15 July 2024 both were 0.82. The finest cell decides
+for the whole mesh, so a graded region's rim cells run without convection too. Thompson, the default suite, global
+meshes and zoom globes keep the bands above; `--convection gf` runs Grell-Freitas
+(`woof.hex.convection_admission.EXPLICIT_ICE_CONVECTION_OFF_BELOW_M`).
+
 20 km is where the registered rows change timestep. Every row at 20 km or
 coarser declares dt 120 s, and that is the one timestep the new
 `dt_key(120.0, "ntiedtke")` anchor admits. So no finer row loses an

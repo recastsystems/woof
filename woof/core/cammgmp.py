@@ -222,7 +222,7 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
     if driver is None:
         raise ValueError("CAMMGMP requires the physics driver's saved step-start "
                          "temperature, hydrostatic pressure and CAM convection exports")
-    from woof.core.cam5_runtime import workspace as cam_workspace
+    from woof.core.cam5_runtime import tke_on_faces, workspace as cam_workspace
     f = driver.fields
     nz, ny, nx = state.p.shape
     shape = (nz, ny, nx)
@@ -231,14 +231,16 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
     z8w = state.scratch((nz + 1, ny, nx), "mp_z8w")
     thb = state.thb if state.thb.ndim == 3 else state.thb[:, None, None]
     phb = state.phb if state.phb.ndim == 3 else state.phb[:, None, None]
-    theta[...] = thb + state.thp
+    # The scheme works on dry theta; the prognostic sum is moist theta when it is selected, and passing it on would
+    # add the vapour factor as heating in moist_physics_finish on every step.
+    theta[...] = state.total_theta() if getattr(state, "use_theta_m", 0) else thb + state.thp
     launch_exner(state.p, pi)
     z8w[...] = (phb + state.php) / DTYPE(c.G)
     inputs = {
         "p_hyd": f["cam_p_hyd"], "t_phy": f["cam_t_phy"],
         "pi_phy": pi, "z": cp.ascontiguousarray(DTYPE(0.5)*(z8w[:-1]+z8w[1:])),
         "alt": cp.ascontiguousarray(state.alt), "p8w": f["cam_p8w"],
-        "tke": f["tke_pbl"], "kvh": f["uw_kvh"] if cfg.bl_pbl_physics == 9 else f["cam_kvh"],
+        "tke": tke_on_faces(driver, cfg), "kvh": f["uw_kvh"] if cfg.bl_pbl_physics == 9 else f["cam_kvh"],
         "icwmrsh": f["icwmrsh"], "icwmrdp": f["icwmrdp"],
         "shfrc": f["shfrc3d"], "cmfmc": f["cmfmc"], "cmfmc2": f["cmfmc2"],
         "ht": cp.ascontiguousarray(state.ht, dtype=DTYPE),

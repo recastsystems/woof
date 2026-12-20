@@ -614,7 +614,7 @@ def test_a_pinned_host_on_the_whole_object_route_does_not_fall_through(
 
 
 def test_archives_that_lag_do_not_serve_a_cycle_younger_than_their_delay():
-    """WOOF production run_6452d3110cf0705f (2026-10-26): GFS 06Z asked for at 07:29Z, before it posted, was refused as
+    """a recorded run (2026-10-26): GFS 06Z asked for at 07:29Z, before it posted, was refused as
     NCAR GDEX's 404. An archive that takes a cycle some hours after it runs is not asked for a younger one."""
     from datetime import datetime
     from woof.fetch_endpoints import serving_ladder

@@ -177,6 +177,8 @@ def test_default_landuse_is_unchanged_by_the_new_keywords():
         valid_time=datetime(2026, 10, 2, 21), cen_lat=38.5, **_MODIS,
         usemonalb=False)
     for field in dataclasses.fields(before):
+        if not field.compare:  # with_sea_ice is the call that built the object, not a field of the start
+            continue
         np.testing.assert_array_equal(getattr(before, field.name),
                                       getattr(after, field.name))
     # LANDUSE.TBL summer row for the MODIS classes, as before.

@@ -266,7 +266,10 @@ def test_native_tail_join_requires_explicit_entity_kind():
         assemble_owned_arrays(layouts, mappings, native_pads=("field",))
 
 
-def test_existing_writer_omits_padded_normal_u_but_publishes_unpadded_control(tmp_path, monkeypatch):
+def test_the_writer_strips_the_native_edge_pad_of_an_assembled_normal_u(tmp_path, monkeypatch):
+    """The frame the several-card and the local-time-step executors hand the writer on a limited-area mesh: the edge
+    wind assembled from every rank WITH native's garbage edge (native_pads).  Until 0.7.8 the writer left it out, so no
+    region could be cut from such a run ("u=None is refused"); it is written without that element, word for word."""
     from woof.hex.drivers import run_cuda_v841_full_physics_x4 as proof
     for name, count in (("N_CELLS", 12), ("N_EDGES", 24), ("N_LEVELS", 2), ("N_INTERFACES", 3), ("N_SOIL_LEVELS", 4)):
         monkeypatch.setattr(proof, name, count)
@@ -282,12 +285,30 @@ def test_existing_writer_omits_padded_normal_u_but_publishes_unpadded_control(tm
     proof.write_snapshot_netcdf(padded_path, {"arrays": {"normal_u": joined, "rho": rho}}, static)
     with Dataset(padded_path) as dataset:
         assert "rho" in dataset.variables
-        assert "normal_u" not in dataset.variables
+        assert dataset.variables["normal_u"].shape == (1, 24, 2)
+        assert np.asarray(dataset.variables["normal_u"][0]).T.tobytes() == joined[..., :-1].tobytes()
     unpadded_path = tmp_path / "unpadded.nc"
     proof.write_snapshot_netcdf(unpadded_path, {"arrays": {"normal_u": joined[..., :-1], "rho": rho}}, static)
     with Dataset(unpadded_path) as dataset:
         assert dataset.variables["normal_u"].dimensions == ("Time", "nEdges", "nVertLevels")
         assert np.asarray(dataset.variables["normal_u"][0]).T.tobytes() == joined[..., :-1].tobytes()
+    assert padded_path.read_bytes() == unpadded_path.read_bytes()  # every other field and the layout too
+    import inspect
+
+    from woof.hex.drivers import fullstep_lts_forecast_v841, samehost_forecast_v841
+    for executor in (fullstep_lts_forecast_v841, samehost_forecast_v841):  # both hand over the padded edge wind
+        assert 'native_pads' in inspect.getsource(executor) and '("normal_u",)' in inspect.getsource(executor)
+
+
+def test_the_edge_pad_strip_leaves_a_global_edge_field_alone(monkeypatch):
+    from woof.hex.drivers import run_cuda_v841_full_physics_x4 as proof
+
+    monkeypatch.setattr(proof, "N_EDGES", 24)
+    whole = np.arange(48, dtype=np.float32).reshape(2, 24)
+    assert proof.without_native_edge_pad(whole) is whole
+    padded = np.concatenate((whole, np.full((2, 1), np.nan, dtype=np.float32)), axis=-1)
+    stripped = proof.without_native_edge_pad(padded)
+    assert stripped.tobytes() == whole.tobytes() and stripped.flags.c_contiguous  # the frame encoder needs it so
 
 
 def test_regional_scalar_boundary_adjust_exchanges_first():

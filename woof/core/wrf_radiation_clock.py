@@ -52,12 +52,19 @@ def wrf_calendar_scalars(start_time: datetime, elapsed_seconds: float):
 
     ``start_time`` is the simulation start (gmt is its hour), and the
     current time is ``start_time + elapsed_seconds``.
+
+    A time BEFORE the start is a digital-filter pass: TDFI's and DDFI's
+    forward pass begins before the analysis (dfi_bckstop/2, dfi_bckstop),
+    and radiation is called there.  WRF's time interval carries the sign on
+    both its days and its seconds, so xtime is negative minutes; it was
+    refused here, and every TDFI and DDFI start with radiation stopped
+    before its first pass.  A non-negative time is formed exactly as before.
     """
     if not isinstance(start_time, datetime):
         raise TypeError("start_time must be a datetime")
     elapsed = float(elapsed_seconds)
-    if not math.isfinite(elapsed) or elapsed < 0.0:
-        raise ValueError("elapsed_seconds must be finite and non-negative")
+    if not math.isfinite(elapsed):
+        raise ValueError("elapsed_seconds must be finite")
     current = start_time + timedelta(seconds=elapsed)
     year_start = datetime(current.year, 1, 1, tzinfo=current.tzinfo)
     into_year = current - year_start
@@ -71,12 +78,14 @@ def wrf_calendar_scalars(start_time: datetime, elapsed_seconds: float):
     gmt = F(gmt + F(start_time.second) / F(3600.0))
     gmt = F(gmt + F(ms) / F(1000 * 3600))
 
-    whole = math.floor(elapsed)
+    sign = -1 if elapsed < 0.0 else 1
+    magnitude = abs(elapsed)
+    whole = math.floor(magnitude)
     days, seconds = divmod(int(whole), 86400)
-    xtime = F(F(days) * F(24.0) * F(60.0)) + F(seconds) / F(60.0)
-    fraction = elapsed - whole
+    xtime = F(F(sign * days) * F(24.0) * F(60.0)) + F(sign * seconds) / F(60.0)
+    fraction = magnitude - whole
     if fraction:
-        xtime = F(xtime + F(F(fraction) / F(60.0)))
+        xtime = F(xtime + F(F(sign * fraction) / F(60.0)))
     return F(julian), F(xtime), F(gmt)
 
 

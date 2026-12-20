@@ -345,6 +345,16 @@ def source_soil_blocker(switches, source) -> str | None:
         surface = int(dict(switches).get("sf_surface_physics"))
     except (TypeError, ValueError):
         return None
+    # A land surface no source's soil can start (Pleim-Xiu) answers the same
+    # from every source, in the words the run doors refuse it with.
+    from types import SimpleNamespace
+
+    from woof.config import soil_ingest_precondition
+
+    unstartable = soil_ingest_precondition(
+        SimpleNamespace(sf_surface_physics=surface))
+    if unstartable is not None:
+        return unstartable
     admission = _land_surface_soil_admissions().get(surface)
     if admission is None:
         return None

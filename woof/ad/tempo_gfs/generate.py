@@ -79,6 +79,16 @@ _HELD_RE = re.compile(
 )
 
 
+def engine_spelling(text: str) -> str:
+    """Recast WOOF: generated text as the engine spells it, its package name in the header line (woof -> gpuwm).
+
+    The output pins are the engine's, taken where the twin was proven; only that line differs here.  THE BREAKAGE:
+    without it both twins read as changed since their proof in an installation whose forward and generator are the
+    proven ones.
+    """
+    return re.sub(r"(?<![\w-])woof\b", "gpuwm", text)
+
+
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
@@ -275,7 +285,7 @@ def generate(check: bool = True, *, regularized: bool = False, held_precip: bool
         "adreal_shims_sha256": _sha(shims.encode()),
         "driver_sha256": _sha(driver.encode()),
         "radii_kernel_sha256": _sha(radii_kernel_text().encode()),
-        "output_sha256": _sha(src.encode()),
+        "output_sha256": _sha(engine_spelling(src).encode()),
         "output_bytes": len(src),
     }
     return src, manifest

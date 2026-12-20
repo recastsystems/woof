@@ -271,6 +271,37 @@ def cell_spacing(dc_edge: np.ndarray, edges_on_cell: np.ndarray, n_edges_on_cell
     return total / np.maximum(valid.sum(axis=1), 1)
 
 
+_CORE_PACK_AHEAD: list = []
+
+
+def read_core_pack_ahead() -> None:
+    """Read woof's prebuilt kernel image pack on a background thread.
+
+    THE STALL THIS REMOVES (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB card, 16 Dec 2026):
+    the first stone launch is the run's first woof.core kernel, and woof.core installs its prebuilt images there
+    (woof.core.device_cache._install_prebuilt_images): reading the 76 MB xz pack held the forecast thread about 3 s at
+    the first hail-eligible step while the card waited.  The pack is read here instead (woof.kernel_aot keeps the parsed
+    rows), so the install at that launch finds it read.  The same pack is installed at the same launch, so no kernel
+    and no output word change.  WOOF_HEX_HAILCAST_PACK_AHEAD=0 turns it off.
+    """
+    if os.environ.get("WOOF_HEX_HAILCAST_PACK_AHEAD", "1").strip().lower() in ("0", "off", "false", "no"):
+        return
+    if _CORE_PACK_AHEAD:
+        return
+    import threading
+
+    def read() -> None:
+        try:
+            from woof.kernel_aot import Pack
+            Pack()
+        except Exception:  # noqa: BLE001 -- the first launch reads the pack itself, as before
+            pass
+
+    thread = threading.Thread(target=read, name="hex-hailcast-pack", daemon=True)
+    _CORE_PACK_AHEAD.append(thread)
+    thread.start()
+
+
 class Hailcast:
     """HAILCAST and the PSD maxima on the card for one mesh (or one rank's owned cells)."""
 
@@ -326,6 +357,10 @@ class Hailcast:
         self.last = None                    # model time (s) of the last fold
         self.updates = self.integrations = self.columns = self.frames = 0
         self.error = None
+        self._side = None                   # the stone model's side stream (_stone_stream)
+        self._inflight = None               # (event, gathered columns) of the last side-stream stone
+        if self.generation == "workspace" and self.n_fine:
+            read_core_pack_ahead()
 
     def fail(self, where: str, error: BaseException) -> None:
         if self.error is None:
@@ -397,6 +432,7 @@ class Hailcast:
         self.updates += 1
 
     def _integrate(self, arrays, *, stones=True):
+        self._join()
         cp, n, nl = self.cp, self.n, self.nl
         due = self.fine & (self.dur[:n] > DURATION_S)
         psd_all = self.psd == "arwen"
@@ -440,6 +476,46 @@ class Hailcast:
             out = cp.ascontiguousarray(out[:, :, pick])
             ht, dur, idx = ht[pick], dur[pick], idx[pick]
             K = int(idx.size)
+        stream = self._stone_stream()
+        if stream is None:
+            self._stone_and_fold(out, ht, dur, idx, K)
+        else:
+            # THE CARD TIME THIS RETURNS (3 h hrrrv5 forecast, 129,042-cell 3 km limited area, 32 GB
+            # card, 16 Dec 2026): the stone model runs one thread per due column, about 14 blocks of 32 threads on a
+            # 170-SM card, 83 ms a call (166 calls, 13.7 s of the forecast) while the forecast's own kernels queued
+            # behind it.  It reads only the columns gathered above and writes only this module's window, so it runs on
+            # a side stream beside the next steps' kernels; every reader of the window (fields, carry, reset_window,
+            # resume, the next stone) has the forecast stream wait for it first (_join).  Same kernels, same inputs,
+            # same order: the same words.  WOOF_HEX_HAILCAST_SIDE_STREAM=0 runs it on the forecast stream as before.
+            ready = cp.cuda.Event(disable_timing=True)
+            ready.record()
+            stream.wait_event(ready)
+            with stream:
+                self._stone_and_fold(out, ht, dur, idx, K)
+                done = cp.cuda.Event(disable_timing=True)
+                done.record(stream)
+            # The gathered columns stay referenced until the forecast stream has waited: their memory belongs to the
+            # forecast stream's pool and must not be handed out again while the side stream still reads it.
+            self._inflight = (done, (out, ht, dur, idx))
+        self.integrations += 1
+        self.columns += K
+
+    def _stone_stream(self):
+        if os.environ.get("WOOF_HEX_HAILCAST_SIDE_STREAM", "1").strip().lower() in ("0", "off", "false", "no"):
+            return None
+        if self._side is None:
+            self._side = self.cp.cuda.Stream(non_blocking=True)
+        return self._side
+
+    def _join(self) -> None:
+        """The forecast stream waits for the side stream's last stone (see _integrate)."""
+        if self._inflight is not None:
+            self.cp.cuda.get_current_stream().wait_event(self._inflight[0])
+            self._inflight = None
+
+    def _stone_and_fold(self, out, ht, dur, idx, K):
+        """The stone model over the gathered columns, then its words folded into the window and the run maximum."""
+        cp, nl = self.cp, self.nl
         slots = cp.ascontiguousarray(self.window[:, idx])     # max, mean, std, e1..e5 (this window so far)
         runmax = cp.ascontiguousarray(self.runmax[idx])
         embryos = [cp.ascontiguousarray(slots[3 + i]) for i in range(5)]
@@ -460,8 +536,6 @@ class Hailcast:
         for i, value in enumerate((maximum, mean, sd, *embryos)):
             self.window[i, idx] = value
         self.runmax[idx] = runmax
-        self.integrations += 1
-        self.columns += K
 
     def _psd(self, out, idx, K):
         """woof hail_psd on the fine columns (Thompson/WSM6 rows): the window's lowest-level and column maxima."""
@@ -483,6 +557,7 @@ class Hailcast:
         if self.error is not None:
             return {}
         try:
+            self._join()
             host = self.cp.asnumpy(self.window)
             out = {name: (host[i], ("nCells",), UNITS[name]) for i, name in enumerate(HAILCAST_FIELDS)}
             if os.environ.get("WOOF_HEX_HAILCAST_DEBUG"):
@@ -501,6 +576,7 @@ class Hailcast:
         return out
 
     def reset_window(self) -> None:
+        self._join()
         self.window.fill(0)
         if self.psd_window is not None:
             self.psd_window.fill(0)
@@ -508,6 +584,7 @@ class Hailcast:
     def carry(self) -> dict[str, np.ndarray]:
         """The words a seal carries (owned cells, last axis = cells): mask, count, the hour's maxima, run maximum,
         and the last fold's model time (one word repeated per cell, so the rank assembly takes it like the rest)."""
+        self._join()
         n, host = self.n, self.cp.asnumpy
         out = {CARRY + "mask": host(self.mask[:n]), CARRY + "dur": host(self.dur[:n]),
                CARRY + "window": host(self.window[:, :n]), CARRY + "runmax": host(self.runmax[:n]),
@@ -519,6 +596,7 @@ class Hailcast:
     def resume(self, state: Mapping[str, Any]) -> list[str]:
         """Continue a seal's words (``carry``); each array's first ``n`` cells along its last axis are this
         session's owned cells (one card: the global cells, a native dummy cell may follow; a rank: its own)."""
+        self._join()
         cp, n, taken = self.cp, self.n, []
 
         def put(name, target):

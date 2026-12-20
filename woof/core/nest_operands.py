@@ -509,9 +509,14 @@ def radiation_canonical_frame(source, fields, *, chunk_shape, destinations):
     if "RTHRATEN" not in fields or not source.has("diag/_wrf_rthraten"):
         return fields
     import cupy as cp
+    from woof.wrf_exact import ENABLED as wrf_exact
     driver = getattr(source.template, "physics", None)
     coupled = (getattr(source.owner, "scalars", {}).get(
         "wrf_rthraten_coupled", getattr(driver, "_wrf_rthraten_coupled", True)))
+    # The resident writer's rule (PhysicsDriver.radiation_theta_forcing through
+    # woof.core.dycore._wrf_muts): the carried strict muts only under WRF-exact
+    # with its carriers ready, otherwise MUB+MU.
+    carried = wrf_exact and source.mass_carriers_ready
     name = "RTHRATEN"
     if name not in destinations:
         destinations[name] = np.empty_like(fields[name])
@@ -521,8 +526,7 @@ def radiation_canonical_frame(source, fields, *, chunk_shape, destinations):
     for win in rectangle_windows((slice(0, ny), slice(0, nx)), chunk_shape):
         heating = source.device("diag/_wrf_rthraten", win)
         if coupled:
-            mut = (source.device("scratch/wrf_exact_muts", win)
-                   if source.mass_carriers_ready else None)
+            mut = source.device("scratch/wrf_exact_muts", win) if carried else None
             if mut is None:
                 mut = source.device("mub2d", win) + source.device("mup", win)
             mass = c1h[:, None, None] * mut[None] + c2h[:, None, None]

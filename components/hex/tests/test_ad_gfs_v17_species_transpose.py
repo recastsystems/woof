@@ -671,9 +671,9 @@ def test_reaudit_b_primary_f32_rounding_malformed_outputs_sign_contradiction_and
     assert res_chunk["pass"] and res_chunk["verdict"] == "PASS"
     assert m_chunk.ad_batch_calls == 4 and m_chunk.ad_total_seeds == 15
     assert m_chunk.tl_batch_calls == 3 and m_chunk.tl_total_dirs == 10
-    h1 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=1)
-    h4 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=4)
-    h15 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=15)
+    h1 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=1, door="adjoint-test")
+    h4 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=4, door="adjoint-test")
+    h15 = g.host_need_mib(163842, 491520, 55, 2, batch_lanes=15, door="adjoint-test")
     assert h1 < h4 < h15
     chosen = g.choose_ad_batch_lanes(163842, 491520, 55, 2, avail_mib=h4)
     assert chosen == 4
@@ -774,3 +774,73 @@ def test_reaudit_v3_b_colliding_names_subnormal_nan_end_malformed_redraw_and_pea
 
 
 
+
+
+class RoundingTangentMap(TenSpeciesLinearMap):
+    """The ten-species map whose tangent carries a rounding of its own on the scalars: each output word is the exact
+    one times (1 + eps u), u in [-1, 1) a hash of the word's bits, so the tangent of 3 v over 3 and the
+    tangent of v round differently, as binary32 rules in a binary64 tangent do. The reverse is exact."""
+
+    def __init__(self, eps: float, **kw):
+        super().__init__(**kw)
+        self.eps = float(eps)
+
+    def tangent(self, d):
+        y = super().tangent(d)
+        q = y["scalars"]
+        bits = np.ascontiguousarray(q, np.float64).view(np.uint64)
+        u = ((bits * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(11)).astype(np.float64) / 2.0 ** 52 - 1.0
+        y["scalars"] = q * (1.0 + self.eps * u)
+        return y
+
+
+def _start_pairs(run, seed=6):
+    xN = _state_10(37)
+    d, w = g.random_pair(run.x0, xN, seed)
+    return g.whole_state_transpose(run, d, w, xN, 4.0, by_field=True, x0=run.x0)
+
+
+def test_start_species_pair_over_the_bar_by_the_tangents_own_rounding_is_read_against_its_residual():
+    """THE BREAKAGE THIS PREVENTS: at 120 km, two steps, start snow read +9.41 roundings (bar 4) on a reverse that is
+    the transpose of its tangent, because the pair's random end weight makes it a cancelling sum and the window's
+    tangent keeps binary32 transport rules; the door failed the adjoint while it accepted the random pair, built on
+    the same weight, for the same rounding. The pair is now read against the tangent's own linearity residual."""
+    run = RoundingTangentMap(eps=1e-5)
+    res = _start_pairs(run)
+    over = {k: q for k, q in res["start_species"].items() if abs(q["roundings"]) > 4.0}
+    assert over, "the rounding tangent must put a start-species pair over the bar of 4"
+    for k, q in over.items():
+        lin = q["tangent_linearity"]
+        assert lin["consistent"] and lin["gap_over_floor"] <= g.RANDOM_PAIR_FLOORS, (k, lin)
+        assert q["consistent_with_tangent_rounding"] and q["pass"] and q["verdict"] == g.V.PASS
+    assert res["start_species_pass"]
+    # every squares and end-species pair stays at the bar, and none of them is read against a residual
+    assert all("tangent_linearity" not in q for q in res["end_species"].values())
+
+
+def test_a_start_species_fault_beyond_the_tangents_rounding_still_fails():
+    """A reverse off by 1e-3 on returned start snow, on the same rounding tangent: the gap is far beyond the residual
+    and the pair FAILS; an exactly linear tangent (no residual) keeps the plain bar of 4 for a 1e-6 fault."""
+    qs = SPECIES.index("qs")
+    run = RoundingTangentMap(eps=1e-5, start_spoil={qs: 1e-3})
+    res = _start_pairs(run)
+    q = res["start_species"]["qs"]
+    assert not q["pass"] and q["verdict"] == g.V.FAIL
+    assert q["tangent_linearity"]["gap_over_floor"] > g.RANDOM_PAIR_FLOORS
+    assert not res["start_species_pass"] and not res["pass"]
+
+    exact = TenSpeciesLinearMap(start_spoil={qs: 1e-6})
+    res2 = _start_pairs(exact)
+    q2 = res2["start_species"]["qs"]
+    assert abs(q2["roundings"]) > 4.0 and not q2["pass"] and not res2["pass"]
+
+
+def test_proof_holds_start_species_pairs_to_the_bar():
+    """Under --proof no start-species pair is read against the residual: one over the bar fails."""
+    run = RoundingTangentMap(eps=1e-5)
+    xN = _state_10(37)
+    d, w = g.random_pair(run.x0, xN, 6)
+    res = g.whole_state_transpose(run, d, w, xN, 4.0, proof=True, by_field=True, x0=run.x0)
+    over = [q for q in res["start_species"].values() if abs(q["roundings"]) > 4.0]
+    assert over and all(not q["pass"] and "tangent_linearity" not in q for q in over)
+    assert not res["pass"]

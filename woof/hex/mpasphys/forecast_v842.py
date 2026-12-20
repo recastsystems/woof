@@ -714,7 +714,7 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
         config = _gwdo.configure(config, gwdo_explicit, text)
         init_soil_refusal(getattr(arguments, 'init', None), config, selected or getattr(config, 'suite', None))
         init_dimension_refusal(arguments, config, text, selected or getattr(config, 'suite', None))
-    # The closures (off unless a --physics key or a GPUWM_HEX_* word names one; refused by name otherwise).
+    # The closures (off unless a --physics key or a WOOF_HEX_* word names one; refused by name otherwise).
     config = _closures.configure(config, closures_explicit)
     config = _mynn_math.configure(config, mynn_math_explicit)
     config = _tempo_math.configure(config, tempo_math_explicit)
@@ -1669,6 +1669,11 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
         module,callable_name=parser.split(':')
         tree=getattr(import_module(module),callable_name)(streams_path,library)
     streams=read_streams(streams_path,layout,getattr(arguments,'stream_list_directory',None),tree=tree)
+    if getattr(arguments, 'background_hours', None):
+        # The MPAS suite route publishes its background from the history stream's own alarm, every frame; it has no
+        # per-hour selection, so the flag would be accepted and every frame written anyway.
+        raise ValueError('--background-hours is the ArWen physics route\'s (one card); on the MPAS suite route '
+                         'give --jedi-background, which writes the background at every history frame')
     if getattr(arguments, 'jedi_background', False):
         from ..producer_cloud import publish_native_cloud
         from ..native_geometry import publish_native_identity

@@ -148,6 +148,7 @@ class SurfaceForecast:
         self.clock=cp.asarray([state.elapsed_seconds],dtype=cp.float64)
         self.control=cp.zeros(3,cp.int32)
         source=Path(__file__).with_suffix(".cu").read_text()
+        if getattr(state,"use_theta_m",0):source="#define GPUWM_THETA_M 1\n"+source
         options=("--std=c++17","--fmad=false") if _strict(None) else ("--std=c++17",)
         self.module=cp.RawModule(code=source,options=options)
         from woof.certify.kernel_manifest import record_module

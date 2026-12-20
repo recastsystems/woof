@@ -81,11 +81,12 @@ def test_system_time_is_attributed_to_the_thread_that_spent_it():
     worker.start()
     worker.join()
     keeper = threading.Event()
-    burnt = threading.Event()
-    # (WOOF 1.1.7) the window is read once the live thread has burnt, not after a fixed sleep
-    alive = threading.Thread(target=lambda: (_burn_system(0.4, "hex-live-burner_7"), burnt.set(), keeper.wait()))
+    burned = threading.Event()
+    alive = threading.Thread(target=lambda: (_burn_system(0.4, "hex-live-burner_7"), burned.set(), keeper.wait()))
     alive.start()
-    assert burnt.wait(60)
+    # Wait for the burn itself, not a wall-clock span: on a loaded host (the CPU battery with 12 workers, load 70 on
+    # 24 cores) 0.6 s of wall time gave the live thread 0.06 s of its 0.4 s, and the window read it short.
+    assert burned.wait(60)
     try:
         windows = rp.cpu_windows()
     finally:

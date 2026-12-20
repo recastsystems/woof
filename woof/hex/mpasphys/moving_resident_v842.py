@@ -311,6 +311,13 @@ def prepare(spec: dict) -> None:
         rows.append(dict(stage=name, seconds=time.perf_counter() - began))
         return value
 
+    # This thread runs beside the forecast, which writes with netCDF4 on its own thread (its tracker frames, the run's
+    # vertical-grid file as the segment closes), and netCDF-C and HDF5 are not thread-safe.  Each reader a stage
+    # calls holds the process-wide netCDF lock (woof.hex.netcdf_lock) for its own reads only: the stages' compute
+    # (remap geometry, class inputs) never holds the lock, so it never holds the forecast's own file calls back.
+    # THE BREAKAGE THIS PREVENTS (E4 6 h moving case, 17 and 18 Dec 2026): a segment died "in libhdf5" the second
+    # this preparation began, while the forecast closed its 0.5 h frame (tests/test_netcdf_lock_threads.py).
+
     began = time.perf_counter()
     arguments = _parse(spec['argv'])
     with _R.lock:

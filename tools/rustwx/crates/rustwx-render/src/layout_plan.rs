@@ -44,6 +44,7 @@ pub struct LayoutTable {
     pub sharp_cell_px: f64,
     pub size_classes: SizeClassTable,
     pub sheet: SheetTable,
+    pub strip: StripTable,
     pub section: SectionTable,
     pub layers: LayersTable,
 }
@@ -159,6 +160,63 @@ pub struct SheetTable {
     pub leg_label_px: f32,
     pub target_aspect: f64,
     pub empty_cell_weight: f64,
+    pub fixed: FixedSheetTable,
+}
+
+/// A sheet laid out on a canvas of a named size ([`LayoutTable::plan_sheet_on`]).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct FixedSheetTable {
+    /// Text scales with the canvas down to this share of its standard size, and no further.
+    pub text_min_scale: f64,
+    /// A text row is at least this many times its text's pixel size.
+    pub row_min_per_px: f64,
+    /// The least a member map's short side may be, in pixels: under it a map shows no weather, and the size is
+    /// refused.
+    pub map_short_min: u32,
+    /// The most kilometres one pixel of a member map may stand for with the county mesh, and with lake outlines, drawn
+    /// on it: past it their lines stand closer than they are wide and hide the field.
+    pub counties_max_km_per_px: f64,
+    pub lakes_max_km_per_px: f64,
+    /// A panel label wider than its map wraps onto at most this many lines.
+    pub label_lines_max: u32,
+    /// What an empty cell costs an arrangement, as a factor on its maps' area.
+    pub empty_cell_factor: f64,
+}
+
+/// A strip's sizes (see [`LayoutTable::plan_strip`]).
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct StripTable {
+    /// ONE map's pixel budget, not the strip's.
+    pub map_area_px: f64,
+    pub width_max: u32,
+    pub gutter: u32,
+    pub name_row_h: u32,
+    pub name_px: f32,
+    pub fact_row_h: u32,
+    pub fact_px: f32,
+}
+
+/// How a strip's maps are placed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StripShape {
+    /// A row or a column, whichever makes the strip's shape nearer the
+    /// sheet table's target aspect: square and tall maps side by side,
+    /// very wide ones stacked.
+    #[default]
+    Auto,
+    Row,
+    Column,
+}
+
+impl StripShape {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "row" => Some(Self::Row),
+            "column" => Some(Self::Column),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -309,6 +367,24 @@ impl CanvasPlan {
     pub fn without_bar(&self) -> Self {
         Self { bar: None, ..*self }
     }
+
+    /// The same frame with a header `height` pixels tall when that is taller than its own, on `rows` rows: the map,
+    /// the bar and the canvas's foot move down by the difference, and nothing else changes. A header that wraps onto
+    /// more rows than the plan gave it (chrome_plan::wrapped_plan_header) takes its room this way.
+    pub fn with_header_height(&self, height: u32, rows: u8) -> Self {
+        let grow = height.saturating_sub(self.header.h);
+        if grow == 0 {
+            return *self;
+        }
+        Self {
+            canvas_h: self.canvas_h + grow,
+            map: PlanRect { y: self.map.y + grow, ..self.map },
+            header: PlanRect { h: self.header.h + grow, ..self.header },
+            header_rows: rows.max(self.header_rows),
+            bar: self.bar.map(|bar| PlanRect { y: bar.y + grow, ..bar }),
+            ..*self
+        }
+    }
 }
 
 /// A multi-panel sheet: one header, a grid of maps with a label strip
@@ -326,6 +402,11 @@ pub struct SheetPlan {
     /// Each cell's label strip, directly above its map.
     pub labels: Vec<PlanRect>,
     pub label_px: f32,
+    /// How many lines a label strip holds: 1 on a sheet auto layout sizes.
+    pub label_lines: u32,
+    /// True when the header is drawn on as many rows as its words need (chrome_plan::wrapped_plan_header), in a band
+    /// planned that tall; false when its own two or three rows hold it.
+    pub header_wraps: bool,
     pub bar: Option<PlanRect>,
     pub bar_side: BarSide,
     /// The plan each member is rendered with: a canvas exactly one cell's
@@ -335,6 +416,60 @@ pub struct SheetPlan {
     /// valid time and metadata sit exactly where a map's do.
     pub frame: CanvasPlan,
 }
+
+/// A strip of maps of one grid: one header, each map under a name row and
+/// its facts rows, and one colour bar for all of them.  Nothing is written on
+/// a map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripPlan {
+    /// The maps' cells, the header and the shared bar.  `labels` are the
+    /// name row and the facts rows together.
+    pub sheet: SheetPlan,
+    pub name_row_h: u32,
+    pub name_px: f32,
+    /// One facts row's height.
+    pub fact_row_h: u32,
+    /// Facts rows over each map: as many as the longest caption needs.
+    pub fact_rows: u32,
+    pub fact_px: f32,
+}
+
+/// Why a sheet has no plan on a canvas of a named size: the maps it would carry are too small to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SheetDoesNotFit {
+    pub canvas: (u32, u32),
+    pub maps: u32,
+    /// The largest map the canvas has room for once its header, labels and colour bar are drawn; `(0, 0)` when there
+    /// is no room for one at all.
+    pub map: (u32, u32),
+    /// The least a map's short side may be.
+    pub map_short_min: u32,
+    /// The smallest canvas of the same shape that holds the sheet.
+    pub smallest: Option<(u32, u32)>,
+}
+
+impl std::fmt::Display for SheetDoesNotFit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (width, height) = self.canvas;
+        write!(f, "its {} maps do not fit a {width}x{height} canvas", self.maps)?;
+        if self.map.0 == 0 || self.map.1 == 0 {
+            write!(f, " under its header, labels and colour bar")?;
+        } else {
+            write!(
+                f,
+                " (each would be {}x{} pixels, and a map needs {} on its short side)",
+                self.map.0, self.map.1, self.map_short_min
+            )?;
+        }
+        match self.smallest {
+            Some((w, h)) => write!(f, "; the smallest size of that shape that holds it on this domain is {w}x{h}"),
+            None => write!(f, "; no size of that shape holds it on this domain"),
+        }?;
+        write!(f, ", and with no size named the canvas is sized from the domain")
+    }
+}
+
+impl std::error::Error for SheetDoesNotFit {}
 
 /// A section's canvas: the map header over a plot area of fixed aspect.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -552,6 +687,110 @@ impl LayoutTable {
         best.expect("at least one sheet shape is scored").1
     }
 
+    /// A strip of `n` maps of one grid: one row, or one column, the bar
+    /// under a strip that is wide overall and beside one that is tall.
+    /// The cells are sized from the strip table's per-map budget at the
+    /// grid's own aspect, so the maps fill the strip whatever their shape.
+    /// One facts row over each map; [`Self::plan_strip_for`] gives the
+    /// captions the rows they need.
+    pub fn plan_strip(
+        &self,
+        n: usize,
+        grid_aspect: f64,
+        shape: StripShape,
+        class: SizeClass,
+        user_scale: f64,
+    ) -> StripPlan {
+        self.plan_strip_rows(n, grid_aspect, shape, class, user_scale, 1)
+    }
+
+    /// [`Self::plan_strip`] for these maps' own captions, with as many facts
+    /// rows as the longest one needs at its map's width.  The row or column
+    /// and the maps' size are those of one facts row.
+    ///
+    /// THE BREAKAGE THIS CLOSES (3.0.16 fold check, 15 Dec 2026): a caption
+    /// had one facts row and dropped what did not fit from the end, and the
+    /// source stands last, so over a 150 x 340 domain's maps the run's
+    /// licence credit ("Contains modified Copernicus C3S information 2025")
+    /// and the references' sources were not on the picture at all.
+    pub fn plan_strip_for(
+        &self,
+        captions: &[crate::StripCaption],
+        grid_aspect: f64,
+        shape: StripShape,
+        class: SizeClass,
+        user_scale: f64,
+    ) -> StripPlan {
+        let one = self.plan_strip(captions.len(), grid_aspect, shape, class, user_scale);
+        let shape = if one.sheet.rows > 1 { StripShape::Column } else { StripShape::Row };
+        let width = one.sheet.member.canvas_w;
+        let rows = captions
+            .iter()
+            .map(|caption| crate::chrome_plan::strip_fact_lines(&caption.facts, width, one.fact_px).len())
+            .max()
+            .unwrap_or(1)
+            .max(1) as u32;
+        if rows == 1 { one } else { self.plan_strip_rows(captions.len(), grid_aspect, shape, class, user_scale, rows) }
+    }
+
+    fn plan_strip_rows(
+        &self,
+        n: usize,
+        grid_aspect: f64,
+        shape: StripShape,
+        class: SizeClass,
+        user_scale: f64,
+        fact_rows: u32,
+    ) -> StripPlan {
+        let n = n.max(1) as u32;
+        let row = self.size_class(class);
+        let scale = row.scale * if user_scale.is_finite() && user_scale > 0.0 { user_scale } else { 1.0 };
+        let font = row.font;
+        let strip = &self.strip;
+        let name_row_h = px(strip.name_row_h, scale * font);
+        let fact_row_h = px(strip.fact_row_h, scale * font);
+        // The sheet solver, with the strip's budget, gutter and cap.
+        let mut table = self.clone();
+        table.sheet.map_area_px = strip.map_area_px * f64::from(n);
+        let plan = |rows: u32, columns: u32| {
+            table.sheet_with_grid(
+                n,
+                rows,
+                columns,
+                self.clamp_aspect(grid_aspect),
+                grid_aspect,
+                scale,
+                font,
+                px(self.margin, scale),
+                px(strip.gutter, scale),
+                name_row_h + fact_rows * fact_row_h,
+                px(strip.width_max, scale),
+            )
+        };
+        let distance = |sheet: &SheetPlan| {
+            (f64::from(sheet.canvas_w) / f64::from(sheet.canvas_h) / self.sheet.target_aspect)
+                .ln()
+                .abs()
+        };
+        let sheet = match shape {
+            StripShape::Row => plan(1, n),
+            StripShape::Column => plan(n, 1),
+            StripShape::Auto => {
+                let (side, stacked) = (plan(1, n), plan(n, 1));
+                if distance(&stacked) < distance(&side) { stacked } else { side }
+            }
+        };
+        let text = (scale * font) as f32;
+        StripPlan {
+            sheet,
+            name_row_h,
+            name_px: strip.name_px * text,
+            fact_row_h,
+            fact_rows,
+            fact_px: strip.fact_px * text,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sheet_with_grid(
         &self,
@@ -703,11 +942,256 @@ impl LayoutTable {
             cells,
             labels,
             label_px: sheet.label_px * text,
+            label_lines: 1,
+            header_wraps: false,
             bar: Some(bar),
             bar_side,
             member,
             frame,
         }
+    }
+
+    /// The sheet of `labels.len()` maps of one grid on a canvas of exactly `canvas_w x canvas_h`.
+    ///
+    /// The canvas is the caller's, so the maps take what the chrome leaves: every arrangement of rows and columns,
+    /// with the colour bar under the maps or beside them, is measured, and the one with the largest maps is kept. The
+    /// grid keeps its aspect; what is left over stands evenly around the maps. Nothing is cut to make it fit: the
+    /// header takes the rows its words need and a label wider than its map wraps. A canvas that leaves the maps under
+    /// the table's `map_short_min` is refused, with the smallest canvas of the same shape that holds the sheet.
+    ///
+    /// THE BREAKAGE THIS PREVENTS (3.0.15 and the 3.0.16 candidates, 15 Dec 2026): a multi-panel product on a named
+    /// size scaled a 1600 x 900 table of panel sizes by width and height separately and drew each panel's own title
+    /// and colour bar at full size inside it. 640x480 came out 504 x 205 (504 x 320 in the candidates) with 50-pixel
+    /// maps, 1600x900 came out 1260 x 384, and at 320x240 the metadata line was cut at both edges over panels with no
+    /// map.
+    pub fn plan_sheet_on(
+        &self,
+        canvas_w: u32,
+        canvas_h: u32,
+        grid_aspect: f64,
+        header: &crate::chrome_plan::PlanHeaderText,
+        labels: &[String],
+    ) -> Result<SheetPlan, SheetDoesNotFit> {
+        let map = match self.fit_sheet(canvas_w, canvas_h, grid_aspect, header, labels) {
+            Ok(plan) => return Ok(plan),
+            Err(map) => map,
+        };
+        // The same shape, 10 pixels of width at a time, up to ten times the size asked for.
+        let (w, h) = (f64::from(canvas_w.max(1)), f64::from(canvas_h.max(1)));
+        let first = canvas_w / 10 + 1;
+        let smallest = (first..=canvas_w.max(64) + 1).map(|step| step * 10).find_map(|width| {
+            let height = (f64::from(width) * h / w).round() as u32;
+            self.fit_sheet(width, height, grid_aspect, header, labels).is_ok().then_some((width, height))
+        });
+        Err(SheetDoesNotFit {
+            canvas: (canvas_w, canvas_h),
+            maps: labels.len().max(1) as u32,
+            map,
+            map_short_min: self.sheet.fixed.map_short_min,
+            smallest,
+        })
+    }
+
+    /// [`Self::plan_sheet_on`] for one canvas; `Err` is the largest map it has room for.
+    fn fit_sheet(
+        &self,
+        canvas_w: u32,
+        canvas_h: u32,
+        grid_aspect: f64,
+        header: &crate::chrome_plan::PlanHeaderText,
+        labels: &[String],
+    ) -> Result<SheetPlan, (u32, u32)> {
+        let n = labels.len().max(1) as u32;
+        let fixed = &self.sheet.fixed;
+        // The grid's own shape, however narrow: the table's aspect band keeps an auto canvas from becoming a ribbon, and
+        // this canvas is the caller's. A cell held to the band is a different shape from the map in it, and the coast
+        // and borders ran out past the map's frame on both sides (a grid 0.34 times as wide as it is tall).
+        let aspect = if grid_aspect.is_finite() && grid_aspect > 0.0 { grid_aspect } else { 1.0 };
+        // How large this canvas is beside the one auto layout gives the same maps.
+        let auto = self.plan_sheet(n as usize, grid_aspect, SizeClass::Standard, 1.0);
+        let area = |w: u32, h: u32| f64::from(w.max(1)) * f64::from(h.max(1));
+        let scale = (area(canvas_w, canvas_h) / area(auto.canvas_w, auto.canvas_h)).sqrt();
+        let text = scale.max(fixed.text_min_scale);
+        let at_least = |value: u32, least: u32| px(value, scale).max(least);
+        let row = |value: u32, text_px: f64| {
+            at_least(value, (fixed.row_min_per_px * text_px).ceil() as u32)
+        };
+        let title_px = f64::from(self.header.title_px) * text;
+        let meta_px = f64::from(self.header.meta_px) * text;
+        let label_px = f64::from(self.sheet.label_px) * text;
+        let tick_px = f64::from(self.bar.tick_px) * text;
+        let margin = at_least(self.margin, 4);
+        let gutter = at_least(self.sheet.gutter, 4);
+        let label_row = row(self.sheet.label_h, label_px);
+        let right = &self.bar.right;
+        let bottom = &self.bar.bottom;
+        let (right_gap, right_thick, right_tick) =
+            (at_least(right.gap, 4), at_least(right.thickness, 8), at_least(right.tick_gap, 4));
+        let right_label = px(right.label_w, text);
+        let (bottom_gap, bottom_thick, bottom_tick) =
+            (at_least(bottom.gap, 4), at_least(bottom.thickness, 7), at_least(bottom.tick_gap, 3));
+        let bottom_label = row(bottom.label_h, tick_px);
+        let pad_top = at_least(self.header.pad_top, 3);
+        let pad_bottom = at_least(self.header.pad_bottom, 3);
+        let title_row_h = row(self.header.title_row_h, title_px);
+        let meta_row_h = row(self.header.meta_row_h, meta_px);
+        let content_w = canvas_w.saturating_sub(2 * margin);
+
+        // The header: its own two rows, then three, then as many as its words need.
+        let mut frame = CanvasPlan {
+            canvas_w,
+            canvas_h,
+            header: PlanRect { x: margin, y: 0, w: content_w, h: 0 },
+            pad_top,
+            title_row_h,
+            meta_row_h,
+            title_px: title_px as f32,
+            title_min_px: (f64::from(self.header.title_min_px) * text) as f32,
+            meta_px: meta_px as f32,
+            tick_px: tick_px as f32,
+            grid_aspect,
+            map_aspect: aspect,
+            aspect_clamped: aspect != grid_aspect,
+            scale,
+            barb_spacing_px: self.barb_spacing_px * scale,
+            outline_px: self.map_frame.outline_px * scale as f32,
+            ..auto.frame
+        };
+        let mut header_wraps = true;
+        for rows in [2u8, 3] {
+            frame.header_rows = rows;
+            frame.header.h = pad_top + title_row_h + u32::from(rows - 1) * meta_row_h + pad_bottom;
+            if !crate::chrome_plan::plan_header_cuts(&frame, header) {
+                header_wraps = false;
+                break;
+            }
+        }
+        if header_wraps {
+            let wrapped = crate::chrome_plan::wrapped_plan_header(&frame, header);
+            if wrapped.cut {
+                return Err((0, 0));
+            }
+            frame.header.h = crate::chrome_plan::wrapped_header_height(&frame, &wrapped);
+        }
+        let header_h = frame.header.h;
+
+        struct Fit {
+            score: f64,
+            rows: u32,
+            columns: u32,
+            side: BarSide,
+            cell: (u32, u32),
+            label_lines: u32,
+        }
+        let mut best: Option<Fit> = None;
+        for columns in 1..=n {
+            let rows = n.div_ceil(columns);
+            for side in [BarSide::Bottom, BarSide::Right] {
+                let (beside, under) = match side {
+                    BarSide::Right => (right_gap + right_thick + right_tick + right_label, 0),
+                    BarSide::Bottom => (0, bottom_gap + bottom_thick + bottom_tick + bottom_label),
+                };
+                for label_lines in 1..=fixed.label_lines_max.max(1) {
+                    let room_w = content_w.saturating_sub(beside + gutter * (columns - 1)) / columns;
+                    let room_h = canvas_h.saturating_sub(
+                        header_h + margin + under + gutter * (rows - 1) + rows * label_row * label_lines,
+                    ) / rows;
+                    let cell_w = (f64::from(room_w)).min(f64::from(room_h) * aspect).floor();
+                    let cell = (cell_w as u32, ((cell_w / aspect).round() as u32).min(room_h));
+                    if cell.0 == 0 || cell.1 == 0 {
+                        break;
+                    }
+                    let whole = labels.iter().all(|label| {
+                        crate::chrome_plan::label_lines(label, cell.0, label_px as f32)
+                            .is_some_and(|lines| lines.len() as u32 <= label_lines)
+                    });
+                    if !whole {
+                        continue;
+                    }
+                    let score = area(cell.0, cell.1) * fixed.empty_cell_factor.powi((rows * columns - n) as i32);
+                    if best.as_ref().is_none_or(|best| score > best.score * (1.0 + 1e-9)) {
+                        best = Some(Fit { score, rows, columns, side, cell, label_lines });
+                    }
+                    break;
+                }
+            }
+        }
+        let Some(Fit { rows, columns, side, cell: (cell_w, cell_h), label_lines, .. }) = best else {
+            return Err((0, 0));
+        };
+        if cell_w.min(cell_h) < fixed.map_short_min {
+            return Err((cell_w, cell_h));
+        }
+
+        let label_h = label_row * label_lines;
+        let grid_w = columns * cell_w + gutter * (columns - 1);
+        let grid_h = rows * (label_h + cell_h) + gutter * (rows - 1);
+        let (beside, under) = match side {
+            BarSide::Right => (right_gap + right_thick + right_tick + right_label, 0),
+            BarSide::Bottom => (0, bottom_gap + bottom_thick + bottom_tick + bottom_label),
+        };
+        let grid_x = margin + content_w.saturating_sub(grid_w + beside) / 2;
+        let grid_y = header_h + (canvas_h - header_h - margin).saturating_sub(grid_h + under) / 2;
+        let mut cells = Vec::with_capacity(n as usize);
+        let mut strips = Vec::with_capacity(n as usize);
+        for index in 0..n {
+            let (r, c) = (index / columns, index % columns);
+            let x = grid_x + c * (cell_w + gutter);
+            let y = grid_y + r * (label_h + cell_h + gutter);
+            strips.push(PlanRect { x, y, w: cell_w, h: label_h });
+            cells.push(PlanRect { x, y: y + label_h, w: cell_w, h: cell_h });
+        }
+        let bar = match side {
+            BarSide::Right => PlanRect {
+                x: grid_x + grid_w + right_gap,
+                y: grid_y + label_h,
+                w: right_thick,
+                h: grid_h - label_h,
+            },
+            BarSide::Bottom => {
+                PlanRect { x: grid_x, y: grid_y + grid_h + bottom_gap, w: grid_w, h: bottom_thick }
+            }
+        };
+        (frame.bar_label_span, frame.bar_tick_gap, frame.tick_spacing_px) = match side {
+            BarSide::Right => (right_label, right_tick, px(self.bar.tick_spacing_vertical_px, text)),
+            BarSide::Bottom => (bottom_label, bottom_tick, px(self.bar.tick_spacing_horizontal_px, text)),
+        };
+        frame.map = PlanRect { x: grid_x, y: grid_y, w: grid_w, h: grid_h };
+        frame.bar = Some(bar);
+        frame.bar_side = side;
+        let member = CanvasPlan {
+            canvas_w: cell_w,
+            canvas_h: cell_h,
+            map: PlanRect { x: 0, y: 0, w: cell_w, h: cell_h },
+            header: PlanRect::default(),
+            header_rows: 0,
+            pad_top: 0,
+            title_row_h: 0,
+            meta_row_h: 0,
+            bar: None,
+            bar_label_span: 0,
+            bar_tick_gap: 0,
+            tick_spacing_px: 0,
+            map_aspect: f64::from(cell_w) / f64::from(cell_h),
+            ..frame
+        };
+        Ok(SheetPlan {
+            canvas_w,
+            canvas_h,
+            rows,
+            columns,
+            header: frame.header,
+            header_rows: frame.header_rows,
+            cells,
+            labels: strips,
+            label_px: label_px as f32,
+            label_lines,
+            header_wraps,
+            bar: Some(bar),
+            bar_side: side,
+            member,
+            frame,
+        })
     }
 
     /// The map header's geometry across a canvas of any size: what a
@@ -844,6 +1328,87 @@ pub fn canvas_plan_for(width: u32, height: u32) -> Option<CanvasPlan> {
 mod tests {
     use super::*;
 
+    /// A strip is one row of square, tall and continental maps and one
+    /// column of very wide ones; every cell keeps the grid's shape, the
+    /// cells and the bar never overlap, and the maps fill most of it.
+    #[test]
+    fn a_strip_fills_its_canvas_at_every_shape() {
+        for (name, aspect, columns, least_fill) in [
+            ("square", 1.0, 3, 0.72),
+            ("tall", 0.44, 3, 0.72),
+            ("conus", 1.42, 3, 0.72),
+            ("wide", 2.2, 1, 0.72),
+        ] {
+            let strip = table().plan_strip(3, aspect, StripShape::Auto, SizeClass::Standard, 1.0);
+            let sheet = &strip.sheet;
+            assert_eq!(sheet.columns, columns, "{name}");
+            assert_eq!(sheet.cells.len(), 3);
+            let bar = sheet.bar.expect("a strip has one shared bar");
+            for (index, cell) in sheet.cells.iter().enumerate() {
+                assert!((f64::from(cell.w) / f64::from(cell.h) / aspect - 1.0).abs() < 0.01, "{name} cell shape");
+                assert!(cell.right() + table().margin <= sheet.canvas_w && cell.bottom() <= sheet.canvas_h);
+                assert_eq!(sheet.labels[index].h, strip.name_row_h + strip.fact_row_h);
+                assert_eq!(sheet.labels[index].bottom(), cell.y, "{name}: the text rows end where the map starts");
+                let apart = bar.x >= cell.right() || bar.y >= cell.bottom();
+                assert!(apart, "{name}: the bar is clear of every map");
+                for other in &sheet.labels {
+                    assert!(
+                        other.y >= cell.bottom() || other.bottom() <= cell.y
+                            || other.x >= cell.right() || other.right() <= cell.x,
+                        "{name}: a text row lies over a map"
+                    );
+                }
+            }
+            let maps: f64 = sheet.cells.iter().map(|c| f64::from(c.w) * f64::from(c.h)).sum();
+            let fill = maps / (f64::from(sheet.canvas_w) * f64::from(sheet.canvas_h));
+            assert!(fill >= least_fill, "{name}: the maps fill {fill:.3} of the strip");
+        }
+        let forced = table().plan_strip(3, 2.2, StripShape::Row, SizeClass::Standard, 1.0);
+        assert_eq!(forced.sheet.columns, 3);
+        assert_eq!(forced.sheet.bar_side, BarSide::Bottom);
+        assert!(forced.sheet.canvas_w <= table().strip.width_max + 8);
+    }
+
+    /// Every fact of every caption is drawn whole, the licence credit and the source with it, on maps from one to
+    /// five to five to one; a caption that fits one row plans the strip it always did.
+    #[test]
+    fn a_strip_keeps_every_fact_whole_however_narrow_its_maps() {
+        let credit = "source: WOOF 3.0.16 · Init ERA5 2024-07-15 18Z · Contains modified Copernicus C3S information 2025";
+        let caption = |name: &str, facts: &[&str]| crate::StripCaption {
+            name: name.into(),
+            facts: facts.iter().map(|fact| fact.to_string()).collect(),
+        };
+        let long = [
+            caption("MRMS", &["Observed 2024-07-15 23:00:42Z", "QC composite reflectivity", "source: NOAA MRMS, noaa-mrms-pds"]),
+            caption("HRRR", &["Init 2024-07-15 20Z F003", "REFC, entire atmosphere", "source: NOAA HRRR, noaa-hrrr-bdp-pds"]),
+            caption("WOOF", &["Init 2024-07-15 20Z F003", credit]),
+        ];
+        let short = [caption("HRRR", &["Init 2024-07-15 20Z F003"]), caption("WOOF", &["Init 2024-07-15 20Z F003"])];
+        for aspect in [0.2, 0.343, 0.44, 1.0, 1.42, 2.2, 5.0] {
+            for shape in [StripShape::Auto, StripShape::Row, StripShape::Column] {
+                let one = table().plan_strip(3, aspect, shape, SizeClass::Standard, 1.0);
+                let plan = table().plan_strip_for(&long, aspect, shape, SizeClass::Standard, 1.0);
+                assert_eq!((plan.sheet.rows, plan.sheet.member), (one.sheet.rows, one.sheet.member), "{aspect}: the maps");
+                for (caption, (label, cell)) in long.iter().zip(plan.sheet.labels.iter().zip(&plan.sheet.cells)) {
+                    let lines = crate::chrome_plan::strip_fact_lines(&caption.facts, label.w, plan.fact_px);
+                    assert!(lines.len() as u32 <= plan.fact_rows, "{aspect}: {} rows for {lines:?}", plan.fact_rows);
+                    assert_eq!(label.y + plan.name_row_h + plan.fact_rows * plan.fact_row_h, cell.y, "{aspect}");
+                    let words = |text: &str| {
+                        text.split([' ', '|', '·']).filter(|word| !word.is_empty()).map(str::to_string).collect::<Vec<_>>()
+                    };
+                    assert_eq!(words(&lines.join(" ")), words(&caption.facts.join(" ")), "{aspect}: a word was cut");
+                    for line in &lines {
+                        assert!(crate::text::text_width_px(line, plan.fact_px, false) <= label.w, "{aspect}: {line}");
+                    }
+                }
+                assert_eq!(
+                    table().plan_strip_for(&short, aspect, shape, SizeClass::Standard, 1.0),
+                    table().plan_strip(2, aspect, shape, SizeClass::Standard, 1.0),
+                );
+            }
+        }
+    }
+
     /// The suite's shapes (grid aspect from the survey domains).
     const SUITE: [(&str, f64); 7] = [
         ("square", 1.0),
@@ -963,8 +1528,23 @@ mod tests {
         let tall = table().plan_map(0.399, SizeClass::Standard, 1.0);
         assert_eq!(tall.bar_side, BarSide::Right);
         assert_eq!(tall.header_rows, 3);
-        assert!(tall.aspect_clamped);
         assert_eq!((tall.map.w, tall.map.h), (400, 1000));
+    }
+
+    /// THE BREAKAGE THIS CLOSES (15 Dec 2026): the band ended at 0.40 and 3.00, so a corridor domain four times as
+    /// tall as it is wide got a 400 x 1000 map of which it filled 62 %, the rest basemap with no data, 43 % of the
+    /// picture.
+    #[test]
+    fn a_corridor_domain_is_drawn_at_its_own_shape() {
+        for (aspect, map) in [(0.25, (360, 1440)), (0.36, (360, 1000)), (4.0, (1440, 360))] {
+            let plan = table().plan_map(aspect, SizeClass::Standard, 1.0);
+            assert_eq!((plan.map.w, plan.map.h), map, "{aspect}");
+            assert!(!plan.aspect_clamped, "{aspect}");
+            let fill = f64::from(plan.map.w * plan.map.h) / f64::from(plan.canvas_w * plan.canvas_h);
+            assert!(fill > 0.62, "{aspect}: the domain fills {fill:.3} of the picture");
+        }
+        let thread = table().plan_map(0.05, SizeClass::Standard, 1.0);
+        assert!(thread.aspect_clamped, "past five to one a map keeps basemap beside the domain");
     }
 
     #[test]
@@ -1013,6 +1593,78 @@ mod tests {
     fn a_four_panel_sheet_prefers_a_square_grid_to_one_long_row() {
         let sheet = table().plan_sheet(4, 1.0, SizeClass::Standard, 1.0);
         assert_eq!((sheet.rows, sheet.columns), (2, 2));
+    }
+
+    fn sheet_text() -> (crate::chrome_plan::PlanHeaderText, Vec<String>) {
+        let header = crate::chrome_plan::PlanHeaderText::compose(
+            Some("Cloud Cover, Levels (d01 12 km)"),
+            Some("%"),
+            Some("Init 11/26 12Z | F012 | Valid 11/27 00Z | WRF"),
+            None,
+            Some("source: ArWen"),
+        );
+        let labels = ["Low Cloud Cover", "Middle Cloud Cover", "High Cloud Cover", "Categorical Freezing Rain"];
+        (header, labels.map(String::from).to_vec())
+    }
+
+    /// On a canvas of a named size the sheet is that size, everything on it stands inside it, nothing stands on
+    /// anything else, and the maps keep the grid's shape and at least the table's short side.
+    #[test]
+    fn a_sheet_on_a_named_canvas_fills_it_and_keeps_every_map_readable() {
+        let (header, labels) = sheet_text();
+        // Past the aspect band too: a cell of any other shape than its map lets the borders out past the frame.
+        for (name, aspect) in SUITE.into_iter().chain([("strip", 0.34), ("corridor", 4.5)]) {
+            for (w, h) in [(320, 240), (640, 480), (800, 600), (1200, 900), (1600, 900), (900, 1600), (3840, 2160)] {
+                for n in [2, 3, 4] {
+                    let at = format!("{name}, {n} maps at {w}x{h}");
+                    let sheet = match table().plan_sheet_on(w, h, aspect, &header, &labels[..n]) {
+                        Ok(sheet) => sheet,
+                        Err(refusal) => {
+                            assert!((w, h) == (320, 240), "{at}: {refusal}");
+                            let (sw, sh) = refusal.smallest.expect("a size of that shape holds it");
+                            let small = table().plan_sheet_on(sw, sh, aspect, &header, &labels[..n]);
+                            assert!(sw > w && small.is_ok(), "{at}: {refusal}");
+                            continue;
+                        }
+                    };
+                    assert_eq!((sheet.canvas_w, sheet.canvas_h), (w, h), "{at}");
+                    let bar = sheet.bar.unwrap();
+                    let mut placed = vec![sheet.header, bar];
+                    for (cell, label) in sheet.cells.iter().zip(&sheet.labels) {
+                        assert!(cell.w.min(cell.h) >= table().sheet.fixed.map_short_min, "{at}: {cell:?}");
+                        assert_eq!(label.bottom(), cell.y, "{at}: each label strip sits on its map");
+                        assert_eq!((cell.w, cell.h), (sheet.member.canvas_w, sheet.member.canvas_h), "{at}");
+                        let drawn = f64::from(cell.w) / f64::from(cell.h);
+                        assert!((drawn / aspect - 1.0).abs() < 0.03, "{at}: map {drawn:.3}, grid {aspect:.3}");
+                        placed.extend([*cell, *label]);
+                    }
+                    let (right, foot) = match sheet.bar_side {
+                        BarSide::Right => (bar.right() + sheet.frame.bar_tick_gap + sheet.frame.bar_label_span, 0),
+                        BarSide::Bottom => (0, bar.bottom() + sheet.frame.bar_tick_gap + sheet.frame.bar_label_span),
+                    };
+                    assert!(right < w && foot < h, "{at}: the bar's labels leave the canvas");
+                    for (index, a) in placed.iter().enumerate() {
+                        assert!(a.right() < w && a.bottom() < h, "{at}: {a:?} leaves the canvas");
+                        for b in &placed[index + 1..] {
+                            let apart = a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
+                            assert!(apart, "{at}: {a:?} and {b:?} overlap");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_sheet_names_its_canvas_its_maps_and_the_smallest_size() {
+        let (header, labels) = sheet_text();
+        let refusal = table().plan_sheet_on(320, 240, 0.4, &header, &labels).unwrap_err();
+        let (w, h) = refusal.smallest.unwrap();
+        let said = refusal.to_string();
+        assert!(said.contains("its 4 maps do not fit a 320x240 canvas"), "{said}");
+        assert!(said.contains(&format!("{w}x{h}")), "{said}");
+        let smaller = (w - 10, (f64::from(w - 10) * 0.75).round() as u32);
+        assert!(table().plan_sheet_on(smaller.0, smaller.1, 0.4, &header, &labels).is_err(), "{said}");
     }
 
     #[test]

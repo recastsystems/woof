@@ -11,6 +11,15 @@ from woof.hex.cli import build_parser, main
 from woof.hex.errors import MpasPortError
 
 
+@pytest.fixture(autouse=True)
+def _earlier_default(monkeypatch):
+    """These tests pin the zoom globe's earlier default (convection_permitting, + hrrr-like-aerosol on a GFS start),
+    which a plain run keeps from a start with no gfs_v17 row. Since 0.7.12 a plain run from a gfs_v17 start runs
+    gfs_v17 by global's rule (global_door.global_default_suite): test_mesh_plan_door_defaults.py."""
+    from woof.hex import global_door
+    monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
+
+
 def test_pro6000_aliases_use_the_actual_part():
     for key in ("96gb", "96gib", "rtx-pro-6000", "96gib-188sm"):
         card = mesh_point.resolve_card(key)
@@ -264,7 +273,7 @@ def fake_rotation(source, output, *, start, end, file_id=None):
 
 
 def test_zoom_globe_rotates_the_cap_family_template_and_decodes_beside_the_mesh(tmp_path, monkeypatch):
-    """U-H6 (production run_fde6921eaf18b793): a zoom globe generated a fresh mesh for its point (16.6 s) and
+    """U-H6 (a recorded run): a zoom globe generated a fresh mesh for its point (16.6 s) and
     fetched and decoded its source only after the static. The door now asks for the point's cap family about
     the template centre (a prep-store key with no point in it), rotates it to the point, and starts the source
     fetch and decode before the mesh; the init is built --from-decoded."""
@@ -578,7 +587,7 @@ def test_shipped_curve_rises_with_cells(suite, key):
 MEASURED_2026_10_28 = [
     (119691, 1, 55, "convection_permitting", 19187.0, "ran"),   # r300 zoom globe, strict, 1 h
     (119691, 8, 55, "convection_permitting", 6901.0, "ran"),    # r300 on 8 cards, strict
-    (286530, 1, 55, "convection_permitting", 33580.0, "oom"),   # r700 on one card
+    (286530, 1, 55, "convection_permitting", 33580.0, "retired"),  # r700 on one card, 0.4.9; retired (ask E8)
     (286530, 2, 55, "convection_permitting", 26111.0, "ran"),
     (286530, 4, 55, "convection_permitting", 17449.0, "ran"),
     (286530, 8, 55, "convection_permitting", 11325.0, "ran"),
@@ -598,12 +607,19 @@ def test_plan_says_fits_exactly_where_the_card_held_the_run(cells, cards, levels
                            suite=suite, cards=cards)
     assert fit["physics"] == {"route": "mpas", "suite": suite}
     assert fit["cards"] == cards and fit["columns_per_card"] == -(-cells // cards)
+    if outcome == "retired":
+        # A later run completed at more cells in a 5090's memory (card_fit.one_card_peak's superseding rule).
+        assert "vrfs-r700-286530-55l-170sm-mpas-cp-1card-oom" in fit["whole_run_floor"]["superseded_out_of_memory_floors"]
+        assert fit["fits"]
+        return
     assert fit["predicted_peak_mib"] >= measured * (1 + card_fit.WHOLE_RUN_MARGIN) - 0.01
     if outcome == "ran":
         assert fit["fits"]
         # Never above both the run (+15 %) and what the forecast door asks of a rank of this size (the rank ledger,
-        # which holds a fixed per-card part a small rank of a 0.4.9 strict run did not show: r300 on 8 cards).
-        door = 0.0 if cards == 1 else fit["rank_ledger"]["comfortable_bytes"] / 1024**2
+        # which holds a fixed per-card part a small rank of a 0.4.9 strict run did not show: r300 on 8 cards), or on
+        # one card the forecast door's own one-card ask (hrrrv5 x1.40962: its row of 13,228 MiB on this card).
+        door = (fit.get("forecast_admission_mib") or 0.0) if cards == 1 else \
+            fit["rank_ledger"]["comfortable_bytes"] / 1024**2
         assert fit["predicted_peak_mib"] <= max(measured * 1.15, door + 0.01)
     else:
         assert not fit["fits"]
@@ -611,9 +627,13 @@ def test_plan_says_fits_exactly_where_the_card_held_the_run(cells, cards, levels
 
 def test_fewest_cards_follow_the_measured_runs():
     card = mesh_point.resolve_card("rtx-5090")
+    # r700 ran one 5090 out of memory on hex 0.4.9; the AR + core row (301,378 cells) completed held to a 5090's free
+    # memory on 0.7.6 (ask E8, 10 Dec 2026), which retires that floor: one card now, at the forecast door's own ask.
     r700 = card_fit.by_card_count(286530, card=card, levels=55, dt_seconds=18, hours=1)
-    assert r700["fewest_cards_that_fit"] == 2
-    assert [row["fits"] for row in r700["by_cards"]][:4] == [False, True, True, True]
+    assert r700["fewest_cards_that_fit"] == 1
+    assert [row["fits"] for row in r700["by_cards"]][:4] == [True, True, True, True]
+    r_330 = card_fit.by_card_count(330000, card=card, levels=55, dt_seconds=18, hours=1)
+    assert r_330["fewest_cards_that_fit"] == 2
     r900 = card_fit.by_card_count(417810, card=card, levels=55, dt_seconds=18, hours=1)
     assert r900["by_cards"][1]["fits"] is False  # ran out of memory on 2 cards
     assert r900["fewest_cards_that_fit"] == 3
@@ -661,22 +681,24 @@ def zoom_plan(tmp_path, monkeypatch, cells, *extra):
 
 
 def test_door_prices_the_zoom_globe_per_card_on_the_physics_it_runs(tmp_path, monkeypatch, capsys):
-    request, out = zoom_plan(tmp_path, monkeypatch, 286530)
+    # 330,000 cells: one RTX 5090 no longer holds it, two do.  (r700's 286,530 now fits one: the AR + core run of
+    # 301,378 cells completed held to a 5090's free memory, ask E8, 10 Dec 2026, and the forecast door asks 31,278 MiB.)
+    request, out = zoom_plan(tmp_path, monkeypatch, 330000)
     assert mesh_plan_door.run_global_mesh(request) == 0
     plan = json.loads(out.read_text())["prediction_before_generation"]
     assert plan["physics"] == {"route": "mpas", "suite": "convection_permitting"}
     assert plan["cards"] == 1 and not plan["fits"] and plan["fewest_cards_that_fit"] == 2
     assert "fewest cards that fit: 2" in capsys.readouterr().out
-    request, out = zoom_plan(tmp_path, monkeypatch, 286530, "--cards", "2")
+    request, out = zoom_plan(tmp_path, monkeypatch, 330000, "--cards", "2")
     assert mesh_plan_door.run_global_mesh(request) == 0
     assert json.loads(out.read_text())["prediction_before_generation"]["fits"]
-    request, out = zoom_plan(tmp_path, monkeypatch, 286530, "--forecast-arg=--samehost-devices=0,1,2,3")
+    request, out = zoom_plan(tmp_path, monkeypatch, 330000, "--forecast-arg=--samehost-devices=0,1,2,3")
     assert mesh_plan_door.run_global_mesh(request) == 0
     assert json.loads(out.read_text())["prediction_before_generation"]["cards"] == 4
-    request, _ = zoom_plan(tmp_path, monkeypatch, 286530, "--generate")
+    request, _ = zoom_plan(tmp_path, monkeypatch, 330000, "--generate")
     with pytest.raises(MpasPortError, match="pass --cards 2"):
         mesh_plan_door.run_global_mesh(request)
-    request, _ = zoom_plan(tmp_path, monkeypatch, 286530, "--cards", "2", "--forecast-arg=--samehost-devices=0,1,2")
+    request, _ = zoom_plan(tmp_path, monkeypatch, 330000, "--cards", "2", "--forecast-arg=--samehost-devices=0,1,2")
     with pytest.raises(MpasPortError, match="disagree"):
         mesh_plan_door.run_global_mesh(request)
 

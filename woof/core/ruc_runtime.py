@@ -753,6 +753,28 @@ def _validate_runtime_options(
     return enabled_spp
 
 
+def _mass_work(fields):
+    """The snow closure's binary64 SWE: SNOW plus its carried remainder."""
+    import cupy as cp
+    lo = fields.get("ruc_swe_lo")
+    if lo is None:
+        lo = cp.zeros_like(fields["snow"])
+        fields["ruc_swe_lo"] = lo
+    return cp.ascontiguousarray(fields["snow"].astype(cp.float64)
+                                + lo).reshape(-1)
+
+
+def _mass_commit(fields, work, params, lakemodel):
+    """Keep what binary32 SNOW could not hold as ``ruc_swe_lo`` (land only)."""
+    import cupy as cp
+    high = fields["snow"]
+    land = (fields["xland"] < 1.5) & (fields["xice"] < params.xice_threshold)
+    if lakemodel:
+        land &= fields["lakemask"] != 1
+    fields["ruc_swe_lo"][...] = cp.where(land, work.reshape(high.shape) - high,
+                                         0.)
+
+
 def ruc_lsm_step(
     fields,
     atmosphere: Mapping[str, object],
@@ -774,6 +796,7 @@ def ruc_lsm_step(
     ruc_2m_diagnostic: str = "flux",
     ruc_snow: str = "wrf_461",
     alb_sol: int = 0,
+    ruc_snow_closure: bool = False,
 ) -> dict[str, int]:
     """One ``CASE (RUCLSMSCHEME)`` arm.  Mutates ``fields`` in place.
 
@@ -783,6 +806,23 @@ def ruc_lsm_step(
     (``module_sf_ruclsm.F:823-826``, ``:828`` and ``:855``).
     """
     import cupy as cp
+
+    from woof.core.ruc_tier import (ruc_snow_closure_active,
+                                     ruc_snow_closure_scope)
+    if ruc_snow_closure and not ruc_snow_closure_active():
+        # Experimental, opt-in: the snow energy closure compiles and runs
+        # for this step only (woof.core.ruc_tier._RUC_SNOW_CLOSURE).
+        with ruc_snow_closure_scope(True):
+            return ruc_lsm_step(
+                fields, atmosphere, params=params,
+                precipitation=precipitation, dt=dt, itimestep=itimestep,
+                mosaic_lu=mosaic_lu, mosaic_soil=mosaic_soil,
+                flag_sm_adj=flag_sm_adj, spp_lsm=spp_lsm, lakemodel=lakemodel,
+                pattern_spp_lsm=pattern_spp_lsm, field_sf=field_sf,
+                ruc_irrigation=ruc_irrigation, ruc_soilprop=ruc_soilprop,
+                ruc_qvg_cold_start=ruc_qvg_cold_start,
+                ruc_2m_diagnostic=ruc_2m_diagnostic, ruc_snow=ruc_snow,
+                alb_sol=alb_sol, ruc_snow_closure=True)
 
     if int(alb_sol) == 1:
         fields = dict(fields, albedo=fields["albsol"],
@@ -943,6 +983,9 @@ def _ruc_lsm_step_reference(
         raise AssertionError(
             f"RUC seam binding omits LSMRUC arguments: {sorted(missing)}")
 
+    from woof.core.ruc_tier import ruc_snow_closure_active
+    if ruc_snow_closure_active():
+        values["_swe"] = _mass_work(fields)
     leaves, stages, device_arrays = ruc_device_sfctmp_sets()
     result = ruc_land_surface_step(
         values, dt=float(dt), ktau=int(itimestep), zs=params.zs,
@@ -1044,6 +1087,8 @@ def _ruc_lsm_step_reference(
     for name, array in device_3d.items():
         fields[name][...] = array
 
+    if "_swe" in values:
+        _mass_commit(fields, values["_swe"], params, lakemodel)
     lake = (device["lakemask"] == np.float32(1.0)) & bool(lakemodel)
     water = ((device["xland"] - np.float32(1.5) >= np.float32(0.0))
              & ~lake)

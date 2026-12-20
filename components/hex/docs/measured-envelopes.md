@@ -23,13 +23,14 @@ that remains names the failure it prevents.
 | Mesh-planning card prices | `woof.hex.mesh_point` | A100, L40S, H200 and MI300X are derived prices, with one line |
 | Dual-edge geometry | `woof.hex.dual_edge_admission` | Between 1e-3 and 0.02 runs with one line; the measured runaway was at 1.7e-4 |
 | Advective Courant | `woof.hex.timestep_admission` | An estimate (an assumed 125 m/s wind), printed; the acoustic bound still refuses |
+| WSM6-family snow ratio | `woof.hex.cuda_physics_v841` | Default numerics: a loose bound (1.001); strict numerics keeps the proved rounding envelope |
+| Radiation intervals a timestep divides | `woof.hex.dt_admission.cadence_steps` | Runs at MAX(NINT(interval/dt), 1) steps with one line; surface/PBL and cumulus stay exact |
+| Dynamics split count (three, MPAS-A's default) | `woof.hex.cuda_driver` | Any positive count runs, with one line |
 
 ## Refusals kept, with the failure they prevent
 
 - `tangent` and `param-grad` split across cards: the rank path gathers only sensitivity's outputs; the other doors'
   outputs would be one rank's share.
-- A pinned timestep that does not divide the radiation interval: the engine (woof's `mpas_column_batch`) counts
-  radiation in whole steps and refuses it after the card is reserved, so hex refuses it before.
 - The sm_120 pin of the FTZ, dual-run and x1 proof harnesses (it refuses only parts newer than sm_120): their bytes
   are held by recorded evidence pins, and editing them would void that evidence.
 - The moving-region height remap: an excess over its 128 eps roundoff bounds is a line up to 2^15 times them;

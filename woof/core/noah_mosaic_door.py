@@ -157,26 +157,43 @@ def attach_wrfinput_noah_mosaic(driver, cfg, restored, *,
     change the tile ranking before lsm_mosaic_init
     (module_physics_init.F:3366-3398).
     """
-    from woof import netcdf_bridge
-    from woof.ingest.wrfinput import _read_numeric
-
     landusef = restored.raw.get("LANDUSEF")
     attrs = restored.global_attributes
     if landusef is None:
-        with netcdf_bridge.open_dataset(restored.path) as dataset:
-            variable = dataset.variables.get("LANDUSEF")
-            if variable is not None:
-                dimensions = tuple(variable.dimensions)
-                if dimensions and dimensions[0] == "Time":
-                    dimensions = dimensions[1:]
-                # real.exe writes land_cat_stag (Registry stagger Z; see
-                # woof.ingest.ruc_mosaic), WPS's geo_em land_cat.
-                if dimensions not in (
-                        ("land_cat_stag", "south_north", "west_east"),
-                        ("land_cat", "south_north", "west_east")):
-                    raise ValueError("LANDUSEF has wrong axes; tile fractions "
-                                     "would be assigned to the wrong cells")
-                landusef = _read_numeric(variable)
+        landusef = read_file_landusef(restored.path)
     attach_noah_mosaic_to_driver(
         driver, cfg, landusef=landusef, processed=True, landuse_attrs=attrs,
         fractional_seaice=fractional_seaice)
+
+
+def read_file_landusef(path):
+    """A WRF-shaped file's LANDUSEF as (category, y, x), or ``None``.
+
+    Read through Rust with the axis check the wrfinput door has always
+    made; also what the offline child reads a ``--child-surface-from`` file
+    or a WRF parent history with, so both doors take one reader.
+    """
+    from woof import netcdf_bridge
+
+    with netcdf_bridge.open_dataset(path) as dataset:
+        return read_landusef(dataset)
+
+
+def read_landusef(dataset):
+    """Read the fractions from an open dataset after checking the category axis."""
+    from woof.ingest.wrfinput import _read_numeric
+
+    variable = dataset.variables.get("LANDUSEF")
+    if variable is None:
+        return None
+    dimensions = tuple(variable.dimensions)
+    if dimensions and dimensions[0] == "Time":
+        dimensions = dimensions[1:]
+    # real.exe writes land_cat_stag (Registry stagger Z; see
+    # woof.ingest.ruc_mosaic), WPS's geo_em land_cat.
+    if dimensions not in (
+            ("land_cat_stag", "south_north", "west_east"),
+            ("land_cat", "south_north", "west_east")):
+        raise ValueError("LANDUSEF has wrong axes; tile fractions "
+                         "would be assigned to the wrong cells")
+    return _read_numeric(variable)

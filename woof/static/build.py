@@ -166,11 +166,13 @@ _LANDUSE_CATEGORY_COUNTS = {
 def _held_out_geog_dirs() -> dict[str, str]:
     """GEOG directories a token can select whose licence is held out of
     the default geography, with the source's terms (woof.geog_assets)."""
-    from woof.geog_assets import FAO_DSMW_HOLD, ISLSCP_SOILTEMP_HOLD
+    from woof.geog_assets import BNU_SOIL_HOLD, FAO_DSMW_HOLD, ISLSCP_SOILTEMP_HOLD
     return {"soiltype_top_30s": FAO_DSMW_HOLD,
             "soiltype_bot_30s": FAO_DSMW_HOLD,
             "soiltype_top_5m": FAO_DSMW_HOLD,
             "soiltype_bot_5m": FAO_DSMW_HOLD,
+            "bnu_soiltype_top": BNU_SOIL_HOLD,
+            "bnu_soiltype_bot": BNU_SOIL_HOLD,
             "soiltemp_1deg": ISLSCP_SOILTEMP_HOLD}
 
 
@@ -180,8 +182,10 @@ _HELD_OUT_NAMED: set[str] = set()
 def _name_held_out_selection(directories) -> None:
     """Say once per process which held-out datasets a selection reads.
 
-    Selecting one is an explicit opt-in (a ``geog_data_res`` token); the
-    line names the licence it opts into, so the choice is never silent.
+    Selecting one is an explicit opt-in (a ``geog_data_res`` token, or a
+    static source's own dataset that the user fetched into the tree by
+    name); the line names the licence it opts into, so the choice is never
+    silent.
     """
     import sys
     held = _held_out_geog_dirs()
@@ -190,7 +194,9 @@ def _name_held_out_selection(directories) -> None:
             _HELD_OUT_NAMED.add(directory)
             print(f"geography: {directory} is held out of the default "
                   f"geography and read here only because geog_data_res "
-                  f"names it -- {held[directory]}", file=sys.stderr)
+                  f"names it, or because the static source's own datasets "
+                  f"were fetched into this tree -- {held[directory]}",
+                  file=sys.stderr)
 
 
 def geog_landuse_dataset(tokens) -> str:
@@ -275,6 +281,8 @@ class GeogSelection:
     #: configuration that names no ``[static] source`` -- which builds
     #: exactly the field set it always built.
     static_source: object = None
+    #: ``with_own_recipe`` put a recipe-only source's datasets here.
+    recipe_applied: bool = False
 
     def with_orographic(self, names) -> "GeogSelection":
         """This selection, also building the named orographic fields."""
@@ -296,6 +304,30 @@ class GeogSelection:
         return replace(self, resolution_tokens=resolved.resolution_tokens,
                        **{field: getattr(resolved, field)
                           for field in _DEFAULT_GEOG_DIRS})
+
+    def with_own_recipe(self) -> "GeogSelection":
+        """A recipe-only static source's datasets, which no grid changes.
+
+        Every reader of the selection then sees what the build reads: the
+        preflight catalog of a nested tree, its index hashes and the land-use
+        attributes of a history file.  Defect: the catalog kept the default
+        soil texture while the root was built on the recipe's, and every
+        nested HRRR start on a projection of its own stopped at "WPS d01 GEOG
+        selection differs from the sealed root static selection".  Datasets
+        the table chose and the tree lacks stay the default ones
+        (:func:`unstaged_recipe`).
+        """
+        source = self.static_source
+        if source is None or not source.recipe_only:
+            return self
+        from dataclasses import replace
+
+        from .external_source import off_grid_tokens
+        tokens, _ = without_held_datasets(source, off_grid_tokens(source, None), self.root)
+        if source.recipe_yields and unstaged_recipe(self, tokens):
+            return self
+        resolved = self.with_off_grid_tokens(tokens)
+        return self if resolved is self else replace(resolved, recipe_applied=True)
 
     @classmethod
     def fallback(cls, geog_root) -> "GeogSelection":
@@ -378,8 +410,12 @@ class GeogSelection:
                    **directories)
 
     @classmethod
-    def from_case_data(cls, data, domain_id: int = 1) -> "GeogSelection":
+    def from_case_data(cls, data, domain_id: int = 1, *,
+                       own_recipe: bool = True) -> "GeogSelection":
         """Resolve a domain selection from a ``CaseDataConfig``.
+
+        ``own_recipe=False`` leaves a recipe-only static source unresolved,
+        for the download plan, which asks before anything is staged.
 
         ``CaseDataConfig`` owns the GEOG root and the declared WPS namelist
         path.  A namelist without ``geog_data_res`` takes the WPS/default
@@ -411,12 +447,13 @@ class GeogSelection:
         # A configuration's static source rides on the same carrier; the
         # build decides per grid whether the source describes it.
         from .external_source import static_source_for
-        return replace(
+        selection = replace(
             cls.from_tokens(data.geog_root, str(value),
                             highres_landcover=_highres_landcover_on_slot(
                                 highres, namelist, index, str(value))),
             terrain_smoothing=smoothing,
             static_source=static_source_for(highres))
+        return selection.with_own_recipe() if own_recipe else selection
 
     def path(self, field: str) -> Path:
         try:
@@ -1686,9 +1723,9 @@ def build_static(
         source = None if selection is None else selection.static_source
         served: frozenset[str] = frozenset()
         if source is not None:
-            from .external_source import (off_grid_tokens, sampling_window,
-                                          served_names)
-            if sampling_window(source.row, grid) is not None:
+            from .external_source import (off_grid_tokens, served_names,
+                                          source_window)
+            if source_window(source, grid) is not None:
                 served = served_names(source)
             else:
                 selection = _with_off_grid_recipe(
@@ -1733,6 +1770,64 @@ def build_static(
     return fields
 
 
+def without_held_datasets(source, tokens: str | None, geog_root
+                          ) -> tuple[str | None, tuple[str, ...]]:
+    """The recipe a static source's table chose, less the datasets whose
+    licence is held out of the default geography and that ``geog_root``
+    lacks; and those datasets.
+
+    ``geog_root=None`` asks for a download plan, which never stages them.
+    The breakage it prevents (3.0.16 cut, 2026-12-15): an HRRR start off
+    HRRR's own grid asked for the BNU soil pair, whose licence no one
+    states, so a default run depended on data woof may not ship.  A tree
+    that holds them is read as before.  Datasets the user names
+    (``[static] geog_data_res``) are never set aside.
+    """
+    if tokens is None or source.geog_data_res:
+        return tokens, ()
+    held = _held_out_geog_dirs()
+    kept, missing = [], set()
+    for token in tokens.split("+"):
+        lacking = {directory for directory
+                   in _GEOG_TOKEN_DIRECTORIES[token.strip().lower()].values()
+                   if directory in held and (
+                       geog_root is None
+                       or not (Path(geog_root) / directory / "index").is_file())}
+        missing |= lacking
+        if not lacking:
+            kept.append(token)
+    return "+".join(kept) or None, tuple(sorted(missing))
+
+
+def unstaged_recipe(selection: GeogSelection, tokens: str | None,
+                    geog_root=None) -> tuple[str, ...]:
+    """The recipe's datasets that a tree lacks, or ``()`` when it can build.
+
+    Asked by the build and by ``woof go``'s preflight alike.  The breakage
+    it prevents: a static source's table gains a dataset, and a geography
+    tree staged before that lacks it, so an upgrade stopped runs the
+    release before made.
+    """
+    resolved = selection.with_off_grid_tokens(tokens)
+    root = Path(selection.root if geog_root is None else geog_root)
+    return tuple(sorted(
+        {getattr(resolved, field) for field in _DEFAULT_GEOG_DIRS
+         if getattr(resolved, field) != getattr(selection, field)
+         and not (root / getattr(resolved, field) / "index").is_file()}))
+
+
+def unstaged_recipe_line(source_id: str, missing, geog_root) -> str:
+    """The one line a run prints when it builds without the recipe."""
+    held = set(missing) & set(_held_out_geog_dirs())
+    return (f"static source {source_id}: its own datasets "
+            f"{', '.join(missing)} are not in {geog_root}, so the statics "
+            "build on the default ones"
+            + (" (their licence is not stated, so only their names fetch them)"
+               if held else "")
+            + f"; woof fetch-geog --datasets {','.join(missing)} "
+            f"--root {geog_root} adds them")
+
+
 def _with_off_grid_recipe(selection: GeogSelection, tokens: str | None, grid,
                           report: MutableMapping[str, object] | None
                           ) -> GeogSelection:
@@ -1751,31 +1846,53 @@ def _with_off_grid_recipe(selection: GeogSelection, tokens: str | None, grid,
     it on 63% of land cells and read 0.05 wetter in RUC's moisture
     availability.
     """
-    resolved = selection.with_off_grid_tokens(tokens)
-    if resolved is selection:
+    if selection.recipe_applied:
+        # Resolved with the case's selection already: record and print it here
+        # as for a selection that was not.
+        from dataclasses import replace
+        selection = replace(selection, resolution_tokens=("default",),
+                            recipe_applied=False, **_DEFAULT_GEOG_DIRS)
+    if tokens is None or selection.resolution_tokens != ("default",):
         return selection
-    changed = {field: getattr(resolved, field) for field in _DEFAULT_GEOG_DIRS
-               if getattr(resolved, field) != getattr(selection, field)}
-    missing = sorted(directory for directory in set(changed.values())
-                     if not (selection.root / directory / "index").is_file())
     source_id = selection.static_source.id
+    asked = tokens
+    tokens, held = without_held_datasets(selection.static_source, tokens, selection.root)
+    missing = unstaged_recipe(selection, tokens)
+    if tokens is None or (missing and selection.static_source.recipe_yields):
+        missing = tuple(sorted({*held, *missing}))
+        if report is not None:
+            report["static_source_recipe"] = {
+                "id": source_id, "status": "NOT_STAGED",
+                "geog_data_res": "default", "fields": {},
+                "missing": list(missing),
+                "reason": f"{asked} is not in the geography tree; the "
+                          "default datasets were built"}
+        print(unstaged_recipe_line(source_id, missing, selection.root),
+              flush=True)
+        return selection
     if missing:
         raise FileNotFoundError(
             f"[static] source {source_id!r} does not describe this "
             f"{grid.dx:g} m grid, so its statics are rebuilt from WPS_GEOG "
             f"with the source's own datasets ({tokens}), and "
             f"{', '.join(missing)} is not staged under {selection.root}.  "
-            "Building WPS's default soil texture instead would integrate the "
-            "source's analysed soil moisture on a texture it was not made on "
-            "(the cause of the 1 km cold, moist station bias).  Run: woof "
+            "Run: woof "
             f"fetch-geog --datasets {','.join(missing)} --source ncar --root "
             f"{selection.root}")
+    if held:
+        print(unstaged_recipe_line(source_id, held, selection.root), flush=True)
+    resolved = selection.with_off_grid_tokens(tokens)
+    changed = {field: getattr(resolved, field) for field in _DEFAULT_GEOG_DIRS
+               if getattr(resolved, field) != getattr(selection, field)}
     if report is not None:
         report["static_source_recipe"] = {
             "id": source_id, "status": "OFF_GRID_RECIPE",
             "geog_data_res": "+".join(resolved.resolution_tokens),
             "fields": dict(sorted(changed.items())),
-            "reason": f"grid spacing {grid.dx:g} m is not the source's",
+            **({"missing": list(held)} if held else {}),
+            "reason": ("the grid's map cone is not the source's"
+                       if selection.static_source.recipe_only else
+                       f"grid spacing {grid.dx:g} m is not the source's"),
         }
     print(f"static source {source_id}: this {grid.dx:g} m grid is not a "
           f"sub-window of the source, so its statics are built from WPS_GEOG "
@@ -1997,8 +2114,8 @@ def build_terrain(grid, geog_root, halo: int = HALO, *,
             f"geog_root {root}")
     source = selection.static_source
     if source is not None:
-        from .external_source import sampling_window, overlay_static_source, served_names
-        if "HGT_M" in served_names(source) and sampling_window(source.row, grid) is not None:
+        from .external_source import overlay_static_source, served_names, source_window
+        if "HGT_M" in served_names(source) and source_window(source, grid) is not None:
             return overlay_static_source(
                 {}, grid, root, source, requested=("HGT_M",))["HGT_M"]
 
@@ -2149,7 +2266,10 @@ def geog_selection_from_catalog(catalog, domain_id: int) -> GeogSelection:
         raise ValueError(
             "catalog must contain exactly one wps_namelist file for "
             f"per-domain static selection, found {len(wps_paths)}")
-    geog_indices = tuple(Path(item.path) for item in files
+    # ``location``, when a record names its file inside the GEOG tree
+    # (``WPS_GEOG/<dataset>/index``) rather than by where it was read.
+    geog_indices = tuple(Path(getattr(item, "location", None) or item.path)
+                         for item in files
                          if getattr(item, "role", None) == "geog_index")
     if not geog_indices:
         raise ValueError(

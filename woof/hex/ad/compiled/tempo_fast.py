@@ -22,7 +22,9 @@ regional moist model runs after each dynamics step (``--compiled-model regional-
 ``--compiled-tempo-smooth Q`` (the derivative of a SMOOTHED forward, not of TEMPO)
     Before TEMPO each of qc, qr, qi, qs and qg is split into a part TEMPO sees, ``q_eff = q r^3 / (1 + r^3)`` with
     ``r = q / Q`` (``Q`` = 5e-6 kg/kg by default; qi uses ``max(Q, 1e-5)``), and a part that passes TEMPO untouched,
-    ``q - q_eff``, added back after it (mass is kept). After TEMPO the hard clamp of the theta change at
+    ``q - q_eff``, added back after it (mass is kept). The ice number ni is split in the same shares as qi, so the
+    crystals TEMPO sees keep their mean mass, and the rain number TEMPO sees is at least ``qr /``
+    :data:`RAIN_FLOOR_DROP_MASS` (``sqrt(nr^2 + (qr / m)^2)``). After TEMPO the hard clamp of the theta change at
     ``+/- mp_tend_lim * dt`` becomes ``lim * tanh(d / lim)``. This removes TEMPO's derivative cliffs at trace
     amounts and the clamp's kink, and it CHANGES THE FORWARD of the inner model: the gradient is the gradient of
     this smoothed model, not of TEMPO. It is for an inner loop that wants a smooth model; it is not TEMPO's adjoint.
@@ -46,8 +48,13 @@ TEMPO_DEFAULT = "generated"
 SMOOTH_DEFAULT_Q = 5.0e-6
 #: qi's scale is never below this (ice is gated from 1e-5 kg/kg)
 SMOOTH_QI_FLOOR = 1.0e-5
-#: the species the smooth gate splits (the numbers ni, nr and vapour qv pass straight to TEMPO)
+#: the species the smooth gate splits (vapour qv passes straight to TEMPO; ni is split in qi's shares, and nr is floored
+#: under qr: see SmoothedTempoPhase2)
 SMOOTH_SPECIES = ("qc", "qr", "qi", "qs", "qg")
+#: Mean drop mass (kg) of the smoothed TEMPO's rain number floor: ten times that of the largest rain spectrum TEMPO
+#: keeps (median volume diameter 2.5 mm), so the floor lies below every number the scheme itself would leave. The same
+#: floor as WOOF-RDA 1.2.5's smoothed TEMPO.
+RAIN_FLOOR_DROP_MASS = 10.0 * 3.141592653589793 * 1000.0 / (3.672 / 2.5e-3) ** 3
 #: the one compiled model that runs TEMPO (the regional moist model)
 MOIST_MODEL = "regional-moist"
 
@@ -806,6 +813,12 @@ extern "C" __global__ void smooth_tempo_gate_fwd_f32(const int n, const float qs
   const float q = q_in[i];
   if (q <= 0.0f) { q_eff[i] = 0.0f; q_pass[i] = q; return; }
   const float r = q / qs;
+  // Above 2^21 the gate rounds to one. Avoid overflowing the cube.
+  if (r > 2097152.0f) {
+      q_eff[i] = q;
+      q_pass[i] = 0.0f;
+      return;
+  }
   const float r3 = r * r * r;
   const float qe = q * (r3 / (r3 + 1.0f));
   q_eff[i] = qe;
@@ -819,6 +832,15 @@ extern "C" __global__ void smooth_tempo_gate_ad_f32(const int n, const float qs,
   const float q = q_in[i];
   if (q <= 0.0f) { a_q_in[i] = a_q_pass[i]; return; }
   const float r = q / qs;
+  // Squaring r^3 can overflow even when the forward is finite.
+  // Use t = (qs/q)^3 for d(q_pass)/dq = t(t-2)/(1+t)^2.
+  if (r > 2097152.0f) {
+      const float inv = qs / q;
+      const float t = inv * inv * inv;
+      const float dp = t * (t - 2.0f) / ((1.0f + t) * (1.0f + t));
+      a_q_in[i] = (1.0f - dp) * a_q_eff[i] + dp * a_q_pass[i];
+      return;
+  }
   const float r3 = r * r * r;
   const float den = r3 + 1.0f;
   const float dphi = (r3 * (r3 + 4.0f)) / (den * den);   // d(q r^3/(1+r^3))/dq
@@ -842,14 +864,70 @@ extern "C" __global__ void smooth_tanh_clamp_ad_f32(const int n, const float lim
   a_th_phy[i] = a_out[i] * s;
   a_th0[i] = a_out[i] * (1.0f - s);
 }
+
+// The gated share of an amount takes the same share of its number along, so the mean particle mass is kept.
+extern "C" __global__ void number_share_fwd_f32(const int n, const float qs, const float* q, const float* num,
+                                                float* num_eff, float* num_pass) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float r = q[i] / qs;
+  if (!(q[i] > 0.0f) || r > 2097152.0f) {
+    num_eff[i] = num[i];
+    num_pass[i] = 0.0f;
+    return;
+  }
+  const float r3 = r * r * r;
+  num_eff[i] = num[i] * (r3 / (r3 + 1.0f));
+  num_pass[i] = num[i] * (1.0f / (r3 + 1.0f));
+}
+
+extern "C" __global__ void number_share_ad_f32(const int n, const float qs, const float* q, const float* num,
+                                               const float* a_eff, const float* a_pass, float* a_num, float* a_q) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const float r = q[i] / qs;
+  if (!(q[i] > 0.0f) || r > 2097152.0f) {
+    a_num[i] = a_eff[i];
+    return;
+  }
+  const float r3 = r * r * r;
+  const float den = r3 + 1.0f;
+  a_num[i] = a_eff[i] * (r3 / den) + a_pass[i] * (1.0f / den);
+  a_q[i] += (a_eff[i] - a_pass[i]) * num[i] * (3.0f * r * r / (den * den) / qs);
+}
+
+// Rain of q kg/kg holds at least q / drop_mass drops per kg: n_out = sqrt(n^2 + (q / drop_mass)^2).
+extern "C" __global__ void rain_number_floor_fwd_f32(const int n, const float drop_mass, const float* q,
+                                                     const float* nr, float* nr_out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  nr_out[i] = (q[i] > 0.0f) ? hypotf(fmaxf(nr[i], 0.0f), q[i] / drop_mass) : nr[i];
+}
+
+extern "C" __global__ void rain_number_floor_ad_f32(const int n, const float drop_mass, const float* q,
+                                                    const float* nr, const float* nr_out, const float* a_nr_out,
+                                                    float* a_nr, float* a_q) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  if (!(q[i] > 0.0f) || !(nr_out[i] > 0.0f)) {
+    a_nr[i] = a_nr_out[i];
+    return;
+  }
+  a_nr[i] = a_nr_out[i] * (fmaxf(nr[i], 0.0f) / nr_out[i]);
+  a_q[i] += a_nr_out[i] * ((q[i] / drop_mass) / nr_out[i]) / drop_mass;
+}
 """
+
+#: the kernels of SMOOTH_SOURCE
+SMOOTH_KERNELS = ("smooth_tempo_gate_fwd_f32", "smooth_tempo_gate_ad_f32", "smooth_tanh_clamp_fwd_f32",
+                  "smooth_tanh_clamp_ad_f32", "number_share_fwd_f32", "number_share_ad_f32",
+                  "rain_number_floor_fwd_f32", "rain_number_floor_ad_f32")
 
 
 def _smooth_kernels():
     import cupy as cp
     mod = cp.RawModule(code=SMOOTH_SOURCE, options=("--std=c++17",), backend="nvrtc")
-    return {name: mod.get_function(name) for name in ("smooth_tempo_gate_fwd_f32", "smooth_tempo_gate_ad_f32",
-                                                       "smooth_tanh_clamp_fwd_f32", "smooth_tanh_clamp_ad_f32")}
+    return {name: mod.get_function(name) for name in SMOOTH_KERNELS}
 
 
 def smooth_scales(q: float) -> dict:
@@ -859,7 +937,16 @@ def smooth_scales(q: float) -> dict:
 class SmoothedTempoPhase2:
     """A smoothed TEMPO phase two over a base phase two (the generated one or the zero-tape one): the trace-amount
     gate before TEMPO and the tanh clamp after it, with their exact reverses. Its derivative is the derivative of
-    this smoothed forward, not of TEMPO."""
+    this smoothed forward, not of TEMPO.
+
+    Two parts of the gate carry the numbers, as WOOF-RDA 1.2.5's smoothed TEMPO does:
+
+    * rain number floor: TEMPO sees at least ``qr / RAIN_FLOOR_DROP_MASS`` drops per kg (``sqrt(nr^2 + (qr/m)^2)``).
+      THE BREAKAGE THIS PREVENTS: fall speed depends on rain per drop, so the reverse grows as 1 / nr. In WOOF-RDA, at
+      trace rain with 2.3e-6 drops per kg (a real analysis) one reverse step grew by 1.4e9; with the floor by 970;
+    * the gated share of cloud ice takes its share of the crystals along. THE BREAKAGE THIS PREVENTS: 2 % of trace ice
+      with all of its crystals looked like crystals 50 times too light; TEMPO's smallest-crystal limit then gave the
+      crystal number a slope of -4 to -5 from step to step, and chained reverse steps grew by 1e10 near 14 km."""
 
     def __init__(self, base, q: float) -> None:
         _refuse_stabilization(base, "--compiled-tempo-smooth")
@@ -882,6 +969,14 @@ class SmoothedTempoPhase2:
         import cupy as cp
         n = int(theta.size)
         grid = ((n + 255) // 256,)
+        species, nr_floor = dict(species), None
+        if "qr" in species and "nr" in species:
+            q = cp.ascontiguousarray(species["qr"], dtype=cp.float32)
+            nr = cp.ascontiguousarray(species["nr"], dtype=cp.float32)
+            nr_out = cp.empty_like(nr)
+            self._k["rain_number_floor_fwd_f32"](grid, (256,), (np.int32(n), np.float32(RAIN_FLOOR_DROP_MASS), q, nr,
+                                                                nr_out))
+            species["nr"], nr_floor = nr_out, (q, nr, nr_out)
         q_in, q_eff, q_pass = {}, {}, {}
         for k, arr in species.items():
             if k in self.scales:
@@ -891,6 +986,13 @@ class SmoothedTempoPhase2:
                 q_in[k], q_eff[k], q_pass[k] = a, e, p
             else:
                 q_eff[k] = arr
+        ice_number = None
+        if "qi" in q_in and "ni" in species:
+            ni = cp.ascontiguousarray(species["ni"], dtype=cp.float32)
+            e, p = cp.empty_like(ni), cp.empty_like(ni)
+            self._k["number_share_fwd_f32"](grid, (256,), (np.int32(n), np.float32(self.scales["qi"]), q_in["qi"], ni,
+                                                           e, p))
+            q_eff["ni"], q_pass["ni"], ice_number = e, p, ni
         rec = self.base.forward(theta, pressure, z_interface, w_interface, q_eff, **kw)
         out = dict(rec["species"])
         for k, p in q_pass.items():
@@ -900,8 +1002,8 @@ class SmoothedTempoPhase2:
         lim = float(np.float32(np.float32(self.base.mp_tend_lim) * np.float32(self.base.dt)))
         th_out = cp.empty_like(th0)
         self._k["smooth_tanh_clamp_fwd_f32"](grid, (256,), (np.int32(n), np.float32(lim), th0, th_phy, th_out))
-        return {"base_rec": rec, "q_in": q_in, "lim": lim, "theta0": th0, "theta_phy": th_phy, "theta": th_out,
-                "species": out, "surface": rec.get("surface")}
+        return {"base_rec": rec, "q_in": q_in, "nr_floor": nr_floor, "ice_number": ice_number, "lim": lim,
+                "theta0": th0, "theta_phy": th_phy, "theta": th_out, "species": out, "surface": rec.get("surface")}
 
     def ad(self, srec: dict, atheta, aspecies: dict, asurface: dict | None = None) -> dict:
         import numpy as np
@@ -922,13 +1024,30 @@ class SmoothedTempoPhase2:
             rec["inside"] = inside
         back["theta"] = back["theta"] + a_th0.astype(back["theta"].dtype)
         sp = dict(back["species"])
+        f32 = {}   # the cotangents of the inputs the gate, the share and the floor read, in binary32
         for k, q in srec["q_in"].items():
             a_e = cp.ascontiguousarray(sp[k], dtype=cp.float32)
             a_p = cp.ascontiguousarray(aspecies[k], dtype=cp.float32)
-            a_q = cp.empty_like(a_e)
+            f32[k] = cp.empty_like(a_e)
             self._k["smooth_tempo_gate_ad_f32"](grid, (256,), (np.int32(n), np.float32(self.scales[k]), q, a_e, a_p,
-                                                               a_q))
-            sp[k] = a_q.astype(back["species"][k].dtype)
+                                                               f32[k]))
+        if srec.get("ice_number") is not None:   # after the gate's reverse: it adds into qi's
+            ni = srec["ice_number"]
+            f32["ni"] = cp.empty_like(ni)
+            self._k["number_share_ad_f32"](grid, (256,), (
+                np.int32(n), np.float32(self.scales["qi"]), srec["q_in"]["qi"], ni,
+                cp.ascontiguousarray(sp["ni"], dtype=cp.float32), cp.ascontiguousarray(aspecies["ni"], dtype=cp.float32),
+                f32["ni"], f32["qi"]))
+        if srec.get("nr_floor") is not None:     # last: the floor read the inputs before the gate
+            q, nr, nr_out = srec["nr_floor"]
+            if "qr" not in f32:
+                f32["qr"] = cp.array(sp["qr"], dtype=cp.float32, order="C")
+            a_nr_out = cp.ascontiguousarray(f32["nr"] if "nr" in f32 else sp["nr"], dtype=cp.float32)
+            f32["nr"] = cp.empty_like(nr)
+            self._k["rain_number_floor_ad_f32"](grid, (256,), (np.int32(n), np.float32(RAIN_FLOOR_DROP_MASS), q, nr,
+                                                               nr_out, a_nr_out, f32["nr"], f32["qr"]))
+        for k, a in f32.items():
+            sp[k] = a.astype(back["species"][k].dtype)
         back["species"] = sp
         return back
 

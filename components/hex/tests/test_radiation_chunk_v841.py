@@ -126,3 +126,71 @@ def test_small_pool_share_keeps_engine_width_on_large_card(monkeypatch):
     result = rc.widen_radiation_chunk(_Seam(adapter), cp=cp)
     assert result["applied"] is False and adapter.column_chunk is None
     assert result["chunk_capacity_bytes"] == 9000 * 2**20
+
+
+class _SeamL127:
+    def __init__(self, adapter, ncol=655_362):
+        self._driver = type("D", (), {"radiation_callable": adapter})()
+        self._identity = {"n_columns": ncol, "n_levels": 127, "p_top_pa": 100.0}
+
+
+def _card(total_bytes):
+    from types import SimpleNamespace
+    return SimpleNamespace(cuda=SimpleNamespace(Device=lambda: SimpleNamespace(mem_info=(total_bytes, total_bytes))))
+
+
+def _rrtmgp_ceiling(levels, p_top):
+    from woof.core.rrtmgp import RRTMGP_INDEX_LIMIT, rrtmgp_above_model_layer_counts
+    nlay = levels + max(rrtmgp_above_model_layer_counts(p_top))
+    return nlay, RRTMGP_INDEX_LIMIT
+
+
+@pytest.mark.parametrize("card_gib", [96, 180])
+def test_rrtmgp_auto_is_the_default_and_widens_on_large_cards(monkeypatch, card_gib):
+    """Default ``auto``: a 96 GB or 180 GB card widens RRTMGP past the engine's 3,125 columns
+    (the B200 case runs past 32,768), on the quantum, inside the budget and the 32-bit index ceiling."""
+    monkeypatch.delenv("WOOF_HEX_RRTMGP_CHUNK", raising=False)
+    monkeypatch.delenv("CARD_QUEUE_MODE", raising=False)
+    adapter = _rrtmgp()
+    receipt = rc.widen_radiation_chunk(_SeamL127(adapter), cp=_card(card_gib * GIB))
+    nlay, limit = _rrtmgp_ceiling(127, 100.0)
+    width = adapter.column_chunk
+    assert receipt["applied"] is True and receipt["setting"] == "auto" and receipt["width"] == width
+    assert width > 3125 and width % rc.QUANTUM == 0
+    assert width * (nlay + 1) * 256 < limit
+    budget = rc.RADIATION_CHUNK_BUDGET_FRACTION * card_gib * GIB
+    assert receipt["estimated_transient_bytes"] <= budget
+    if card_gib == 180:
+        assert width > 32_768
+
+
+def test_rrtmgp_auto_never_passes_the_rank_columns(monkeypatch):
+    monkeypatch.delenv("WOOF_HEX_RRTMGP_CHUNK", raising=False)
+    monkeypatch.delenv("CARD_QUEUE_MODE", raising=False)
+    adapter = _rrtmgp()
+    rc.widen_radiation_chunk(_SeamL127(adapter, ncol=40_962), cp=_card(180 * GIB))
+    assert 3125 < adapter.column_chunk <= 40_962 + rc.QUANTUM
+
+
+def test_rrtmgp_keeps_a_preallocated_workspace_width(monkeypatch):
+    monkeypatch.setenv("WOOF_HEX_RRTMGP_CHUNK", "32768")
+    adapter = _rrtmgp()
+    adapter.chunk_workspace = object()
+    receipt = rc.widen_radiation_chunk(_SeamL127(adapter), cp=_card(180 * GIB))
+    assert adapter.column_chunk == 3125 and receipt["applied"] is False
+
+
+def test_the_backend_receipt_names_the_chunk_width_its_seam_runs():
+    """Before 0.7.8 the width was only printed by the seam, which the forecast door drops: no run record named it."""
+    from unittest.mock import MagicMock
+
+    from woof.hex import cuda_arwen_physics_v841 as arwen
+
+    backend = MagicMock()
+    backend._engine.manifest = {}
+    backend._constructor.receipt.return_value = {}
+    backend.radiation_chunk_receipt = {"applied": True, "width": 32768}
+    named = arwen.PersistentTwoPhaseCudaPhysicsBackendV841._base_receipt(backend)["radiation_chunk"]
+    assert named == {"applied": True, "width": 32768}
+    del backend.radiation_chunk_receipt  # a backend that sized no chunk says nothing rather than stopping
+    assert arwen.PersistentTwoPhaseCudaPhysicsBackendV841._base_receipt(backend)["radiation_chunk"] == {}

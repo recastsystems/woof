@@ -140,6 +140,15 @@ def test_qvexcess_evidence_manifest_pins_all_inputs_and_frozen_seams():
     assert digest("woof/data/nssl2/oracle/qvexcess.csv") == fixture["sha256"]
     assert len(_rows()) == fixture["rows"]
 
+    if not (root / ".git").exists():
+        # A release tree (a git archive, an sdist, a box's source copy) has
+        # no history: every file this manifest pins by content was checked
+        # above; the base commit's ancestry and its blob digests are history
+        # and can only be read in a checkout, where they are still checked.
+        pytest.skip("not a git checkout (no .git beside tests/): tracked "
+                    "inputs and fixtures matched their pinned digests; "
+                    "base-commit ancestry and frozen blob digests need "
+                    "git history")
     base_commit = evidence["base_commit"]
     frozen = evidence["frozen_integration_seams"]
     assert frozen["hash_scope"] == "base_commit_git_blob"

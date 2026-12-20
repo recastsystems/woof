@@ -1,4 +1,4 @@
-"""Every member of a gfs_v17 roster (``global --members``) starts gfs_v17 from its own start, as one member does."""
+"""Every member of a roster (``global``, ``regional`` and zoom ``--members``) completes its own start as one member does."""
 import argparse
 import json
 from dataclasses import dataclass, field
@@ -52,10 +52,35 @@ def test_each_gfs_v17_member_gets_its_own_start(tmp_path, monkeypatch):
     assert [r.init for _, r in requests] == [c[1] for c in calls]          # each member runs from its own start
 
 
-def test_other_suites_are_left_as_they_were(tmp_path, monkeypatch):
+def test_a_start_that_needs_nothing_is_used_as_it_is(tmp_path, monkeypatch):
+    monkeypatch.setattr(init_physics, "prepare_forecast_init", lambda init, *a, **k: (init, None))
+    door, seen = Door("arwen_thompson_column"), []
+    resolve = door.resolve_request
+    monkeypatch.setattr(door, "resolve_request", lambda member: seen.append(resolve(member)) or seen[-1])
+    requests = multi_member.roster_requests(roster(tmp_path), door)
+    assert [r for _, r in requests] == seen and all(r is s for (_, r), s in zip(requests, seen))
+
+
+@pytest.mark.parametrize("suite", ["tempo_edmf", "arwen_thompson_column", "rrfs_v2_dev", "hrrrv5", "a_suite_of_next_year"])
+def test_the_roster_has_no_list_of_suites_of_its_own(tmp_path, monkeypatch, suite):
+    """Only the one-member door's function decides. tempo_edmf members were refused and arwen_thompson_column members ran
+    without aerosols because the roster prepared the suites it knew of (16 Dec 2026)."""
+    calls = []
+    monkeypatch.setattr(init_physics, "prepare_forecast_init", lambda init, destination, physics, start, mesh=None: (
+        calls.append(physics["suite"]) or (Path(destination), {"scalar_names": ["nwfa"]})))
+    requests = multi_member.roster_requests(roster(tmp_path), Door(suite))
+    assert calls == [suite, suite]
+    assert [r.init for _, r in requests] == [tmp_path / "out" / f"mem{i:03d}.physics-init.nc" for i in range(2)]
+
+
+def test_the_legacy_road_and_the_mpas_suites_keep_their_own_start(tmp_path, monkeypatch):
+    """No physics resolution (the bare WOOF-ArWen road): nothing to complete. The MPAS suites' members never come here."""
+    import inspect
+
     monkeypatch.setattr(init_physics, "prepare_forecast_init", lambda *a, **k: pytest.fail("prepared"))
-    requests = multi_member.roster_requests(roster(tmp_path), Door("convection_permitting"))
+    requests = multi_member.roster_requests(roster(tmp_path), Door(None))
     assert [r.init for _, r in requests] == [tmp_path / "mem000" / "init.nc", tmp_path / "mem001" / "init.nc"]
+    assert "roster_requests(" not in inspect.getsource(multi_member.run_suite_members)
 
 
 def test_a_member_whose_start_fails_stops_the_roster_by_name(tmp_path, monkeypatch):

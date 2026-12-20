@@ -62,7 +62,9 @@ def bin_weights(cp, lat, lon, domain, nx, ny):
 
 def read_olr(cp, root, dates, definitions, receipts):
     target = root / 'noaa-interpolated-olr.nc'
-    with urllib.request.urlopen(urllib.request.Request(OLR,method='HEAD'),timeout=60) as head:
+    # The HEAD is asked again on a transient failure, as the ranges below are (woof.hex.net_retry).
+    from .net_retry import open_url
+    with open_url(urllib.request.Request(OLR,method='HEAD'),timeout=60) as head:
         expected_bytes = int(head.headers['Content-Length'])
     if not target.is_file() or target.stat().st_size != expected_bytes:
         started = time.monotonic()

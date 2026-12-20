@@ -2,10 +2,10 @@
   "decode": {
     "mapping": {
       "name": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-      "sha256": "64cab09660beffc3b4cd35a8fc7a711e35c3034bfe930362c72a3ef68581a320"
+      "sha256": "50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5"
     },
     "refusal": {
-      "message": "fields ['land_fraction', 'skin_temperature', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
+      "message": "fields ['land_fraction', 'sea_ice_fraction', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
       "type": "ValueError"
     },
     "schema": "gpuwm-mapped-parity-digest-v2",
@@ -30,29 +30,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 318.93,
-              "minimum": 175.25,
+              "maximum": 322.8,
+              "minimum": 178.49,
               "missing": 0,
-              "sha256": "ffbf75c4353cb919f3727d89901856ebd386c1afec0fa5ba5a92547fedc3a4f2",
+              "sha256": "67c2c204f41a0bf133763aa45874ea704326bcb395764f56af0a2c8284df8fac",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f006.grib2:26",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:27",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:28",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:29",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:30",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:31",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:32",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:33",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:34",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:35",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:36",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:37",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:38"
+                "aigfs.20261219.t12z.pres.f006.grib2:26",
+                "aigfs.20261219.t12z.pres.f006.grib2:27",
+                "aigfs.20261219.t12z.pres.f006.grib2:28",
+                "aigfs.20261219.t12z.pres.f006.grib2:29",
+                "aigfs.20261219.t12z.pres.f006.grib2:30",
+                "aigfs.20261219.t12z.pres.f006.grib2:31",
+                "aigfs.20261219.t12z.pres.f006.grib2:32",
+                "aigfs.20261219.t12z.pres.f006.grib2:33",
+                "aigfs.20261219.t12z.pres.f006.grib2:34",
+                "aigfs.20261219.t12z.pres.f006.grib2:35",
+                "aigfs.20261219.t12z.pres.f006.grib2:36",
+                "aigfs.20261219.t12z.pres.f006.grib2:37",
+                "aigfs.20261219.t12z.pres.f006.grib2:38"
               ]
             },
             "eastward_wind": {
@@ -61,29 +61,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 94.5794,
-              "minimum": -46.448100000000004,
+              "maximum": 114.5779,
+              "minimum": -48.585300000000004,
               "missing": 0,
-              "sha256": "02fa60346dac8d6221e07eff7089cb75eb76a6e4ddb86330f3a53b2d46e6ae08",
+              "sha256": "f6272ff2aab104156a54bf5518e6c19ea42ac0155b337aaed287aa096f4e375d",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f006.grib2:39",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:40",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:41",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:42",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:43",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:44",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:45",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:46",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:47",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:48",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:49",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:50",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:51"
+                "aigfs.20261219.t12z.pres.f006.grib2:39",
+                "aigfs.20261219.t12z.pres.f006.grib2:40",
+                "aigfs.20261219.t12z.pres.f006.grib2:41",
+                "aigfs.20261219.t12z.pres.f006.grib2:42",
+                "aigfs.20261219.t12z.pres.f006.grib2:43",
+                "aigfs.20261219.t12z.pres.f006.grib2:44",
+                "aigfs.20261219.t12z.pres.f006.grib2:45",
+                "aigfs.20261219.t12z.pres.f006.grib2:46",
+                "aigfs.20261219.t12z.pres.f006.grib2:47",
+                "aigfs.20261219.t12z.pres.f006.grib2:48",
+                "aigfs.20261219.t12z.pres.f006.grib2:49",
+                "aigfs.20261219.t12z.pres.f006.grib2:50",
+                "aigfs.20261219.t12z.pres.f006.grib2:51"
               ]
             },
             "geopotential_height": {
@@ -92,29 +92,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 21105.64625,
-              "minimum": -418.187578125,
+              "maximum": 20786.2475,
+              "minimum": -313.60367187500003,
               "missing": 0,
-              "sha256": "a46f24be20f38e4fa8a09f4a5638507406b9e864d6c95f075fcf159611c3b4f3",
+              "sha256": "98546a339c1a26e8054a235d21e77d9fa1b3166506c112b7bb6ec872dbbb4afb",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f006.grib2:0",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:1",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:2",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:3",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:4",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:5",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:6",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:7",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:8",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:9",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:10",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:11",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:12"
+                "aigfs.20261219.t12z.pres.f006.grib2:0",
+                "aigfs.20261219.t12z.pres.f006.grib2:1",
+                "aigfs.20261219.t12z.pres.f006.grib2:2",
+                "aigfs.20261219.t12z.pres.f006.grib2:3",
+                "aigfs.20261219.t12z.pres.f006.grib2:4",
+                "aigfs.20261219.t12z.pres.f006.grib2:5",
+                "aigfs.20261219.t12z.pres.f006.grib2:6",
+                "aigfs.20261219.t12z.pres.f006.grib2:7",
+                "aigfs.20261219.t12z.pres.f006.grib2:8",
+                "aigfs.20261219.t12z.pres.f006.grib2:9",
+                "aigfs.20261219.t12z.pres.f006.grib2:10",
+                "aigfs.20261219.t12z.pres.f006.grib2:11",
+                "aigfs.20261219.t12z.pres.f006.grib2:12"
               ]
             },
             "northward_wind": {
@@ -123,29 +123,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 73.64,
-              "minimum": -72.29,
+              "maximum": 65.07000000000001,
+              "minimum": -76.0,
               "missing": 0,
-              "sha256": "cb7a2bef3490ecb0f80d636f95b5b235c59f2fa954b01be829726fcf9872865a",
+              "sha256": "1c7d903a43a96de810b9ab520009c306501f7fd7d9543ef95f1dfac702077878",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f006.grib2:52",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:53",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:54",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:55",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:56",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:57",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:58",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:59",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:60",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:61",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:62",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:63",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:64"
+                "aigfs.20261219.t12z.pres.f006.grib2:52",
+                "aigfs.20261219.t12z.pres.f006.grib2:53",
+                "aigfs.20261219.t12z.pres.f006.grib2:54",
+                "aigfs.20261219.t12z.pres.f006.grib2:55",
+                "aigfs.20261219.t12z.pres.f006.grib2:56",
+                "aigfs.20261219.t12z.pres.f006.grib2:57",
+                "aigfs.20261219.t12z.pres.f006.grib2:58",
+                "aigfs.20261219.t12z.pres.f006.grib2:59",
+                "aigfs.20261219.t12z.pres.f006.grib2:60",
+                "aigfs.20261219.t12z.pres.f006.grib2:61",
+                "aigfs.20261219.t12z.pres.f006.grib2:62",
+                "aigfs.20261219.t12z.pres.f006.grib2:63",
+                "aigfs.20261219.t12z.pres.f006.grib2:64"
               ]
             },
             "specific_humidity": {
@@ -154,47 +154,50 @@
                 "y",
                 "x"
               ],
-              "maximum": 0.03965184,
+              "maximum": 0.03461952,
               "minimum": 0.0,
               "missing": 0,
-              "sha256": "831cc22bbf554a50ddffb0c3ed71464e9f3ec876658f15d36df143c209c141be",
+              "sha256": "3cbeda02fc395dff3e04733f65a722a2c197048222d30ec55773607119e693f5",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f006.grib2:13",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:14",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:15",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:16",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:17",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:18",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:19",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:20",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:21",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:22",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:23",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:24",
-                "NOMADS.aigfs.t00z.pres.f006.grib2:25"
+                "aigfs.20261219.t12z.pres.f006.grib2:13",
+                "aigfs.20261219.t12z.pres.f006.grib2:14",
+                "aigfs.20261219.t12z.pres.f006.grib2:15",
+                "aigfs.20261219.t12z.pres.f006.grib2:16",
+                "aigfs.20261219.t12z.pres.f006.grib2:17",
+                "aigfs.20261219.t12z.pres.f006.grib2:18",
+                "aigfs.20261219.t12z.pres.f006.grib2:19",
+                "aigfs.20261219.t12z.pres.f006.grib2:20",
+                "aigfs.20261219.t12z.pres.f006.grib2:21",
+                "aigfs.20261219.t12z.pres.f006.grib2:22",
+                "aigfs.20261219.t12z.pres.f006.grib2:23",
+                "aigfs.20261219.t12z.pres.f006.grib2:24",
+                "aigfs.20261219.t12z.pres.f006.grib2:25"
               ]
             }
           },
           "member": null,
-          "source_cycle": "2026-08-17T00:00:00",
+          "source_cycle": "2026-12-19T12:00:00",
           "unresolved_direct_fields": [
             "air_pressure_at_mean_sea_level",
             "air_temperature_2m",
             "eastward_wind_10m",
             "land_fraction",
             "northward_wind_10m",
+            "sea_ice_fraction",
             "skin_temperature",
+            "snow_depth",
+            "snow_water_equivalent",
             "soil_temperature",
             "specific_humidity_2m",
             "terrain_height",
             "volumetric_soil_moisture"
           ],
-          "valid_time": "2026-08-17T06:00:00"
+          "valid_time": "2026-12-19T18:00:00"
         }
       ],
       "grid": {
@@ -205,17 +208,17 @@
       },
       "inputs": [
         {
-          "bytes": 86806056,
-          "name": "NOMADS.aigfs.t00z.pres.f006.grib2",
-          "sha256": "7af5ae6c9c197153a294343a768a66dcd8b519a42f35e0d39daad9b6ac0f0529"
+          "bytes": 86241494,
+          "name": "aigfs.20261219.t12z.pres.f006.grib2",
+          "sha256": "8cfa31d5a0267645622303cfd20a20f70fa10fa6e1fb59daa1b341160d42f616"
         }
       ],
       "mapping": {
         "name": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
-        "sha256": "64cab09660beffc3b4cd35a8fc7a711e35c3034bfe930362c72a3ef68581a320"
+        "sha256": "50f2bbaccaba1cf65e7fc36d9a359e078fec5bf611ef8305fe524c97cbe79cd5"
       },
       "materialization": {
-        "error": "fields ['land_fraction', 'skin_temperature', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
+        "error": "fields ['land_fraction', 'sea_ice_fraction', 'skin_temperature', 'snow_depth', 'snow_water_equivalent', 'soil_temperature', 'specific_humidity_2m', 'terrain_height', 'volumetric_soil_moisture'] are composition_bound: this mapping cannot materialize alone, because those values live in another packaged source's decode; a cross-source composition must bind each of them to a contributing source",
         "error_type": "ValueError",
         "verdict": "INCOMPLETE"
       },

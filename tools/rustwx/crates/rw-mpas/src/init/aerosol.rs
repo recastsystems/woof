@@ -144,6 +144,12 @@ pub fn enrich_with_fill(path: &Path, scalar_names: &[String], fill: &BTreeMap<St
             created.push(name.clone());
         }
     }
+    // A scheme with one ice category reads no snow or graupel: the analysis's become its ice.
+    let held=|name:&str| vars.iter().any(|v|v.name()==name);
+    let one_ice=if super::one_ice::owed(scalar_names,&created,held) {
+        let (cells,before,after)=super::one_ice::fold(&file,held,n*nz,&mut computed)?;
+        Some(serde_json::json!({"cells":cells,"frozen_before":before,"frozen_after":after}))
+    } else { None };
     let mut source="analysis";
     if scalar_names.iter().any(|s|s=="nwfa") {
         if let Some(fields)=fields {
@@ -178,7 +184,7 @@ pub fn enrich_with_fill(path: &Path, scalar_names: &[String], fill: &BTreeMap<St
     std::fs::rename(&temp,path)?;
     let filled: BTreeMap<&String, f32> = created.iter().filter_map(|name| fill.get(name).map(|v| (name, *v))).collect();
     Ok(serde_json::json!({"source":source,"cells":n,"levels":nz,"written":ledger.computed,"soil_categories_reconciled":soil_categories_reconciled,
-        "species_created":created,"species_fill":filled}))
+        "species_created":created,"species_fill":filled,"snow_and_graupel_to_ice":one_ice}))
 }
 
 #[cfg(test)] mod tests {

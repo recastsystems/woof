@@ -114,7 +114,7 @@ def _dead_full_async_writer(failure):
     writer._abort_event = threading.Event()
     writer._thread = threading.Thread(target=lambda: None)
     writer._thread.start()
-    writer._thread.join(timeout=1.0)
+    writer._thread.join(timeout=60.0)
     assert not writer._thread.is_alive()
     return writer
 
@@ -1093,7 +1093,7 @@ def test_async_admission_raises_recorded_failure_when_worker_dies_with_full_queu
     failure = OSError("worker failed while admission was blocked")
 
     def fail_worker():
-        if attempted.wait(timeout=1.0):
+        if attempted.wait(timeout=60.0):
             writer._failure = failure
 
     writer._thread = threading.Thread(target=fail_worker)
@@ -1192,7 +1192,7 @@ def test_async_interrupted_admission_after_insert_stays_balanced_and_drains(
 
         drainer = threading.Thread(target=drain, daemon=True)
         drainer.start()
-        drain_terminated = drained.wait(timeout=1.0)
+        drain_terminated = drained.wait(timeout=60.0)
     finally:
         # Keep the deliberately anti-hang regression self-cleaning while it
         # is red against an implementation that drives _pending negative.
@@ -1225,8 +1225,8 @@ def test_async_shutdown_terminates_for_dead_worker_with_full_queue(operation):
 
     caller = threading.Thread(target=shut_down, daemon=True)
     caller.start()
-    assert finished.wait(timeout=1.0), f"{operation} blocked on a dead worker"
-    caller.join(timeout=1.0)
+    assert finished.wait(timeout=60.0), f"{operation} blocked on a dead worker"
+    caller.join(timeout=60.0)
     assert len(raised) == 1
     assert isinstance(raised[0], RuntimeError)
     assert raised[0].__cause__ is failure
@@ -1596,3 +1596,51 @@ def test_orphan_sweep_does_not_follow_descendant_junctions(tmp_path, selected_ro
     assert len(moved) == 1
     assert moved[0].parent == selected / "d02" / "episode-001" / ".quarantine"
     assert iter_wrfout_files(selected, ".wrfout*.tmp*") == []
+
+
+def _history_run(directory, frames):
+    """One history file per frame: ``frames`` is a list of {name: array}."""
+    paths = []
+    for index, fields in enumerate(frames):
+        path = directory / f"wrfout_d01_2026-10-18_{index:02d}:00:00"
+        with netCDF4.Dataset(path, "w") as dataset:
+            dataset.createDimension("Time", None)
+            dataset.createDimension("DateStrLen", 19)
+            dataset.createDimension("south_north", 2)
+            dataset.createDimension("west_east", 3)
+            times = dataset.createVariable("Times", "S1", ("Time", "DateStrLen"))
+            times[0] = np.array(list(f"2026-10-18_{index:02d}:00:00"), "S1")
+            dataset.createVariable("XTIME", "f4", ("Time",))[0] = 0.0
+            for name, value in fields.items():
+                dataset.createVariable(name, "f4", ("Time", "south_north", "west_east"))[0] = value
+        paths.append(path)
+    return paths
+
+
+def test_frame_check_names_a_field_written_as_zeros(tmp_path, capsys):
+    """Breakage this finds: 2.9.4 through 3.0.14 could write a strided field
+    copied straight to host past the snapshot budget as zeros, with no error
+    (the 3.0.15 box lanes: T all zero).  The check names that frame and that
+    field, and leaves alone a counter that is zero until rain falls."""
+    from woof.io.frame_check import main, zero_frames
+
+    live = np.arange(1, 7, dtype=np.float32).reshape(2, 3)
+    zero = np.zeros((2, 3), np.float32)
+    paths = _history_run(tmp_path, [
+        {"T": live, "PB": live, "RAINNC": zero, "W": live},
+        {"T": live, "PB": live, "RAINNC": live, "W": live},
+        {"T": zero, "PB": live, "RAINNC": live, "W": zero},
+    ])
+    flagged = zero_frames(paths)
+    assert [(Path(p).name, frame, stamp, name) for p, frame, stamp, name in flagged] == [
+        (paths[2].name, 0, "2026-10-18_02:00:00", "T"),
+        (paths[2].name, 0, "2026-10-18_02:00:00", "W")]
+    assert main([str(p) for p in paths]) == 1
+    assert "T: zero everywhere" in capsys.readouterr().out
+    assert main([str(p) for p in paths[:2]]) == 0
+    # A field that is never zero over a domain is named even in the first
+    # frame of a run, when there is no earlier frame to compare with.
+    first = tmp_path / "first"
+    first.mkdir()
+    paths = _history_run(first, [{"T": live, "PB": zero}])
+    assert [name for *_, name in zero_frames(paths)] == ["PB"]

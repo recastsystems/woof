@@ -117,7 +117,9 @@ def _get(server, tmp_path, name="obj.grib2.bz2.part"):
 def test_a_trickling_connection_is_asked_again_for_the_rest(watched, tmp_path):
     server = _serve(lambda n, ask: "trickle" if n == 0 else "fast")
     host = f"127.0.0.1:{server.server_address[1]}"
-    watched[host] = _row(host)
+    # Only slowness cuts the first connection here; an idle bound far above a
+    # moving connection's gaps keeps a loaded host's pause from cutting either.
+    watched[host] = _row(host, idle_s=10.0)
     started = time.monotonic()
     written, digest, part = _get(server, tmp_path)
     took = time.monotonic() - started
@@ -129,8 +131,8 @@ def test_a_trickling_connection_is_asked_again_for_the_rest(watched, tmp_path):
     assert len(server.asked) == 2 and server.asked[1].startswith("bytes=")
     resumed_at = int(server.asked[1].split("=")[1].rstrip("-"))
     assert 0 < resumed_at < SIZE
-    # The whole object at 40 kB/s would take 15 s.
-    assert took < 5
+    # The whole object at 40 kB/s would take 15 s; the bound sits halfway.
+    assert took < 7.5
 
 
 def test_a_stalled_connection_is_asked_again_after_idle_s(watched, tmp_path):
@@ -146,7 +148,7 @@ def test_a_stalled_connection_is_asked_again_after_idle_s(watched, tmp_path):
 def test_a_changed_object_starts_over_whole(watched, tmp_path):
     server = _serve(lambda n, ask: "trickle" if n == 0 else "changed")
     host = f"127.0.0.1:{server.server_address[1]}"
-    watched[host] = _row(host)
+    watched[host] = _row(host, idle_s=10.0)
     written, digest, part = _get(server, tmp_path)
     server.shutdown()
     assert part.read_bytes() == bytes(reversed(BODY))
@@ -158,7 +160,9 @@ def test_the_last_connection_is_only_held_to_idle_s(watched, tmp_path):
     # file still arrives (a host slow everywhere delivers, never fails).
     server = _serve(lambda n, ask: "trickle")
     host = f"127.0.0.1:{server.server_address[1]}"
-    watched[host] = _row(host, fresh_connections=1)
+    # The trickle sends every 0.05 s; an idle bound of 10 s cannot cut it on a
+    # loaded host, so only a cut for slowness would end the last connection.
+    watched[host] = _row(host, fresh_connections=1, idle_s=10.0)
     written, digest, part = _get(server, tmp_path)
     server.shutdown()
     assert part.read_bytes() == BODY
@@ -204,8 +208,9 @@ def test_a_slow_host_is_widened_and_a_fast_one_is_not(watched, monkeypatch):
     monkeypatch.setattr(fetch_pool.fetch_connections, "process_share", lambda: 24)
     host = "slow.example"
     watched[host] = _row(host, wide_files_in_flight=6, wide_below_bytes_per_s=1_000_000, sample=3)
-    # 1 MB in 0.2 s = 5 MB/s: never widened.
-    jobs, live = _jobs(host, 12, 0.2)
+    # 10 MB in 0.2 s = 50 MB/s: never widened, even when a loaded host
+    # stretches each file to seconds.
+    jobs, live = _jobs(host, 12, 0.2, size=10_000_000)
     _entries, receipt = fetch_pool.run_transfers(jobs, workers=2)
     assert live["most"] == 2 and "host_widened" not in receipt
     # 1 MB in 2 s = 0.5 MB/s: widened to 6 after 3 files.
@@ -222,12 +227,13 @@ def test_a_slow_host_is_widened_and_a_fast_one_is_not(watched, monkeypatch):
 def test_small_files_do_not_widen_a_fast_host(watched, monkeypatch):
     # Small files are mostly connection set-up: 0.2 MB in 0.5 s reads as
     # 0.4 MB/s however fast the host is.  With a size floor they are not
-    # counted, and the large files (1 MB in 0.2 s) keep the pool's width.
+    # counted, and the large files (10 MB in 0.2 s, still fast if a loaded
+    # host stretches them to seconds) keep the pool's width.
     monkeypatch.setattr(fetch_pool.fetch_connections, "process_share", lambda: 24)
     host = "fast.example"
     watched[host] = _row(host, wide_files_in_flight=6, sample=3, sample_min_bytes=500_000)
     small, live_small = _jobs(host, 6, 0.5, size=200_000)
-    large, live_large = _jobs(host, 6, 0.2)
+    large, live_large = _jobs(host, 6, 0.2, size=10_000_000)
     _entries, receipt = fetch_pool.run_transfers(small + large, workers=2)
     assert "host_widened" not in receipt
     assert max(live_small["most"], live_large["most"]) <= 2

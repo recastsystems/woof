@@ -147,7 +147,7 @@ def _cycle_words(link, target, root):
 def geography_cycle_refusal(root):
     """The refusal words for the first directory link in `root` that names its own ancestor, else None.
 
-    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, a test host, 8 Dec 2026): a WPS_GEOG holding
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, test host, 8 Dec 2026): a WPS_GEOG holding
     `landuse_30s/landuse_30s -> landuse_30s` stopped a plain regional run in its static step with exit 2;
     regional.log and status.json said only "the mesh stage exited 2" and the static log was empty.  The
     doors call this before any stage, so such a tree is refused by name.  Only folders are walked (no file is

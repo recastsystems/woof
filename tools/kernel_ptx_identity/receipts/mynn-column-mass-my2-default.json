@@ -1,0 +1,115 @@
+{
+ "tool": "tools/kernel_ptx_identity/compare.py",
+ "trees": [
+  "e1",
+  "my2"
+ ],
+ "nvrtc_version": [
+  13,
+  4
+ ],
+ "assembly": "gpuwm.core.kernels.module_source(name) in a child process per tree; GPUWM_WRF_EXACT* removed, CUDA_VISIBLE_DEVICES empty",
+ "compile": "gpuwm.nvrtc_cache_key.compile_program(source, options + (-arch=<arch>,), target=ptx)",
+ "option_sets": {
+  "load_module": [
+   "-std=c++17"
+  ],
+  "rawmodule": [
+   "-std=c++17",
+   "-ftz=true"
+  ]
+ },
+ "archs": [
+  "compute_89",
+  "compute_120"
+ ],
+ "modules": {
+  "mynn_pbl": {
+   "file_sha256": {
+    "e1": "c13ee57a4fcd738ad5366ce46bc21d362963495ac08da5753817f9aa3beff82e",
+    "my2": "29715094a651f3cbffc5d90c57143fece47a20889fe6d72397df34db9f106854"
+   },
+   "assembled_source_sha256": {
+    "e1": "1c66fd271e6cafa52fb949daf70a03afd62a26dc66add9a8fcb062003686d132",
+    "my2": "fcd2342fb3534231ee14ccda734a4817a69039f9de5b7bb3c7c31429759e76d9"
+   },
+   "entries": [
+    "mynn_condensation_default_columns",
+    "mynn_denormal_probe",
+    "mynn_dmp_mf_columns",
+    "mynn_driver_diss_heat_columns",
+    "mynn_driver_exchange_columns",
+    "mynn_driver_prep_columns",
+    "mynn_driver_surface_columns",
+    "mynn_generated_post_mass",
+    "mynn_glibc_libm_probe",
+    "mynn_glibc_libm_probe2",
+    "mynn_initialize_default_columns",
+    "mynn_level2_pairs",
+    "mynn_mixlength_default_columns",
+    "mynn_pblh_scale_columns",
+    "mynn_predict_default_columns",
+    "mynn_stfunc_probe",
+    "mynn_tendencies_columns",
+    "mynn_turbulence_default_interfaces",
+    "mynn_wrapper_from_specific",
+    "mynn_wrapper_to_specific"
+   ],
+   "funcs": [],
+   "readings": {
+    "load_module | compute_89": {
+     "ptx_identical": false,
+     "ptx_sha256": {
+      "e1": "d7e7a87f42cefa0d79f18608466ac04a32fc6a2d7a7fa283462cfb7285e30139",
+      "my2": "33a30ade9ece1d70b9a725e0f9053c387c51fb7ba08bd37d2940398d8a13e96f"
+     },
+     "entry_compared": 20,
+     "entry_different": [
+      "mynn_generated_post_mass"
+     ],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "load_module | compute_120": {
+     "ptx_identical": false,
+     "ptx_sha256": {
+      "e1": "bb22d1b1f3184d6ad7ac90e6bf5740da71d401e1bfa7af80fd59e7c48f9e75a2",
+      "my2": "4ef836e6f87f2b1222c3cb528fe9993a311eb8dd0c22d8d1bde52c1ffbfce3e9"
+     },
+     "entry_compared": 20,
+     "entry_different": [
+      "mynn_generated_post_mass"
+     ],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_89": {
+     "ptx_identical": false,
+     "ptx_sha256": {
+      "e1": "c80d1828d074e5abb86e3f1df9e09155d91172f79f8a8dd258bc021a68fbdc85",
+      "my2": "06c4e2cf6571f0c686ead86118170fdfb8fbf92b0af77825e20056114930cdf3"
+     },
+     "entry_compared": 20,
+     "entry_different": [
+      "mynn_generated_post_mass"
+     ],
+     "func_compared": 0,
+     "func_different": []
+    },
+    "rawmodule | compute_120": {
+     "ptx_identical": false,
+     "ptx_sha256": {
+      "e1": "a992d8664d3a270c92a1214097518e35314a3e217032b138151ae8a0e77d5607",
+      "my2": "b1267a3b2d4d31c8281ed5ba5efbfa30c39cc88083f5aaaa7ca26451eef57ab5"
+     },
+     "entry_compared": 20,
+     "entry_different": [
+      "mynn_generated_post_mass"
+     ],
+     "func_compared": 0,
+     "func_different": []
+    }
+   }
+  }
+ }
+}

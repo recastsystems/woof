@@ -136,6 +136,8 @@ def test_the_shapes_are_the_design_s():
         # The native hybrid products post lead by lead like their
         # pressure-level siblings.
         "hrrr-native", "rap-native",
+        # 3.0.16: RAP's wrfprs and wrfnat post with the same cycle's awip32.
+        "rap13", "rap-native-na",
         # HRRR Alaska (3.0.10) posts lead by lead like HRRR CONUS.
         "hrrr-ak",
         # REFS on the Alaska, Hawaii and Puerto Rico domains posts lead by

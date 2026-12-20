@@ -350,13 +350,20 @@ _TABLES = {}
 
 
 def _device_table(key, dtype):
-    """A small device table (source pointers, levels), uploaded once per distinct key."""
+    """A small device table (source pointers, levels), uploaded once per distinct key ON EACH CARD.
+
+    Keyed by the current card as _KERNELS is. Keyed by contents alone, a rank on card 1 was handed the level
+    table the rank on card 0 had uploaded (the levels are the same on both), and its pack kernel read card 0's
+    memory: cudaErrorIllegalAddress at the first GF step of a forecast split over two cards (cu_physics=3;
+    tests/test_multislab_hazards_gpu.py::test_multislab_step_identity[True-gf-91], 3.0.17 on two RTX PRO 6000).
+    """
     import cupy as cp
-    held = _TABLES.get((key, dtype))
+    slot = (cp.cuda.runtime.getDevice(), key, dtype)
+    held = _TABLES.get(slot)
     if held is None:
         if len(_TABLES) > 64:
             _TABLES.clear()
-        held = _TABLES[(key, dtype)] = cp.asarray(list(key), dtype=dtype)
+        held = _TABLES[slot] = cp.asarray(list(key), dtype=dtype)
     return held
 
 
@@ -375,6 +382,11 @@ def _pack_lanes(store, names, sources, *, ncol, n, index, nz):
             raise ValueError(f"GFL level source {name} must be [k <= {kme}, {ncol}] columns, got {source.shape}")
         keep.append(source)
         pointers.append(source.data.ptr); levels.append(source.size // ncol)
+    if n == 0:
+        # No active column (a cumulus_active_column mask with none set): nothing to gather, the
+        # store stays 0. The pack kernel's slab count is (n+127)/128, so n = 0 divided by zero
+        # and read sources[] at a garbage field index: cudaErrorIllegalAddress.
+        return keep
     total = len(names) * store.shape[1] * kme * 128
     pack, _ = _kernels()
     pack((min(65535, -(-total // 256)),), (256,),

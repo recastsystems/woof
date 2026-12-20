@@ -58,8 +58,21 @@ COMMANDS = _hex_route_commands()
 def test_the_block_is_the_whole_route():
     doors = [parity.resolve_door(" ".join(tokens), parity.doors())[0]
              for tokens in COMMANDS]
-    assert doors == ["woof domain", "woof fetch-geog", "woof prep",
-                     "woof sim"], doors
+    assert doors == ["woof domain", "woof fetch-geog", "woof fetch-tables",
+                     "woof prep", "woof sim"], doors
+
+
+def test_the_tables_are_staged_before_a_card_is_held():
+    """The suite's Thompson fork set and aerosol climatology, staged before prep and sim lease a card.
+
+    Breakage (HEX-ARWEN-CHAIN-2026-12-18, finding 10): the route staged neither, so the first `woof sim` of the
+    chain's 12 km + 3 km West case fetched the Thompson fork's 330 MiB during physics initialisation with the card
+    held (32.6 s of the 3.0.17 run's start-up beside an RTX 5090, py-spy).
+    """
+    tables = next(t for t in COMMANDS if t[:2] == ["woof", "fetch-tables"])
+    assert "--thompson-fork" in tables and "--wif" in tables
+    order = [" ".join(t[:2]) for t in COMMANDS]
+    assert order.index("woof fetch-tables") < order.index("woof prep")
 
 
 def test_the_domain_line_names_the_cadence_the_row_does_not_declare():

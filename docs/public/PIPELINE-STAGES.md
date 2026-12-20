@@ -305,7 +305,9 @@ directory remains protected from output mixing.
 `woof go CONFIG.toml --prepared-root PREPARED_ROOT --restart CHECKPOINT`
 reaches the same runners without fetching or preparing again; add
 `--wps-namelist` for a single-domain bundle and `--dry-run` to review the
-plan first. Ordinary `woof run --restart` and `woof resume` keep their own
+plan first. A checkpoint `woof go` wrote needs neither: `woof go
+CONFIG.toml --restart CHECKPOINT` with the configuration the run was
+launched with finds its bundle and WPS namelist (PREPARED-RESTART.md). Ordinary `woof run --restart` and `woof resume` keep their own
 direct-run checkpoint path.
 
 ### Output contract

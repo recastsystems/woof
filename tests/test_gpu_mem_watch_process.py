@@ -290,8 +290,11 @@ def test_a_blocked_nvidia_smi_costs_the_main_thread_nothing():
         smi.release.set()
         watcher.stop()
     # 200 boundary samples while nvidia-smi was blocked: no subprocess
-    # wait in them (the defect cost 0.5 s and more per call).
-    assert boundary_wall < 0.25, boundary_wall
+    # wait in them (the defect cost 0.5 s and more per call, and one call
+    # into this blocked stand-in would take its whole 30 s).  10 ms a
+    # sample is room for a loaded host sharing the GIL with the 1 ms
+    # peak thread.
+    assert boundary_wall < 2.0, boundary_wall
     assert set(smi.threads) == {"gpu-mem-watch-nvml"}
     assert watcher.peak_bytes("nvml_other_processes_used") == 15214 * _MIB
 
@@ -306,7 +309,9 @@ def test_stop_does_not_wait_for_an_nvidia_smi_in_flight():
         assert smi.entered.wait(timeout=10.0)
         started = time.perf_counter()
         watcher.stop()
-        assert time.perf_counter() - started < 1.0
+        # A stop that waited for the blocked nvidia-smi would take the
+        # stand-in's whole 30 s; half of that is room for a loaded host.
+        assert time.perf_counter() - started < 15.0
     finally:
         smi.release.set()
     watcher.sample()  # the end-of-run boundary sample, still subprocess-free

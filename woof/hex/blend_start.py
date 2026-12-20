@@ -16,7 +16,8 @@ THE METHOD, each step an existing door of this tree, nothing re-implemented:
 2. **the inside region**: a lat-lon box inside the inside source's native grid (the intermediate door's own
    :func:`woof.hex.hrrr_intermediate.clip_to_source`), fitted to the region the start is for (a limited-area
    mesh's interior, a zoom globe's refined core, ``--blend-core``) when that gives the region more of the inside
-   source than the largest box over the whole map does (:func:`inscribed_box`), shrunk so that the cull's seven boundary rings, which
+   source than the largest box over the whole map does (:func:`inscribed_box`), or whichever of the two the
+   source's map holds the real cut of (:func:`cut_for_source`), shrunk so that the cull's seven boundary rings, which
    ``rw_mpas_mesh --cull-parent`` adds OUTSIDE the region, stay inside that box too (hop distance on the parent's
    own ``cellsOnCell``).
 3. **the cut**: ``rw_mpas_mesh --cull-parent`` cuts the parent's grid, static and vertical artifact by that box,
@@ -53,6 +54,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .errors import MpasPortError
+from .netcdf_lock import NETCDF
 
 BLEND_SCHEMA = "gpuwm-hex.blend-start/v1"
 EARTH_RADIUS_KM = 6371.229
@@ -82,7 +84,7 @@ def blend_block(row: Mapping[str, Any]) -> dict[str, Any]:
     """The row's ``blend`` declaration, checked: two row ids and a positive taper."""
 
     block = dict(row.get("blend") or {})
-    unknown = set(block) - {"inside", "outside", "taper_km", "lid_taper_m", "about"}
+    unknown = set(block) - {"inside", "outside", "taper_km", "lid_taper_m", "keep_outside", "water_from", "about"}
     if unknown:
         raise BlendRefusal(f"source row {row.get('id')!r}: blend keys {sorted(unknown)} are unknown")
     for key in ("inside", "outside"):
@@ -95,7 +97,144 @@ def blend_block(row: Mapping[str, Any]) -> dict[str, Any]:
     if lid is not None and (not isinstance(lid, list) or len(lid) != 2
                             or not all(isinstance(v, (int, float)) for v in lid) or not 0 < lid[0] < lid[1]):
         raise BlendRefusal(f"source row {row.get('id')!r}: blend.lid_taper_m is [bottom, top] in metres, bottom < top")
+    keep = block.get("keep_outside")
+    if keep is not None and (not isinstance(keep, list) or not keep
+                             or not all(isinstance(v, str) and v.strip() for v in keep)):
+        raise BlendRefusal(f"source row {row.get('id')!r}: blend.keep_outside lists init field names (strings)")
+    if block.get("water_from", "outside") not in WATER_FROM:
+        raise BlendRefusal(f"source row {row.get('id')!r}: blend.water_from is 'outside' (default), 'inside' "
+                           "or 'outside_all'")
     return block
+
+
+#: The open-water surface an init carries: what a water cell's surface layer reads all run (sst_update off).
+WATER_SURFACE_FIELDS = ("sst", "skintemp", "tmn", "tslb")
+#: ``blend.water_from``: ``outside`` (default) gives INLAND open water the outside init's surface and leaves the ocean
+#: blended; ``inside`` blends all water like every other field; ``outside_all`` gives every open-water cell, ocean
+#: included, the outside init's surface (the 0.7.6 post-fix behaviour of 71279938, kept by name only).
+WATER_FROM = ("outside", "inside", "outside_all")
+
+
+def ocean_cells(water: np.ndarray, cells_on_edge: np.ndarray,
+                open_boundary: np.ndarray | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+    """Which of the mesh's ``water`` cells are the ocean, told from inland water by connectivity.
+
+    Water bodies are the connected components of the water cells, two cells joined when an edge of the mesh lies
+    between them (``cellsOnEdge``, zero-based, the same adjacency as ``cellsOnCell``).  The ocean is the largest body
+    on the mesh (on a global mesh the world ocean: the Gulf, the Atlantic and the Pacific are one body), and on a
+    limited-area parent also every body that reaches the parent's own boundary rings (``open_boundary``): the
+    Pacific and the Atlantic do not meet inside conus3km, and both go on past its edge.  Every other body (a lake, a
+    reservoir, the Great Lakes, the Caspian, a lagoon the mesh shuts off from the sea) is inland.  Ice-covered water
+    counts as water here, so sea ice never cuts the ocean in two."""
+
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    water = np.asarray(water, dtype=bool).reshape(-1)
+    n = water.size
+    pairs = np.asarray(cells_on_edge, dtype=np.int64).reshape(-1, 2)
+    a, b = pairs[:, 0], pairs[:, 1]
+    real = (a >= 0) & (b >= 0) & (a < n) & (b < n)
+    a, b = a[real], b[real]
+    wet = water[a] & water[b]
+    a, b = a[wet], b[wet]
+    graph = coo_matrix((np.ones(a.size, dtype=np.int8), (a, b)), shape=(n, n)).tocsr()
+    _, label = connected_components(graph, directed=False)
+    sizes = np.bincount(label[water], minlength=int(label.max()) + 1 if n else 0)
+    bodies = np.flatnonzero(sizes)
+    ocean_labels: set[int] = set()
+    if bodies.size:
+        ocean_labels.add(int(np.argmax(sizes)))
+    if open_boundary is not None:
+        edge = np.asarray(open_boundary, dtype=bool).reshape(-1)[:n] & water
+        ocean_labels.update(int(v) for v in np.unique(label[edge]))
+    ocean = water & np.isin(label, sorted(ocean_labels))
+    return ocean, {"water_bodies": int(bodies.size), "ocean_bodies": len(ocean_labels),
+                   "largest_body_cells": int(sizes.max()) if bodies.size else 0,
+                   "water_cells": int(water.sum()), "ocean_cells": int(ocean.sum())}
+
+
+def water_from_outside(outside: Path, target: Path, *, cells_on_edge: np.ndarray | None = None,
+                       open_boundary: np.ndarray | None = None, mode: str = "outside") -> dict[str, Any]:
+    """In place on ``target`` (a blend of ``outside``): inland open water takes ``outside``'s water surface.
+
+    Open water: ``landmask`` 0 and no ice (``xice`` and ``seaice`` 0) in both files.  The fields are
+    :data:`WATER_SURFACE_FIELDS`, on every level of each; land, ice and every other field keep the blend.
+    ``mode="outside"`` (the default): only INLAND open water moves; the ocean (:func:`ocean_cells` over the parent's
+    ``cells_on_edge``) keeps the blend, ``outside + w * (inside - outside)``, like every other field.
+    ``mode="outside_all"``: every open-water cell moves, the ocean included.
+
+    THE BREAKAGE THE OCEAN RULE FIXES (a coastal zoom globe 96 to 3 km, 600 km core,
+    hrrr-gfs 2026-11-18 06Z): moving every open-water cell replaced the ocean too, so the start's sea surface was
+    GFS's to 0.000 K in every weight bin, 0.38 K under HRRR where HRRR's weight is 1; NDBC 41010 read 26.80 C
+    against 26.33 C in the start (HRRR 26.83) and 41113 23.10 C against 22.55 C (HRRR 23.09).  HRRR's ocean is
+    its analysis of the sea; only its lake model was the defect below.
+
+    THE BREAKAGE IT FIXES (hex-t2-night, zoom 96 to 3 km about 35.5N 97.5W, hrrr-gfs start 2026-12-08 06Z,
+    convection_permitting): with HRRR's weight 1 over the core the blend took HRRR's lake surfaces, from HRRR's own
+    lake model where HRRR resolves the lake (Tawakoni 293.8 K, Richland-Chambers 294.0, McGee Creek 293.0, Grand Lake
+    290.6, Lewisville 290.9, where the region's streams ran 11-14 C) and, through the inside init's masked-skintemp
+    search, from the nearest of those where it does not. The blend's core lakes reached 293.9 K, and against the
+    USGS reservoir gauges at 06Z it stood +4.2 K at Hubbard Creek TX, +2.3 K at Cheney KS and +1.2 K at Maumelle AR,
+    where the outside init from the fixed door (init_door.inland_water_pass) stood -1.0, -0.9 and -0.3 K.
+    The outside init's water is the global source's own sea surface where it resolves the water and the lake value
+    of the init door where it does not.  ``blend.water_from: inside`` in a row keeps the old blend.
+    """
+    from netCDF4 import Dataset
+
+    if mode not in ("outside", "outside_all"):
+        raise BlendRefusal(f"water_from_outside mode is 'outside' or 'outside_all', not {mode!r}")
+    if mode == "outside" and cells_on_edge is None:
+        raise BlendRefusal("inland water is told from the ocean on the parent mesh: pass its cells_on_edge")
+    record: dict[str, Any] = {"water_from": mode, "applied": False}
+    with NETCDF, Dataset(str(outside)) as source, Dataset(str(target), "r+") as out:
+        source.set_auto_maskandscale(False)
+        out.set_auto_maskandscale(False)
+        if "landmask" not in out.variables or "landmask" not in source.variables:
+            record["reason"] = "the inits carry no landmask"
+            return record
+        n = len(out.dimensions["nCells"])
+        flat = lambda ds, name: np.asarray(ds[name][:]).reshape(-1)[:n]  # noqa: E731
+        any_water = (flat(out, "landmask") == 0) & (flat(source, "landmask") == 0)
+        water = any_water.copy()
+        for ds in (source, out):
+            for name in ("xice", "seaice"):
+                if name in ds.variables:
+                    water &= flat(ds, name) <= 0
+        open_water = int(water.sum())
+        if mode == "outside":
+            ocean, bodies = ocean_cells(any_water, cells_on_edge, open_boundary)
+            record.update(rule="inland open water takes the outside init's surface; the ocean keeps the blend",
+                          ocean_cells_kept_blended=int((water & ocean).sum()), inland_cells=int((water & ~ocean).sum()),
+                          **bodies)
+            water &= ~ocean
+        else:
+            record.update(rule="every open-water cell, the ocean included, takes the outside init's surface")
+        cells = np.flatnonzero(water)
+        moved_any = np.zeros(cells.size, dtype=bool)
+        moved: dict[str, Any] = {}
+        for name in WATER_SURFACE_FIELDS:
+            if name not in out.variables or name not in source.variables:
+                continue
+            var = out.variables[name]
+            if var.dimensions != source.variables[name].dimensions or "nCells" not in var.dimensions:
+                continue
+            axis = var.dimensions.index("nCells")
+            data = np.asarray(var[:])
+            keep = np.asarray(source.variables[name][:])
+            index = [slice(None)] * data.ndim
+            index[axis] = cells
+            index = tuple(index)
+            change = np.abs(data[index].astype(np.float64) - keep[index])
+            if not np.any(change):
+                continue
+            per_cell = np.moveaxis(change, axis, 0).reshape(cells.size, -1).max(axis=1)
+            moved_any |= per_cell > 0
+            moved[name] = {"cells": int(np.count_nonzero(per_cell)), "max_abs_change": float(change.max())}
+            data[index] = keep[index]
+            var[:] = data
+    record.update(applied=True, open_water_cells=open_water, cells_moved=int(moved_any.sum()), fields_moved=moved)
+    return record
 
 
 def effective_row(table: Mapping[str, Any], row: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -231,9 +370,11 @@ class _SourceMap:
         x, y = self._native_positions(self.grid, lat, lon)
         return (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
 
-    def fitted(self, region: "StartRegion", taper_km: float, inset_deg: float) -> dict[str, float] | None:
+    def fitted(self, region: "StartRegion", taper_km: float, inset_deg: float,
+               pull: Mapping[str, float] | None = None) -> dict[str, float] | None:
         """The box on the envelope's lattice, inside the native grid, that gives ``region`` the most blend weight
-        (:func:`region_weight` of the box after its inset).  None when no box reaches the region.
+        (:func:`region_weight` of the box after its inset, and after ``pull``: degrees each side of the cut is
+        expected to come in by for its rings, :func:`plan_cut` on the mesh).  None when no box reaches the region.
 
         Each pair of south and north sides fixes the longitudes whose whole meridian between them lies inside the map;
         a run of those is a box that fits, and for that pair the whole run is best (weight never falls as a box
@@ -250,6 +391,9 @@ class _SourceMap:
         outside_below = np.concatenate([np.zeros((1, nlon), dtype=np.int32),
                                         np.cumsum(~inside, axis=0, dtype=np.int32)])
         bounds = region.bounds()
+        pull = {side: float((pull or {}).get(side, 0.0)) for side in SIDES}
+        shrink = np.array([inset_deg + pull["south"], -inset_deg - pull["north"],
+                           inset_deg + pull["west"], -inset_deg - pull["east"]])
         first = max(0, int(math.floor((bounds["south"] - envelope["south"]) / spacing)))
         last = min(nlat - 1, int(math.ceil((bounds["north"] - envelope["south"]) / spacing)))
 
@@ -268,8 +412,7 @@ class _SourceMap:
         def best(candidates: np.ndarray) -> tuple[np.ndarray | None, float]:
             if not len(candidates):
                 return None, -1.0
-            scores = region_weight(candidates + np.array([inset_deg, -inset_deg, inset_deg, -inset_deg]),
-                                   region, taper_km)
+            scores = region_weight(candidates + shrink, region, taper_km)
             pick = int(np.argmax(scores))
             return candidates[pick], float(scores[pick])
 
@@ -285,7 +428,7 @@ class _SourceMap:
         box, _ = best(np.concatenate([boxes(fine), box[None, :]]))
         # No farther than a taper (and the inset) beyond the region on any side: past that a box adds no weight to
         # the region, and on a zoom globe its sides would run through coarse cells, whose rings pull the cut in
-        # (plan_cut moves a whole side in to its worst cell).
+        # (plan_cut moves a whole side in to its worst cell); with ``pull``, that much farther on each side.
         cos = math.cos(math.radians(min(89.0, max(abs(bounds["south"]), abs(bounds["north"])))))
         reach_lat = float(taper_km) / KM_PER_DEGREE + inset_deg
         reach_lon = float(taper_km) / (KM_PER_DEGREE * cos) + inset_deg
@@ -294,10 +437,10 @@ class _SourceMap:
             steps = (value - origin) / spacing
             return origin + spacing * (math.ceil(steps - 1e-9) if up else math.floor(steps + 1e-9))
 
-        box = (max(box[0], snap(bounds["south"] - reach_lat, envelope["south"], False)),
-               min(box[1], snap(bounds["north"] + reach_lat, envelope["south"], True)),
-               max(box[2], snap(bounds["west"] - reach_lon, envelope["west"], False)),
-               min(box[3], snap(bounds["east"] + reach_lon, envelope["west"], True)))
+        box = (max(box[0], snap(bounds["south"] - reach_lat - pull["south"], envelope["south"], False)),
+               min(box[1], snap(bounds["north"] + reach_lat + pull["north"], envelope["south"], True)),
+               max(box[2], snap(bounds["west"] - reach_lon - pull["west"], envelope["west"], False)),
+               min(box[3], snap(bounds["east"] + reach_lon + pull["east"], envelope["west"], True)))
         try:
             return self.trim({side: round(float(value), 9) for side, value in zip(SIDES, box)})
         except Exception:  # noqa: BLE001 -- the door's trim found no box: the whole-map box stands
@@ -399,22 +542,88 @@ def inscribed_box(intermediate_row: str, *, spacing_deg: float = 0.05, inset_deg
     return {key: round(float(value), 6) for key, value in box.items()}
 
 
+def fitted_box(intermediate_row: str, region: StartRegion, taper_km: float, *, spacing_deg: float = 0.05,
+               inset_deg: float = BOX_INSET_DEG, pull: Mapping[str, float] | None = None) -> dict[str, float] | None:
+    """The box fitted to ``region`` (:meth:`_SourceMap.fitted`, after its inset, reaching ``pull`` farther on each
+    side) whatever the whole-map box gives it; None when no box inside the map reaches the region.
+    :func:`inscribed_box` takes the box with no pull only when it is better than the whole map's."""
+
+    box = _SourceMap(intermediate_row, spacing_deg).fitted(region, float(taper_km), inset_deg, pull)
+    if box is None:
+        return None
+    box = {"south": box["south"] + inset_deg, "north": box["north"] - inset_deg,
+           "west": box["west"] + inset_deg, "east": box["east"] - inset_deg}
+    if not (box["north"] > box["south"] and box["east"] > box["west"]):
+        return None
+    return {key: round(float(value), 6) for key, value in box.items()}
+
+
+def _plan_weight(plan: Mapping[str, Any], region: StartRegion, taper_km: float) -> float:
+    return float(region_weight(np.array([[plan["region_box"][side] for side in SIDES]]), region, taper_km)[0])
+
+
+#: Times the fitted box is grown by its cut's ring pull-in before the door takes what it has.
+FIT_ROUNDS = 6
+
+
+def grown_fit(grid: Path, intermediate_row: str, region: StartRegion, taper_km: float,
+              box: Mapping[str, float]) -> tuple[dict[str, float], dict[str, Any]]:
+    """The fitted ``box`` and its plan, grown on this mesh until its cut gives ``region`` full weight, the map stops
+    it, or it gives no more: each round the box reaches out by what :func:`plan_cut` pulled each side in by.
+
+    THE BREAKAGE THIS CLOSES (the site's 96 -> 3 km zoom globe, 400 km core at 35.5N 97.5W, hrrr-gfs): the fitted box
+    reached one taper (300 km) and its inset beyond the core, and the cut's seven rings and guard ring on the
+    transition cells pulled each side in by 1.3 to 1.4 degrees, so the cut's south side sat 153 km from the core and
+    the core's rim was inside the taper: 0.945 of the core's area-weighted blend weight on the box score, where a box
+    set by hand (26-45N, 110-85W) gave the whole core full HRRR weight."""
+
+    box = dict(box)
+    plan = plan_cut(grid, box)
+    weight = _plan_weight(plan, region, taper_km)
+    for _ in range(FIT_ROUNDS):
+        if weight >= 1.0 - 1e-9:
+            break
+        pull = {side: abs(float(box[side]) - float(plan["region_box"][side])) for side in SIDES}
+        grown = fitted_box(intermediate_row, region, taper_km, pull=pull)
+        if grown is None or grown == box:
+            break
+        try:
+            grown_plan = plan_cut(grid, grown)
+        except BlendRefusal:
+            break
+        grown_weight = _plan_weight(grown_plan, region, taper_km)
+        if grown_weight <= weight + 1e-6:
+            break
+        box, plan, weight = grown, grown_plan, grown_weight
+    return box, plan
+
+
 def choose_cut(grid: Path, intermediate_row: str, region: StartRegion | None, taper_km: float
                ) -> tuple[dict[str, float], dict[str, Any], dict[str, Any] | None]:
     """The box a blended start cuts by and its cut plan (:func:`plan_cut`), with what was weighed.
 
-    The box fitted to the region (:func:`inscribed_box`) is planned beside the whole-map box, and each plan's region
-    (the cut, its rings pulled in on the mesh) is scored by :func:`region_weight`; the fitted box is taken only when
-    its cut gives the region more weight by more than 0.1 %.  No region, or a fitted box that is the whole-map box:
-    the whole-map box's plan, the cut every start had before."""
+    The box fitted to the region (:func:`inscribed_box`, grown on this mesh by :func:`grown_fit`) is planned beside
+    the whole-map box, and each plan's region (the cut, its rings pulled in on the mesh) is scored by
+    :func:`region_weight`; the fitted box is taken only when its cut gives the region more weight by more than 0.1 %.
+    No region, or a fitted box that ties with the whole-map box: the whole-map box's plan, the cut every start had
+    before, with the fitted box named beside it.  The door then cuts by the chosen box, or by the other one when the
+    source's map does not hold the chosen box's real cut (:func:`cut_for_source`)."""
 
     whole = inscribed_box(intermediate_row)
     if region is None:
         return whole, plan_cut(grid, whole), None
     fitted = inscribed_box(intermediate_row, region=region, taper_km=taper_km)
     if fitted == whole:
-        return whole, plan_cut(grid, whole), {"box": "whole map"}
-    plans = {"whole map": (whole, plan_cut(grid, whole)), "fitted": (fitted, plan_cut(grid, fitted))}
+        # A tie keeps the whole-map box; the fitted box stays beside it for the door, whose map may not hold the
+        # whole-map box's cut (a zoom globe's coarse outer cells reach past the map's corner: cut_for_source).
+        choice: dict[str, Any] = {"box": "whole map"}
+        # It is grown on the mesh (grown_fit) only if the door comes to it.
+        other = fitted_box(intermediate_row, region, taper_km)
+        if other is not None and other != whole:
+            choice["boxes"] = {"whole map": whole, "fitted": other}
+        return whole, plan_cut(grid, whole), choice
+    plans = {"whole map": (whole, plan_cut(grid, whole)),
+             "fitted": grown_fit(grid, intermediate_row, region, taper_km, fitted)}
     scores = {name: float(region_weight(np.array([[plan["region_box"][side] for side in SIDES]]), region,
                                         taper_km)[0]) for name, (_, plan) in plans.items()}
     name = "fitted" if scores["fitted"] > scores["whole map"] + 1e-3 else "whole map"
@@ -460,7 +669,7 @@ def start_region(grid: Path, core: tuple[Sequence[float], float] | None = None) 
         return cap_region(core[0], core[1])
     from netCDF4 import Dataset
 
-    with Dataset(str(grid)) as dataset:
+    with NETCDF, Dataset(str(grid)) as dataset:
         dataset.set_auto_maskandscale(False)
         variables = dataset.variables
         lat = np.degrees(np.asarray(variables["latCell"][:], dtype=np.float64))
@@ -498,7 +707,7 @@ def region_share(grid: Path, weights: np.ndarray, region: StartRegion) -> dict[s
         return {"kind": region.kind}
     from netCDF4 import Dataset
 
-    with Dataset(str(grid)) as dataset:
+    with NETCDF, Dataset(str(grid)) as dataset:
         dataset.set_auto_maskandscale(False)
         area = (np.asarray(dataset.variables["areaCell"][:], dtype=np.float64)[region.cells]
                 if "areaCell" in dataset.variables else np.ones(region.cells.size))
@@ -549,23 +758,44 @@ def hop_distance(seed: np.ndarray, neighbours: np.ndarray, counts: np.ndarray, l
     return distance
 
 
+def _restore_sides(lat: np.ndarray, lon: np.ndarray, hops: np.ndarray, need: int, eps: float,
+                   box: Mapping[str, float], out: dict[str, float]) -> None:
+    # A corner can set the south limit even though moving the west
+    # side also excludes it. Reconsider each moved side against the
+    # other three, in sequence so two extensions cannot admit a bad
+    # corner together. Preserve the old bounds if no cell is gained.
+    for side, coord, sign in (("south", lat, 1), ("north", lat, -1),
+                              ("west", lon, 1), ("east", lon, -1)):
+        if out[side] == box[side]:
+            continue
+        strip = _in_box(lat, lon, {**out, side: box[side]}) & (sign * coord < sign * out[side])
+        blocked = strip & (hops < need)
+        limit = sign * box[side]
+        if blocked.any():
+            limit = float((sign * coord[blocked]).max()) + eps
+        if np.any(sign * coord[strip] >= limit):
+            out[side] = sign * limit
+
+
 def cut_box(lat: np.ndarray, lon: np.ndarray, hops: np.ndarray, box: Mapping[str, float],
-            need: int) -> dict[str, float]:
+            need: int, *, recover_corners: bool = True) -> dict[str, float]:
     """``box`` with each side moved in until every cell inside it is at least ``need`` hops from the cells
-    outside the original box (each offending cell is given to its nearest side)."""
+    outside the original box. After the nearest-side cut, recover cells lost to redundant corner cuts."""
 
     lon = (np.asarray(lon) + 180.0) % 360.0 - 180.0
     out = dict(box)
+    eps = 1e-4
     for _ in range(64):
         bad = _in_box(lat, lon, out) & (hops < need)
         if not bad.any():
+            if recover_corners:
+                _restore_sides(lat, lon, hops, need, eps, box, out)
             return {key: round(float(value), 6) for key, value in out.items()}
         bl, bo = lat[bad], lon[bad]
         cos = np.cos(np.radians(bl))
         gaps = np.stack([bl - out["south"], out["north"] - bl, (bo - out["west"]) * cos,
                          (out["east"] - bo) * cos])
         side = np.argmin(gaps, axis=0)
-        eps = 1e-4
         if (side == 0).any():
             out["south"] = float(bl[side == 0].max()) + eps
         if (side == 1).any():
@@ -582,7 +812,7 @@ def cut_box(lat: np.ndarray, lon: np.ndarray, hops: np.ndarray, box: Mapping[str
 def _mesh(path: Path) -> dict[str, np.ndarray]:
     from netCDF4 import Dataset
 
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         dataset.set_auto_maskandscale(False)
         variables = dataset.variables
         mesh = {
@@ -607,7 +837,8 @@ def _parent_rings(dataset, cells: int) -> np.ndarray:
     return np.asarray(dataset.variables["bdyMaskCell"][:], dtype=np.int64).reshape(-1)[:cells] > 0
 
 
-def plan_cut(grid: Path, box: Mapping[str, float], *, guard_rings: int = 1) -> dict[str, Any]:
+def plan_cut(grid: Path, box: Mapping[str, float], *, guard_rings: int = 1,
+             recover_corners: bool = False) -> dict[str, Any]:
     """The lat-lon box the cut is made by, so the cut AND its seven rings lie inside ``box`` (and, on a
     limited-area parent, inside the parent's own interior: its boundary rings count as outside the box)."""
 
@@ -625,7 +856,7 @@ def plan_cut(grid: Path, box: Mapping[str, float], *, guard_rings: int = 1) -> d
     outside = ~_in_box(mesh["lat"], mesh["lon"], box) | mesh["parent_rings"]
     need = CULL_RINGS + guard_rings
     hops = hop_distance(outside, mesh["cellsOnCell"], mesh["nEdgesOnCell"], need + 1)
-    region = cut_box(mesh["lat"], mesh["lon"], hops, box, need)
+    region = cut_box(mesh["lat"], mesh["lon"], hops, box, need, recover_corners=recover_corners)
     cells = int(_in_box(mesh["lat"], mesh["lon"], region).sum())
     if cells == 0:
         raise BlendRefusal(f"no cell of {grid} lies in the inside source's box {dict(box)}")
@@ -636,14 +867,30 @@ def plan_cut(grid: Path, box: Mapping[str, float], *, guard_rings: int = 1) -> d
 
 
 def decoder_box_fits(grid: Path, intermediate_row: str) -> bool:
-    """Check the actual cut plus the decoder's margin, before static cuts or weather decoding.
+    """Whether the intermediate door takes the cut ``grid``: the box it draws over the cut's cells and edges, with
+    the decoder's stencil, lies inside the inside source's map.  Checked on the real cut, before static cuts or
+    weather decoding, by each road's own rule.
 
-    A geometric region and its marked seven rings can extend farther than the graph estimate on
-    coarse cells. The native HRRR road clips its box; the packaged road correctly refuses it.
+    A geometric region and its marked seven rings can extend farther than the graph estimate on coarse cells.  The
+    native road (HRRR) trims its box's margin where the source has no ground and refuses when the cut's own cells
+    and edges leave the map; the packaged road (RRFS) refuses a box, margin included, outside the row's window.
+
+    THE BREAKAGE THIS CLOSES (published 0.7.6, the site's 96 -> 3 km zoom globe, 400 km core at 35.5N 97.5W,
+    hrrr-gfs 2026-12-08 06Z): the native road returned True here without checking, so the cut of the whole-map box
+    went to the intermediate door, whose box over the cut's coarse outer cells and edges (24.5-50.7 N, 124.45-70.50
+    W) leaves HRRR's grid past its south-east corner: rc 2 after the cut ("leaves hrrr's native grid on its east
+    side and has no ground left to give there"), with no other box or guard ring tried.  Now the native road runs
+    the door's own box, :func:`woof.hex.hrrr_intermediate.target_from_mesh`, on the cut.
     """
     from .packaged_intermediate import handles, coverage_window, source_table_row
     if not handles(intermediate_row):
-        return True  # The existing native source road trims its own decoder window.
+        from .hrrr_intermediate import IntermediateRefusal, source_row, target_from_mesh
+
+        try:
+            target_from_mesh(grid, source_row(intermediate_row))
+        except IntermediateRefusal:
+            return False
+        return True
     from .hrrr_intermediate import target_from_mesh
     target, _ = target_from_mesh(grid, None)
     window = coverage_window(source_table_row(intermediate_row))
@@ -655,6 +902,85 @@ def decoder_box_fits(grid: Path, intermediate_row: str) -> bool:
     lon = np.concatenate([np.full(la.size, lo[0]), np.full(la.size, lo[-1]), lo, lo])
     x, y = window.grid().latlon_to_ij(lat, lon)
     return bool(((x >= 1) & (x < window.nx) & (y >= 1) & (y < window.ny)).all())
+
+
+#: Guard rings a cut is made with, the first and then the retries, when the door's box over it leaves the map.
+GUARD_RINGS = (1, 3, 5, 7)
+
+
+def cut_for_source(grid: Path, box: Mapping[str, float], plan: Mapping[str, Any], choice: Mapping[str, Any] | None,
+                   intermediate_row: str, region_path: Path, cut_grid: Path, cull, *,
+                   region: "StartRegion | None" = None, taper_km: float | None = None) -> dict[str, Any]:
+    """The cut the inside source's intermediate door takes: the box :func:`choose_cut` chose, else the other box it
+    weighed (a fitted box grown on the mesh first, :func:`grown_fit`, when ``region`` and ``taper_km`` are given),
+    each first with one guard ring and then with more, until :func:`decoder_box_fits` passes on the real cut.
+    ``cull(region_path)`` makes the cut at ``cut_grid`` and returns the cull's record.
+
+    THE BREAKAGE THIS CLOSES (published 0.7.6, the site's 96 -> 3 km zoom globe, 400 km core at 35.5N 97.5W): the
+    whole-map box and the box fitted to the core gave the core the same weight (1.000), the tie kept the whole-map
+    box, and the cut of it reached HRRR's south-east corner on the coarse outer cells, so the door refused the start.
+    The box fitted to the core lies well inside HRRR; the box the native grid holds is taken, the other is not tried
+    with more guard rings first.  Where the chosen box's first cut fits (every start that built before), it is the
+    only cut made, as before."""
+
+    taken = (choice or {}).get("box", "whole map")
+    candidates = [[taken, dict(box)]] + [[name, dict(other)] for name, other in
+                                         ((choice or {}).get("boxes") or {}).items() if name != taken]
+    attempts: list[dict[str, Any]] = []
+    for guard in GUARD_RINGS:
+        for entry in candidates:
+            name = entry[0]
+            if name == taken and guard == 1:
+                candidate, here = entry[1], dict(plan)
+            else:
+                if guard == 1 and name == "fitted" and region is not None and taper_km:
+                    # Reached only when the chosen box's cut does not fit: grow the fitted box on the mesh now.
+                    entry[1], _ = grown_fit(grid, intermediate_row, region, float(taper_km), entry[1])
+                candidate = entry[1]
+                try:
+                    here = plan_cut(grid, candidate, guard_rings=guard)
+                except BlendRefusal as refusal:
+                    attempts.append({"box": name, "guard_rings": guard, "refused": str(refusal)})
+                    continue
+            region_path.write_text(json.dumps(here["region"], indent=2) + "\n", encoding="utf-8")
+            cut = cull(region_path)
+            fits = decoder_box_fits(cut_grid, intermediate_row)
+            attempts.append({"box": name, "guard_rings": guard, "decoder_box_fits": fits,
+                             "seconds": cut.get("seconds"), "bytes": cut_grid.stat().st_size})
+            if fits:
+                if name != taken:
+                    _log(f"the {taken} box's cut leaves {intermediate_row}'s map (the intermediate door's own box over "
+                         f"its cells and edges); taking the {name} box, whose cut {intermediate_row} holds")
+                return {"name": name, "box": candidate, "plan": here, "cut": cut, "attempts": attempts}
+    raise BlendRefusal(f"{intermediate_row}'s map holds no cut of the {' or '.join(e[0] for e in candidates)} box with "
+                       f"its decoder margin ({len(attempts)} cuts tried, guard rings {GUARD_RINGS})")
+
+
+#: Blend weight below which a region gets none of the inside source: its start would be the outside source's alone.
+NO_INSIDE_WEIGHT = 1e-3
+
+
+def region_outside_refusal(region: StartRegion | None, grid: Path, intermediate_row: str, taper_km: float,
+                           row_id: str, inside_id: str, outside_id: str) -> str | None:
+    """Why a blend cannot start ``region`` (:func:`start_region` of ``grid``) from the inside source, read before
+    anything is cut or fetched: no box inside the source's map gives the region any blend weight.  None when some
+    box does, or when the mesh has no region (a uniform globe takes the whole-map box).
+
+    THE BREAKAGE THIS PREVENTS: a zoom globe whose core lies outside HRRR's grid, started ``--source hrrr-gfs`` by
+    name, was cut by the whole-map box far from its core; the door either refused on the cut's geometry (an edge of
+    HRRR's grid, saying nothing about the core) or built a "blend" whose core is GFS alone."""
+
+    if region is None:
+        return None
+    box = inscribed_box(intermediate_row, region=region, taper_km=taper_km)
+    weight = float(region_weight(np.array([[box[side] for side in SIDES]]), region, taper_km)[0])
+    if weight > NO_INSIDE_WEIGHT:
+        return None
+    bounds = {key: round(value, 2) for key, value in region.bounds().items()}
+    return (f"{row_id}: the {region.kind} of {grid} ({bounds}) lies outside {inside_id}'s map ({intermediate_row}'s "
+            f"native grid): the best box inside that map, {box}, gives it a blend weight of {weight:.3f}, so "
+            f"the start would be {outside_id} alone there. Start it from {outside_id} by name, or put the core inside "
+            f"{inside_id}'s map")
 
 
 # ---------------------------------------------------------------------------
@@ -772,7 +1098,7 @@ def _grid_geometry(path: Path) -> dict[str, np.ndarray]:
                 if name in words:
                     geometry[name] = np.asarray(words[name], dtype=np.int64)
             return geometry
-    with Dataset(str(path)) as dataset:
+    with NETCDF, Dataset(str(path)) as dataset:
         dataset.set_auto_maskandscale(False)
         geometry = {kind: _coordinates(dataset, kind) for kind in MESH_DIMS.values()}
         for name in ("cellsOnEdge", "cellsOnVertex", "bdyMaskCell"):
@@ -919,15 +1245,17 @@ class _BlendField:
 
 def _blend_classic(outside: Path, inside: Path, partial: Path, classic, copying, *, index, cell_w, cells_on_edge,
                    cells_on_vertex, lid_m, parent_geometry, cut_geometry, workers: int, changed, unchanged,
-                   only_inside, categorical, step=lambda name: None) -> dict[str, np.ndarray]:
+                   only_inside, categorical, keep_outside=frozenset(), kept_outside=None,
+                   step=lambda name: None) -> dict[str, np.ndarray]:
     """The netCDF4 route's checks, weights and per-variable decisions, with the reads and writes at the cut's
     elements only, on ``workers`` threads (see :func:`blend_inits`).  Returns the cell, edge and vertex weights."""
 
     from netCDF4 import Dataset
 
     out_table, out_records, in_table, in_records = classic
+    kept_outside = [] if kept_outside is None else kept_outside
     fields: list[_BlendField] = []
-    with Dataset(str(outside)) as parent, Dataset(str(inside)) as cut:
+    with NETCDF, Dataset(str(outside)) as parent, Dataset(str(inside)) as cut:
         parent.set_auto_maskandscale(False)
         cut.set_auto_maskandscale(False)
         for dimension, kind in MESH_DIMS.items():
@@ -969,6 +1297,9 @@ def _blend_classic(outside: Path, inside: Path, partial: Path, classic, copying,
         for name, variable in cut.variables.items():
             if name not in parent.variables:
                 only_inside.append(name)
+                continue
+            if name in keep_outside:
+                kept_outside.append(name)
                 continue
             target = parent.variables[name]
             kinds = [dim for dim in variable.dimensions if dim in MESH_DIMS]
@@ -1029,8 +1360,12 @@ def _blend_classic(outside: Path, inside: Path, partial: Path, classic, copying,
 
 def blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, parent_grid: Path,
                 cut_grid: Path, lid_m: Sequence[float] | None = None, workers: int | None = None,
-                route: str = "auto") -> dict[str, Any]:
+                route: str = "auto", keep_outside: Sequence[str] = (), water_from: str = "inside") -> dict[str, Any]:
     """Write ``out``: ``outside`` with ``w * (inside - outside)`` added on every float field the two share.
+
+    ``water_from="outside"`` then gives inland open water the outside init's water surface and leaves the ocean
+    blended (:func:`water_from_outside`, receipt ``water``); ``"outside_all"`` gives every open-water cell the
+    outside's; the door passes the row's ``blend.water_from``, default outside.
 
     ``inside`` is an init on ``cut_grid``, a cut of ``parent_grid`` (the mesh of ``outside``) whose
     ``bdyMaskCell`` marks the cut's rings.  Elements are matched by their coordinates in the two grid files.
@@ -1044,7 +1379,13 @@ def blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, pare
     threads.  The arithmetic and every decision (unchanged, categorical, non-finite refusal) are the netCDF4 route's,
     word for word, so the file is the same bytes (tests/test_blend_classic_route.py; the conus3km start compared
     whole).  Any other file (netCDF-4/HDF5, an attribute netCDF4 would act on) takes the netCDF4 route unchanged;
-    ``route="netcdf4"`` forces it."""
+    ``route="netcdf4"`` forces it.
+
+    ``keep_outside`` names fields the inside init does not change (the row's ``blend.keep_outside``): they stay the
+    outside init's on every element, listed in the receipt as ``fields_kept_outside``.  THE BREAKAGE IT CLOSES
+    (hex-t2-night, zoom 96 to 3 km over Oklahoma, 2026-12-08 06Z, convection_permitting): hrrr-gfs gave
+    the zoom core HRRR's RUC soil on Noah's layers, 6.5 K colder than the Oklahoma Mesonet under sod at 5 cm and
+    6.1 K at 10 cm (GFS 2.6 and 2.0 K), while HRRR's air removed GFS's +3 K warm start at the stations."""
 
     from netCDF4 import Dataset
 
@@ -1058,15 +1399,19 @@ def blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, pare
         copier = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blend-copy")
         copying = copier.submit(_copy_file, outside, out.with_name(out.name + ".partial"), workers)
     try:
+        if water_from not in WATER_FROM:
+            raise BlendRefusal(f"water_from is one of {', '.join(WATER_FROM)}, not {water_from!r}")
         return _blend_inits(outside, inside, out, taper_km=taper_km, parent_grid=parent_grid, cut_grid=cut_grid,
-                            lid_m=lid_m, workers=workers, classic=classic, copying=copying, started=started)
+                            lid_m=lid_m, workers=workers, classic=classic, copying=copying, started=started,
+                            keep_outside=frozenset(keep_outside or ()), water_from=water_from)
     finally:
         if copier is not None:
             copier.shutdown(wait=True)
 
 
 def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, parent_grid: Path, cut_grid: Path,
-                 lid_m: Sequence[float] | None, workers: int, classic, copying, started: float) -> dict[str, Any]:
+                 lid_m: Sequence[float] | None, workers: int, classic, copying, started: float,
+                 keep_outside: frozenset = frozenset(), water_from: str = "inside") -> dict[str, Any]:
     from netCDF4 import Dataset
 
     steps: dict[str, float] = {}
@@ -1101,10 +1446,11 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
     changed: dict[str, Any] = {}
     unchanged: list[str] = []
     only_inside: list[str] = []
+    kept_outside: list[str] = []
     categorical: list[str] = []
     if classic is None:
         shutil.copyfile(outside, partial)
-        with Dataset(str(partial), "r+") as parent, Dataset(str(inside)) as cut:
+        with NETCDF, Dataset(str(partial), "r+") as parent, Dataset(str(inside)) as cut:
             parent.set_auto_maskandscale(False)
             cut.set_auto_maskandscale(False)
             for dimension, kind in MESH_DIMS.items():
@@ -1146,6 +1492,9 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
             for name, variable in cut.variables.items():
                 if name not in parent.variables:
                     only_inside.append(name)
+                    continue
+                if name in keep_outside:
+                    kept_outside.append(name)
                     continue
                 target = parent.variables[name]
                 kinds = [dim for dim in variable.dimensions if dim in MESH_DIMS]
@@ -1202,8 +1551,16 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
                                  cells_on_edge=cells_on_edge, cells_on_vertex=cells_on_vertex, lid_m=lid_m,
                                  parent_geometry=parent_geometry, cut_geometry=cut_geometry,
                                  workers=workers, changed=changed, unchanged=unchanged,
-                                 only_inside=only_inside, categorical=categorical, step=step)
+                                 only_inside=only_inside, categorical=categorical,
+                                 keep_outside=keep_outside, kept_outside=kept_outside, step=step)
     step("fields")
+    if water_from == "inside":
+        water = {"water_from": "inside"}
+    else:
+        rings = parent_geometry.get("bdyMaskCell")
+        water = water_from_outside(outside, partial, cells_on_edge=cells_on_edge, mode=water_from,
+                                   open_boundary=None if rings is None else np.asarray(rings).reshape(-1) > 0)
+    step("water")
     os.replace(partial, out)
     full = cell_w >= 1.0
     return {
@@ -1220,6 +1577,8 @@ def _blend_inits(outside: Path, inside: Path, out: Path, *, taper_km: float, par
         "fields_switched_not_averaged": sorted(categorical),
         "fields_equal": sorted(unchanged),
         "fields_only_inside": sorted(only_inside),
+        "fields_kept_outside": sorted(kept_outside),
+        "water": water,
         "seconds": round(time.perf_counter() - started, 3),
         "step_seconds": steps,
         "route": "netcdf4" if classic is None else "classic",
@@ -1282,12 +1641,19 @@ def core_cap(spec: Mapping[str, Any]) -> tuple[tuple[float, float] | None, float
 
 
 def auto_source(table: Mapping[str, Any], centre: Sequence[float] | None, radius_km: float,
-                lead_hours: int = 0) -> tuple[str | None, str]:
+                lead_hours: int = 0, *, cycle: str | None = None,
+                boundary_cycle: str | None = None) -> tuple[str | None, str]:
     """The start a zoom globe gets when its door names none: the first blend row whose inside source's box holds
     the whole refined core (``centre``, ``radius_km``), else that row's outside (global) source.  ``(None, why)``
-    when the table has no blend row."""
+    when the table has no blend row.  With ``cycle`` (and ``boundary_cycle``, the outside half's), a row whose
+    inside source does not post that cycle, or whose outside source has not posted its own, is passed over with the
+    reason, so the automatic choice is a start that can be built."""
 
-    blends = [row for row in table["sources"] if row.get("blend") and row.get("status") != "refused"]
+    # A blend over an ensemble row needs a member the automatic start cannot choose (refs-gfs, hrrr-gefs), so it is
+    # never the automatic start.
+    members = {row["id"] for row in table["sources"] if row.get("members") is not None}
+    blends = [row for row in table["sources"] if row.get("blend") and row.get("status") != "refused"
+              and not {blend_block(row)["inside"], blend_block(row)["outside"]} & members]
     if not blends:
         return None, "the table has no blend row"
     default = blend_block(blends[0])["outside"]
@@ -1302,6 +1668,18 @@ def auto_source(table: Mapping[str, Any], centre: Sequence[float] | None, radius
         if horizon is not None and lead_hours > int(horizon):
             reasons.append(f"{row['id']}: {block['inside']} posts no forecast hour {lead_hours}")
             continue
+        if cycle is not None:
+            try:
+                from .init_sources import Cycle, admit_cycle, resolve_source
+                from .regional_door import admit_boundary_cycle
+
+                admit_cycle(resolve_source(dict(table), block["inside"], coverage="limited_area"),
+                            Cycle.parse(cycle))
+                admit_boundary_cycle(resolve_source(dict(table), block["outside"]),
+                                     Cycle.parse(boundary_cycle or cycle))
+            except Exception as error:  # a cycle either half lacks: this row cannot start the run
+                reasons.append(f"{row['id']}: {error}")
+                continue
         try:
             box = inscribed_box(intermediate, region=cap_region(centre, radius_km),
                                 taper_km=float(block["taper_km"]))
@@ -1324,6 +1702,87 @@ def _child_arguments(arguments: argparse.Namespace, **changes: Any) -> argparse.
     return argparse.Namespace(**values)
 
 
+def _declared_members(row: Mapping[str, Any]) -> str:
+    members = row["members"]
+    control = members.get("control")
+    return ((f"control is {control['number']}, " if control else "no control member is published, ")
+            + f"perturbed {members['perturbed']['first']}..{members['perturbed']['last']}")
+
+
+def _admit_member(row: Mapping[str, Any], member: int, flag: str) -> None:
+    members = row["members"]
+    control = members.get("control")
+    if control is not None and int(member) == int(control["number"]):
+        return
+    if int(members["perturbed"]["first"]) <= int(member) <= int(members["perturbed"]["last"]):
+        return
+    raise BlendRefusal(f"{flag} {member} is outside {row['id']}'s declared members ({_declared_members(row)})")
+
+
+def blend_members(row: Mapping[str, Any], inside_row: Mapping[str, Any], outside_row: Mapping[str, Any],
+                  arguments: Any, *, outside_given: bool = False) -> dict[str, int | None]:
+    """The member each half of a blend starts from (experimental): ``--member`` names the inside row's member
+    (a REFS member, ``rrfs-ens`` m001..m005), ``--outside-member`` the outside row's (a GEFS member, 0..30).
+
+    Each is admitted against its own row before any byte moves. THE BREAKAGE THIS PREVENTS: one ``--member`` read
+    by both halves would start the outside GFS as "member 3" (a row with no members) or fetch GEFS member 3 when the
+    caller meant REFS m003; and a half that needs a member and was given none would fail after the other half's whole
+    download.  With ``--outside-init`` the outside half is the caller's file, so its member is optional (named only for
+    the receipt).  ``--start-condensate companion`` needs an inside row whose intermediate declares a companion."""
+
+    inside = getattr(arguments, "member", None)
+    outside = getattr(arguments, "outside_member", None)
+    if inside is not None:
+        if inside_row.get("members") is None:
+            hint = (f"; a member of the outside row {outside_row['id']} is --outside-member"
+                    if outside_row.get("members") is not None else "")
+            raise BlendRefusal(f"{row['id']}: --member {inside} names the inside row's member, and "
+                               f"{inside_row['id']} declares no members{hint}")
+        _admit_member(inside_row, inside, "--member")
+    elif inside_row.get("members") is not None:
+        raise BlendRefusal(f"{row['id']}: the inside row {inside_row['id']} is an ensemble; pass --member "
+                           f"({_declared_members(inside_row)}) so the receipt names the state it starts from")
+    if outside is not None:
+        if outside_row.get("members") is None:
+            raise BlendRefusal(f"{row['id']}: --outside-member {outside}: the outside row {outside_row['id']} "
+                               "declares no members")
+        _admit_member(outside_row, outside, "--outside-member")
+    elif outside_row.get("members") is not None and not outside_given:
+        control = outside_row["members"].get("control")
+        if not (outside_row.get("generation") and control is not None):
+            raise BlendRefusal(f"{row['id']}: the outside row {outside_row['id']} is an ensemble; pass "
+                               f"--outside-member ({_declared_members(outside_row)})")
+    condensate = getattr(arguments, "start_condensate", None) or "source"
+    if condensate != "source":
+        from .packaged_intermediate import condensate_profile, handles
+
+        intermediate = str((inside_row.get("intermediate") or {}).get("row", ""))
+        if not handles(intermediate):
+            raise BlendRefusal(f"{row['id']}: --start-condensate {condensate}: the inside row {inside_row['id']} "
+                               "has no companion that carries cloud and precipitation")
+        try:
+            condensate_profile(dict(inside_row), condensate)
+        except Exception as error:  # IntermediateRefusal or ValueError, in the blend's words
+            raise BlendRefusal(f"{row['id']}: {error}") from None
+    return {"inside": None if inside is None else int(inside), "outside": None if outside is None else int(outside)}
+
+
+def inside_words(arguments: Any, *, prefetch: bool = False) -> list[str]:
+    """The inside half's member, condensate and fetch-cache words for the intermediate door (``--member N``) or its
+    background prefetch (``--member=N``); none when none was given, so a deterministic blend's argv is unchanged."""
+
+    words: list[tuple[str, str]] = []
+    if getattr(arguments, "member", None) is not None:
+        words.append(("--member", str(int(arguments.member))))
+    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+        words.append(("--start-condensate", str(arguments.start_condensate)))
+    if getattr(arguments, "source_cache", None) is not None:
+        words.append(("--source-cache", str(Path(arguments.source_cache).expanduser().absolute())))
+    if prefetch:
+        return [f"{flag}={value}" for flag, value in words]
+    return [item for pair in words for item in pair]
+
+
 def _capsule_of(init: Path) -> Path | None:
     """The vertical artifact the outside init was built from (its provenance's ``--capsule``)."""
 
@@ -1341,7 +1800,7 @@ def init_valid_time(init: Path) -> str | None:
 
     from netCDF4 import Dataset
 
-    with Dataset(str(init)) as dataset:
+    with NETCDF, Dataset(str(init)) as dataset:
         if "xtime" not in dataset.variables:
             return None
         raw = np.asarray(dataset.variables["xtime"][:])
@@ -1385,6 +1844,45 @@ def _staged_grib(arguments: argparse.Namespace, names: Sequence[str]) -> Path | 
     return None
 
 
+def surface_grib_path(inside_dir: Path, cycle: datetime, hour: int) -> Path:
+    """Where the blend keeps HRRR's land records (cover, canopy water, snow) for the inside half's surface carry."""
+    return Path(inside_dir) / f"hrrr-surface-{cycle:%Y%m%d%H}-f{int(hour):02d}.grib2"
+
+
+def _carry_applies(inside_row: Mapping[str, Any], arguments: argparse.Namespace) -> bool:
+    from .hrrr_surface_carry import HRRR_ROWS, _ruc_suite
+    word = getattr(arguments, "hrrr_surface", None) or os.environ.get("WOOF_HEX_HRRR_SURFACE", "carry")
+    return inside_row["id"] in HRRR_ROWS and _ruc_suite(getattr(arguments, "physics_suite", None)) and word == "carry"
+
+
+def prefetch_inside_timed(inside_dir: Path, intermediate: str, cycle: datetime, hour: int, workers: int,
+                          arguments: argparse.Namespace, inside_row: Mapping[str, Any]) -> dict[str, Any]:
+    """The inside half's downloads, run on their own thread from the decode stage's first second, beside the outside
+    half's fetch and decode and beside the door's mesh and static: the source's files for the start (and the hour the
+    decoder series pairs with it), and on an RUC suite HRRR's land records for the surface carry.
+
+    THE COST THIS REMOVES (hex-t2-night proof, 8 Dec 2026 06Z zoom on test host): the 106.7 s HRRR prefetch ran only
+    after the 80.5 s GFS fetch and decode, so the decode stage took 187 s against the GFS start's 59 s."""
+
+    started = time.perf_counter()
+    try:
+        got = _prefetch_inside(inside_dir, intermediate, cycle, hour, workers, arguments)
+    except Exception as error:  # the full stage fetches again and decides there
+        _log(f"the {inside_row['id']} prefetch failed ({error}); the init stage fetches it again")
+        got = {"failed": f"{type(error).__name__}: {error}"}
+    if _carry_applies(inside_row, arguments):
+        from .hrrr_surface_carry import fetch_records
+        began = time.perf_counter()
+        try:
+            path = fetch_records(cycle.strftime("%Y%m%d%H"), int(hour), surface_grib_path(inside_dir, cycle, hour))
+            got["surface_grib"] = {"path": str(path), "bytes": path.stat().st_size,
+                                   "seconds": round(time.perf_counter() - began, 3)}
+        except Exception as error:  # the carry fetches again, and says so if it cannot
+            got["surface_grib"] = {"failed": f"{type(error).__name__}: {error}"}
+    got["wall_seconds"] = round(time.perf_counter() - started, 3)
+    return got
+
+
 def _prefetch_inside(inside_dir: Path, intermediate: str, cycle: datetime, hour: int, workers: int,
                      arguments: argparse.Namespace) -> dict[str, Any]:
     """The inside source's files for the start hour, fetched while the mesh is built (the intermediate door's
@@ -1400,7 +1898,7 @@ def _prefetch_inside(inside_dir: Path, intermediate: str, cycle: datetime, hour:
         started = time.perf_counter()
         grib = inside_dir / "grib"
         rc = _prefetch_source([intermediate, str(grib), cycle.strftime("%Y-%m-%dT%H"),
-                               str(inside_dir), str(workers), str(hour)])
+                               str(inside_dir), str(workers), str(hour), *inside_words(arguments, prefetch=True)])
         if rc:
             raise BlendRefusal(f"{intermediate} prefetch exited {rc}")
         return {"grib_dir": str(grib), "staged": False, "seconds": round(time.perf_counter()-started, 3)}
@@ -1417,6 +1915,61 @@ def _prefetch_inside(inside_dir: Path, intermediate: str, cycle: datetime, hour:
     return {"grib_dirs": roots, "staged": False, "seconds": round(time.perf_counter() - started, 3)}
 
 
+def physics_words(arguments: Any) -> list[str]:
+    """The run's physics for the inside half's init: the words the outside half's init takes, so both halves carry the
+    same species and soil levels.
+
+    THE BREAKAGE THIS PREVENTS (read 19 Dec 2026): the inside init took the suite without the run's single scheme
+    choices (``--physics config_microp_scheme=mp_nssl2m``), so a blend ordered with a picked microphysics held the
+    outside source's own values of that scheme's species over the inside source's region."""
+
+    words: list[str] = []
+    for name in ("physics_suite", "physics_profile"):
+        if getattr(arguments, name, None):
+            words += ["--" + name.replace("_", "-"), getattr(arguments, name)]
+    for override in getattr(arguments, "physics", None) or ():
+        words += ["--physics", str(override)]
+    return words
+
+
+#: What the inside half's land may start from (--hrrr-surface, WOOF_HEX_HRRR_SURFACE): hrrr_surface_carry.door_carry.
+SURFACE_WORDS = ("carry", "table", "rrfs")
+
+
+def check_halves(arguments: Any, table: Mapping[str, Any], inside_row: Mapping[str, Any], outside_row: Mapping[str, Any],
+                 outside_args: Any, source_cycle: Any, lead: int, inside_member: int | None, *, building: bool) -> None:
+    """Everything either half of a blend can refuse without moving a byte, before either half fetches.
+
+    The two halves run side by side, so a refusal one of them made of its own options came after the other had begun
+    its download, and the init stage's came after both.  THE BREAKAGE THIS PREVENTS: init_sources.check_init_options
+    names the two starts that fetched GFS and HRRR whole before they were refused.
+
+    ``outside_args``: the outside half's own command, None when its init is given (--outside-init)."""
+
+    from .init_sources import InitSourceRefusal, check_before_fetch, check_init_options, template_context
+    from .packaged_intermediate import engine_minimum_refusal, handles
+
+    intermediate = str(inside_row["intermediate"]["row"])
+    too_old = engine_minimum_refusal(dict(inside_row))
+    if too_old:
+        raise BlendRefusal(too_old)
+    # The inside source's posted leads; a native projected row is decoded with the hour after the start too.
+    leads = [lead] if handles(intermediate) else [lead, lead + 1]
+    for number, hour in enumerate(leads):
+        try:
+            template_context(source_cycle, dict(inside_row), inside_member, hour)
+        except InitSourceRefusal as error:
+            why = f" (a start at lead {lead} is decoded with the hour after it)" if number else ""
+            raise BlendRefusal(f"the inside half cannot start there: {error}{why}") from None
+    word = getattr(arguments, "hrrr_surface", None) or os.environ.get("WOOF_HEX_HRRR_SURFACE") or "carry"
+    if word not in SURFACE_WORDS:
+        raise BlendRefusal(f"WOOF_HEX_HRRR_SURFACE={word!r} is not one of {', '.join(SURFACE_WORDS)}")
+    check_init_options(arguments, table, building=building, vertical=outside_args is not None)
+    if outside_args is not None:
+        # A copy: the outside half makes these checks again in its own command, and records what it settled.
+        check_before_fetch(_child_arguments(outside_args), table, outside_row)
+
+
 def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapping[str, Any]) -> int:
     """``init-source`` for a blend row: the outside row's init on the whole mesh, the inside row's on a cut of it,
     blended.  Honours ``--stop-after acquire|decode`` and ``--from-decoded`` the way every row does."""
@@ -1431,13 +1984,14 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
     fallback = getattr(arguments, "blend_fallback", None) or "refuse"
     if fallback not in FALLBACKS:
         raise BlendRefusal(f"--blend-fallback {fallback!r} is not one of {FALLBACKS}")
-    if getattr(arguments, "member", None) is not None:
-        raise BlendRefusal(f"{row['id']} is a deterministic start; --member names an ensemble row's member")
     if getattr(arguments, "case_template", None) is not None:
         raise BlendRefusal(f"{row['id']}: --case-template orders a single row's init; order the blended init.nc")
     source_cycle = Cycle.parse(arguments.cycle)
     lead = int(getattr(arguments, "lead_hours", 0) or 0)
     admit_cycle(inside_row, source_cycle)
+    members = blend_members(row, inside_row, outside_row, arguments,
+                            outside_given=getattr(arguments, "outside_init", None) is not None)
+    condensate = getattr(arguments, "start_condensate", None) or "source"
     valid = source_cycle.when + timedelta(hours=lead)
     given_outside = given_outside_init(getattr(arguments, "outside_init", None), valid)
     if given_outside is None:
@@ -1448,26 +2002,48 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
         if outside_lead < 0:
             raise BlendRefusal(f"{outside_row['id']} outside cycle {outside_cycle.start_time} is later than the start")
         from .init_sources import template_context
-        template_context(outside_cycle, outside_row, None, outside_lead)
+        template_context(outside_cycle, outside_row, members["outside"], outside_lead)
     else:
         # The outside half is the limited-area mesh's own init (its producer also wrote the boundaries from the
         # outside source); its cycle is that producer's, recorded in its provenance, not fetched here.
         outside_cycle, outside_lead = source_cycle, None
+    grid = Path(getattr(arguments, "grid", None) or "").expanduser().absolute()
+    if fallback != "outside" and grid.is_file():
+        # Named by the caller: a region the inside source cannot reach is refused before the outside half is built.
+        refusal = region_outside_refusal(start_region(grid, getattr(arguments, "blend_core", None)), grid,
+                                         intermediate, float(block["taper_km"]), row["id"], inside_row["id"],
+                                         outside_row["id"])
+        if refusal:
+            raise BlendRefusal(refusal)
     out_dir = arguments.out_dir.expanduser().absolute()
-    out_dir.mkdir(parents=True, exist_ok=True)
     outside_dir, inside_dir = out_dir / "outside", out_dir / "inside"
+    decoding = arguments.stop_after in ("acquire", "decode")
+    if given_outside is not None and Path(given_outside["path"]).resolve() == (out_dir / "init.nc").resolve():
+        raise BlendRefusal(f"--outside-init {given_outside['path']} is the blend's own output; give another --out-dir")
+    # The outside child starts from the outside row's own member (--outside-member); the inside member and its
+    # companion words are the inside half's.
+    outside_args = None if given_outside is not None else _child_arguments(
+        arguments, source=outside_row["id"], out_dir=outside_dir, cycle=outside_cycle.when.strftime("%Y-%m-%dT%H"),
+        lead_hours=outside_lead, blend_fallback=None, boundary_cycle=None, outside_init=None,
+        member=members["outside"], outside_member=None, start_condensate=None, source_cache=None)
+    check_halves(arguments, table, inside_row, outside_row, outside_args, source_cycle, lead, members["inside"],
+                 building=not decoding)
+    out_dir.mkdir(parents=True, exist_ok=True)
     inside_dir.mkdir(parents=True, exist_ok=True)
     receipt_path = out_dir / "init-source-receipt.json"
+    member_block = None if members == {"inside": None, "outside": None} else members
     prior = {}
     if getattr(arguments, "from_decoded", False) and receipt_path.is_file():
         prior = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if prior.get("source") != row["id"] or prior.get("cycle") != source_cycle.start_time:
+        # The member is part of the request: a decode of member 1 taken as member 3's start is the breakage.
+        if (prior.get("source") != row["id"] or prior.get("cycle") != source_cycle.start_time
+                or prior.get("member") != member_block):
             raise BlendRefusal(f"{receipt_path} was written for another request; --from-decoded reads only its own")
     receipt: dict[str, Any] = {
         "schema": "gpuwm-hex.init-source-receipt/v1", "blend_schema": BLEND_SCHEMA,
         "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "table": {"path": table["_path"], "sha256": table["_sha256"]},
-        "source": row["id"], "member": None, "cycle": source_cycle.start_time,
+        "source": row["id"], "member": member_block, "cycle": source_cycle.start_time,
         "source_cycle": source_cycle.start_time, "lead_hours": lead,
         "valid_time": valid.strftime("%Y-%m-%d_%H:%M:%S"), "row": dict(row),
         "run_switches": table["run_switches"],
@@ -1481,6 +2057,8 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
     }
     if given_outside is not None:
         receipt["blend"]["outside_init_given"] = given_outside
+    if condensate != "source":
+        receipt["blend"]["start_condensate"] = condensate
     stages: dict[str, float] = dict(prior.get("stage_seconds") or {})
     if prior.get("blend", {}).get("prefetch"):
         receipt["blend"]["prefetch"] = prior["blend"]["prefetch"]
@@ -1493,17 +2071,28 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
 
     # 1. the outside row, every stage of it, through its own door -- or, on a limited-area mesh, the init its
     #    producer already made with the boundaries (--outside-init).
-    t0 = time.time()
-    if given_outside is None:
-        outside_args = _child_arguments(arguments, source=outside_row["id"], out_dir=outside_dir,
-                                        cycle=outside_cycle.when.strftime("%Y-%m-%dT%H"), lead_hours=outside_lead,
-                                        blend_fallback=None, boundary_cycle=None, outside_init=None)
-        rc = run_init_source_command(outside_args)
-        stages["outside" if arguments.stop_after not in ("acquire", "decode") else "outside_decode"] = \
-            round(time.time() - t0, 3)
+    prefetching = None
+    if decoding:
+        # The inside source's files need no mesh either: they come down from the stage's first second, beside the
+        # outside half's fetch and decode and beside the door's mesh and static.
+        prefetching = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blend-inside-prefetch")
+        prefetched = prefetching.submit(prefetch_inside_timed, inside_dir, intermediate,
+                                        source_cycle.when.replace(tzinfo=None), lead, int(arguments.jobs or 8),
+                                        arguments, inside_row)
+    outside_state: dict[str, Any] = {}
+    outside_pool = None
+    template = inside_dir / "outside-prepared.nc"
+
+    def finish_outside() -> int:
+        """Wait for the outside half (once), record it; its exit code."""
+        if "rc" in outside_state:
+            return outside_state["rc"]
+        future = outside_state.get("future")
+        rc, seconds = future.result() if future is not None else outside_state["ran"]
+        stages["outside" if not decoding else "outside_decode"] = seconds
+        outside_state["rc"] = rc
         if rc != 0:
             receipt["failed"] = f"the outside row {outside_row['id']} exited {rc}"
-            write_receipt()
             return rc
         outside_receipt = json.loads((outside_dir / "init-source-receipt.json").read_text(encoding="utf-8"))
         receipt["outside"] = {key: outside_receipt.get(key) for key in
@@ -1511,37 +2100,89 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
                                "effective_first_guess")}
         receipt["first_guess"] = {"outside": outside_receipt.get("effective_first_guess",
                                                                  outside_row["first_guess"])}
+        return rc
+
+    if given_outside is None:
+        def run_outside() -> tuple[int, float]:
+            began = time.time()
+            return run_init_source_command(outside_args), round(time.time() - began, 3)
+
+        if decoding:
+            outside_state["ran"] = run_outside()
+        else:
+            # The outside half runs beside the inside half's plan, cut, intermediate and init (they need only the
+            # mesh until the inside init's template, which a producer suite publishes from the outside's prepare
+            # stage: PREPARED_TEMPLATE_ENV).  THE COST THIS REMOVES (hex-t2-night proof): outside 18.7 s, then plan
+            # 2.7, cut 6.0, intermediate 38.8 and inside init 24.6 s, one after the other.
+            from .mpasphys.rrfs.cold_start_rrfs import PREPARED_TEMPLATE_ENV
+            for stale in (template, template.with_name(template.name + ".ready")):
+                stale.unlink(missing_ok=True)
+            os.environ[PREPARED_TEMPLATE_ENV] = str(template)
+            outside_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blend-outside")
+            outside_state["future"] = outside_pool.submit(run_outside)
+        receipt["blend"]["outside_beside_inside"] = not decoding
     else:
         receipt["outside"] = {"given": given_outside}
         receipt["first_guess"] = {"outside": "given"}
-    if arguments.stop_after in ("acquire", "decode"):
-        # The inside source's files need no mesh either: they come down beside the mesh and static.
+        outside_state["rc"] = 0
+    if decoding:
+        rc = finish_outside()
         t0 = time.time()
-        try:
-            receipt["blend"]["prefetch"] = _prefetch_inside(
-                inside_dir, intermediate, source_cycle.when.replace(tzinfo=None), lead, int(arguments.jobs or 8),
-                arguments)
-        except Exception as error:  # the full stage fetches again and decides there
-            receipt["blend"]["prefetch"] = {"failed": f"{type(error).__name__}: {error}"}
-            _log(f"the {inside_row['id']} prefetch failed ({error}); the init stage fetches it again")
-        stages["inside_prefetch"] = round(time.time() - t0, 3)
+        receipt["blend"]["prefetch"] = prefetched.result()
+        prefetching.shutdown(wait=True)
+        stages["inside_prefetch"] = receipt["blend"]["prefetch"].get("wall_seconds", 0.0)
+        stages["inside_prefetch_after_outside"] = round(time.time() - t0, 3)
         write_receipt()
-        return 0
+        return rc
 
     outside_init = Path(given_outside["path"]) if given_outside else outside_dir / "init.nc"
     init = out_dir / "init.nc"
-    if given_outside and outside_init.resolve() == init.resolve():
-        raise BlendRefusal(f"--outside-init {outside_init} is the blend's own output; give another --out-dir")
-    # The zoom door discovers producer drag beside its final init. Keep that contract when the
-    # whole-mesh producer ran in the outside subdirectory, or hrrrv5 loses its GSL statistics.
-    drag = outside_dir / "ugwp_oro_data.nc"
-    if drag.is_file():
-        shutil.copyfile(drag, out_dir / drag.name)
-        receipt["drag"] = {"path": str(out_dir / drag.name), "source": str(drag)}
+
+    def copy_drag() -> None:
+        # The zoom door discovers producer drag beside its final init. Keep that contract when the
+        # whole-mesh producer ran in the outside subdirectory, or hrrrv5 loses its GSL statistics.
+        # A given outside init carries its producer's drag beside it the same way. THE BREAKAGE THIS CLOSES: with
+        # --outside-init only the self-built outside's drag was copied, so a zoom globe whose members share one outside
+        # init (one GFS init for every REFS member of a cycle) started hrrrv5 without its GSL statistics.
+        drag = (outside_init.parent if given_outside else outside_dir) / "ugwp_oro_data.nc"
+        target = out_dir / drag.name
+        if "drag" in receipt or not drag.is_file() or drag.resolve() == target.resolve():
+            return
+        if given_outside:
+            # The caller's file, possibly shared by every member: a link where the file system allows one.
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            try:
+                os.link(drag, target)
+            except OSError:
+                shutil.copyfile(drag, target)
+        else:
+            shutil.copyfile(drag, target)
+        receipt["drag"] = {"path": str(target), "source": str(drag)}
+
+    def outside_ready() -> None:
+        """The outside half finished and well; its producer drag beside the final init."""
+        if finish_outside() != 0:
+            raise BlendRefusal(receipt["failed"])
+        copy_drag()
+
+    # The inside half hears of the outside only while the outside runs beside it (a given outside init is whole).
+    beside = ({"outside": OutsideHalf(ready=outside_ready, future=outside_state["future"], template=template)}
+              if outside_state.get("future") is not None else {})
     try:
-        result = _build_inside_and_blend(arguments, row, block, inside_row, intermediate, source_cycle, lead,
-                                         valid, outside_init, inside_dir, init, receipt, stages)
+        try:
+            result = _build_inside_and_blend(arguments, row, block, inside_row, intermediate, source_cycle, lead,
+                                             valid, outside_init, inside_dir, init, receipt, stages, **beside)
+        finally:
+            if outside_pool is not None:
+                from .mpasphys.rrfs.cold_start_rrfs import PREPARED_TEMPLATE_ENV
+                outside_pool.shutdown(wait=True)
+                os.environ.pop(PREPARED_TEMPLATE_ENV, None)
     except Exception as error:
+        if finish_outside() != 0:
+            write_receipt()
+            return outside_state["rc"]
+        copy_drag()
         receipt["failed"] = f"{type(error).__name__}: {error}"
         if fallback != "outside":
             write_receipt()
@@ -1560,17 +2201,11 @@ def run_blend(arguments: argparse.Namespace, table: Mapping[str, Any], row: Mapp
         receipt["init"] = {"path": str(init), "provenance": str(init.with_name(init.name + ".provenance.json"))}
         write_receipt()
         return 0
+    # A given outside init (no outside half beside the inside) still carries its producer drag to the final init.
+    copy_drag()
+    carried = result.pop("hrrr_surface", None)
     receipt["blend"].update(result)
     receipt["init"] = {"path": str(init), "provenance": str(init.with_name(init.name + ".provenance.json"))}
-    # HRRR's live land beside its soil (land-start, 21 Nov 2026): cover, canopy water, and snow water with its depth as
-    # one pair, on RUC suites, inside HRRR's grid; the start says which land it used (LAND SOURCE line, receipt).
-    # THE BREAKAGE: 16 Jan 2024 12Z gdaq, no RRFS land: the init's snow depth (water at 200 kg m-3, half HRRR's) put
-    # 2 m temperature +2.2 K over Iowa's snow within the first hour, where HRRR held -0.9 K.  Word
-    # WOOF_HEX_HRRR_SURFACE: carry (unset), table (the init's own land), rrfs (RRFS's whole land state; a failure stops).
-    from .hrrr_surface_carry import door_carry
-    carried = door_carry(init, row_id=inside_row["id"], suite=getattr(arguments, "physics_suite", None),
-                         cycle=source_cycle.when.strftime("%Y%m%d%H"), lead=int(lead),
-                         word=getattr(arguments, "hrrr_surface", None) or os.environ.get("WOOF_HEX_HRRR_SURFACE", "carry"))
     if carried is not None:
         receipt["hrrr_surface"] = carried
         receipt["land_source"] = carried.get("land_source", carried.get("word"))
@@ -1620,17 +2255,80 @@ def same_cut(done: Mapping[str, Any], parent: Path, out: Path) -> dict[str, Any]
     return row
 
 
+@dataclass
+class OutsideHalf:
+    """The outside half as the inside half sees it while both run: ``ready()`` waits for it (and raises when it
+    failed); ``future`` is the running outside init (None when it already ran or was given); ``template`` is where a
+    producer suite publishes its prepared vertical template before its case 7 (cold_start_rrfs.publish_prepared)."""
+
+    ready: Any
+    future: Any = None
+    template: Path | None = None
+
+    def prepared_template(self, poll_seconds: float = 0.2) -> Path | None:
+        """The prepared template once published, or None once the outside init has ended without publishing one."""
+        if self.future is None or self.template is None:
+            return None
+        marker = self.template.with_name(self.template.name + ".ready")
+        while not marker.is_file():
+            if self.future.done():
+                return self.template if marker.is_file() else None
+            time.sleep(poll_seconds)
+        return self.template
+
+
+def _recover_fitted_cut(grid: Path, decoder_grid: Path, taken: Mapping[str, Any],
+                        region: StartRegion, taper_km: float, engine):
+    """Recover a redundant corner cut only within the selected HRRR interpolation grid."""
+    from .cull_door import cull_one
+    from .hrrr_intermediate import _mesh_point_degrees, cells_outside, source_row, target_from_mesh
+
+    score = _plan_weight(taken["plan"], region, taper_km)
+    if score >= 1.0:
+        return None
+    guard = taken["attempts"][-1]["guard_rings"]
+    wider = plan_cut(grid, taken["box"], guard_rings=guard, recover_corners=True)
+    if _plan_weight(wider, region, taper_km) <= score:
+        return None
+
+    # The intermediate's longitude origin depends on the centroid of
+    # all cut cells and edges. Moving it would change even the columns
+    # at full weight far from this corner. Keep the original lattice.
+    target, _ = target_from_mesh(decoder_grid, source_row("hrrr"))
+    region_path = decoder_grid.with_name("expanded-region.json")
+    cut_grid = decoder_grid.with_name("expanded.grid.nc")
+    region_path.write_text(json.dumps(wider["region"], indent=2) + "\n", encoding="utf-8")
+    cut = cull_one(engine, grid, region_path, cut_grid, clobber=True)
+    if any(cells_outside(target, *_mesh_point_degrees(cut_grid, kind)) for kind in ("Cell", "Edge")):
+        return None
+    return cut, wider, region_path, cut_grid
+
+
 def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, source_cycle, lead, valid,
-                            outside_init: Path, inside_dir: Path, init: Path, receipt, stages) -> dict[str, Any]:
+                            outside_init: Path, inside_dir: Path, init: Path, receipt, stages,
+                            outside: OutsideHalf | None = None) -> dict[str, Any]:
     from .cull_door import carry_lineage, cull_one, resolve_mesh_engine
+
+    if outside is None:
+        outside = OutsideHalf(ready=lambda: None)
+
+    def wait_outside(name: str) -> None:
+        began = time.time()
+        outside.ready()
+        stages[name] = round(time.time() - began, 3)
 
     result: dict[str, Any] = {}
     grid = Path(arguments.grid).expanduser().absolute()
-    static = Path(arguments.static).expanduser().absolute()
+    # Read by a suite with no producer only (cut_templates); a producer suite may be given none.
+    static = Path(arguments.static).expanduser().absolute() if getattr(arguments, "static", None) else None
     # 2. the box the inside source covers about the region this start is for, and the cut that keeps its rings
     #    inside it.
     t0 = time.time()
     region = start_region(grid, getattr(arguments, "blend_core", None))
+    refusal = region_outside_refusal(region, grid, intermediate, float(block["taper_km"]), row["id"],
+                                     inside_row["id"], block["outside"])
+    if refusal:
+        raise BlendRefusal(refusal)
     box, plan, choice = choose_cut(grid, intermediate, region, float(block["taper_km"]))
     result["region"] = None if region is None else {**region.describe(), "choice": choice}
     region_path = inside_dir / "cut-region.json"
@@ -1642,41 +2340,67 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
     from .physics_default import init_producer
     suite = getattr(arguments, "physics_suite", None)
     producer = init_producer(suite) if suite else None
-    capsule = outside_init if producer else _capsule_of(outside_init)
-    if capsule is None:
-        capsule = outside_init
-        _log(f"the outside init names no vertical artifact on disk; the cut takes its vertical grid from {capsule}")
     engine = resolve_mesh_engine(None)
     cut_grid, cut_static, cut_vertical = (inside_dir / "cut.grid.nc", inside_dir / "cut.static.nc",
                                           inside_dir / "cut.vertical.nc")
-    attempts = []
-    for guard in (1, 3, 5, 7):
-        if guard != 1:
-            plan = plan_cut(grid, box, guard_rings=guard)
-            region_path.write_text(json.dumps(plan["region"], indent=2) + "\n", encoding="utf-8")
-        cut = cull_one(engine, grid, region_path, cut_grid, clobber=True)
-        fits = decoder_box_fits(cut_grid, intermediate)
-        attempts.append({"guard_rings": guard, "decoder_box_fits": fits, "seconds": cut.get("seconds"),
-                         "bytes": cut_grid.stat().st_size})
-        if fits:
-            break
-    else:
-        raise BlendRefusal(f"{inside_row['id']}'s cut and decoder margin do not fit inside its source map")
+    taken = cut_for_source(grid, box, plan, choice, intermediate, region_path, cut_grid,
+                           lambda path: cull_one(engine, grid, path, cut_grid, clobber=True), region=region,
+                           taper_km=float(block["taper_km"]))
+    cut, plan = taken["cut"], taken["plan"]
+    decoder_grid = cut_grid
+    if intermediate == "hrrr" and taken["name"] == "fitted" and region is not None:
+        expanded = _recover_fitted_cut(grid, decoder_grid, taken, region, float(block["taper_km"]), engine)
+        if expanded is not None:
+            cut, plan, region_path, cut_grid = expanded
+            result["decoder_cut_plan"] = taken["plan"]
+            _log(f"recovered redundant corner trim on the fitted cut, retaining {decoder_grid} for interpolation")
+    if choice is not None:
+        choice["taken"] = taken["name"]
+        if "boxes" in choice:
+            choice["boxes"][taken["name"]] = taken["box"]
     result["cut_plan"] = plan
-    result["cut_attempts"] = attempts
+    result["cut_attempts"] = taken["attempts"]
     cuts = {"grid": cut}
     cuts["grid"]["lineage"] = carry_lineage(grid, cut_grid, drives_boundaries=False)
-    static_parent = outside_init if producer else static
-    cuts["static"] = cull_one(engine, static_parent, region_path, cut_static, clobber=True, provenance_grid=cut_grid,
-                              mark_parent=grid)
-    cuts["vertical"] = same_cut(cuts["static"], capsule, cut_vertical) or cull_one(
-        engine, capsule, region_path, cut_vertical, clobber=True, provenance_grid=cut_grid, mark_parent=grid)
-    result["cut"] = {name: {key: value for key, value in item.items() if key in ("out", "seconds", "receipt",
-                                                                                 "same_cut_as")}
-                     for name, item in cuts.items()}
-    result["cut"]["vertical_parent"] = str(capsule)
-    stages["inside_cut"] = round(time.time() - t0, 3)
-    # 4. the inside source on the cut: its intermediate, then its init with the cut's vertical grid.
+    stages["inside_cut_grid"] = round(time.time() - t0, 3)
+
+    def cut_templates() -> None:
+        """The cut's static and vertical grid: a producer suite's from the outside's prepared template (or its init),
+        any other suite's static from the mesh's and its vertical grid from the outside init's artifact."""
+        began = time.time()
+        if producer:
+            capsule = outside.prepared_template()
+            stages["inside_template_wait"] = round(time.time() - began, 3)
+            if capsule is None:
+                wait_outside("inside_template_wait")
+                capsule = outside_init
+        else:
+            cuts["static"] = cull_one(engine, static, region_path, cut_static, clobber=True,
+                                      provenance_grid=cut_grid, mark_parent=grid)
+            wait_outside("inside_template_wait")
+            capsule = _capsule_of(outside_init)
+            if capsule is None:
+                capsule = outside_init
+                _log(f"the outside init names no vertical artifact on disk; the cut takes its vertical grid from "
+                     f"{capsule}")
+        t1 = time.time()
+        if producer:
+            cuts["static"] = cull_one(engine, capsule, region_path, cut_static, clobber=True,
+                                      provenance_grid=cut_grid, mark_parent=grid)
+        cuts["vertical"] = same_cut(cuts["static"], capsule, cut_vertical) or cull_one(
+            engine, capsule, region_path, cut_vertical, clobber=True, provenance_grid=cut_grid, mark_parent=grid)
+        result["cut"] = {name: {key: value for key, value in item.items() if key in ("out", "seconds", "receipt",
+                                                                                     "same_cut_as")}
+                         for name, item in cuts.items()}
+        result["cut"]["vertical_parent"] = str(capsule)
+        stages["inside_cut"] = round(stages["inside_cut_grid"] + time.time() - t1, 3)
+
+    # 4. the inside source on the cut: its intermediate, then its init with the cut's vertical grid.  The cut's
+    #    templates are made beside the intermediate: a producer suite's template is published while the intermediate
+    #    runs (THE COST THIS REMOVES: test host, the template cut of 6-14 s ran after the intermediate, with the template
+    #    already waiting).
+    templating = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blend-template")
+    templated = templating.submit(cut_templates)
     t0 = time.time()
     met_dir = inside_dir / "met"
     prefetch = (receipt["blend"].get("prefetch") or {})
@@ -1694,15 +2418,29 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
                 if path.is_file() and not (grib_dir / path.name).exists():
                     os.link(path, grib_dir / path.name)
     # The decoder series takes two contiguous hours; the init reads the start hour's file.
-    argv = ["intermediate", "--source", intermediate, "--grid", cut_grid, "--grib-dir", grib_dir,
+    argv = ["intermediate", "--source", intermediate, "--grid", decoder_grid, "--grib-dir", grib_dir,
             "--cycle", source_cycle.when.strftime("%Y-%m-%dT%H"), "--hours", inside_hours(intermediate, lead),
             "--out-dir", met_dir,
-            "--workers", str(min(13, int(getattr(arguments, "jobs", None) or 8)))]
+            "--workers", str(max(int(getattr(arguments, "jobs", None) or 8), os.cpu_count() or 1))]
+    if inside_hours(intermediate, lead) != str(lead):
+        # The decoder series pairs the start hour with the next; only the start hour is regridded and written.
+        argv += ["--write-hours", str(lead)]
     if getattr(arguments, "physics_suite", None):
         argv += ["--physics-suite", arguments.physics_suite]
-    if _cli(argv) != 0:
+    argv += inside_words(arguments)
+    try:
+        refused = _cli(argv) != 0
+    except BaseException:
+        templating.shutdown(wait=True)
+        raise
+    if refused:
+        templating.shutdown(wait=True)
         raise BlendRefusal(f"the intermediate door refused {inside_row['id']} over the cut ({met_dir})")
     stages["inside_intermediate"] = round(time.time() - t0, 3)
+    t0 = time.time()
+    templated.result()
+    templating.shutdown(wait=True)
+    stages["inside_template_after_intermediate"] = round(time.time() - t0, 3)
     t0 = time.time()
     intermediate_receipt = json.loads((met_dir / "intermediate-receipt.json").read_text(encoding="utf-8"))
     stamp = valid.strftime("%Y-%m-%d_%H")
@@ -1731,9 +2469,7 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
             "--frac-seaice", switches["frac_seaice"],
             "--tsk-seaice-threshold", repr(float(switches["tsk_seaice_threshold"])),
             "--oned-underflow", switches["oned_underflow"]]
-    for name in ("physics_suite", "physics_profile"):
-        if getattr(arguments, name, None):
-            argv += ["--" + name.replace("_", "-"), getattr(arguments, name)]
+    argv += physics_words(arguments)
     if producer:
         from .mpasphys.rrfs.cold_start_rrfs import init_on_template
         result["inside_producer"] = init_on_template(
@@ -1745,7 +2481,29 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
             raise BlendRefusal(f"the init door refused {inside_row['id']} on the cut ({inside_init})")
         result["inside_init_argv"] = [str(a) for a in argv]
     stages["inside_init"] = round(time.time() - t0, 3)
-    # 5. the blend.
+    # HRRR's live land beside its soil (land-start, 21 Nov 2026): cover, canopy water, and snow water with its depth as
+    # one pair, on RUC suites; the start says which land it used (LAND SOURCE line, receipt).  THE BREAKAGE: 16 Jan
+    # 2024 12Z gdaq, no RRFS land: the init's snow depth (water at 200 kg m-3, half HRRR's) put 2 m temperature +2.2 K
+    # over Iowa's snow within the first hour, where HRRR held -0.9 K.  Word WOOF_HEX_HRRR_SURFACE: carry (unset),
+    # table (the init's own land), rrfs (RRFS's whole land state; a failure stops).
+    # It goes on the INSIDE half, before the blend, so it takes the start's weights like every other field.  THE
+    # BREAKAGE THIS PREVENTS (zoom globe hrrrv5, HRRR 2026-12-08 06Z inside GFS): carried onto the blended init, it
+    # wrote HRRR's cover, canopy water and snow on all 98,285 land cells inside HRRR's grid, the 70,852-cell GFS-alone
+    # part and the 300 km taper included, under GFS's air and soil.
+    t0 = time.time()
+    from .hrrr_surface_carry import door_carry
+    prefetched_grib = ((receipt["blend"].get("prefetch") or {}).get("surface_grib") or {}).get("path")
+    carried = door_carry(inside_init, row_id=inside_row["id"], suite=suite,
+                         cycle=source_cycle.when.strftime("%Y%m%d%H"), lead=int(lead),
+                         word=getattr(arguments, "hrrr_surface", None) or os.environ.get("WOOF_HEX_HRRR_SURFACE", "carry"),
+                         grib=Path(prefetched_grib) if prefetched_grib else None)
+    if carried is not None:
+        if carried.get("land_source"):
+            carried["land_source"] += " (the blend's inside half; it takes the start's weights)"
+        result["hrrr_surface"] = carried
+        stages["inside_carry"] = round(time.time() - t0, 3)
+    # 5. the blend, once the outside half has ended.
+    wait_outside("outside_wait")
     t0 = time.time()
     provenance = outside_init.with_name(outside_init.name + ".provenance.json")
     # The inside init's digest (for the provenance below) is read on its own thread while the blend runs.
@@ -1757,7 +2515,9 @@ def _build_inside_and_blend(arguments, row, block, inside_row, intermediate, sou
             inside_described = digests.submit(_described, inside_init)
         weights = blend_inits(outside_init, inside_init, init, taper_km=float(block["taper_km"]), parent_grid=grid,
                               cut_grid=cut_grid, lid_m=block.get("lid_taper_m"),
-                              workers=getattr(arguments, "jobs", None))
+                              workers=max(int(getattr(arguments, "jobs", None) or 8), os.cpu_count() or 1),
+                              keep_outside=block.get("keep_outside") or (),
+                              water_from=block.get("water_from", "outside"))
     finally:
         digests.shutdown(wait=True)
     cell_w = weights.pop("_cell_weights")

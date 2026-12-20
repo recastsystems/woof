@@ -542,3 +542,41 @@ def test_a_preparation_whose_resident_set_did_not_grow_keeps_the_last_estimate(m
     resident._R.prep_host_bytes = 8 * GiB   # priced with the 1.25 margin: 10 GiB plus the 2 GiB reserve
     assert not resident.preparation_host_gate(available=11 * GiB, rss=1)['admitted']
     assert resident.preparation_host_gate(available=13 * GiB, rss=1)['admitted']
+
+
+def _netcdf_lock_held_by_caller():
+    """Whether the calling thread holds the process-wide netCDF lock (another thread cannot take it)."""
+    import threading
+    from woof.hex.netcdf_lock import NETCDF
+    taken = []
+
+    def probe():
+        ok = NETCDF.acquire(blocking=False)
+        taken.append(ok)
+        if ok:
+            NETCDF.release()
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    return not taken[0]
+
+
+def test_the_tracker_frame_is_written_under_the_netcdf_lock(tmp_path, monkeypatch):
+    """The forecast's tracker frame holds the process-wide netCDF lock (woof.hex.netcdf_lock); the preparation's side,
+    and the segment's close, are pinned in tests/test_netcdf_lock_threads.py."""
+    import netCDF4
+    from woof.hex.mpasphys import moving_v842
+    held = []
+
+    class Stop(Exception):
+        pass
+
+    def dataset(*args, **kwargs):
+        held.append(_netcdf_lock_held_by_caller())
+        raise Stop
+    monkeypatch.setattr(netCDF4, 'Dataset', dataset)
+    layout = SimpleNamespace(dimensions={'nCells': 2, 'nVertLevels': 3}, fields=[])
+    with pytest.raises(Stop):
+        moving_v842.write_tracker_frame(tmp_path/'tracker-frame.00001800.nc', mesh=None, native=None, layout=layout,
+                                        columns=None, vertical=None, cp=None)
+    assert held == [True]

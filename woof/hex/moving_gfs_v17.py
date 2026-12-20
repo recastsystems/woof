@@ -38,9 +38,10 @@ The host's step counter is the new class's step at the move's time, as the seam'
 A surface-type field (``..._over_land``, ``..._over_water``, ``..._over_ice``, the Noah-MP drag coefficients)
 belongs to the surface row by name, and any other field with unset slots joins it (above).
 
-The surface donor of a column must also hold the GFS host's own surface type (``sea_land_ice_mask``: land, open
-water or sea ice) of the new cell. Where the MPAS-role donor does not, the largest overlapping old cell that does
-is taken; the receipt counts both.
+The surface donor of a column must also hold the GFS host's own surface type of the new cell (``sea_land_ice_mask``:
+land, open water or sea ice; and land ice, a land column of the land-ice vegetation type, which runs Noah-MP's
+glacier branch). Where the MPAS-role donor does not, the largest overlapping old cell that does is taken, else the
+nearest old cell that does; the receipt counts each.
 
 THE BREAKAGE THIS PREVENTS (surface types and unset slots; 4 Dec 2026, 60 km with a 15 km moving region, GFS
 3 Dec 00Z): the first move averaged 52 fields holding fill values as area means, so a coastal or ice-edge cell that
@@ -131,6 +132,13 @@ SURFACE_PARTS = ("_over_land", "_over_water", "_over_ice", "_for_noahmp", "_in_c
 UNSET_MAGNITUDE = 1.0e15
 #: The GFS host's own surface type of a column (0 open water, 1 land, 2 sea ice): the array, else the pool's row.
 SURFACE_TYPE = ("sea_land_ice_mask", "slmsk")
+#: The GFS host's vegetation type (long name, surface-table name). A land column of the land-ice type runs Noah-MP's
+#: glacier branch, any other land column its soil branch, so the two are different surface types for the donor.
+VEGETATION_TYPE = ("vegetation_type_classification", "vegtype")
+#: GFS v17's land-ice vegetation type: IGBP-modified MODIS (ivegsrc 1), noahmp_tables' isice_table.
+GFS_LAND_ICE_VEGTYPE = 15
+#: surface_type's code for land ice (sea_land_ice_mask 1 with the land-ice vegetation type); 0, 1 and 2 are the mask's.
+LAND_ICE = 3
 
 #: The binary32 pool keeps its aliased surface fields as rows of one buffer (woof.core.gfs_surface.FIELDS).
 SURFACE_ROWS = {
@@ -175,29 +183,69 @@ def has_unset(values: np.ndarray) -> bool:
     return bool((~finite).any() or (np.abs(values[finite]) >= UNSET_MAGNITUDE).any())
 
 
-def surface_type(state: Mapping[str, Any]) -> np.ndarray | None:
-    """The GFS host's own surface type per column (rounded), from its export; None when it holds none."""
+def _host_field(state: Mapping[str, Any], names: tuple[str, str]) -> np.ndarray | None:
+    """One column field of a GFS host export, by its long name in the arrays or its name in the surface table."""
     arrays = state.get("arrays") or {}
-    if SURFACE_TYPE[0] in arrays:
-        return np.rint(np.asarray(arrays[SURFACE_TYPE[0]], dtype=np.float64)).astype(np.int64)
+    if names[0] in arrays:
+        return np.asarray(arrays[names[0]], dtype=np.float64)
     if state.get("surface") is not None:
         from woof.core import gfs_surface as _gs
-        if SURFACE_TYPE[1] in _gs.FIELDS:
-            return np.rint(np.asarray(state["surface"])[list(_gs.FIELDS).index(SURFACE_TYPE[1])]).astype(np.int64)
+        if names[1] in _gs.FIELDS:
+            return np.asarray(state["surface"])[list(_gs.FIELDS).index(names[1])].astype(np.float64)
     return None
 
 
+def surface_type(state: Mapping[str, Any]) -> np.ndarray | None:
+    """The GFS host's own surface type per column: open water 0, land 1, sea ice 2 (sea_land_ice_mask, rounded) and
+    land ice 3 (land of the land-ice vegetation type); None when the export holds no mask.
+
+    THE BREAKAGE LAND ICE PREVENTS (18 Dec 2026, gfs_v17, 15 km region in a 60 km globe, GFS 3 Dec 2026 00Z, the first
+    move at 1800 s): at the ice-sheet and glacier edges of Greenland, Baffin Island and the Coast Mountains, MPAS's
+    static calls a cell land ice where the GFS start does not (vegetation 1, 7, 18 or 19 on soil 3 or 6). The donor
+    that holds the MPAS roles was then a GFS land-ice column: soil water 1.0, all of it frozen, at 263 K. Noah-MP's soil
+    branch on that state gave non-finite soil water in 13 columns of the middle class in its first step after the move,
+    and the dynamics refused with 657,580 non-finite densities one coarse step later."""
+    kind = _host_field(state, SURFACE_TYPE)
+    if kind is None:
+        return None
+    kind = np.rint(kind).astype(np.int64)
+    vegetation = _host_field(state, VEGETATION_TYPE)
+    if vegetation is not None:
+        kind = np.where((kind == 1) & (np.rint(vegetation).astype(np.int64) == GFS_LAND_ICE_VEGTYPE), LAND_ICE, kind)
+    return kind
+
+
+def unit_cells(mesh: Any) -> np.ndarray | None:
+    """The mesh's cell centres as unit vectors (cells, 3), or None when the mesh carries no xCell/yCell/zCell."""
+    arrays = getattr(mesh, "arrays", None) or {}
+    if not all(key in arrays for key in ("xCell", "yCell", "zCell")):
+        return None
+    xyz = np.stack([np.asarray(arrays[key], dtype=np.float64) for key in ("xCell", "yCell", "zCell")], axis=-1)
+    return xyz / np.linalg.norm(xyz, axis=-1, keepdims=True)
+
+
 def match_surface_type(donors: np.ndarray, columns: np.ndarray, target_type: np.ndarray | None,
-                       source_type: np.ndarray | None, overlap: Any) -> tuple[np.ndarray, dict]:
+                       source_type: np.ndarray | None, overlap: Any, *, source_xyz: np.ndarray | None = None,
+                       target_xyz: np.ndarray | None = None, radius_m: float = 6371229.0,
+                       trees: dict | None = None) -> tuple[np.ndarray, dict]:
     """Surface donors whose GFS surface type is the new cell's: where the given donor's is not, the largest
-    overlapping old cell of the new cell's type. Returns (donors, counts)."""
+    overlapping old cell of the new cell's type; where no overlapping old cell holds that type, the nearest old cell
+    that does (great circle), as woof.hex.moving_physics.land_state_donors falls back for the MPAS roles.
+    Returns (donors, counts).
+
+    THE BREAKAGE THE NEAREST DONOR PREVENTS (18 Dec 2026: gfs_v17, 15 km region in a 60 km globe, GFS 3 Dec 2026 00Z,
+    the first move at 1800 s): 112 new cells had no overlapping old cell of their own GFS surface type (land cells at
+    islands and coasts over old water cells, water over old land, sea ice over old water). Their whole surface state
+    came from a column of another type: a land column read Noah-MP soil at 0 K with no soil water from an open-water
+    donor. 300 s after the move the dynamics refused with 657,580 non-finite density values."""
     donors = np.array(donors, dtype=np.int64, copy=True)
-    counts = {"checked": 0, "replaced": 0, "unmatched": 0}
+    counts = {"checked": 0, "replaced": 0, "nearest": 0, "nearest_distance_max_km": 0.0, "unmatched": 0}
     if target_type is None or source_type is None:
         return donors, counts
     counts["checked"] = int(donors.size)
     wrong = np.flatnonzero(source_type[donors] != target_type)
     matrix = overlap if getattr(overlap, "format", None) == "csr" else overlap.tocsr()
+    trees = {} if trees is None else trees
     for column in wrong:
         row = int(columns[column])
         start, end = int(matrix.indptr[row]), int(matrix.indptr[row + 1])
@@ -207,8 +255,22 @@ def match_surface_type(donors: np.ndarray, columns: np.ndarray, target_type: np.
             data = np.asarray(matrix.data[start:end])
             donors[column] = candidates[same[np.argmax(data[same])]]
             counts["replaced"] += 1
-        else:
-            counts["unmatched"] += 1
+            continue
+        kind = int(target_type[column])
+        if source_xyz is not None and target_xyz is not None:
+            if kind not in trees:
+                from scipy.spatial import cKDTree
+                available = np.flatnonzero(source_type == kind)
+                trees[kind] = (available, cKDTree(source_xyz[available]) if available.size else None)
+            available, tree = trees[kind]
+            if tree is not None:
+                chord, index = tree.query(target_xyz[row])
+                donors[column] = available[int(index)]
+                counts["nearest"] += 1
+                counts["nearest_distance_max_km"] = max(
+                    counts["nearest_distance_max_km"], float(2 * np.arcsin(min(chord / 2, 1)) * radius_m / 1000))
+                continue
+        counts["unmatched"] += 1
     return donors, counts
 
 
@@ -243,7 +305,7 @@ def _target_columns(layout: Any, ncol: int, garbage_donor: int | None) -> np.nda
 
 def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, payload_layouts: Sequence[Any],
           weights: Any, layout: Any, donors: np.ndarray, step: int, garbage_donor: int | None = None,
-          cache: dict | None = None) -> tuple[dict, dict]:
+          cache: dict | None = None, source_mesh: Any = None, target_mesh: Any = None) -> tuple[dict, dict]:
     """The new class host's state: ``fresh`` (the new host's own export, from its member's start) with every
     carried field mapped from the old classes' exports ``sources`` by its table row. ``donors`` are the surface
     donors (global old cells) of the new class's local cells (``land_state_donors``). Returns (state, receipt)."""
@@ -274,8 +336,13 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
     old_type = None
     if all(surface_type(source) is not None for source in sources):
         old_type = gathered(lambda source: surface_type(source)).reshape(-1)
+    if "unit_cells" not in cache:
+        cache["unit_cells"] = (unit_cells(source_mesh), unit_cells(target_mesh))
+    source_xyz, target_xyz = cache["unit_cells"]
+    radius = float(((getattr(source_mesh, "attrs", None) or {}).get("sphere_radius")) or 6371229.0)
     surface_donors, type_counts = match_surface_type(surface_donors, columns, surface_type(fresh), old_type,
-                                                     weights.overlap)
+                                                     weights.overlap, source_xyz=source_xyz, target_xyz=target_xyz,
+                                                     radius_m=radius, trees=cache.setdefault("type_trees", {}))
 
     unmixed = []
 
@@ -364,7 +431,8 @@ def carry(sources: Sequence[Mapping[str, Any]], fresh: Mapping[str, Any], *, pay
                "surface_donor_for_unset_slots": sorted(set(unmixed)),
                "surface_type_donors": type_counts,
                "surface_donor": "woof.hex.moving_physics.land_state_donors (role-matched coherent column), "
-                                "then the GFS surface type (sea_land_ice_mask)"}
+                                "then the GFS surface type (sea_land_ice_mask): the largest overlapping old cell "
+                                "of that type, else the nearest"}
     return state, receipt
 
 

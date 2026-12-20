@@ -83,6 +83,12 @@
   {"source": "ecmwf-ens", "mode": "full-file",
    "objects": {"enfo-ef": 38600000},
    "measured": "of the one member the member index selects, the records the file row's record_index keeps, summed from the Google mirror's 2026-10-28 12Z and 2026-10-29 00Z enfo-ef .index files at 0, 3 and 6 h, all 50 perturbed members, read on 2026-10-29: 85 of 177 records, 35.8 to 38.5 MB of 80.4 to 91.5 MB per member object, larger kept"},
+  {"source": "rap13", "mode": "full-file",
+   "objects": {"wrfprs": 93000000},
+   "measured": "the records the file row's record_index selects, summed from the noaa-rap-pds .idx files and HEAD Content-Length of 30 objects (03Z and 18Z of 2021-04-26, 2021-12-10, 2024-05-21, 2026-01-15 and 2026-12-14 at f00, f01 and f18) on 2026-12-15: 225-226 of 791-795 records, 87.7 to 93.0 MB of 231 to 248 MB, larger kept"},
+  {"source": "rap-native-na", "mode": "full-file",
+   "objects": {"wrfnat": 324000000},
+   "measured": "whole objects, HEAD Content-Length on 2026-12-15 of 30 wrfnat objects (03Z and 18Z of 2021-04-26, 2021-12-10, 2024-05-21, 2026-01-15 and 2026-12-14 at f00, f01 and f18): up to 324 MB, kept because an archive object from before April 2024 has no .idx and moves whole; from then on the file row's record_index takes 243 to 265 MB of it"},
   {"source": "rap", "mode": "full-file",
    "objects": {"awip32": 19880000},
    "measured": "mean of 14 awip32 objects, 2026-09-26 00Z f00 to f06, two fetches"},
@@ -90,8 +96,8 @@
    "objects": {"prslev": 289700000, "2dfld": 39800000},
    "measured": "the records the file rows' record_index selects, summed from the noaa-rrfs-ops-pds indexes of 2026-10-29 06Z and 12Z at f000, f003, f006 and f048, read on 2026-10-29: prslev 281.1-289.7 MB (225 of 675 records), 2dfld 39.1-39.8 MB (29 of 262-314), larger kept. Whole objects were 560-600 MB and 311-350 MB"},
   {"source": "gefs", "mode": "full-file",
-   "objects": {"pgrb2a": 10240000, "pgrb2b": 23270000},
-   "measured": "the records the file rows' record_index selects, summed from the AWS archive's 2026-10-28 00Z gec00 and gep01 .idx files at 0, 3, 6, 240, 246, 384, 390 and 840 h, read on 2026-10-29: pgrb2a 9.63-10.24 MB of 12-15 MB, pgrb2b 21.18-23.27 MB of 88-102 MB, larger kept (whole objects were 14.59 and 98.22 MB, 2026-09-26)"},
+   "objects": {"pgrb2a": 10400000, "pgrb2b": 23270000},
+   "measured": "the records the file rows' record_index selects, summed from the AWS archive's 2026-10-28 00Z gec00 and gep01 .idx files at 0, 3, 6, 240, 246, 384, 390 and 840 h, read on 2026-10-29 and again on 2026-12-20 with the snow water and depth records: pgrb2a 9.77-10.40 MB of 12-15 MB, pgrb2b 21.18-23.27 MB of 88-102 MB, larger kept (whole objects were 14.59 and 98.22 MB, 2026-09-26)"},
   {"source": "gefs-v11", "mode": "full-file",
    "objects": {"pgrb2a": 4300000, "pgrb2b": 23550000},
    "measured": "whole objects a real woof fetch left on disk, 2026-11-20 (AWS noaa-gefs-pds, the route takes both files whole): 2019-02-01 00Z gec00 f000/f006 pgrb2a 3,760,488 and 4,144,116 B, pgrb2b 21,748,712 and 22,492,355 B; 2020-06-01 12Z gep05 f120/f126 pgrb2a 4,276,107 and 4,291,113 B, pgrb2b 23,547,416 and 23,374,964 B; larger kept. The composed pair per lead is their sum and is counted again"},
@@ -150,8 +156,8 @@
    "objects": {"awphys": 63800000},
    "measured": "whole awphys objects from noaa-nam-pds: fetched 2026-12-03 for 2021-12-10 18Z f00 to f12 every 3 h, 54.3-60.6 MB (5 objects); Content-Length of 2025-07-15 00Z f36 63.8 MB and 2026-11-03 06Z f84 62.2 MB read the same day, larger kept"},
   {"source": "nam218", "mode": "full-file",
-   "objects": {"awphys00": 54300000},
-   "measured": "the 2012-03-02 12Z and 18Z analyses fetched from NCAR's d609000 on 2026-12-03 were 23.9-24.5 MB; the same awphys00 product in noaa-nam-pds at 2021-12-10 18Z was 54.3 MB, kept so later years are not priced low"},
+   "objects": {"awphys00": 55800000},
+   "measured": "whole analyses in NCAR's d609000: the 2012-03-02 12Z and 18Z ones fetched on 2026-12-03 were 23.9-24.5 MB; from the archive's renamed and repacked era (2017-03-21 12Z on), 2017-03-21 12Z to 2026-10-01 12Z read on 2026-12-15 were 52.3-55.8 MB (8 objects), larger kept"},
   {"source": "rrfs-public", "mode": "full-file",
    "objects": {"prslev": 973800000},
    "measured": "whole prslev objects fetched from noaa-rrfs-pds retro_output_final/spring on 2026-12-03 for 2024-05-06 18Z f000 to f006: 912.5-973.8 MB (7 objects), larger kept"},
@@ -204,89 +210,89 @@
     "mapping": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global",
     "grid_points": 1038240,
-    "layers_per_valid_time": 102,
+    "layers_per_valid_time": 104,
     "soil_layers": 8,
     "windowed_layers": 84,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 838,897,920 bytes per valid time; plus the composed sea-ice layer bound from the same cycle's GFS analysis (the engine's frame count went 17 -> 18 fields on a real 0.1-degree compose, 2026-10-29): 847,203,840 bytes per valid time"
+    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 838,897,920 bytes per valid time; plus the composed sea-ice layer bound from the same cycle's GFS analysis (the engine's frame count went 17 -> 18 fields on a real 0.1-degree compose, 2026-10-29): 847,203,840 bytes per valid time; plus the source's own snow water and snow density (104 layers): 863,815,680 bytes per valid time"
    },
    "ecmwf-open-data-0p1": {
     "mapping": "rw-wps-ecmwf-open-data-oper-grib2.mapping.json",
     "grid": "3600 x 1801, 0.1 degree global",
     "grid_points": 6483600,
-    "layers_per_valid_time": 102,
+    "layers_per_valid_time": 104,
     "soil_layers": 8,
     "windowed_layers": 84,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.1, "nx": 3600, "ny": 1801},
     "bytes_per_value": 8,
-    "measured": "scaled from the 0.25-degree oper frame stream (838,897,920 bytes per valid time at 1,038,240 points; the same 101 layers) to the 0.1-degree grid, plus the composed sea-ice layer (the same 102 layers): 5,290,617,600 bytes per valid time"
+    "measured": "scaled from the 0.25-degree oper frame stream (838,897,920 bytes per valid time at 1,038,240 points; the same 101 layers) to the 0.1-degree grid, plus the composed sea-ice layer (the same 102 layers): 5,290,617,600 bytes per valid time; plus the source's own snow water and snow density (104 layers): 5,394,355,200 bytes per valid time"
    },
    "ecmwf-ens": {
     "mapping": "rw-wps-ecmwf-ens-open-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global",
     "grid_points": 1038240,
-    "layers_per_valid_time": 102,
+    "layers_per_valid_time": 104,
     "soil_layers": 8,
     "windowed_layers": 84,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the member mapping's fields and ladder counted as the engine counts them: the same 93 planes and 8 soil layers on the same 0.25 degree grid as the ecmwf-open-data row, whose 838,897,920 bytes per valid time the engine measured on 2026-09-28; plus the composed sea-ice layer bound from the same cycle's GFS analysis, as on the ecmwf-open-data row: 847,203,840 bytes per valid time"
+    "measured": "the member mapping's fields and ladder counted as the engine counts them: the same 93 planes and 8 soil layers on the same 0.25 degree grid as the ecmwf-open-data row, whose 838,897,920 bytes per valid time the engine measured on 2026-09-28; plus the composed sea-ice layer bound from the same cycle's GFS analysis, as on the ecmwf-open-data row: 847,203,840 bytes per valid time; plus the source's own snow water and snow density (104 layers): 863,815,680 bytes per valid time"
    },
    "aifs": {
     "mapping": "rw-wps-aifs-single-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global",
     "grid_points": 1038240,
-    "layers_per_valid_time": 92,
+    "layers_per_valid_time": 93,
     "soil_layers": 4,
     "windowed_layers": 78,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-26 18Z (leads 0 and 6 h), composed whole by gpuwm_mapped_engine on 2026-09-28: 755,838,720 bytes per valid time; plus the composed sea-ice layer bound from the same cycle's GFS analysis: 764,144,640 bytes per valid time"
+    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-26 18Z (leads 0 and 6 h), composed whole by gpuwm_mapped_engine on 2026-09-28: 755,838,720 bytes per valid time; plus the composed sea-ice layer bound from the same cycle's GFS analysis: 764,144,640 bytes per valid time; plus the snow water layer from the same analysis (93 layers)"
    },
    "aigfs": {
     "mapping": "rw-wps-aigfs-gdas-hybrid-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global",
     "grid_points": 1038240,
-    "layers_per_valid_time": 95,
+    "layers_per_valid_time": 98,
     "soil_layers": 8,
     "windowed_layers": 78,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 789,062,400 bytes per valid time, 17 fields with the mean sea level pressure the surface pressure derivation reads"
+    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 789,062,400 bytes per valid time, 17 fields with the mean sea level pressure the surface pressure derivation reads; plus the snow water, snow depth and sea ice layers from the same analysis (98 layers): 813,980,160 bytes per valid time"
    },
    "aigefs": {
     "mapping": "rw-wps-aigefs-member-hybrid-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global",
     "grid_points": 1038240,
-    "layers_per_valid_time": 95,
+    "layers_per_valid_time": 98,
     "soil_layers": 8,
     "windowed_layers": 78,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the engine's frame stream for a real two-time fetch of member mem001 of 2026-09-27 00Z, verified by woof-member-prep and composed whole by gpuwm_mapped_engine on 2026-09-28: 789,062,400 bytes per valid time, 17 fields with the mean sea level pressure the surface pressure derivation reads"
+    "measured": "the engine's frame stream for a real two-time fetch of member mem001 of 2026-09-27 00Z, verified by woof-member-prep and composed whole by gpuwm_mapped_engine on 2026-09-28: 789,062,400 bytes per valid time, 17 fields with the mean sea level pressure the surface pressure derivation reads; plus the snow water, snow depth and sea ice layers from the same analysis (98 layers): 813,980,160 bytes per valid time"
    },
    "gefs": {
     "mapping": "rw-wps-gefs-ensemble-grib2.mapping.json",
     "grid": "720 x 361, 0.5 degree global",
     "grid_points": 259920,
-    "layers_per_valid_time": 203,
+    "layers_per_valid_time": 205,
     "soil_layers": 8,
     "windowed_layers": 186,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.5, "nx": 720, "ny": 361},
     "bytes_per_value": 8,
-    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 422,110,080 bytes per valid time"
+    "measured": "the engine's frame stream for a real two-time fetch of 2026-09-27 00Z, composed whole by gpuwm_mapped_engine on 2026-09-28: 422,110,080 bytes per valid time; plus the member's own snow water and snow depth (205 layers): 426,268,800 bytes per valid time"
    },
    "gdas": {
     "mapping": "rw-wps-gdas-pgrb2-0p25-grib2.mapping.json",
     "grid": "1440 x 721, 0.25 degree global, or the area a cropping transport requests",
     "grid_points": 1038240,
-    "layers_per_valid_time": 379,
+    "layers_per_valid_time": 382,
     "soil_layers": 8,
     "windowed_layers": 363,
     "global_axes": {"longitude_first": -180.0, "latitude_first": -90.0, "step_degrees": 0.25, "nx": 1440, "ny": 721},
     "bytes_per_value": 8,
-    "measured": "the 0.25 degree product grid; the layers are its mapping's fields and ladder and the soil column its product publishes, counted as the engine counts them (the count matched the engine on the ten routes measured); 379 since 0c188ff73 added the five analysed hydrometeors on the 33-level ladder"
+    "measured": "the 0.25 degree product grid; the layers are its mapping's fields and ladder and the soil column its product publishes, counted as the engine counts them (the count matched the engine on the ten routes measured); 379 since 0c188ff73 added the five analysed hydrometeors on the 33-level ladder; 382 with the analysis's snow water, snow depth and sea ice"
    },
    "hrrr-prs": {
     "mapping": "rw-wps-hrrr-prs-grib2.mapping.json",
@@ -327,6 +333,26 @@
     "windowed_layers": 850,
     "bytes_per_value": 8,
     "measured": "Declared frame-stream shape: seventeen atmospheric fields on fifty levels, twelve surfaces (vegetation_fraction since 6a69b356f), eighteen soil planes; decoded values are float64.  The atmospheric window crops all seventeen atmospheric fields, including canonical pressure_vertical_velocity."
+   },
+   "rap13": {
+    "mapping": "rw-wps-rap-wrfprs-grib2.mapping.json",
+    "grid": "953 x 834, 13 km rotated lat-lon over North America (GDT 3.32769)",
+    "grid_points": 794802,
+    "layers_per_valid_time": 263,
+    "soil_layers": 18,
+    "windowed_layers": 234,
+    "bytes_per_value": 8,
+    "measured": "Declared frame-stream shape: six atmospheric fields on 39 pressure levels, eleven surfaces, eighteen soil planes; decoded values are float64.  The atmospheric window crops the six atmospheric fields."
+   },
+   "rap-native-na": {
+    "mapping": "rw-wps-rap-wrfnat-grib2.mapping.json",
+    "grid": "953 x 834, 13 km rotated lat-lon over North America (GDT 3.32769), 50 native levels",
+    "grid_points": 794802,
+    "layers_per_valid_time": 879,
+    "soil_layers": 18,
+    "windowed_layers": 850,
+    "bytes_per_value": 8,
+    "measured": "Declared frame-stream shape, the rap-native row's fields on RAP's own grid: seventeen atmospheric fields on fifty levels, eleven surfaces, eighteen soil planes; decoded values are float64.  The atmospheric window crops all seventeen atmospheric fields, including canonical pressure_vertical_velocity."
    },
    "rap": {
     "mapping": "rw-wps-rap-awip32-grib2.mapping.json",

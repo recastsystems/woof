@@ -224,13 +224,13 @@ def test_a_streamed_frame_delivers_the_rank_words_in_order(monkeypatch, shared, 
         if not shared:
             # The sender's thread writes a frame's row once its last chunk has left, which can be after rank 0 has
             # the frame whole (seen 27 Nov 2026 under load: {1, 2} of {1, 2, 3}); wait for the row, bounded.
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 120
             while len(sender.sent) < 3 and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert {row["frame"] for row in sender.sent} == {1, 2, 3}
             if codec == "zstd":
                 assert any(row["wire_bytes"] < row["raw_bytes"] for row in sender.sent)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while sender.pool.leases_out and time.monotonic() < deadline:
             gc.collect()
             time.sleep(0.05)
@@ -284,7 +284,7 @@ def test_a_rank_that_stops_mid_frame_fails_that_frame_by_name(monkeypatch):
     assert frame.field("a").result(timeout=10).tolist() == [0, 1, 2, 3]
     with pytest.raises(ft.FrameTransportError, match="rank 5 capture frame 1 field b"):
         frame.field("b").result(timeout=10)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 120
     while not failures and time.monotonic() < deadline:
         time.sleep(0.05)
     assert failures and "rank 5" in failures[0]

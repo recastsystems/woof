@@ -299,11 +299,18 @@ def forecast_column_config(run):
     # LES-nest inflow seeding perturbs the boundary tables a NestCoupler
     # refreshes; the column is no nest child (nested=False above), so the
     # mechanism has nothing to act on and validate_run_config refuses it.
-    # Breakage (WOOF 2026-11-10, run_c8297bf7540c928d): a five-domain ladder
+    # Breakage (WOOF 2026-11-10, the recorded run): a five-domain ladder
     # with 120 m and 40 m LES nests failed the whole pre-warm on "inflow_
     # perturbation ... requires nested=true", so no domain's kernels warmed.
     if getattr(run, "inflow_perturbation", False):
         common["inflow_perturbation"] = False
+    # The digital filter runs before the forecast, not in the two-step
+    # column, whose end comes before any filter window does.  Breakage: every
+    # dfi_opt run's pre-warm stopped at "DFI forward window extends beyond the
+    # configured model end time", so its forecast compiled its kernels as it
+    # stepped.
+    if getattr(run, "dfi_opt", 0):
+        common["dfi_opt"] = 0
     if bool(getattr(run, "specified", False) or getattr(run, "nested", False)):
         extent = max(_NX, 2 * int(run.spec_bdy_width) + 4)
         return validate_run_config(replace(
@@ -632,7 +639,11 @@ def _warm_side_by_side(profiles, levels, workers, say, rows, failed):
                 f"{outcome['seconds']:.1f} s; downward longwave {outcome['longwave']}"
                 + (" (retried alone after running out of card memory)" if retried else ""))
 
-    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context) as pool:
+    from woof import compile_memory
+
+    # Each worker opens its own compile pool: together they stay inside one host-memory budget.
+    with concurrent.futures.ProcessPoolExecutor(workers, mp_context=context, initializer=compile_memory.share_between,
+                                                initargs=(workers,)) as pool:
         futures = {pool.submit(_profile_worker, profile, int(levels)): profile
                    for profile in profiles}
         for future in concurrent.futures.as_completed(futures):

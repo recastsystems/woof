@@ -1,7 +1,7 @@
 """Column operators the engine's point observation operator needs.
 
 ``refractivity_n`` (the two-term Smith and Weintraub refractivity) and
-``dewpoint_from_specific_humidity`` (Bolton 1980) moved here from woof global
+``dewpoint_from_specific_humidity`` (Bolton 1980) moved here from gpuwm-global
 (``arwen_global.obs_operators`` and ``arwen_global.surface_energy`` at
 b54373992587) with their constants, unchanged, so
 :mod:`woof.da.obs_point` no longer imports the global package.

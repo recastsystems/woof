@@ -964,7 +964,7 @@
 +///
 +/// THE BREAKAGE THIS PREVENTS: every map of a run over Singapore, Fiji, the
 +/// Cape, Svalbard or Lhasa was drawn in degrees Fahrenheit and inches, with
-+/// no way to ask for anything else, for customers who read Celsius and
++/// no way to ask for anything else, for users who read Celsius and
 +/// millimetres.
 +///
 +/// The rule: `RUSTWX_UNITS=us` or `RUSTWX_UNITS=metric` is obeyed as said.
@@ -8840,7 +8840,7 @@
 +//! Place names on every regional map, anywhere on Earth (render-anywhere
 +//! round 2, 22 Nov 2026).
 +//!
-+//! THE BREAKAGE THIS PREVENTS: no hex map named a place.  A customer in
++//! THE BREAKAGE THIS PREVENTS: no hex map named a place.  A user in
 +//! Singapore, Suva, Longyearbyen, Cape Town or Lhasa opened a map of their own
 +//! region and found coastlines and a graticule but not their town; the
 +//! renderer's only place catalogue was a list of US cities, used by the HRRR

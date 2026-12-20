@@ -116,3 +116,11 @@ def test_tke_vertical_self_diffusion_wrf471_open_boundary_words():
     np.testing.assert_array_equal(_outer(vertical).view(np.uint32),expected)
     np.testing.assert_array_equal(_outer(rtke).view(np.uint32),expected)
     assert np.count_nonzero(vertical[:,1:-1,1:-1])
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

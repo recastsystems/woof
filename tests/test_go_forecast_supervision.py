@@ -32,7 +32,7 @@ def main(argv=None, *, observer=None):
                  last_durable_wrfout=None, last_checkpoint=None)
         observer.finalizing("drain-history-writers", work_bytes=1024)
     if "--stall" in argv:
-        time.sleep(30)
+        time.sleep(120)
     else:
         time.sleep(.4)
     (evidence / "progress.json").write_text(json.dumps({"status": "PASS"}))
@@ -66,7 +66,9 @@ def test_go_forecast_kills_stalled_finalization(forecast_command, monkeypatch):
         go_cli._run_stage("forecast", [*forecast_command, "--stall"], explain=False)
     assert caught.value.code == 124
     assert "finalizing:drain-history-writers" in caught.value.diagnostic
-    assert time.monotonic() - started < 15
+    # Stopped at the 0.3 s bound, not after the whole stall; the margin is
+    # for a loaded host starting the worker's interpreter.
+    assert time.monotonic() - started < 60
     out = Path(forecast_command[-1])
     assert json.loads((out / "evidence/progress.json").read_text())["status"] == "RUNNING"
 
@@ -181,6 +183,14 @@ def main(argv=None, *, observer=None):
 '''
 
 
+#: The step bound the write probe runs under, standing for the 120 s floor.
+#: It also bounds the first write record, which declares no bytes yet and
+#: covers assembling the frame and publishing the record that does: half a
+#: second of that on a loaded host stopped a healthy write, so the bound is
+#: a few seconds, and the writes that must outlast it are scaled with it.
+_STEP_BOUND_S = 3.0
+
+
 @pytest.fixture
 def write_probe(tmp_path, monkeypatch):
     (tmp_path / "write_probe.py").write_text(_WRITE_PROBE, encoding="utf-8")
@@ -188,13 +198,13 @@ def write_probe(tmp_path, monkeypatch):
     stage_env["PYTHONPATH"] = os.pathsep.join(
         [str(tmp_path), str(Path(go_cli.__file__).resolve().parents[1])])
     monkeypatch.setattr(go_cli, "_stage_env", lambda: stage_env)
-    # A step bound of half a second stands for the 120 s floor, and a
-    # write floor of 8 MiB in five seconds for 8 MiB/s, so the stand-in's
-    # 8 MiB frame (4 MiB written, then read back) buys five seconds.
+    # The step bound stands for the 120 s floor, and a write floor of
+    # 8 MiB in ten seconds for 8 MiB/s, so the stand-in's 8 MiB frame
+    # (4 MiB written, then read back) buys ten seconds past the step bound.
     monkeypatch.setattr(supervisor.RollingStepWall, "stale_threshold_seconds",
-                        property(lambda self: .5))
+                        property(lambda self: _STEP_BOUND_S))
     monkeypatch.setattr(supervisor, "FINALIZATION_FLOOR_BYTES_PER_SECOND",
-                        8 * 1024 * 1024 / 5.)
+                        8 * 1024 * 1024 / 10.)
     return [sys.executable, "-m", "write_probe", "--outdir", str(tmp_path / "run")]
 
 
@@ -202,8 +212,12 @@ def test_a_history_write_past_the_step_bound_finishes(write_probe):
     # The 1132x906x55 streamed forecast: every step done, the last frame's
     # write longer than the step bound, and the worker was stopped (exit
     # 124) with nothing wrong.  The write is its own record now, bounded
-    # by its bytes, and the step after it is timed from its end.
-    go_cli._run_stage("forecast", [*write_probe, "--write-seconds", "1.5"],
+    # by its bytes, and the step after it is timed from its end.  The
+    # write takes twice the step bound, so a write bounded by the step
+    # bound alone (or by the first record, before the frame's bytes are
+    # declared) is stopped half way through it.
+    go_cli._run_stage("forecast", [*write_probe, "--write-seconds",
+                                   str(2 * _STEP_BOUND_S)],
                       explain=False)
     beat = supervisor.read_heartbeat(Path(write_probe[-1]) / "run-progress.json")
     assert (beat.status, beat.outer_step) == ("complete", 3)
@@ -212,11 +226,12 @@ def test_a_history_write_past_the_step_bound_finishes(write_probe):
 def test_a_history_write_that_never_ends_is_still_stopped(write_probe):
     started = time.monotonic()
     with pytest.raises(go_cli.GoStageFailed) as caught:
-        go_cli._run_stage("forecast", [*write_probe, "--write-seconds", "60"],
+        go_cli._run_stage("forecast", [*write_probe, "--write-seconds", "120"],
                           explain=False)
     assert caught.value.code == 124
     assert "forecast stalled in writing:history-d01" in caught.value.diagnostic
-    assert time.monotonic() - started < 30
+    # Stopped at the write's bound (13 s here), not after the whole write.
+    assert time.monotonic() - started < 60
 
 
 def test_a_write_hands_back_the_status_it_interrupted(tmp_path, monkeypatch):

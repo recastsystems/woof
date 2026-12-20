@@ -285,8 +285,8 @@ invent a trend that is not there.
 The nested child sits on the bold row. **The cost of the shared vertical
 grid is 4.8 points of resolved TKE fraction**: 0.873 against 0.921 at
 `nz=128`. That is the deepest rung of this sweep, not the model's ceiling:
-§4 records receipted runs at nz=160 and nz=192 and a solver that admits 256,
-with radiation the binding constraint on a real-data column.
+§4 records receipted runs at nz=160 and nz=192 and a solver that admits 1,024,
+with each scheme's own column bound the binding constraint on a real-data column.
 Put the other way round, the subgrid model carries **12.7% of the
 turbulence instead of 7.9%: about 60% more of it is parameterized** than
 at the ceiling. Peak resolved `var(w)` normalised by w² is 15% low
@@ -342,50 +342,45 @@ hand edits:
 
 These are limits of the current build, not opinions about LES.
 
-- **`nz <= 192` has been RUN and receipted; the solver admits 256.** The
-  acoustic solver carries one per-thread stack column sized `WPHI_MAX_LEV`
+- **The solver admits 1,024 levels (3.0.18; 256 before).** The acoustic
+  solver carries one per-thread stack column sized `WPHI_MAX_LEV`
   (`woof/core/kernels/acoustic.cu`), and that bound is compiled from a tier
-  ladder chosen by `nz` (`woof/core/acoustic.py`, tiers 129/193/257). Every
-  `nz <= 128` configuration compiles the same kernel it always did: the
-  unspecialized module, no define injected. Above 256 the host raises before
-  any launch, so it is a loud refusal and not a silently skipped kernel.
+  ladder chosen by `nz` (`woof/core/acoustic.py`, tiers
+  129/193/257/385/513/769/1025, 4 B a level). Every `nz <= 128`
+  configuration compiles the same kernel it always did: the unspecialized
+  module, no define injected. Above 1,024 the host raises before any launch,
+  so it is a loud refusal and not a silently skipped kernel.
   The `nz=160` acceptance battery registered at
   `docs/internal/specs/2026-08-04-p2-nz-tier-acceptance.md` **ran on
   2026-08-04 and passed every leg**: mass drift 6.27e-08, TKE budget residual
   1.23e-09, restart bit-identical member for member, and a determinism pair
   with 0 of 54 screened receipt fields differing. The level sweep and the
   perf numbers ran with it. `steps/s x nz` is flat to 4.5% peak to peak from
-  nz=64 to nz=192 with no step at the 129->193 tier boundary, and no rung
-  reserves any local-memory backing store: the widest frame is 800 B against
-  the 1,024 B default stack limit, so the ~8.0 MiB reservation the acceptance
-  document prices arrives only above nz=192. Receipt:
-  `docs/internal/receipts/les/p2-nz-tier-2026-08-04/P2-DEVICE-ACCEPTANCE.md`.
-  **`nz > 192` is still unrun**: the 257 tier is compiled, frame-measured
-  (1,056 B) and gated, but no integration has been run there.
-- **Radiation, not the acoustic solver, is the vertical ceiling on a
-  real-data run.** Every bound below is refused by name at the door
-  (`woof check`; `woof/physics_compat.py`, single-sourced from
-  `woof/physics_vertical_contract.py`). The radiation bounds count model
-  levels PLUS the cap layers above the model top, so they move with `p_top`:
+  nz=64 to nz=192 with no step at the 129->193 tier boundary.
+  Receipt: `docs/internal/receipts/les/p2-nz-tier-2026-08-04/P2-DEVICE-ACCEPTANCE.md`.
+  A real-data 3 km run at 300 levels (HRRR start, Thompson, MYNN, RUC,
+  RTE+RRTMGP, one hour on an RTX 5090) ran in 3.0.18's lift; against the
+  same domain at 256 levels its hour of rain had the same domain mean to
+  0.1% and a 0.9998 pattern correlation.
+- **Each scheme's own column bound is the ceiling.** Every bound below is
+  refused by name at the door (`woof check`; `woof/physics_compat.py`,
+  single-sourced from `woof/physics_vertical_contract.py`). The legacy
+  longwave bound counts model levels PLUS the cap layers above the model top,
+  so it moves with `p_top`:
 
   | component | the bound | max `nz` at `p_top = 5,000 Pa` |
   |---|---|---|
-  | legacy RRTMG, shortwave | model + wrapper layers <= 64 | **63** |
-  | RTE+RRTMGP, longwave | model + cap layers <= 128 | **115** |
   | legacy RRTMG, longwave | model + cap layers <= 128 | **115** |
-  | WSM6 microphysics | `nz <= 80` | 80 |
-  | Kain-Fritsch cumulus | `nz <= 128` | 128 |
-  | YSU / Shin-Hong / MYJ PBL, SASE | `nz <= 128` | 128 |
-  | Kessler / Thompson / Thompson-aerosol / Morrison / NSSL-2 | `nz <= 256` | 256 |
-  | MYNN PBL, Grell-Freitas cumulus | none | 256 (the solver's) |
-  | acoustic solve | `nz <= 256` | 256 |
+  | Shin-Hong / MYJ PBL, SASE | `nz <= 128` | 128 |
+  | Kessler / Morrison / NSSL-2 | `nz <= 256` | 256 |
+  | Thompson / Thompson-aerosol, UDM, RCON | `nz <= 1024` | 1,024 |
+  | RTE+RRTMGP, legacy RRTMG shortwave, YSU, MYNN, WSM6, Kain-Fritsch, Grell-Freitas | none | 1,024 (the solver's) |
+  | acoustic solve | `nz <= 1024` | 1,024 |
 
-  The deep runs above were idealized dry CBL cases with radiation off, which
-  is why they reached 160 and 192. **A full-physics real-data column is capped
-  at 115 levels by RRTMGP at the usual `p_top`, and at 63 if legacy RRTMG
-  shortwave is selected**, both below the acoustic solver's 256, and the
-  shortwave one below every other ceiling in the model. The cap-layer counts
-  fall as `p_top` rises: at `p_top = 10,000 Pa` the RRTMGP ceiling is 103.
+  RTE+RRTMGP's only bound is its kernels' 32-bit indices per chunk (2,683
+  layers at the default chunk). A full-physics real-data column on legacy
+  RRTMG longwave is capped at 115 levels at the usual `p_top`; on
+  RTE+RRTMGP with Thompson and MYNN it runs to the solver's 1,024.
   §2 prices what the vertical grid costs: at 128 the resolved fraction is
   0.921, and the nested child's shared 49-level grid gives up 4.8 points
   of it. The battery extends that sweep, strictly monotone: **0.92476 at

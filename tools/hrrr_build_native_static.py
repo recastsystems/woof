@@ -199,7 +199,7 @@ def main() -> None:
     # cone; a declared source is on the carrier already and still refuses
     # a mismatch by name (woof.static.source_defaults).
     from woof.static.source_defaults import (
-        defaulted_source_fallback, source_static_defaults)
+        defaulted_source_fallback, source_recipe_table, source_static_defaults)
     defaults = source_static_defaults("hrrr")
     if args.static_highres is not None:
         highres = parse_sealed_static_highres(
@@ -209,27 +209,35 @@ def main() -> None:
         highres = load_static_highres(args.experiment_config)
         from dataclasses import replace
         from woof.static.highres_production import parse_static_table
+        # Off the row's cone the file is set aside and the statics build from
+        # WPS_GEOG with the datasets the row names there, if it names any.
+        chosen = (defaults if defaulted_source_fallback(defaults["source"], grid) is None
+                  else source_recipe_table(defaults["source"]))
         if ((experiment_tables is None or "experiment" in experiment_tables)
                 and (highres is None or highres.static_source is None)
-                and defaulted_source_fallback(defaults["source"], grid) is None):
+                and chosen is not None):
             source_carrier = parse_static_table(
-                defaults, source="source metadata", base_dir=Path.cwd())
+                chosen, source="source metadata", base_dir=Path.cwd())
             if highres is None:
                 highres = source_carrier
             else:
                 highres = replace(highres,
                                   static_source=source_carrier.static_source)
-    source_fallback = (None if getattr(highres, "static_source", None) is not None
+    held = getattr(highres, "static_source", None)
+    source_fallback = (None if held is not None and not held.recipe_only
                        else defaulted_source_fallback(defaults["source"], grid))
     if source_fallback is not None:
+        if held is not None:
+            from woof.static.external_source import off_grid_tokens
+            source_fallback["geog_data_res"] = off_grid_tokens(held, grid)
         print(f"static source {source_fallback['id']}: "
               f"{source_fallback['reason']} (projection "
               f"{source_fallback['projection_mismatch']})", flush=True)
     from woof.static.external_source import static_source_for, static_source_receipt
     source_setting = static_source_for(highres)
-    from woof.static.external_source import sampling_window
+    from woof.static.external_source import source_window
     exact_window = (None if source_setting is None
-                    else sampling_window(source_setting.row, grid))
+                    else source_window(source_setting, grid))
     if exact_window is not None:
         source_coverage = {"scope": "static-source-grid", "id": source_setting.id,
                            "window": {"i0": exact_window[0], "j0": exact_window[1],
@@ -300,6 +308,18 @@ def main() -> None:
         fields = build_static(
             grid, args.geog_root, selection=selection,
             source_coverage_report=geog_source_coverage)
+        if "static_source_recipe" in geog_source_coverage:
+            # The build read the recipe's datasets, so the receipt, its index
+            # hashes and the land-use legend below name those, not the
+            # default inventory the selection started from.
+            recipe = geog_source_coverage["static_source_recipe"]
+            selection = selection.with_off_grid_tokens(recipe["geog_data_res"])
+            if source_fallback is not None:
+                # What was built, not what the row asks for: a tree without
+                # the row's datasets built on the default ones.
+                source_fallback["geog_data_res"] = recipe["geog_data_res"]
+                if recipe.get("missing"):
+                    source_fallback["not_staged"] = recipe["missing"]
     fields, overlay_binding = apply_prepared_highres(
         fields, grid, config=highres, domain_id=1, case_date=args.case_date,
         landuse_attrs=(selection.landuse_global_attrs()
@@ -322,7 +342,9 @@ def main() -> None:
 
     geog_tile_hashes: dict[str, str] = {}
     for name, evidence in geog_source_coverage.items():
-        if name == "static_source":
+        if name in ("static_source", "static_source_recipe"):
+            # Neither is a dataset: the file's fields, and the row's choice
+            # of WPS_GEOG datasets (each of which has its own record here).
             continue
         if not isinstance(evidence, dict):
             raise TypeError("GEOG source-coverage evidence must be a mapping")

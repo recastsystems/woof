@@ -3,6 +3,7 @@ pub mod surface;
 pub mod mslp_smoothing;
 pub mod snow;
 pub mod ice_accretion;
+pub mod ptype;
 mod derived;
 mod ecape;
 mod error;

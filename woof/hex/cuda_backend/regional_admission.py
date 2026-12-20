@@ -865,8 +865,38 @@ class RegionalContract:
 #: (48) The 0.7.4 fold: the large-eddy levers and the multi-card branch merged together, and cuda_driver.py back at
 #: its 0.7.1 bytes (the engine pins it), so the switched fused regional acoustic is not wired into the v8.4.1
 #: regional driver. Re-derived by tools/repin_source_tables.py.
+#: (49) 2026-12-12 (hex 0.7.7, the anonymous-notes fold): cuda_driver.py, the only changed member since (48). One
+#: docstring line names "the recorded run" where it named a run's id; its AST with docstrings stripped is
+#: unchanged, so no launch, argument or arithmetic of this set moved. The former source set was
+#: 3a6d98bc32848409aaa19b8d5551b8fee4e00096b0f2e1a720a0d0e393b1de72. Re-derived by tools/repin_source_tables.py.
+#: (50) 2026-12-12 (hex 0.7.7, the water-budget fold): cuda_driver.py and cuda_transport_v841.py, the only changed
+#: members since (49). Both gain the optional budget observer's hooks: cuda_driver.py reads the observer only when a
+#: post-transport callback carries one; cuda_transport_v841.py only under WOOF_HEX_EXPERIMENTAL_BUDGET (off by
+#: default). No launch, argument or arithmetic of this set moved on the default path. The former source set was
+#: 4c1ca85530cdfc85225ab6767a680508d3479384282aaddf84e0c694bb4fa6ad. Re-derived by tools/repin_source_tables.py.
+#: (51) 2026-12-17 (hex 0.7.10, the host-wait fold): cuda_regional_forecast_v841.py, the only changed member since
+#: (50). The specified-zone overwrite pair keeps its two driving buffers (u and ru) from call to call instead of
+#: allocating and zero-filling two whole-mesh edge fields each recover; the same support elements are scattered into
+#: them, and both kernels of the pair launch with the same arguments, grids and arithmetic
+#: (WOOF_HEX_SPECZONE_REUSE=0 allocates as before). The boundary tendency adjust and reset read the driving state
+#: into kept buffers the same way (WOOF_HEX_BOUNDARY_DRIVING_REUSE=0 as before; members sharing a card unchanged).
+#: The fold's on/off pair from the installed 0.7.10 wheel wrote identical history and diagnostic files.
+#: The former source set was
+#: db38fe011a4a4106fa7df90229bc4d753fd0ca083d1063de77de141de18f4608. Re-derived by tools/repin_source_tables.py.
+#: (52) 2026-12-18 (hex 0.7.12, the speed-lane fold): cuda_regional_forecast_v841.py, the only changed member since
+#: (51). The resident wind reconstruction launches cuda_winds_cell_v841's kernel, the pinned
+#: reconstruct_winds_v841_f32 text with its sealed-geometry comparison run in the level-0 lane only (the slot sums,
+#: trig and u/v tail statement for statement); WOOF_HEX_WINDS_CELL_CHECK=0 launches the per-level kernel as before.
+#: The lane's mesh-sized inputs gave x, y, z, u_p and v_p equal word for word. The former source set was
+#: 7fa5a36fed6f908dede2c1ad7839d2988a28c290abcbec55a95689b1b7986cfa. Re-derived by tools/repin_source_tables.py.
+#: (53) 2026-12-18 (hex 0.7.12, CuPy 14.3): cuda_backend/aot.py, the only changed member since (52). Its compiler
+#: identity takes CuPy's cache key through cuda_backend.cupy_compat (CuPy 14.3.0 removed _get_cupy_cache_key) and
+#: names a _compile_with_cache_cuda call's arguments by the loaded CuPy's parameters (14.3 dropped extra_source);
+#: host code only, no kernel text, launch or option moved, and on CuPy 14.2 every identity and request row is
+#: byte for byte as before. The former source set was
+#: 128cdde26f89795daee097b687aefda841aee06a435a62ca686583bf7669f242. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "418afcde7d5f518f1ab6880eaad0d981b993587ea2f49b49bfaf555a8ee610c8"
+    "fdfc47f087c4bccf98aacbb8c96f2bea638f61a30e5913fc3373462e95ba315b"
 )
 
 _DRY_MINT_CAVEAT = (

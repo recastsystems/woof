@@ -288,9 +288,11 @@ def test_an_object_held_in_the_backbones_memory_reports_its_bytes(tmp_path):
 
 def test_a_late_failure_stops_the_backbones_in_flight_instead_of_waiting(
         tmp_path):
-    """Job 9 fails at once while jobs 0 to 8 would each take 10 s.
+    """Job 9 fails at once while jobs 0 to 8 would each take 30 s.
 
-    The pool used to wait out all nine before saying so.
+    The pool used to wait out all nine before saying so.  Stopping nine
+    processes can take a loaded host a few seconds; waiting them out takes
+    the whole 30 s, three times the bound below.
     """
 
     admitted: list[int] = []
@@ -302,7 +304,7 @@ def test_a_late_failure_stops_the_backbones_in_flight_instead_of_waiting(
         command = _backbone(
             tmp_path, f"slow_{index}",
             stderr="\nrw_fetch-progress f000 16777216 503316480\n",
-            hold_s=10.0, marker=markers[index], ready=ready[index], record={"schema": "x"})
+            hold_s=30.0, marker=markers[index], ready=ready[index], record={"schema": "x"})
         return lambda: rustwx_fetch._run(command, what="fetch")
 
     def fails_at_once():
@@ -328,7 +330,7 @@ def test_a_late_failure_stops_the_backbones_in_flight_instead_of_waiting(
             jobs, workers=10, monitor=monitor,
             on_admitted=lambda index, entry: admitted.append(index))
     reported = time.monotonic() - failed_at[0]
-    assert reported < 2.0, f"the pool took {reported:.1f} s to report"
+    assert reported < 10.0, f"the pool took {reported:.1f} s to report"
     assert not any(marker.exists() for marker in markers), (
         "a backbone the pool should have stopped ran to the end")
     assert admitted == []
@@ -410,9 +412,13 @@ def test_queued_files_never_start_once_the_request_has_failed():
 
 def test_the_verified_prefix_is_still_admitted_before_the_refusal():
     admitted: list[str] = []
+    ran: list[str] = []
 
     def ok(name):
-        return lambda: {"name": name, "bytes": 1}
+        def run():
+            ran.append(name)
+            return {"name": name, "bytes": 1}
+        return run
 
     def cooperative():
         for _chunk in range(200):
@@ -421,7 +427,11 @@ def test_the_verified_prefix_is_still_admitted_before_the_refusal():
         return {"name": "slow", "bytes": 1}
 
     def fails():
-        time.sleep(0.2)
+        # Once f000 and f003 have run, not after a fixed 0.2 s: a loaded host
+        # could start them later than that, and a failure before a file began
+        # cancels it unstarted (the pool's rule for a file not yet started),
+        # which is not the prefix asserted here.
+        _wait_until(lambda: len(ran) == 2, timeout=60.0)
         raise ValueError("f009 carries 3 GRIB2 messages")
 
     jobs = [fetch_pool.TransferJob(name="f000", url=None, action=ok("f000")),
@@ -531,8 +541,10 @@ def test_an_interrupt_inside_a_transfer_stops_the_rest_and_propagates():
 
     admitted: list[str] = []
     ran_to_the_end: list[str] = []
+    ran = threading.Event()
 
     def ok():
+        ran.set()
         return {"name": "f000", "bytes": 1}
 
     def cooperative():
@@ -543,7 +555,9 @@ def test_an_interrupt_inside_a_transfer_stops_the_rest_and_propagates():
         return {"name": "f006", "bytes": 1}
 
     def interrupted():
-        time.sleep(0.2)
+        # Once f000 has run, not after a fixed 0.2 s a loaded host can spend
+        # before f000 starts: a file not yet started is cancelled unstarted.
+        ran.wait(60)
         raise KeyboardInterrupt
 
     jobs = [fetch_pool.TransferJob(name="f000", url=None, action=ok),
@@ -631,7 +645,7 @@ def test_a_pooled_gfs_retry_is_not_waited_out_once_another_file_failed(
             pytest.raises(fetch_pool.TransferCancelled):
         transport._download("https://nomads.ncep.noaa.gov/cgi-bin/x",
                             tmp_path / "gfs.t00z.pgrb2.0p25.f018")
-    assert time.monotonic() - started < 5.0, "the 20 s Retry-After was served"
+    assert time.monotonic() - started < 10.0, "the 20 s Retry-After was served"
     assert len(asked) == 1
 
 
@@ -648,6 +662,11 @@ def test_a_pooled_hrrr_range_retry_is_not_waited_out_once_another_file_failed(
         raise URLError("connection reset by peer")
 
     monkeypatch.setattr(transport, "paced_urlopen", reset)
+    # The transport's own answer to the fault, stretched from 2 s to 30 s: a 1.5 s bound against a 2 s backoff
+    # left a loaded host half a second either way.
+    delay = transport._range_retry_delay
+    monkeypatch.setattr(transport, "_range_retry_delay",
+                        lambda error, attempt: None if delay(error, attempt) is None else 30.0)
     started = time.monotonic()
     with fetch_pool.working_for(_stopped_in(0.2)), \
             pytest.raises(fetch_pool.TransferCancelled):
@@ -655,7 +674,7 @@ def test_a_pooled_hrrr_range_retry_is_not_waited_out_once_another_file_failed(
             "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/x",
             transport.ByteRange(0, 9, "1:0", "1:0"),
             tmp_path / "range.part", 3)
-    assert time.monotonic() - started < 1.5, "the 2 s backoff was served"
+    assert time.monotonic() - started < 10.0, "the 30 s backoff was served"
     assert len(asked) == 1
 
 
@@ -703,7 +722,7 @@ def test_a_pooled_file_waiting_for_publication_is_not_waited_out_once_another_fi
             candidates=("nomads",), probe=unpublished, clock=time.monotonic,
             deadline=time.monotonic() + 45.0, sleeper=time.sleep,
             progress=lambda _line: None, label="f18 soil")
-    assert time.monotonic() - started < 5.0, "the 30 s poll was served"
+    assert time.monotonic() - started < 15.0, "the 30 s poll was served"
     assert len(probed) == 1
 
 

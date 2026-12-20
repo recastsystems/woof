@@ -15,6 +15,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _CUDA_SRC = r"""
 #define I3S(k, j, i, ny, nxs) ((size_t)(k) * (ny) * (nxs) + (size_t)(j) * (nxs) + (i))
 
@@ -723,16 +725,11 @@ void acoustic_uv_jvp(
 }
 """
 
-_MOD = None
+_MOD: dict = {}
 
 def _get_mod():
-    global _MOD
-    if _MOD is None:
-        from woof.certify.kernel_manifest import record_module
-        _MOD = cp.RawModule(code=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _MOD.compile()
-        record_module("woof.ad.regional:acoustic_uv_ad", source=_CUDA_SRC, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_MOD)
-    return _MOD
+    return load_unit(_MOD, "acoustic_uv_ad", _CUDA_SRC, ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     "woof.ad.regional:acoustic_uv_ad")
 
 def _ptr(arr):
     return arr.data.ptr if arr is not None else 0
@@ -741,7 +738,7 @@ def _cot(cotangents_out, idx):
     v = cotangents_out.get(idx)
     if v is None:
         return None
-    return cp.ascontiguousarray(v, dtype=cp.float64)
+    return cp.ascontiguousarray(v, dtype=W.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -765,8 +762,8 @@ def bwd_acoustic_uv_substep(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_u is None and cot_v is None and cot_mu_prev is None:
         return
 
-    b_dpxy_u = cp.empty((nz, ny, nx + 1), dtype=cp.float64)
-    b_dpxy_v = cp.empty((nz, ny + 1, nx), dtype=cp.float64)
+    b_dpxy_u = cp.empty((nz, ny, nx + 1), dtype=W.dtype)
+    b_dpxy_v = cp.empty((nz, ny + 1, nx), dtype=W.dtype)
 
     mod = _get_mod()
     block = 256
@@ -775,15 +772,15 @@ def bwd_acoustic_uv_substep(meta_launch, pre_args, cotangents_out, grads_in):
         ((ntot + block - 1) // block,), (block,),
         (
             pre_args[2], pre_args[5], pre_args[31], pre_args[6], pre_args[7],
-            np.float64(xscale), np.float64(yscale),
+            W.scalar(xscale), W.scalar(yscale),
             np.int32(has_msf), np.int32(boundary_x), np.int32(boundary_y),
             np.int32(specified), np.int32(emdiv_spec_zone), np.int32(save_mu),
             np.int32(nz), np.int32(ny), np.int32(nx),
             pre_args[21], pre_args[22], pre_args[23], pre_args[24], pre_args[25],
             pre_args[26], pre_args[27], pre_args[28], pre_args[29], pre_args[3], pre_args[30],
             pre_args[32], pre_args[33], pre_args[34], pre_args[35], pre_args[36],
-            np.int32(moist_cq), np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.int32(top_lid), np.float64(rdx), np.float64(rdy), np.float64(dtau), np.float64(smdiv),
+            np.int32(moist_cq), W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            np.int32(top_lid), W.scalar(rdx), W.scalar(rdy), W.scalar(dtau), W.scalar(smdiv),
             np.int32(spec_zone), np.int32(base3d),
             np.uint64(_ptr(cot_u)), np.uint64(_ptr(cot_v)), np.uint64(_ptr(cot_mu_prev)),
             np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(1))),
@@ -800,7 +797,7 @@ def bwd_acoustic_uv_substep(meta_launch, pre_args, cotangents_out, grads_in):
             ((n2 + block - 1) // block,), (block,),
             (
                 pre_args[2], pre_args[5], pre_args[6], pre_args[7],
-                np.float64(xscale), np.float64(yscale),
+                W.scalar(xscale), W.scalar(yscale),
                 np.int32(boundary_x), np.int32(boundary_y),
                 np.int32(specified), np.int32(emdiv_spec_zone),
                 np.int32(nz), np.int32(ny), np.int32(nx),
@@ -816,15 +813,15 @@ def bwd_acoustic_uv_substep(meta_launch, pre_args, cotangents_out, grads_in):
             ((ncol + block - 1) // block,), (block,),
             (
                 pre_args[5], pre_args[31], pre_args[6], pre_args[7],
-                np.float64(xscale), np.float64(yscale),
+                W.scalar(xscale), W.scalar(yscale),
                 np.int32(has_msf), np.int32(boundary_x), np.int32(boundary_y),
                 np.int32(specified), np.int32(emdiv_spec_zone),
                 np.int32(nz), np.int32(ny), np.int32(nx),
                 pre_args[21], pre_args[22], pre_args[23], pre_args[24], pre_args[25],
                 pre_args[26], pre_args[27], pre_args[28], pre_args[29], pre_args[3], pre_args[30],
                 pre_args[32], pre_args[33], pre_args[34],
-                np.float64(cf1), np.float64(cf2), np.float64(cf3),
-                np.int32(top_lid), np.float64(rdx), np.float64(rdy), np.float64(smdiv),
+                W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+                np.int32(top_lid), W.scalar(rdx), W.scalar(rdy), W.scalar(smdiv),
                 np.int32(spec_zone), np.int32(base3d),
                 np.uint64(_ptr(cot_u)), np.uint64(_ptr(cot_v)),
                 b_dpxy_u, b_dpxy_v,
@@ -851,28 +848,28 @@ def jvp_acoustic_uv_substep(pre_args, tangents_in):
     rdx, rdy, dtau, smdiv = float(pre_args[42]), float(pre_args[43]), float(pre_args[44]), float(pre_args[45])
     spec_zone, base3d = int(pre_args[46]), int(pre_args[47])
 
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
 
-    j_u = cp.zeros(pre_args[0].shape, dtype=cp.float64)
-    j_v = cp.zeros(pre_args[1].shape, dtype=cp.float64)
-    j_mu_prev = cp.zeros(pre_args[4].shape, dtype=cp.float64)
+    j_u = cp.zeros(pre_args[0].shape, dtype=W.dtype)
+    j_v = cp.zeros(pre_args[1].shape, dtype=W.dtype)
+    j_mu_prev = cp.zeros(pre_args[4].shape, dtype=W.dtype)
     block = 256
     ntot = nz * (ny + 1) * (nx + 1)
     _get_mod().get_function("acoustic_uv_jvp")(
         ((ntot + block - 1) // block,), (block,),
         (
             pre_args[2], pre_args[5], pre_args[31], pre_args[6], pre_args[7],
-            np.float64(xscale), np.float64(yscale),
+            W.scalar(xscale), W.scalar(yscale),
             np.int32(has_msf), np.int32(boundary_x), np.int32(boundary_y),
             np.int32(specified), np.int32(emdiv_spec_zone), np.int32(save_mu),
             np.int32(nz), np.int32(ny), np.int32(nx),
             pre_args[21], pre_args[22], pre_args[23], pre_args[24], pre_args[25],
             pre_args[26], pre_args[27], pre_args[28], pre_args[29], pre_args[3], pre_args[30],
             pre_args[32], pre_args[33], pre_args[34], pre_args[35], pre_args[36],
-            np.int32(moist_cq), np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.int32(top_lid), np.float64(rdx), np.float64(rdy), np.float64(dtau), np.float64(smdiv),
+            np.int32(moist_cq), W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            np.int32(top_lid), W.scalar(rdx), W.scalar(rdy), W.scalar(dtau), W.scalar(smdiv),
             np.int32(spec_zone), np.int32(base3d),
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
             np.uint64(_ptr(_t(2))), np.uint64(_ptr(_t(3))), np.uint64(_ptr(_t(4))),

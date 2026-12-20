@@ -27,6 +27,11 @@ def test_two_habit_members_share_terrain_and_preserve_native_rings():
                                       ("qi3", "ni3", "qvoli3", "qaoli3")), 1):
             for name, value in zip(names, (2.3e-6, 1e5, 9e-10, 3e-10), strict=True):
                 getattr(state, name)[nz // 2:] = np.float32(value * habit * (member + 1))
+        # Ice and rain that arrive as mass alone: apply() numbers them before
+        # the scheme sizes them, and a packed member must do the same.
+        state.ni[nz // 2:, 3:5, 2:6] = np.float32(0.0)
+        state.qr[1:3, 3:5, 2:6] = np.float32(2.0e-4 * (member + 1))
+        state.nr[1:3, 3:5, 2:6] = np.float32(0.0)
         state.physics = SimpleNamespace(refl_10cm=None)
         states.append(state)
     names = tuple(sorted(set(ring_guard_row(55)["state_fields"]) | {"p", "php", "h_diabatic"}))
@@ -42,6 +47,10 @@ def test_two_habit_members_share_terrain_and_preserve_native_rings():
                                            dt=12, available_bytes=1 << 27)
     for step in range(2):
         result = bound(refl_10cm_due=True)
+        if not step:  # 460 mg is ISHMAEL's ceiling for ice without a number
+            ice, count = arrays["qi"][nz // 2:, 3:5, 2:6], arrays["ni"][nz // 2:, 3:5, 2:6]
+            held = ice > 1.0e-7
+            assert bool(held.any()) and float((ice[held] / count[held]).max()) < 1.0e-8
         for member, state in enumerate(states):
             ordinary = microphysics.apply(state, cfg, 12, refl_10cm_due=True)
             for name in names:

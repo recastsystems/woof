@@ -401,7 +401,8 @@ def _apply_thompson_fork_call(
     # melting term off (woof.core.refl.refl_melting_for).
     elapsed = getattr(state, "elapsed_seconds", None)
     first_step = (elapsed is not None
-                  and wrf_itimestep(float(elapsed), float(dt)) == 1)
+                  and wrf_itimestep(float(elapsed) - float(getattr(
+                      state, "_dfi_physics_epoch", 0.0) or 0.0), float(dt)) == 1)
     launch_thompson_fork_column(
         th, pii, state.p, state.w, dz, state.qv, state.qc, state.qr,
         state.qi, state.qs, state.qg, state.ni, state.nr, state.nc,
@@ -1359,29 +1360,6 @@ def wrf39_repair_negative_aerosol(field) -> int:
     return negative
 
 
-def aerosol_profile_fill(state: DomainState) -> dict:
-    """The thompson_init synthetic CCN/IN profile, for any aerosol-aware
-    scheme whose state carries nwfa/nifa/nwfa2d (mp=28's arm below plus the
-    named schemes).  Fills only an all-zero field, exactly as below."""
-    from woof.core.thompson_aerosol_state import (
-        aerosol_profile_needs_fill,
-        launch_aerosol_init_profile,
-    )
-
-    nz, ny, nx = state.p.shape
-    phb = state.phb if state.phb.ndim == 3 else state.phb[:, None, None]
-    z8w = state.scratch((nz + 1, ny, nx), "mp_z8w")
-    z8w[...] = (phb + state.php) / DTYPE(c.G)
-    hgt = z8w[:nz]
-    fill_ccn = aerosol_profile_needs_fill(state.nwfa)
-    fill_in = aerosol_profile_needs_fill(state.nifa)
-    if fill_ccn or fill_in:
-        launch_aerosol_init_profile(
-            hgt, state.nwfa, state.nifa, state.nwfa2d,
-            fill_ccn=fill_ccn, fill_in=fill_in)
-    return {"ccn": bool(fill_ccn), "in": bool(fill_in)}
-
-
 def thompson_aerosol_init_fill(state: DomainState, cfg: RunConfig) -> dict:
     """``thompson_init``'s synthetic CCN/IN profile, ONCE per domain.
 
@@ -1474,12 +1452,14 @@ def thompson_aerosol_init_fill(state: DomainState, cfg: RunConfig) -> dict:
     return {"ccn": bool(fill_ccn), "in": bool(fill_in)}
 
 
-def aerosol_profile_fill(state: DomainState) -> dict:
+def aerosol_profile_fill(state: DomainState, cfg: RunConfig | None = None) -> dict:
     """The thompson_init synthetic CCN/IN profile, for any aerosol-aware
     scheme whose state carries nwfa/nifa/nwfa2d (mp=28's arm above plus the
-    named schemes).  Fills only an all-zero field, exactly as above.  It
-    sits after the per-step adapter's code on purpose: it is domain
-    construction, never a per-step call."""
+    named schemes).  Fills an all-zero field, exactly as above, and then the
+    columns of a partly supplied field that carry none
+    (:func:`_fill_columns_without_aerosol`).  It sits after the per-step
+    adapter's code on purpose: it is domain construction, never a per-step
+    call."""
     if getattr(state, "nwfa", None) is None or getattr(state, "nifa", None) is None:
         # tempo_profile gfs_v17 (woof.core.tempo_profile): GFS v17 runs TEMPO without aerosol (ltaerosol false), so
         # the state carries no nwfa/nifa and there is no CCN/IN profile to seed (the first 60 km gfs_v17 run stopped
@@ -1502,7 +1482,64 @@ def aerosol_profile_fill(state: DomainState) -> dict:
         launch_aerosol_init_profile(
             hgt, state.nwfa, state.nifa, state.nwfa2d,
             fill_ccn=fill_ccn, fill_in=fill_in)
-    return {"ccn": bool(fill_ccn), "in": bool(fill_in)}
+    receipt = {"ccn": bool(fill_ccn), "in": bool(fill_in)}
+    columns = _fill_columns_without_aerosol(state, hgt, cfg)
+    if columns:
+        receipt["columns_filled"] = columns
+    return receipt
+
+
+def _fill_columns_without_aerosol(state, hgt, cfg=None) -> dict:
+    """The same profile in every column that still carries no aerosol.
+
+    TEMPO's rule is per column: on its first call a column whose aerosol sums
+    to zero takes the synthetic profile (module_mp_tempo_main.F90:343-358).
+    As published, that profile goes into the working arrays only, and the
+    aerosol_check_and_update two lines later forms them again from the host's
+    zero column, so the column runs the whole forecast at the floor (11 per
+    cm3 of CCN where the profile holds 318), its cloud water in a few large
+    drops.  The profile is therefore put into the state here, before that
+    first call, where it stays.  The all-domain fill above is WRF's MAXVAL
+    test and leaves such a column at zero whenever any other column has
+    aerosol.  Exact mode (every correct-mode key off, or a strict
+    GPUWM_WRF_EXACT=1 process) keeps TEMPO as published.  Returns the number
+    of columns filled, per field.
+    """
+    from woof import correct_mode
+    if correct_mode.STRICT or (cfg is not None and correct_mode.resolution_of(
+            cfg).mode == correct_mode.PHYSICS_MODE_EXACT):
+        return {}
+    import cupy as cp
+    from woof.core.thompson_aerosol_state import (
+        PROFILE_FILL_EPS, launch_aerosol_init_profile)
+
+    filled = {}
+    for name, is_ccn in (("nwfa", True), ("nifa", False)):
+        field = getattr(state, name)
+        # The state's own array module: a host-tiled root holds NumPy.
+        xp = cp.get_array_module(field)
+        rows, columns = xp.nonzero(field.sum(axis=0) < PROFILE_FILL_EPS)
+        count = int(rows.size)
+        if not count:
+            continue
+        nz = field.shape[0]
+        profile = cp.zeros((nz, 1, count), dtype=DTYPE)
+        emission = cp.zeros((1, count), dtype=DTYPE)
+        launch_aerosol_init_profile(
+            cp.ascontiguousarray(cp.asarray(
+                hgt[:, rows, columns].reshape(nz, 1, count))),
+            profile if is_ccn else cp.zeros_like(profile),
+            cp.zeros_like(profile) if is_ccn else profile,
+            emission, fill_ccn=is_ccn, fill_in=not is_ccn)
+        if xp is not cp:
+            profile, emission = cp.asnumpy(profile), cp.asnumpy(emission)
+        field[:, rows, columns] = profile[:, 0, :]
+        if is_ccn and state.nwfa2d is not None:
+            # A column whose surface source was supplied keeps it.
+            held = state.nwfa2d[rows, columns]
+            state.nwfa2d[rows, columns] = xp.where(held > 0, held, emission[0])
+        filled[name] = count
+    return filled
 
 
 __all__ = [

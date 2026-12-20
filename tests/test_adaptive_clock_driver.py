@@ -1102,3 +1102,70 @@ def test_the_tile_halo_is_planned_for_the_floor():
                   min_time_step_sound=8)
     run.use_adaptive_time_step = True
     assert acoustic_step_ceiling(run) == 8
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_restart_at_every_hour_keeps_adaptive_steps(nested):
+    """Recreate the driver at all 47 interior hours of a 48 h clock.
+
+    The measured CFL varies with both model time and the applied step.
+    Only the controller and clock are under test. File and field identity
+    are checked separately by the forecast harness.
+    """
+    import json
+
+    hour = 3600 * TICK_DEN
+
+    def build(saved=None):
+        model = _tree(root_dt_s=45 if nested else 15, ratio=3)
+        if not nested:
+            model.root.children = []
+        clocks = {}
+        for gid in ((1, 2) if nested else (1,)):
+            node = model.node(gid)
+            node.cfg.run.dx = node.cfg.run.dy = 9000. if nested and gid == 1 else 3000.
+            clock = clocks[gid] = node.clock
+            clock.run_ticks = 48 * hour
+            clock.spec.history_ticks = (12 if gid == 1 else 6) * hour
+            if gid == 1:
+                clock.spec.restart_ticks = hour
+                clock.spec.lbc_interval_ticks = 6 * hour
+            if saved:
+                previous = saved[gid]
+                clock.ticks = previous.ticks
+                clock.step_ticks = previous.step_ticks
+                clock.adaptive_state = json.loads(json.dumps(previous.adaptive_state))
+
+        def cfl(gid):
+            clock = clocks[gid]
+            speed = 1.0 + ((clock.ticks // 19003 + gid) % 7) / 10
+            dt = clock.step_ticks / TICK_DEN
+            vertical = dt * speed / (50 if nested and gid == 1 else 16)
+            return vertical, vertical * .53
+
+        return AdaptiveClockDriver(model, cfl_source=cfl, tick_den=TICK_DEN), clocks
+
+    whole, reference = build()
+    segment, clocks = build()
+    cuts = []
+    period = 0
+    steps = set()
+    while reference[1].ticks < 48 * hour:
+        whole(period, reference)
+        segment(period, clocks)
+        for gid, clock in clocks.items():
+            assert clock.step_ticks == reference[gid].step_ticks > 0
+            assert clock.adaptive_state == reference[gid].adaptive_state
+            assert clocks[1].step_ticks % clock.step_ticks == 0
+        steps.add(clocks[1].step_ticks)
+        _executor_boundary(clocks)
+        _executor_boundary(reference)
+        period += 1
+        tick = clocks[1].ticks
+        if tick % hour == 0 and tick < 48 * hour:
+            cuts.append(tick // hour)
+            segment, clocks = build(clocks)
+
+    assert reference[1].ticks == 48 * hour
+    assert cuts == list(range(1, 48))
+    assert len(steps) > 2

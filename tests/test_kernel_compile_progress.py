@@ -362,6 +362,7 @@ def _side_by_side(monkeypatch, tmp_path, worker):
     import concurrent.futures
     from types import SimpleNamespace
 
+    from woof import compile_memory
     from woof import kernel_compile_notice as notice
     from woof import warm_kernels
 
@@ -375,8 +376,10 @@ def _side_by_side(monkeypatch, tmp_path, worker):
     monkeypatch.setattr(warm_kernels, "_profile_worker", worker)
 
     class Threads(concurrent.futures.ThreadPoolExecutor):
-        def __init__(self, workers, mp_context=None):
+        def __init__(self, workers, mp_context=None, initializer=None, initargs=()):
             assert mp_context.get_start_method() == "spawn"  # CUDA cannot fork
+            # the profiles' compile pools share one host-memory budget
+            assert initializer is compile_memory.share_between and initargs == (workers,)
             super().__init__(workers)
 
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", Threads)
@@ -429,3 +432,16 @@ def test_one_profile_or_no_card_answer_keeps_the_single_pass(monkeypatch):
     _stand_in_cupy(monkeypatch)  # the stand-in card answers no memory query
     assert warm_kernels.profile_workers(1) == 1
     assert warm_kernels.profile_workers(28) == 1
+
+
+@pytest.fixture(autouse=True)
+def _a_compiler_no_bridge_has_counted(request, monkeypatch):
+    """The two tests named here judge a module by the cache files it writes, as on a compiler no image bridge counted.
+
+    THE BREAKAGE THIS PREVENTS (3.0.16 Stage 1): another test file on the worker had put the image bridge's counter on
+    CuPy's NVRTC route, so their modules, which write cache files and compile nothing, were published as nothing.
+    It stands last in the file so that no line a record anchors moves."""
+    if request.node.name in ("test_a_compile_is_published_and_a_cache_load_is_not",
+                             "test_run_plan_relays_the_compile_as_a_declared_warning"):
+        from woof import kernel_aot
+        monkeypatch.setattr(kernel_aot, "bridge_counts", lambda: None)

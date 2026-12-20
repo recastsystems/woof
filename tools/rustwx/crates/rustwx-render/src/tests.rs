@@ -109,6 +109,7 @@ fn sample_canvas_request(product: &str, title: &str, colorbar: bool) -> MapRende
         subtitle_left: None,
         subtitle_center: None,
         subtitle_right: None,
+        legend_crop_step: None,
         cbar_tick_step: Some(500.0),
         render_density: RenderDensity::default(),
         legend: LegendControls::default(),
@@ -134,6 +135,10 @@ fn sample_canvas_request(product: &str, title: &str, colorbar: bool) -> MapRende
         wind_streamlines: Vec::new(),
         semantics: None,
         empty_note: None,
+        line_key: Vec::new(),
+        member_plan: None,
+        fill_title: None,
+        difference_field: None,
     }
 }
 
@@ -150,7 +155,8 @@ fn render_png_emits_valid_nonempty_image() {
         .unwrap()
         .to_rgba8();
     assert_eq!(image.width(), 320);
-    assert_eq!(image.height(), 240);
+    // A source label the 320 px header would cut is laid out whole on rows of its own, and the canvas grows by them.
+    assert!(image.height() >= 240);
 
     let non_white = image
         .pixels()
@@ -815,6 +821,40 @@ fn contour_only_map_with_height_contours_and_barbs_renders_visible_overlays() {
     );
 }
 
+/// A westerly over a 9 x 9 map whose rows are 5 degrees apart, the first one at `south`.
+fn westerly_map(south: f32) -> MapRenderRequest {
+    let shape = GridShape::new(9, 9).unwrap();
+    let lat = (0..81).map(|k| south + 5.0 * (k / 9) as f32).collect();
+    let lon = (0..81).map(|k| 10.0 + 5.0 * (k % 9) as f32).collect();
+    let grid = LatLonGrid::new(shape, lat, lon).unwrap();
+    let field = |value: f32| Field2D::new(ProductKey::named("wind"), "kt", grid.clone(), vec![value; 81]).unwrap();
+    let style = WindBarbStyle { stride_x: 2, stride_y: 2, ..Default::default() };
+    MapRenderRequest::contour_only(field(0.0)).with_wind_barbs(&field(25.0), &field(0.0), style).unwrap()
+}
+
+/// On a map that crosses the equator each barb takes the side of its own latitude: the rows north of it, and the one on
+/// it, are the northern map's pixel for pixel, the rows south of it the southern map's.
+#[test]
+fn a_map_across_the_equator_has_each_barb_on_its_own_hemispheres_side() {
+    let [across, north, south] = [-20.0, 20.0, -60.0].map(|first| render_image(&westerly_map(first)).unwrap());
+    assert_eq!(across.dimensions(), north.dimensions());
+    let same = |a: &RgbaImage, b: &RgbaImage, y: u32| (0..a.width()).all(|x| a.get_pixel(x, y) == b.get_pixel(x, y));
+    let telling: Vec<u32> = (0..north.height()).filter(|&y| !same(&north, &south, y)).collect();
+    let (northern, southern): (Vec<u32>, Vec<u32>) = telling.iter().partition(|&&y| same(&across, &north, y));
+    assert!(northern.len() > 10 && southern.len() > 10, "{} northern rows, {} southern", northern.len(), southern.len());
+    assert!(southern.iter().all(|&y| same(&across, &south, y)), "a southern row is neither map's");
+    assert!(northern.iter().max() < southern.iter().min(), "the sides are not split at the equator");
+}
+
+/// A flat model plane's coordinates are kilometres and may be negative: it has no southern side.
+#[test]
+fn only_a_grid_of_latitudes_south_of_the_equator_has_a_southern_side() {
+    let grid = |south: f32| westerly_map(south).field.grid;
+    assert!(southern_latitudes(&grid(-20.0), false).is_some());
+    assert!(southern_latitudes(&grid(-20.0), true).is_none());
+    assert!(southern_latitudes(&grid(0.0), false).is_none());
+}
+
 /// Three category codes, 0, 1 and 2, as integer-centred bands.
 fn three_code_scale() -> ColorScale {
     ColorScale::Discrete(DiscreteColorScale {
@@ -990,4 +1030,36 @@ fn render_scratch_survives_nested_rayon_render_and_unwind() {
             assert_eq!(scratch.fill_f64_constant(3, 7.0), vec![7.0; 3]);
         });
     });
+}
+
+#[test]
+fn cropped_legend_preserves_the_standard_map() {
+    let request = MapRenderRequest::for_weather_product(sample_field("sbcape"), WeatherProduct::Sbecape);
+    let style = StaticPlotStyle::OperationalBudget30s;
+    let cm = |values: [f32; 2], crop: bool| {
+        colormap_for(&request, style, values, crop)
+    };
+    fn colormap_for(base: &MapRenderRequest, style: StaticPlotStyle, pair: [f32; 2], crop: bool) -> LeveledColormap {
+        let mut data = serde_json::to_value(base).unwrap();
+        if crop { data["legend_crop_step"] = serde_json::json!(5.0); }
+        let mut request: MapRenderRequest = serde_json::from_value(data).unwrap();
+        for (i, value) in request.field.values.iter_mut().enumerate() { *value = pair[i % 2]; }
+        with_render_state_with_style(&request, style, |_, _, _, opts| Ok(opts.cmap.clone())).unwrap()
+    }
+    let fixed = cm([44.1, 65.9], false);
+    let a = cm([44.1, 65.9], true);
+    let b = cm([24.6, 88.2], true);
+    assert_eq!(a.map(55.), b.map(55.));
+    for cm in [&a, &b] {
+        for rel in [0., 0.25, 0.5, 0.75, 1.] {
+            let value = cm.legend_value_at(rel).unwrap();
+            assert_eq!(crate::colorbar::legend_color_at_rel(cm, LegendMode::Cropped, rel), fixed.map(value));
+        }
+    }
+    assert_eq!(a.colors, fixed.colors);
+    assert_eq!(b.colors, fixed.colors);
+    assert_eq!(a.levels, fixed.levels);
+    assert_eq!(b.levels, fixed.levels);
+    assert_eq!((a.legend_levels[0], *a.legend_levels.last().unwrap()), (40., 70.));
+    assert_eq!((b.legend_levels[0], *b.legend_levels.last().unwrap()), (20., 90.));
 }

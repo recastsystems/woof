@@ -431,6 +431,9 @@ class GfsV17DragSlot:
         cols["phii"] = phii - base
         cols["phil"] = cp.asarray(f["geopotential"]) - base
         cols.update({k: self.geometry[k] for k in ("dx", "xlat_d", "sinlat")})
+        record = getattr(ctx, "extra", {}).get("record_drag")   # a derivative's recorder (woof.ad); absent in a forecast
+        if record is not None:
+            record(self.drag, cols, self.statics, float(ctx.dt))
         out = self.drag.run(cols, self.statics, dtp=float(ctx.dt))
         for key, name in SLOT_WRITES.items():
             f[name] = out[key]

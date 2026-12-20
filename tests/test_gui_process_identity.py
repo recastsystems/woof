@@ -351,22 +351,29 @@ def test_the_card_mutex_is_reentrant_in_a_thread_and_exclusive_across_processes(
             lock.release("job-none")
     # Another process (a second page server, an MCP client) holding the mutex makes a claim wait for it.
     held = tmp_path / "held"
+    # The holder lets go when its input closes, 1.5 s after the claim began: the wait is measured from the claim,
+    # not from whenever this process noticed the holder had the mutex.
     holder = subprocess.Popen([sys.executable, "-c", (
-        "import sys, time, pathlib\n"
+        "import sys, pathlib\n"
         "from woof.mcp.gpulock import GpuLock\n"
         "with GpuLock(pathlib.Path(sys.argv[1])).mutex():\n"
         "    pathlib.Path(sys.argv[2]).write_text('x')\n"
-        "    time.sleep(2.0)\n"), str(root), str(held)], stdin=subprocess.DEVNULL)
+        "    sys.stdin.read()\n"), str(root), str(held)], stdin=subprocess.PIPE)
+    letting_go = threading.Timer(1.5, holder.stdin.close)
     try:
         deadline = time.monotonic() + 60
         while not held.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert held.exists()
         began = time.monotonic()
+        letting_go.start()
         with lock.mutex():
             waited = time.monotonic() - began
         assert waited > 1.0, waited
     finally:
+        letting_go.cancel()
+        if not holder.stdin.closed:
+            holder.stdin.close()
         holder.wait(timeout=60)
 
 

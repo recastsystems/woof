@@ -189,7 +189,7 @@ def test_a_whole_bz2_object_on_one_stream_is_hedged_and_the_loser_leaves_nothing
     assert how["hedges"] >= 1 and how["hedges"] == len(events) and how["attempts"] == how["hedges"] + 1
     assert events[0]["copy"] == 2 and all(event["no_byte_for_s"] >= STALL for event in events)
     origin.release.set()  # the stalled copy wakes, finds the race decided and drops its part file
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + 120
     while list(tmp_path.glob("*.part*")) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not list(tmp_path.glob("*.part*"))
@@ -226,3 +226,22 @@ def test_the_object_size_head_is_hedged_too(origin):
     started = time.monotonic()
     assert src._object_size(origin.base + "/gfs.f006") == len(PAYLOAD)
     assert time.monotonic() - started < 4 * STALL + 2.0
+
+
+def test_a_loser_still_stalled_drops_its_file_when_the_race_is_decided(origin, tmp_path):
+    """A stalled copy whose host never sends again (the origin is not released here) is cut when the race is
+    decided: its part file goes at once, not after FETCH_DEAD_SECONDS, and not never when the command ends first."""
+
+    text = PAYLOAD[: 1 << 20]
+    origin.objects["/icon_global_T_2M.grib2.bz2"] = bz2.compress(text)
+    origin.stall[("/icon_global_T_2M.grib2.bz2", None)] = ["mid-body"]
+    plan = src.ProductPlan(role="t2m", transport="https", filename="T_2M.grib2", codec="bz2",
+                           url=origin.base + "/icon_global_T_2M.grib2.bz2", index_url=None)
+    target = tmp_path / plan.filename
+    src._fetch_whole_from(plan, target, plan.url)
+    assert target.read_bytes() == text
+    deadline = time.monotonic() + 3.0
+    while list(tmp_path.glob("*.part*")) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not list(tmp_path.glob("*.part*"))
+    assert not origin.release.is_set()

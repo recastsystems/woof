@@ -1262,6 +1262,10 @@ def _reachable_plans(registry: dict):
                                        acknowledgements=acknowledgements))
 
 
+# The walk took 759 s alone with the two inner workers a -n 12 slot gets (a development machine, 13 Dec 2026), so the 1500 s
+# per-test bound of a loaded Stage 1 leg stopped it in every end check that ran long (a8c9b, E4, E5 and the
+# 3.0.16 ensemble-percentile tip) and let it pass in the short ones (E5b, E6b, E7).
+@pytest.mark.timeout(3600)
 def test_every_reachable_plan_the_registry_calls_launchable_actually_validates(
         monkeypatch):
     """The direction a user feels: offered means startable."""

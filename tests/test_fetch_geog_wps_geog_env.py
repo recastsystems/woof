@@ -5,7 +5,7 @@ gpuwm 3.0.5): on a host shared by two accounts, the second account
 exported ``GPUWM_WPS_GEOG`` at the archive the first had staged, as the
 shared-host page says, and its ``woof fetch-geog`` ignored the variable
 and staged a second copy into its own home: 2.7 GB fetched, 32 GB on
-disk.  ``woof mesh``, the static door and woof global's statics
+disk.  ``woof mesh``, the static door and gpuwm-global's statics
 already read the variable, so the stager was the one reader that did not.
 """
 from __future__ import annotations

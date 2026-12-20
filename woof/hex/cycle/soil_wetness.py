@@ -7,6 +7,7 @@ inside target capacity without clipping. This function needs actual physical
 anchors. Interpolated categorical class numbers cannot establish those anchors.
 """
 import numpy as np
+from ..netcdf_lock import NETCDF
 
 
 def remap_relative_wetness(values, source_knots, target_knots):
@@ -206,7 +207,7 @@ def remap_cold_init(path, donor, contract, start_time):
     import json
     from pathlib import Path
     from netCDF4 import Dataset
-    with Dataset(path, 'r+') as target:
+    with NETCDF, Dataset(path, 'r+') as target:
         for name, values in [('smois', new_sm), ('sh2o', new_sw)]:
             var = target[name]
             if var.dimensions[:1] == ('Time',): var[0] = values
@@ -233,7 +234,7 @@ def _cold_remap_plan(path, donor, contract, start_time):
     # No calendar window: what defines the contract is read off the donor below (donor_setup_mismatch), so an
     # unchanged GFS keeps it. THE BREAKAGE THIS PREVENTS: 437ae5ec's valid_through 2026-10-28 (the day it was
     # written) refused every GFS init after that date (WOOF woof hex 0.4.10 switch candidate, 2026-10-31).
-    with Dataset(path) as target:
+    with NETCDF, Dataset(path) as target:
         if LAND_ATTRIBUTE in target.ncattrs():
             # A carried warm land state is already the target model's soil; converting it again would double it.
             return clean_pass("the init carries a warm land state; its soil is already the target land model's")
@@ -262,7 +263,7 @@ def _cold_remap_plan(path, donor, contract, start_time):
     target_knots[urban] = np.asarray(contract['target']['urban_knots'], dtype='f4')
     if not np.array_equal(target_knots[:, -1], cap[target_ids]):
         raise SoilRemapNotApplied('target hydraulic table disagrees with live Noah porosity')
-    with Dataset(donor) as ds:
+    with NETCDF, Dataset(donor) as ds:
         ds.set_auto_mask(False)
         mismatch = donor_setup_mismatch(ds, contract)
         if mismatch:
@@ -367,6 +368,49 @@ def _cold_remap_plan(path, donor, contract, start_time):
 LAND_SURFACE_SOIL_MODEL = {"noah": "noah", "noahmp": "noah", "ruc": "ruc"}
 
 
+def _read_soil(path):
+    """(smois, sh2o or None, level depths, soil class, land, latitude, longitude) of an init; angles in degrees."""
+    from netCDF4 import Dataset
+    from .land_state import read
+
+    with NETCDF, Dataset(path) as init:
+        sm = read(init['smois']).astype(np.float64)
+        sw = read(init['sh2o']).astype(np.float64) if 'sh2o' in init.variables else None
+        depths = read(init['zs']).astype(np.float64)
+        if depths.ndim == 2:
+            depths = depths[0]
+        soil = np.asarray(read(init['isltyp']), dtype=np.int64)
+        if 'landmask' in init.variables:
+            land = np.asarray(read(init['landmask'])) == 1
+        else:
+            land = np.asarray(read(init['xland'])) == 1
+        place = [np.degrees(np.asarray(read(init[name]), dtype=np.float64)) if name in init.variables else None
+                 for name in ('latCell', 'lonCell')]
+    if sm.ndim != 2 or depths.shape != (sm.shape[1],):
+        raise ValueError(f'soil conversion: smois {sm.shape} and zs {depths.shape} disagree')
+    return sm, sw, depths, soil, land, *place
+
+
+def _write_soil(path, sm, sw, levels, converted):
+    """Put ``converted`` (cells, levels) on the chosen levels; liquid water keeps its fraction of the total."""
+    from netCDF4 import Dataset
+
+    new_sm = sm.copy()
+    new_sm[:, levels] = converted
+    names = [('smois', new_sm)]
+    if sw is not None:
+        fraction = np.divide(sw, sm, out=np.zeros_like(sw), where=sm > 0)
+        names.append(('sh2o', np.where(np.isfinite(sw), np.where(levels[None, :], new_sm * fraction, sw), sw)))
+    with NETCDF, Dataset(path, 'r+') as init:
+        for name, values in names:
+            var = init[name]
+            values = values.astype(var.dtype)
+            if var.dimensions[:1] == ('Time',):
+                var[0] = values
+            else:
+                var[:] = values
+
+
 def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_surface):
     """Move a deep-soil donor's moisture onto the init's own land-model hydraulics.
 
@@ -384,26 +428,12 @@ def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_
     """
     import json
     from pathlib import Path
-    from netCDF4 import Dataset
     from woof.ingest.land_state import soil_moisture_index_remap
-    from .land_state import read
 
     target = LAND_SURFACE_SOIL_MODEL.get(str(land_surface))
     if target is None:
         raise ValueError(f'deep soil remap: no soil model row for land surface {land_surface!r}')
-    with Dataset(path) as init:
-        sm = read(init['smois']).astype(np.float64)
-        sw = read(init['sh2o']).astype(np.float64) if 'sh2o' in init.variables else None
-        depths = read(init['zs']).astype(np.float64)
-        if depths.ndim == 2:
-            depths = depths[0]
-        soil = np.asarray(read(init['isltyp']), dtype=np.int64)
-        if 'landmask' in init.variables:
-            land = np.asarray(read(init['landmask'])) == 1
-        else:
-            land = np.asarray(read(init['xland'])) == 1
-    if sm.ndim != 2 or depths.shape != (sm.shape[1],):
-        raise ValueError(f'deep soil remap: smois {sm.shape} and zs {depths.shape} disagree')
+    sm, sw, depths, soil, land, _, _ = _read_soil(path)
     deep = depths > float(keep_above_m) + 1e-6
     receipt = {'schema': 'hex.deep-soil-remap/v1', 'donor': source_id, 'donor_soil_model': source_model,
                'target_soil_model': target, 'land_surface': land_surface,
@@ -415,21 +445,110 @@ def remap_deep_soil_levels(path, *, keep_above_m, source_model, source_id, land_
         cells = land & (soil != 14)
         converted, result = soil_moisture_index_remap(sm[:, deep].T, soil, source_model=source_model,
                                                       target_model=target, land=cells)
-        new_sm = sm.copy()
-        new_sm[:, deep] = converted.T
         receipt.update(result)
-        with Dataset(path, 'r+') as init:
-            names = [('smois', new_sm)]
-            if sw is not None:
-                fraction = np.divide(sw, sm, out=np.zeros_like(sw), where=sm > 0)
-                new_sw = np.where(np.isfinite(sw), np.where(deep[None, :], new_sm * fraction, sw), sw)
-                names.append(('sh2o', new_sw))
-            for name, values in names:
-                var = init[name]
-                values = values.astype(var.dtype)
-                if var.dimensions[:1] == ('Time',):
-                    var[0] = values
-                else:
-                    var[:] = values
+        _write_soil(path, sm, sw, deep, converted.T)
     Path(str(path) + '.deep-soil.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     return receipt
+
+
+def source_soil_model(fields):
+    """(soil model row or None, its layers in cm) of a first guess, from the soil layers the decoded file carries.
+
+    The rows are those of woof's land-state table, each with the layers its land model has. A source may publish only
+    the top of its column (AIFS: 0-7 and 7-28 cm), so the file's layers are matched from the surface down. A file on
+    soil nodes (SOILM..., RUC's and ICON's) names no row here.
+    """
+    import re
+    from woof.ingest.land_state import load_rules
+
+    layers = sorted((int(m.group(1)), int(m.group(2))) for name in fields
+                    if (m := re.fullmatch(r'SM(\d{3})(\d{3})', str(name))))
+    for name, row in load_rules()['soil_models'].items():
+        for ladder in row.get('layer_ladders_cm', ()):
+            if layers and [tuple(pair) for pair in ladder][:len(layers)] == layers:
+                return name, layers
+    return None, layers
+
+
+def reads_as_published(source_model):
+    """Every hex land model's start reads Noah's layers as they come; so is a column with no soil model row."""
+    return source_model in (None, 'noah')
+
+
+def _remap_by_texture(theta, soil, *, source_model, target_model, land):
+    """The index remap with the source's class taken from the target's texture, for woof before 3.0.19.
+
+    Those releases' function takes no position and has no porosity for the source, so water above field capacity ran
+    past the target's saturation, and a class could be read that cannot hold the water found. Here such a class gives
+    way to the one of least porosity that holds it, and water above field capacity keeps its place between field
+    capacity and saturation, as gpuwm 3.0.19 does with its own map of ECMWF's classes.
+    """
+    from woof.ingest.land_state import _hydraulics, load_rules
+    from ..gfs_v17_rows.ecmwf import HTESSEL_KNOTS
+
+    rules = load_rules()
+    if rules['soil_models'][source_model]['hydraulics'] != 'htessel':
+        raise ValueError(f'no porosity is known for the soils of {source_model!r}')
+    of_texture = rules['hydraulics']['htessel']['class_from_stas']
+    classes = np.zeros(soil.shape, dtype=np.int64)
+    for texture, number in of_texture.items():
+        if texture != 'comment':
+            classes[soil == int(texture)] = int(number)
+    wilt_t, field_t, dry_t, full_t = _hydraulics(rules, target_model, soil)
+    cells = land & (classes > 0) & np.isfinite(wilt_t) & np.isfinite(field_t) & np.isfinite(theta).all(axis=0)
+    peak = np.where(cells, np.where(np.isfinite(theta), theta, 0.0).max(axis=0), 0.0)
+    too_wet = cells & (peak > HTESSEL_KNOTS[classes, 3] + 0.005)
+    replaced = np.zeros_like(cells)
+    order = 1 + np.argsort(HTESSEL_KNOTS[1:7, 3], kind='stable')     # the six soils ECMWF's water is found on
+    for number in order:
+        take = too_wet & ~replaced & ((peak <= HTESSEL_KNOTS[number, 3] + 0.005) | (number == order[-1]))
+        classes[take] = number
+        replaced |= take
+    _, wilt_s, field_s, full_s = np.where(cells, HTESSEL_KNOTS[np.where(cells, classes, 1)].T, np.nan)
+    with np.errstate(invalid='ignore'):
+        below = wilt_t + (theta - wilt_s) / (field_s - wilt_s) * (field_t - wilt_t)
+        above = field_t + np.minimum((theta - field_s) / (full_s - field_s), 1.0) * (full_t - field_t)
+        moved = np.clip(np.where(theta > field_s, above, below), dry_t, full_t)
+    return np.where(cells, moved, theta), {
+        'moisture': 'soil-moisture index remap', 'source_soil_model': source_model, 'target_soil_model': target_model,
+        'source_soil_class': "the target's texture (this woof has no map of the source's classes)",
+        'cells_converted': int(cells.sum()), 'cells_class_could_not_hold_the_water': int(replaced.sum()),
+        **({'level_mean_before': [round(float(v), 4) for v in theta[:, cells].mean(axis=1)],
+            'level_mean_after': [round(float(v), 4) for v in moved[:, cells].mean(axis=1)]} if cells.any() else {})}
+
+
+def source_water_on(target_model, theta, soil, *, source_model, land, latitude=None, longitude=None, spacing_deg=None):
+    """``theta`` (levels, cells) moved from the source's soils to ``target_model``'s: woof's one function."""
+    import inspect
+    from woof.ingest.land_state import soil_moisture_index_remap
+
+    if 'latitude' not in inspect.signature(soil_moisture_index_remap).parameters:
+        return _remap_by_texture(theta, soil, source_model=source_model, target_model=target_model, land=land)
+    return soil_moisture_index_remap(theta, soil, source_model=source_model, target_model=target_model, land=land,
+                                     latitude=latitude, longitude=longitude, source_spacing_deg=spacing_deg)
+
+
+def convert_source_soil(path, *, fields, land_surface, spacing_deg=None, enabled=True):
+    """Move an init's soil water from the soils of the source's land model to those of the model it starts.
+
+    THE BREAKAGE THIS PREVENTS (every start from IFS, AIFS or ERA5 on Noah or the WOOF-ArWen route): ECMWF's land model
+    holds its water on its own soils, whose wilting point and field capacity are not Noah's, and the init copied the
+    volume. Half-wet ground at the source was not half-wet ground here. The water now keeps its place between the two
+    points. ``fields`` are the first guess's field names. Returns the receipt; the file changes only when the
+    source's soil model is known and is not one the start reads as published.
+    """
+    model, layers = source_soil_model(fields)
+    target = LAND_SURFACE_SOIL_MODEL.get(str(land_surface))
+    receipt = {'schema': 'hex.source-soil/v1', 'source_soil_model': model, 'source_layers_cm': [list(p) for p in layers],
+               'target_soil_model': target, 'land_surface': land_surface}
+    if reads_as_published(model) or model == target:
+        return {**receipt, 'moisture': 'as published'}
+    if not enabled:
+        return {**receipt, 'moisture': 'as published: --soil-remap off'}
+    if target is None:
+        raise ValueError(f'no soil model row for land surface {land_surface!r}')
+    sm, sw, _, soil, land, latitude, longitude = _read_soil(path)
+    converted, result = source_water_on(target, sm.T, soil, source_model=model, land=land & (soil != 14),
+                                        latitude=latitude, longitude=longitude, spacing_deg=spacing_deg)
+    _write_soil(path, sm, sw, np.ones(sm.shape[1], dtype=bool), converted.T)
+    return {**receipt, **result}

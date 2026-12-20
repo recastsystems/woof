@@ -2775,6 +2775,7 @@ def _bare_fold(**kw):
     fold.ntiles = kw.pop("ntiles", 4)
     fold.sweeps_begun = kw.pop("sweeps_begun", 0)
     fold._seen = set(kw.pop("seen", ()))
+    fold._hosts = kw.pop("hosts", False)  # one machine ([devices] hosts, 3.0.15; __init__ sets it from the run)
     fold._report = None
     for key, value in kw.items():
         setattr(fold, key, value)

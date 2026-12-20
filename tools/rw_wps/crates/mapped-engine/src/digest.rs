@@ -38,22 +38,45 @@ pub fn file_sha256(path: &str) -> std::io::Result<String> {
 
 /// `mapped_source._array_sha256` for a C-contiguous `<f8` array.
 pub fn array_sha256(shape: &[usize], values: &[f64]) -> String {
-    let mut digest = Sha256::new();
-    digest.update(b"<f8");
-    digest.update(b"\0");
-    digest.update(python_shape_repr(shape).as_bytes());
-    digest.update(b"\0");
-    // Feed whole blocks rather than dispatching a digest update for every
-    // eight-byte value. Keep the wire conversion explicit: native byte order
-    // and floating-point arithmetic must not change an array's identity.
-    let mut bytes = [0u8; 8192];
-    for values in values.chunks(bytes.len() / 8) {
-        for (slot, value) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(values) {
-            slot.copy_from_slice(&value.to_le_bytes());
-        }
-        digest.update(&bytes[..values.len() * 8]);
+    let mut digest = ArraySha256::new(shape);
+    digest.update(values);
+    digest.finish()
+}
+
+/// [`array_sha256`] fed in C-order pieces: the same bytes in the same
+/// order, so the same identity, without holding the array as one slice.
+/// A companion's slab digest gathers its subset row by row through this
+/// instead of materialising the whole-grid subset first.
+pub struct ArraySha256 {
+    digest: Sha256,
+    bytes: Vec<u8>,
+}
+
+impl ArraySha256 {
+    pub fn new(shape: &[usize]) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"<f8");
+        digest.update(b"\0");
+        digest.update(python_shape_repr(shape).as_bytes());
+        digest.update(b"\0");
+        ArraySha256 { digest, bytes: vec![0u8; 8192] }
     }
-    hex(&digest.finalize())
+
+    pub fn update(&mut self, values: &[f64]) {
+        // Feed whole blocks rather than dispatching a digest update for every
+        // eight-byte value. Keep the wire conversion explicit: native byte order
+        // and floating-point arithmetic must not change an array's identity.
+        for values in values.chunks(self.bytes.len() / 8) {
+            for (slot, value) in self.bytes.as_chunks_mut::<8>().0.iter_mut().zip(values) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+            self.digest.update(&self.bytes[..values.len() * 8]);
+        }
+    }
+
+    pub fn finish(self) -> String {
+        hex(&self.digest.finalize())
+    }
 }
 
 /// `json.dumps(tuple(shape))` with CPython's default separators.

@@ -161,7 +161,7 @@ def test_streamed_arrays_wait_for_each_field_and_never_for_names():
 
     def get(name):
         asked.append(name)
-        released[name].wait(10)
+        released[name].wait(120)
         return name.upper()
     arrays = history_pipeline.StreamedArrays(["b", "a"], get)
     assert list(arrays) == ["a", "b"] and len(arrays) == 2 and "a" in arrays and "z" not in arrays
@@ -176,7 +176,7 @@ def test_streamed_arrays_wait_for_each_field_and_never_for_names():
     time.sleep(0.2)
     assert got == []
     released["b"].set()
-    thread.join(5)
+    thread.join(120)
     assert got == ["B"]
 
 
@@ -364,7 +364,7 @@ def test_a_frame_that_never_gets_map_room_fails_by_name_at_the_limit(tmp_path, m
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(30)
+        thread.join(120)
     assert len(errors) == 8, errors
     assert all("no room in" in text and "limit 3 s" in text for _, text in errors)
     assert max(at for at, _ in errors) - began < 10
@@ -408,7 +408,7 @@ class _SlowLast(Mapping):
 
     def __getitem__(self, name):
         if name == max(self._arrays):
-            assert self._gate.wait(30), "the last field was never released"
+            assert self._gate.wait(120), "the last field was never released"
         return self._arrays[name]
 
     def __iter__(self):

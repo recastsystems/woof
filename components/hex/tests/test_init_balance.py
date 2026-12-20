@@ -133,7 +133,7 @@ def test_standard_init_door_uses_balance_after_producer(tmp_path,monkeypatch,ena
     monkeypatch.setattr(hrrr_intermediate,'uncovered_cells_refusal',lambda *a:None)
     monkeypatch.setattr(init_door,'resolve_met_source',lambda p:p)
     monkeypatch.setattr(init_door,'scan_met_file',lambda *a,**kw:
-                        SimpleNamespace(fields=[],map_sources=[],valid_times=[],upper_air_levels=4))
+                        SimpleNamespace(fields=[],map_sources=[],valid_times=[],upper_air_levels=4,soil_spacing_deg=None))
     monkeypatch.setattr(init_door,'resolve_engine',lambda p:p)
     monkeypatch.setattr(init_door,'first_guess_hydrometeors',lambda *a:{'argv':[]})
     monkeypatch.setattr(init_door,'prepare_vertical_source',lambda a:

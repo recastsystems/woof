@@ -350,7 +350,7 @@ def test_a_pinned_child_is_priced_by_the_same_walk(tmp_path, capsys):
     # The verdict is about the road the run door takes, not the resident
     # tree it would never build.
     assert "mixed-road forecast" in out
-    assert "RESIDENT FORECAST PEAK ENVELOPE (replaced by the streamed term "
+    assert "RESIDENT FORECAST PEAK ENVELOPE (replaced by the streamed term below)" in out
     assert "every enabled domain PINNED its tiling" not in out
     plan = _plan_rows(out)
     assert any(line.startswith("d01 resident:") for line in plan), plan

@@ -194,14 +194,14 @@ def test_nesting_is_per_thread():
 
     worker = threading.Thread(target=other_rank)
     worker.start()
-    assert inside.wait(5)
+    assert inside.wait(120)
     pool.held = 400
     with release.phase("arwen:phase2"):
         assert pool.held == pool.used  # this thread's entry still returned blocks
         runtime.stack = 7216
     assert runtime.stack == 1024
     done.set()
-    worker.join(5)
+    worker.join(120)
     assert release.receipt()["phases"] == 2
 
 

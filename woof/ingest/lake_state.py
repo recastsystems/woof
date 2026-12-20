@@ -5,6 +5,7 @@ file and exact licence acceptance. Credentials are never discovered.
 """
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import contextvars
 import ctypes
 import errno
@@ -88,6 +89,64 @@ def add_lake_state_arguments(parser, *, prefix=''):
                  'with no download address')
 
 
+def lake_state_settings(source=None, path=None):
+    """The configuration keys an input door's ``--lake-state`` choice sets, and the plan's sentence for it.
+
+    ``({}, None)`` when nothing was chosen.  ``lake_state_path`` is ``None``
+    for a choice that reads no acquired file.
+    """
+    if source is None:
+        if path is not None:
+            # Breakage it prevents: the file would be read by nothing.
+            raise ValueError('--lake-state-path names the file a --lake-state row reads; '
+                             'give --lake-state ROW with it')
+        return {}, None
+    rows = source_rows()
+    choices = ('auto', 'forcing', *rows)
+    if source not in choices:
+        raise ValueError(f'--lake-state {source!r} is not a lake-state source; '
+                         f'choices: {", ".join(choices)}')
+    settings = dict(lake_state_source=source, lake_state_path=None)
+    if source == 'forcing':
+        if path is not None:
+            raise ValueError('--lake-state forcing reads no lake file; remove --lake-state-path')
+        return settings, ('lake state: forcing (--lake-state); lakes start from the input '
+                          "files' own surface temperature and ice, and no lake analysis is requested")
+    if source == 'auto':
+        if path is not None:
+            # Breakage it prevents: auto picks whichever automatic row covers
+            # the domain, and would decode this file as that row's product.
+            raise ValueError('--lake-state auto chooses its row by coverage and downloads it; '
+                             'name the row the file belongs to with --lake-state ROW')
+        return settings, ('lake state: auto (--lake-state); where an automatic source covers '
+                          'the domain\'s lakes its analysis is requested at the start')
+    row = rows[source]
+    parts = combined_rows(row, rows)
+    if parts is not None:
+        if path is not None:
+            # Breakage it prevents: one file would be decoded as every listed row's product.
+            raise ValueError(f'--lake-state {source} reads each of its sources at its own address; '
+                             'remove --lake-state-path')
+        missing = [r['id'] for r in parts if any('url' not in f for f in r['field'])]
+        if missing:
+            raise ValueError(f'--lake-state {source} lists {", ".join(missing)}, which has no download '
+                             'address; a combined start cannot read a file for one of its sources')
+        return settings, (f'lake state: {source} (--lake-state); each lake from the first of '
+                          f'{", ".join(r["id"] for r in parts)} that covers it, downloaded at the start')
+    if path is None and any('url' not in field for field in row['field']):
+        # Breakage it prevents: the run would take a card and then refuse at
+        # surface initialization, where load_state finds no file to read.
+        raise ValueError(f'--lake-state {source} has no download address in the source table; '
+                         'give its acquired CF NetCDF file with --lake-state-path FILE')
+    if path is not None:
+        path = Path(path).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f'--lake-state-path {path} is not a file')
+        settings['lake_state_path'] = str(path)
+    where = f'from {path}' if path is not None else 'downloaded at the start'
+    return settings, f'lake state: {source} (--lake-state); {row["citation"]}, {where}'
+
+
 def select_lake_state(toml_text, source=None, path=None):
     """Write an input door's ``--lake-state`` choice into its resolved TOML.
 
@@ -105,57 +164,12 @@ def select_lake_state(toml_text, source=None, path=None):
     ``(toml_text, sentence)``; the sentence says what was chosen, for the
     door to print at plan review, and is ``None`` when nothing was.
     """
-    if source is None:
-        if path is not None:
-            # Breakage it prevents: the file would be read by nothing.
-            raise ValueError('--lake-state-path names the file a --lake-state row reads; '
-                             'give --lake-state ROW with it')
-        return toml_text, None
-    rows = source_rows()
-    choices = ('auto', 'forcing', *rows)
-    if source not in choices:
-        raise ValueError(f'--lake-state {source!r} is not a lake-state source; '
-                         f'choices: {", ".join(choices)}')
     from woof.verify_exact.replay import set_toml_key
-    text = set_toml_key(toml_text, 'lake_state_source', source)
-    if source == 'forcing':
-        if path is not None:
-            raise ValueError('--lake-state forcing reads no lake file; remove --lake-state-path')
-        return text, ('lake state: forcing (--lake-state); lakes start from the input '
-                      "files' own surface temperature and ice, and no lake analysis is requested")
-    if source == 'auto':
-        if path is not None:
-            # Breakage it prevents: auto picks whichever automatic row covers
-            # the domain, and would decode this file as that row's product.
-            raise ValueError('--lake-state auto chooses its row by coverage and downloads it; '
-                             'name the row the file belongs to with --lake-state ROW')
-        return text, ('lake state: auto (--lake-state); where an automatic source covers '
-                      'the domain\'s lakes its analysis is requested at the start')
-    row = rows[source]
-    parts = combined_rows(row, rows)
-    if parts is not None:
-        if path is not None:
-            # Breakage it prevents: one file would be decoded as every listed row's product.
-            raise ValueError(f'--lake-state {source} reads each of its sources at its own address; '
-                             'remove --lake-state-path')
-        missing = [r['id'] for r in parts if any('url' not in f for f in r['field'])]
-        if missing:
-            raise ValueError(f'--lake-state {source} lists {", ".join(missing)}, which has no download '
-                             'address; a combined start cannot read a file for one of its sources')
-        return text, (f'lake state: {source} (--lake-state); each lake from the first of '
-                      f'{", ".join(r["id"] for r in parts)} that covers it, downloaded at the start')
-    if path is None and any('url' not in field for field in row['field']):
-        # Breakage it prevents: the run would take a card and then refuse at
-        # surface initialization, where load_state finds no file to read.
-        raise ValueError(f'--lake-state {source} has no download address in the source table; '
-                         'give its acquired CF NetCDF file with --lake-state-path FILE')
-    if path is not None:
-        path = Path(path).expanduser().resolve()
-        if not path.is_file():
-            raise ValueError(f'--lake-state-path {path} is not a file')
-        text = set_toml_key(text, 'lake_state_path', str(path))
-    where = f'from {path}' if path is not None else 'downloaded at the start'
-    return text, f'lake state: {source} (--lake-state); {row["citation"]}, {where}'
+    settings, note = lake_state_settings(source, path)
+    for key, value in settings.items():
+        if value is not None:
+            toml_text = set_toml_key(toml_text, key, value)
+    return toml_text, note
 
 
 def utc(value):
@@ -204,7 +218,8 @@ def sample_field(latitude, longitude, values, target_latitude, target_longitude,
 
 def decode_field(path, row, field, valid_time, lat, lon):
     from woof.netcdf_bridge import Dataset
-    with Dataset(path) as ds:
+    from woof.io.netcdf_serialization import netcdf4_session  # one thread in HDF5 at a time
+    with netcdf4_session(), Dataset(path) as ds:
         times = tuple(utc(v) for v in ds.variables[row['time']].times())
         admitted = [(t, i) for i, t in enumerate(times) if t <= utc(valid_time)]
         if not admitted:
@@ -865,6 +880,8 @@ def describe(receipt):
     uncovered = receipt.get('uncovered_targets') or {}
     cells = receipt.get('temperature_bound_cells', receipt.get('ice_fraction_bound_cells'))
     where = f' in {cells} of {receipt.get("target_cells")} lake cells' if cells is not None else ''
+    if receipt.get('ice_run_cells'):
+        where += f', {receipt["ice_run_cells"]} of them run as ice'
     if status == 'bound':
         return f'lake state: {used}{missed}{where}' + tail
     if status == 'forcing_fallback':
@@ -1127,6 +1144,11 @@ def _unread_lakes_reason(count):
             f"model is off, and LU_INDEX names none of the {count} lake cells the input files' LAKEMASK holds")
 
 
+#: Why a WRF input start with the lake model off asks no lake analysis.
+AS_WRITTEN = ("a WRF input's own lake temperature, ice and land use are run as written while the lake "
+              "model is off (sf_lake_physics = 0)")
+
+
 def input_plan_sentences(experiment, files, *, latitude, longitude, lake_mask_record=None,
                          restart=None, resume_source='the checkpoint'):
     """The plan-review lake lines of a met_em or wrfinput run: what each domain's lakes will start from.
@@ -1161,7 +1183,14 @@ def input_plan_sentences(experiment, files, *, latitude, longitude, lake_mask_re
         return [f'lake state: a resume takes its lakes from {where}; no lake analysis is fetched']
     domains = tuple(experiment.domains)
     root = domains[0].run
-    if getattr(root, 'lake_state_source', 'auto') != 'auto':
+    source = getattr(root, 'lake_state_source', 'auto')
+    def as_written(run):
+        # The door that names a LAKEMASK record is the WRF input door.
+        return lake_mask_record is not None and int(getattr(run, 'sf_lake_physics', 0) or 0) != 1
+    if source != 'auto':
+        if source != 'forcing' and all(as_written(domain.run) for domain in domains):
+            return [f'lake state: forcing (lake_state_source = "{source}"; {AS_WRITTEN}); no lake '
+                    'analysis is requested']
         return [plan_sentence(root, start_time=experiment.start_time)]
     lines = []
     for domain in domains:
@@ -1176,7 +1205,10 @@ def input_plan_sentences(experiment, files, *, latitude, longitude, lake_mask_re
                       else 0)
             line = (f'lake state: forcing (lake_state_source = "auto"; {_unread_lakes_reason(unread)}); '
                     "the lakes keep the input files' own state and no lake analysis is requested"
-                    if unread else plan_sentence(domain.run, start_time=start, lakes=lakes))
+                    if unread else
+                    f'lake state: forcing (lake_state_source = "auto"; {AS_WRITTEN}); no lake analysis '
+                    'is requested' if as_written(domain.run) and np.size(lakes[0]) else
+                    plan_sentence(domain.run, start_time=start, lakes=lakes))
         except (OSError, KeyError, ValueError, RuntimeError) as error:
             # The file is absent, lacks LU_INDEX, ISLAKE or its coordinates,
             # or the NetCDF decoder refused it (its errors are RuntimeError).
@@ -1213,6 +1245,19 @@ def root_cells(experiment):
 _RESUME_SOURCE = contextvars.ContextVar('gpuwm_lake_resume_source', default=None)
 
 
+@contextlib.contextmanager
+def lakes_restored_from(source):
+    """Drivers built inside fetch no lake analysis: ``source`` is restored over them.  ``None`` changes nothing."""
+    if source is None:
+        yield
+        return
+    token = _RESUME_SOURCE.set(source)
+    try:
+        yield
+    finally:
+        _RESUME_SOURCE.reset(token)
+
+
 def skips_analysis_on_resume(runner):
     """Wrap a forecast runner so a resume fetches no lake analysis.
 
@@ -1237,11 +1282,8 @@ def skips_analysis_on_resume(runner):
             source = 'the WRF restart files (wrfrst)'
         if source is None:
             return runner(*args, **kwargs)
-        token = _RESUME_SOURCE.set(source)
-        try:
+        with lakes_restored_from(source):
             return runner(*args, **kwargs)
-        finally:
-            _RESUME_SOURCE.reset(token)
     return wrapped
 
 
@@ -1324,8 +1366,17 @@ def mark_restored(drivers, *, checkpoint, source='the checkpoint'):
     return marked
 
 
-def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_start=True):
-    """Bind observations before either the LSM or lake cold start."""
+def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_start=True,
+                       input_skin=None, native_surface=False, carried=False):
+    """Bind observations before either the LSM or lake cold start.
+
+    Returns ``(lake model fields or None, receipt, lake ice or None)``.  The
+    lake ice (:class:`woof.ingest.lake_ice_surface.LakeIce`) names the cells
+    whose category and soil column follow the analysis's ice, and
+    ``initialize_physics`` applies it before anything reads them.
+    ``native_surface``: the caller runs its file's own XLAND, and restores the
+    file's lake fields over the driver's.
+    """
     source = getattr(cfg, 'lake_state_source', 'auto')
     if not cold_start:
         # A tile buffer about to be gathered from a prepared store
@@ -1333,24 +1384,24 @@ def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_sta
         # from the store, so nothing is bound and, one per tile, nothing is
         # printed; the receipt says why.
         return None, dict(schema='gpuwm.lake-init.v1', status='store_buffer', source='prepared store',
-                          requested=source, reason='lake columns are gathered from the prepared store')
+                          requested=source, reason='lake columns are gathered from the prepared store'), None
     resume = _RESUME_SOURCE.get()
     if resume is not None:
         # A resume restores the lake fields over whatever is bound here, so
         # nothing is fetched; mark_restored prints the run's lake line.
         return None, dict(schema='gpuwm.lake-init.v1', status='restore_pending', source=resume,
-                          requested=source, reason=f'a resumed run restores its lakes from {resume}')
+                          requested=source, reason=f'a resumed run restores its lakes from {resume}'), None
     if source == 'forcing':
         receipt = dict(schema='gpuwm.lake-init.v1', status='retained_forcing', source='forcing',
                        requested=source, reason='lake_state_source = "forcing"')
         print(describe(receipt), file=sys.stderr, flush=True)
-        return None, receipt
+        return None, receipt, None
     if valid_time is None or latitude is None or longitude is None:
         if source != 'auto':
             raise ValueError('explicit lake-state binding requires initialization time and surface coordinates')
         receipt = dict(schema='gpuwm.lake-init.v1', status='missing_time_or_coordinates', source='forcing', requested=source)
         print(describe(receipt), file=sys.stderr, flush=True)
-        return None, receipt
+        return None, receipt, None
     import cupy as cp
     shape = fields['tsk'].shape
     mask = fields['lakemask'] == 1
@@ -1366,7 +1417,15 @@ def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_sta
         else:
             receipt = dict(schema='gpuwm.lake-init.v1', status='no_lake_cells', requested=source)
         print(describe(receipt), file=sys.stderr, flush=True)
-        return None, receipt
+        return None, receipt, None
+    if native_surface and int(getattr(cfg, 'sf_lake_physics', 0)) != 1:
+        # With no lake model to start, all that would be bound is TSK, SST and
+        # XICE, and the WRF input door restores the file's own over them.
+        # Breakage it prevents: a fetch nobody used, and a run record naming it.
+        receipt = dict(schema='gpuwm.lake-init.v1', status='retained_forcing', source='forcing',
+                       requested=source, analysis_fetch='none', reason=AS_WRITTEN)
+        print(describe(receipt), file=sys.stderr, flush=True)
+        return None, receipt, None
     la, lo = cp.broadcast_arrays(cp.asarray(latitude), cp.asarray(longitude))
     if la.shape != shape:
         raise ValueError('lake initialization coordinates must match the surface grid')
@@ -1400,29 +1459,14 @@ def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_sta
             receipt['status'] = 'partial_forcing_fallback'
         target[mask] = cp.where(bad, cp.nan, donor)
         mapped[name] = target
-    water, fraction, depth = (mapped.get(k) for k in ('water_temperature', 'ice_fraction', 'ice_thickness'))
-    if fraction is None and depth is not None:
-        fraction = cp.where(cp.isfinite(depth), (depth > 0).astype(cp.float32), cp.nan)
-        mapped['ice_fraction'] = fraction
+    depth = mapped.get('ice_thickness')
+    if mapped.get('ice_fraction') is None and depth is not None:
+        mapped['ice_fraction'] = cp.where(cp.isfinite(depth), (depth > 0).astype(cp.float32), cp.nan)
         receipt['fraction_rule'] = 'source lake column with positive ice depth is ice-covered'
-    if water is not None:
-        valid = mask & cp.isfinite(water) & (water >= 270.) & (water <= 330.)
-        fields['sst'][valid] = water[valid]
-        fields['tsk'][valid] = water[valid]
-        receipt['temperature_bound_cells'] = int(valid.sum().item())
-    if fraction is not None:
-        valid = mask & cp.isfinite(fraction) & (fraction >= 0) & (fraction <= 1)
-        for name in ('xice', 'xicem'):
-            fields[name][valid] = fraction[valid]
-        icy = valid & (fraction > 0)
-        ice_temp = mapped.get('ice_temperature')
-        if ice_temp is not None:
-            usable = icy & cp.isfinite(ice_temp) & (ice_temp <= 273.16) & (ice_temp >= 170)
-            fields['tsk'][usable] = ice_temp[usable]
-        fields['tsk'][icy] = cp.minimum(fields['tsk'][icy], cp.float32(273.15))
-        receipt['ice_fraction_bound_cells'] = int(valid.sum().item())
-        receipt['ice_thickness_unobserved_cells'] = int((icy & (~cp.isfinite(depth) if depth is not None else True)).sum().item())
-    return mapped or None, publish_receipt(receipt)
+    from woof.ingest import lake_ice_surface
+    ice = lake_ice_surface.bind(fields, cfg, xp=cp, mask=mask, mapped=mapped, receipt=receipt,
+                                input_skin=input_skin, carried=carried)
+    return mapped or None, publish_receipt(receipt), ice
 
 
 def decode_buoy_temperature(text: bytes, valid_time, *, tolerance_seconds=3600):

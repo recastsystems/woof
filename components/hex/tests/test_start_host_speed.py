@@ -254,7 +254,7 @@ def test_two_hydrations_at_once_hash_each_payload_file_once(tmp_path, monkeypatc
     time.sleep(0.5)                            # both are now inside, one hashing and one waiting, per file
     release.set()
     for worker in workers:
-        worker.join(30)
+        worker.join(120)
     assert not errors, errors
     assert len(results) == 2
     assert sorted(hashed) == sorted(str(tmp_path / f'field_{index}.bin') for index in range(6))

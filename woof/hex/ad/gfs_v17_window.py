@@ -31,6 +31,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import gfs_v17_coupled as C
+from . import tempo_sweep
 from . import window_rules as WR
 
 #: Independent seed gradients sharing one on-card step tape during a window reverse.
@@ -66,7 +67,9 @@ def _temperature_reverse(prepared, g_temperature):
     import cupy as cp
     return WR.host_temperature_adjoint(prepared.th_p, prepared.pi_p, cp.asarray(g_temperature))
 
-_RADII_RUNTIMES: dict = {}
+#: what the radii's twin keeps on the card between calls: its tape, and the areas it works in
+RADII_BUFFERS = ("_slab_tag", "_slab_b", "_slab_p", "_work", "_states", "_scratch_av", "_scratch_dd_h", "_scratch_dd_l",
+                 "_live_buf", "_remap_buf")
 _RADII_LOCKS: dict[int, _threading.RLock] = {}
 _RADII_LOCKS_GUARD = _threading.Lock()
 
@@ -552,6 +555,50 @@ def _device_free_bytes() -> int:
         return 0
 
 
+#: card memory a physics column takes while a chunk runs its forward with nothing kept
+FORWARD_BYTES_PER_COLUMN = 700_000
+
+
+def free_forward_columns(ncol: int, own: int) -> int:
+    """Columns in a physics chunk of a forward that keeps nothing: the fewest even chunks that fit in four fifths of the
+    card memory left, never fewer columns than the window's ``own``.  0 memory read (no card answers) keeps ``own``."""
+    if own <= 0 or own >= ncol:
+        return own
+    left = _device_free_bytes()
+    try:
+        left += int(_cp().get_default_memory_pool().free_bytes()) if left else 0
+    except Exception:
+        pass
+    most = int(0.8 * left) // FORWARD_BYTES_PER_COLUMN
+    if most <= own:
+        return own
+    chunks = max(1, -(-ncol // most))
+    return max(own, -(-ncol // chunks))
+
+
+def in_wide_chunks(op, ncol: int, owner, run):
+    """``run()`` with the physics ``op`` working in the widest chunks :func:`free_forward_columns` finds room for, and
+    its own chunk put back after.  A chunk that finds no room is halved, down to the window's own; ``owner`` keeps the
+    width that fitted (``forward_columns_found``), so the next forward starts there.  Only for a forward that keeps
+    nothing: the records of a kept one are by chunk, and so is the start pool, which is put aside for the run."""
+    own = int(op.chunk_cols or 0)
+    if not own or op.pool_for_columns is None:
+        return run()
+    cp = _cp()
+    wide = min(free_forward_columns(ncol, own), getattr(owner, "forward_columns_found", None) or ncol)
+    while wide > own:
+        op.chunk_cols, kept, op.ck_pool = wide, op.ck_pool, []
+        try:
+            return run()
+        except cp.cuda.memory.OutOfMemoryError:
+            wide = max(own, wide // 2)
+            owner.forward_columns_found = wide
+        finally:
+            op.chunk_cols, op.ck_pool = own, kept
+        release_card()
+    return run()
+
+
 def release_card(*, min_free_bytes: int = 12 * 1024**3) -> None:
     """Drop what Python still holds in reference cycles (a step's bindings and twins), then give CuPy's cached
     blocks back, so the next derivative engine starts on what is really in use.
@@ -566,6 +613,24 @@ def release_card(*, min_free_bytes: int = 12 * 1024**3) -> None:
         return
     gc.collect()
     _cp().get_default_memory_pool().free_all_blocks()
+
+
+def physics_trim_floor(total_bytes: int, dynamics_bytes: int | None = None) -> int:
+    """The free card memory (bytes) the reverse wants before a step's dynamics reverse: with less free, the window
+    gives back what the physics keeps warm on the card (Window._trim_physics_card). Half the card, at least 16 GiB
+    and at most 60% of it, raised to ``dynamics_bytes``: the room the door's price gives the dynamics' reverse of one
+    step over the suite's tables and the thread stacks (Window.ad_dynamics_bytes). The price holds the larger of the
+    physics and the dynamics, never both, so the physics' warm memory goes wherever the dynamics needs its room.
+    THE BREAKAGE THIS PREVENTS (rc/0.7.12, param-grad --suite gfs_v17, 120 km x1.40962, 55 levels, 2 steps, physics
+    chunks of 2,048 columns, the tape on a 32 GB card, 18 Dec 2026): priced 30,556 MiB of 32,149 free, the dynamics'
+    reverse 19,397 MiB of it; the floor was 16 GiB (16,384 MiB), so what the physics' reverse of the window's second
+    step left warm could stay on the card into the first step's dynamics reverse, which ran out of card memory
+    seeding its gradients (CuPy: 180,233,216 bytes asked with 28,197,745,152 held, 256 s into the reverse). The
+    second step's dynamics reverse, with no physics reverse before it, had passed the same allocation, and the
+    1-step window ran at that price."""
+    total = int(total_bytes)
+    floor = min(int(total * 0.60), max(16 * 1024**3, int(total * 0.50)))
+    return max(floor, int(dynamics_bytes or 0))
 
 
 def make_cached_pool_for_columns(
@@ -971,21 +1036,12 @@ class WindowPhysics(C.StepPhysicsOperator):
         return fields, th, pii, p
 
     def _radii_twin(self, nz: int):
-        # Share ONLY immutable TempoRuntime (3.7 s blob build) across windows;
+        # Share ONLY immutable TempoRuntime (3.7 s blob build, 934 MiB of tables) with phase two and across windows;
         # each WindowPhysics keeps its own private TempoGfsTwin (_work/_states/slab/g_ad)!
         tw = getattr(self, "_radii_tw", None)
         if tw is None or getattr(self, "_radii_nz", None) != int(nz):
-            cp = _cp()
             from woof.ad.tempo_gfs.runtime import TempoGfsTwin
-            from woof.core.tempo_runtime import TempoRuntime
-            from woof.tempo_assets import ensure_tempo_tables
-            key = (int(cp.cuda.Device().id), int(nz))
-            rt = _RADII_RUNTIMES.get(key)
-            if rt is None:
-                rt = TempoRuntime(table_dir=ensure_tempo_tables(), nz_max=int(nz), hailaware=False, version="v3.2.5",
-                                  host_constants="gfs")
-                _RADII_RUNTIMES[key] = rt
-            tw = TempoGfsTwin(rt, int(nz))
+            tw = tempo_sweep.one_thread_blocks(TempoGfsTwin(tempo_sweep.shared_runtime(int(nz)), int(nz)))
             self._radii_nz = int(nz)
             self._radii_tw = tw
         return tw
@@ -1024,7 +1080,7 @@ class WindowPhysics(C.StepPhysicsOperator):
                     self.radii = {name: cp.ascontiguousarray(y[i].astype(cp.float32).astype(cp.float64))
                                   for i, (_, name) in enumerate(RADII)}
                     return
-                if n <= tile:
+                if n <= tile and not self._radii_again:
                     rec = self._radii_twin(nz).record_radii(fields, land, np.arange(n))
                     y = rec["yout"].reshape(3, nz, n)
                 else:
@@ -1043,12 +1099,65 @@ class WindowPhysics(C.StepPhysicsOperator):
                       for i, (_, name) in enumerate(RADII)}
         self._radii_rec = (rec, th, pii, p, atm_c["exner"], nz, n)
 
+    #: True while a chunk is replayed for a reverse whose two largest tapes take turns on the card: the radii are then
+    #: recorded with nothing kept, and once more where their adjoint reads the record (:meth:`_radii_ad`)
+    _radii_again: bool = False
+
+    def _replay_for_reverse(self, k: int, c: int, sl: slice, dt: float, in_turn: bool):
+        self._radii_again = bool(in_turn)
+        try:
+            return self._replay(k, c, sl, dt)
+        finally:
+            self._radii_again = False
+
+    def _drop_convection_tape(self) -> None:
+        """Give back the convection adjoint's tape (80,000 operations a column: 5,000 MiB at 2,048 columns) once a
+        chunk's reverse has read it.  The twin is made again for the next chunk; its compiled kernel stays.
+
+        THE BREAKAGE THIS PREVENTS (19 December 2026, 120 km x1.40962, chunks of 2,048 columns, host offload, a card
+        of 24,100 MiB): this tape and the radii's, read one after the other, were on the card together; the physics
+        reverse ran out with 22,346 MiB held and 1,250 asked, where the door had priced the whole window at 22,981."""
+        from woof.ad.samf_twin import SamfChainTwin
+        steps = getattr(self, "step_twins", None) or {}   # the replayed step's own twins, as a window makes them, and
+        twins = [twin for step in (steps.values() if isinstance(steps, dict) else steps)   # the fast adjoint's shared ones
+                 for twin in (getattr(step, "twins", None) or {}).values()]
+        for twin in twins + list((getattr(self, "_shared_twins", None) or {}).values()):
+            cache = getattr(twin, "_twin_cache", None)
+            if not isinstance(cache, dict):
+                continue
+            for key in [key for key, inner in cache.items() if isinstance(inner, SamfChainTwin)]:
+                inner = cache.pop(key)
+                for name in ("_tl", "_ad"):
+                    if getattr(twin, name, None) is inner:
+                        setattr(twin, name, None)
+
+    def _drop_radii_tape(self) -> None:
+        """Give back what the radii's twin keeps (RADII_BUFFERS) once its adjoint is done with the chunk."""
+        twin = getattr(self, "_radii_tw", None)
+        for name in RADII_BUFFERS:
+            if hasattr(twin, name):
+                setattr(twin, name, None)
+
+    def _radii_held(self) -> bool:
+        """The damped reverse (WOOF_AD_STABILIZE) takes the cloud particles' radii as the forecast had them.  TEMPO's
+        ice radius goes as (qi / ni)^(1/3), so its derivative is the radius over 3 qi, without bound where the ice is
+        about to vanish: on a 120 km mesh it put single columns into the gradient that an edit of 1 K does not follow.
+        The radiation still answers the cloud's mass; only the particles' size is held."""
+        policy = getattr(self, "stabilize_policy", None)
+        return bool(getattr(policy, "enabled", False))
+
     def _radii_tl(self, d_pool, datm_c: dict, dscal_c: dict) -> None:
         if getattr(self, "_radii_rec", None) is None or d_pool is None:
             return
         cp = _cp()
         from woof.core import constants as K
         from woof.ad.gfs_v17.radiation.step import RADII
+        if self._radii_held():
+            nz, n = self._radii_rec[-2:]
+            for _, name in RADII:
+                d_pool.shapes[name] = (nz, n)
+                d_pool(name)[...] = 0.0
+            return
         from woof.ad.tempo_gfs.runtime import IN_FIELDS
         rec, th, pii, p, ex, nz, n = self._radii_rec
         T = th * cp.asarray(ex, cp.float64)
@@ -1093,6 +1202,11 @@ class WindowPhysics(C.StepPhysicsOperator):
         from woof.core import constants as K
         from woof.ad.gfs_v17.radiation.step import RADII
         from woof.ad.tempo_gfs.runtime import IN_FIELDS
+        if self._radii_held():
+            for _, name in RADII:
+                if name in a_pool:
+                    a_pool[name][...] = 0.0
+            return
         rec, th, pii, p, ex, nz, n = self._radii_rec
         ex = cp.asarray(ex, cp.float64)
         ybar = cp.zeros((3 * nz, n), cp.float64)
@@ -1207,8 +1321,15 @@ class WindowPhysics(C.StepPhysicsOperator):
             )
         fast_gpu = self._single_chunk_gpu_fast(ncol)
         if k == 0 and self.start_time is not None:
-            # GfsV17Host.phase_one at kdt 1: the mean interface pressures over the whole mesh, a pure sigma
-            pi = cp.asarray(atm["p_interface"], cp.float64)
+            # GfsV17Host.phase_one at kdt 1, by its own expression on the pressures it reads: the forecast's static
+            # coordinate (woof.hex.gfs_v17_drag_coordinate) when the door handed the vertical grid, so the window and
+            # the forecast hold one coordinate and no start's column moves it
+            from woof.core import gfs_v17_whole_mesh as _whole
+            rdzw = getattr(self, "drag_rdzw", None)
+            if rdzw is not None:
+                from .. import gfs_v17_drag_coordinate as _drag
+                _whole.register(interface_pressure=_drag.reference_interface_pressure(rdzw, ncol))
+            pi = _whole.interface_pressure(cp.asarray(atm["p_interface"], cp.float64), nmesh=ncol)
             self.sigma = cp.asnumpy(pi.mean(axis=1) / pi[0].mean())
         if self.keep:
             self.ck_atm.append(_to_host(atm))
@@ -1494,17 +1615,22 @@ class WindowPhysics(C.StepPhysicsOperator):
         ncol = self.ncol
         pools = a_pool if isinstance(a_pool, dict) else {}
         release_card()   # the dynamics engine's blocks, before the physics replays
+        in_turn = not _large_card()   # a large card keeps every tape warm from chunk to chunk
         aatm: dict[str, Any] = {}
         ascal: dict[str, Any] = {}
         agg_counts: dict[str, dict[str, int]] = {}
         for c, sl in enumerate(column_chunks(ncol, self.chunk_cols)):
             self.chunk_slice = sl
-            self._install(self._replay(k, c, sl, dt))
+            self._install(self._replay_for_reverse(k, c, sl, dt, in_turn))
             t0 = time.perf_counter()
             atend_c = {n: _cols_of(v, ncol, sl) for n, v in atend.items()}
             aa, asc, ap = C.StepPhysicsOperator.ad_step(self, k, atend_c, _pool_to_card(pools.get(c)), dt)
+            if in_turn:
+                self._drop_convection_tape()
             self._radii_ad(ap, aa, asc)   # the radiation's adjoint of TEMPO's radii, back to the column state
             self._radii_rec = None
+            if in_turn:
+                self._drop_radii_tape()
             self._zero_reset(ap)      # the transpose of the reset: nothing before it reaches the fields it sets
             for src, dst in ((aa, aatm), (asc, ascal)):
                 for name, value in src.items():
@@ -1639,9 +1765,10 @@ class WindowPhysics(C.StepPhysicsOperator):
         aatms: list[dict[str, np.ndarray]] = [{} for _ in range(n)]
         ascals: list[dict[str, np.ndarray]] = [{} for _ in range(n)]
         release_card()
+        in_turn = not _large_card()
         for c, sl in enumerate(column_chunks(ncol, self.chunk_cols)):
             self.chunk_slice = sl
-            self._install(self._replay(k, c, sl, dt))
+            self._install(self._replay_for_reverse(k, c, sl, dt, in_turn))
             try:
                 for lane in range(n):
                     t0 = time.perf_counter()
@@ -1654,7 +1781,11 @@ class WindowPhysics(C.StepPhysicsOperator):
                     del old_pool
                     aa, asc, ap = C.StepPhysicsOperator.ad_step(self, k, atend_c, ap_in, dt)
                     del ap_in
+                    if in_turn:
+                        self._drop_convection_tape()
                     self._radii_ad(ap, aa, asc)
+                    if in_turn:
+                        self._drop_radii_tape()
                     self._zero_reset(ap)
                     for src, dst in ((aa, aatms[lane]), (asc, ascals[lane])):
                         for nm, value in src.items():
@@ -1710,6 +1841,32 @@ class WindowPhysics(C.StepPhysicsOperator):
         return [(o or None) for o in outs], pools_list
 
 
+def _gives_back_pinned_tape(reverse):
+    """A reverse of the window that gives back, when the outermost reverse ends (returns or raises), the pinned host
+    slabs its tapes spilled into (compiled.tape.release_pinned_pool), so no later forward of the window (the check's
+    comparison forwards, a nudged start) runs beside them. Within a reverse the slabs are reused from step to step as
+    before; the next reverse pins its own again. The largest bytes given back at one release are kept in the
+    window's ``pinned_released_bytes``.
+    THE BREAKAGE THIS PREVENTS (60 km param-grad, 1 step, a 96 GB card on a host of 63,760 MiB, 18 Dec 2026): about
+    25 GB of the reverse's tape stayed pinned after the reverse had ended; the check's first comparison forward added
+    its anonymous memory on top and the kernel ended the run (anon-rss 36,394,404 kB, shmem-rss 25,708,128 kB)."""
+    import functools
+
+    @functools.wraps(reverse)
+    def run(self, *args, **kwargs):
+        depth = self.__dict__.get("_reverse_depth", 0)
+        self._reverse_depth = depth + 1
+        try:
+            return reverse(self, *args, **kwargs)
+        finally:
+            self._reverse_depth = depth
+            if depth == 0:
+                from .compiled import tape as T
+                dropped = T.release_pinned_pool()
+                self.pinned_released_bytes = max(int(self.__dict__.get("pinned_released_bytes", 0)), dropped)
+    return run
+
+
 class Window(C.CoupledGfsV17Adjoint):
     """The coupled window with checkpointed, chunked physics, plus a plain forward from a nudged start."""
 
@@ -1737,6 +1894,215 @@ class Window(C.CoupledGfsV17Adjoint):
     #: (16 GB held) and the preparation's reverse, with its tape on the card, then ran out of it in
     #: reconstruct_winds_v841_f32 (3.5 GB more beside 31.1 GB held).
     ad_offload_prep: bool = False
+    #: the free card memory (bytes) each step's dynamics reverse is priced to need over the suite's tables and the
+    #: thread stacks (the door sets it from its price: gfs_v17_door.dynamics_free_bytes); before each dynamics
+    #: reverse the window gives back what the physics left warm on the card until that much is free
+    #: (physics_trim_floor). None: the window's own floor alone.
+    ad_dynamics_bytes: int | None = None
+    #: with host offload: each step's dynamics is reversed in parts that fit the card, one forward of the dynamics a
+    #: part (compiled.step_parts), and goes to the host and to files only where the card has no room for a part
+    ad_in_parts: bool = True
+    ad_parts_taken: int | None = None   # the last step's
+
+    def _card_room(self) -> int:
+        """Card memory (bytes) free beside what a dynamics reverse itself needs (:attr:`ad_dynamics_bytes`)."""
+        cp = _cp()
+        release_card()
+        free = int(cp.cuda.runtime.memGetInfo()[0]) + int(cp.get_default_memory_pool().free_bytes())
+        return free - (int(self.ad_dynamics_bytes) if self.ad_dynamics_bytes else free // 2)
+
+    def _dynamics_in_parts(self, k: int, xbar, ext_dev: dict, diabatic, dyn_words: dict, restore, host, zeros):
+        """The dynamics' reverse of step ``k`` in parts: (the adjoint of the state before it, of the tendencies, of the
+        lagged heating), or None where the card has no room for a part: the caller then keeps the step on the host.
+        The numbers are those of the step kept whole: the same operations, reversed once each in the same order."""
+        cp = _cp()
+        from .compiled import engine as E
+        from .compiled.dycore import PROG_KEYS
+        from .compiled.step_parts import split
+        steps = self.__dict__.setdefault("_measured_steps", {})
+        self._offload_now = True
+        try:
+            eng = self._new_ad_engine()
+        finally:
+            self._offload_now = False
+        with eng:
+            self._mark_static(eng)
+            eng.begin_parts()
+
+            def forward(part, measured=None):
+                restore()
+                eng.rewind(part, measured)
+                arrs = E.dycore_state_arrays(self.dycore, include_saved=False)
+                held = (eng.protect_state(arrs), eng.protect_state(ext_dev),
+                        eng.protect_state({"d": diabatic})["d"] if diabatic is not None else None)
+                with E.observing(self.dycore, self.obs_cache, eng):
+                    eng.active = True
+                    self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
+                    self._pin_start(k)
+                    self._run_dynamics_step_with_ext(ext_dev, self.obs_cache, **dyn_words)
+                    eng.active = False
+                return {key: a.shape for key, a in arrs.items()}, held, eng.parts.finish()
+
+            def plan(measured):
+                parts = split(measured, room)
+                return parts if max(n for _lo, _hi, n in parts) <= room else None
+
+            kind = diabatic is not None   # the first step has no lagged heating, so it is another list of operations
+            if kind not in steps:
+                forward(None)
+                steps[kind] = eng.parts.measured
+            room = self._card_room()
+            parts = plan(steps[kind])
+            if parts is None:
+                return None
+            eng.keep_on_card(max(n for _lo, _hi, n in parts))
+            shapes, held, same = forward(parts[0][:2], steps[kind])
+            if not same:   # not the step that was measured: this one is
+                forward(None)
+                steps[kind] = eng.parts.measured
+                parts = plan(steps[kind])
+                if parts is None:
+                    return None
+                eng._tape_arena = None
+                eng.keep_on_card(max(n for _lo, _hi, n in parts))
+                shapes, held, same = forward(parts[0][:2], steps[kind])
+            for i, (lo, hi, _n) in enumerate(parts):
+                if i:
+                    shapes, held, same = forward((lo, hi), steps[kind])
+                if not same:
+                    raise RuntimeError(f"gfs_v17 dynamics reverse, step {k}: the forward of part {i + 1} of "
+                                       f"{len(parts)} is not the step that was measured (operation "
+                                       f"{eng.parts.differs[0]}, {eng.parts.differs[1]}), so its gradients would go to "
+                                       "other arrays")
+                if not i:
+                    out = E.dycore_state_arrays(self.dycore, include_saved=True)
+                    for key in PROG_KEYS:
+                        if key in out:
+                            eng.add_grad(out[key], cp.asarray(xbar[key]))
+                    del out
+                eng.reverse_all()
+            state_h, ext_h, diab_h = held
+
+            def got(handle, shape):
+                g = eng.grad_view(handle, create=False)
+                return host(g) if g is not None else zeros(shape)
+            xbar_dyn = {key: got(state_h[key], shapes[key]) for key in PROG_KEYS}
+            atend = {C.EXT_TO_TEND_KEY[f]: got(ext_h[f], a.shape) for f, a in ext_dev.items()}
+            g = eng.grad_view(diab_h, create=False) if diab_h is not None else None
+            a_rate = host(g) if g is not None else None
+            memlog(f"step {k}: after the dynamics reverse in {len(parts)} parts of at most "
+                   f"{max(n for _lo, _hi, n in parts) / 2**20:,.0f} MiB", eng)
+            self.ad_parts_taken = len(parts)
+        return xbar_dyn, atend, a_rate
+
+    def _trim_physics_card(self, floor_bytes: int, *, force: bool = False,
+                           emergency_bytes: int = 4 * 1024**3) -> bool:
+        """Give back what the physics keeps warm on the card between its phases (the twins' tapes and workspaces,
+        the surface and drag tapes, the scratch arenas, the radii twin's slabs; its compiled modules and loaded
+        tables stay) when less than ``floor_bytes`` is free, or always with ``force``; then, while less than
+        ``emergency_bytes`` (at least 4 GiB) is still free, the physics' twins, bindings and radiation caches too,
+        which its next replay builds again. True when it trimmed."""
+        import gc as _gc
+        cp = _cp()
+        if not force and _device_free_bytes() >= int(floor_bytes):
+            return False
+        try:
+            from woof.hex.ad.livetape import kernels as _ltk
+            _ltk._S2S_SCRATCH.clear()
+        except Exception:
+            pass
+        try:
+            from woof.core import column_scratch as _cs
+            if hasattr(_cs, "_ARENA") and isinstance(_cs._ARENA, dict):
+                _cs._ARENA.clear()
+        except Exception:
+            pass
+        try:
+            from woof.ad.gfsv17_drag_photochem import drag_fast as _df
+            if hasattr(_df, "release_scratch_tapes"):
+                _df.release_scratch_tapes(current_only=True)
+        except Exception:
+            pass
+        try:
+            from woof.ad.gfsv17_drag_photochem import drag_fast as _df
+            # the drag's module tapes, which WindowPhysics.ad_step gives back only below 12 GiB free
+            for _tname in ("_TAPE_NGW", "_TAPE_PSL", "_TAPE_F32"):
+                _t = getattr(_df, _tname, None)
+                if _t is not None and hasattr(_t, "nodes"):
+                    _t.nodes = None
+                    _t.capacity = 0
+        except Exception:
+            pass
+        try:
+            from woof.ad.gfsv17 import surface as _sf
+            _sf._SHARED_TAPES.clear()
+            _sf._SHARED_WORK.clear()
+        except Exception:
+            pass
+        # Release large transient tape/workspace buffers across ALL cached widths inside shared twins
+        # WITHOUT destroying compiled modules / loaded tables!
+        for _tw in list((getattr(self.physics_op, "_shared_twins", None) or {}).values()):
+            _inners = [getattr(_tw, _attr, None) for _attr in ("_twin", "_twin_fast", "_tl", "_ad")]
+            _tcache = getattr(_tw, "_twin_cache", None)
+            if isinstance(_tcache, dict):
+                _inners.extend(_tcache.values())
+                # Clear multi-width caches owning large tapes/arenas/stacks (surface, SAMF, CNVC90)
+                # P1-07: NEVER overwrite a callable method such as SamfChainSlotTwin._twin()!
+                if any(hasattr(_x, "tape") or hasattr(_x, "_tape_nodes") or hasattr(_x, "arena") or hasattr(_x, "vstack")
+                       for _x in _tcache.values()):
+                    _tcache.clear()
+                    for _attr in ("_twin", "_tl", "_ad"):
+                        if hasattr(_tw, _attr) and not callable(getattr(_tw, _attr, None)):
+                            setattr(_tw, _attr, None)
+            for _inner in _inners:
+                if _inner is None or callable(_inner):
+                    continue
+                if hasattr(_inner, "_tape_nodes"):
+                    _inner._tape_nodes = _inner._tape_adj = None
+                    _inner._tape_cap = 0
+                # UgwpAdFastTwin lazy GPU workspaces (~11.62 GB at 60 km!), and the reverse's own (_ws_ad)
+                for _ws_attr in ("_ws_tl", "_ws_ngw", "_ws_psl", "_ws_ad"):
+                    if hasattr(_inner, _ws_attr):
+                        setattr(_inner, _ws_attr, None)
+                if hasattr(_inner, "tape") and not callable(getattr(_tw, "_twin", None)):
+                    _tw._twin = None
+        _rtw = getattr(self.physics_op, "_radii_tw", None)
+        if _rtw is not None:
+            for _attr in RADII_BUFFERS:
+                if hasattr(_rtw, _attr):
+                    try:
+                        setattr(_rtw, _attr, None)
+                    except Exception:
+                        pass
+            for _cattr in ("_work_cap", "_states_cap", "_slab_cap"):
+                if hasattr(_rtw, _cattr):
+                    try:
+                        setattr(_rtw, _cattr, 0)
+                    except Exception:
+                        pass
+        _gc.collect()
+        cp.get_default_memory_pool().free_all_blocks()
+        # Emergency fallback ONLY while free VRAM is still below emergency_bytes (at least 4 GiB)
+        if _device_free_bytes() < max(4 * 1024**3, int(emergency_bytes)):
+            if isinstance(getattr(self.physics_op, "_shared_twins", None), dict):
+                self.physics_op._shared_twins.clear()
+            if isinstance(getattr(self.physics_op, "_bindings_cache", None), dict):
+                self.physics_op._bindings_cache.clear()
+            try:
+                from woof.ad.gfs_v17.radiation import slots as _rad_slots_mod
+                if hasattr(_rad_slots_mod, "_TWIN_CACHE"):
+                    _rad_slots_mod._TWIN_CACHE.clear()
+            except Exception:
+                pass
+            try:
+                from woof.ad.gfs_v17.radiation import step as _rad_step_mod
+                if hasattr(_rad_step_mod, "clear_caches"):
+                    _rad_step_mod.clear_caches()
+            except Exception:
+                pass
+            _gc.collect()
+            cp.get_default_memory_pool().free_all_blocks()
+        return True
 
     def use_start_diagnostics(self) -> None:
         """Start the window from the diagnostics its start was loaded with, as the forecast's first step does:
@@ -1812,6 +2178,7 @@ class Window(C.CoupledGfsV17Adjoint):
         release_card()
         return self._watch(super()._new_tl_engine())
 
+    @_gives_back_pinned_tape
     def run_ad(self, xbar_N: Mapping[str, Any]) -> dict[str, Any]:
         """CoupledGfsV17Adjoint.run_ad, the same three reverses in the same order, with the adjoint state, the
         tendencies' adjoint and the prep's result kept on the host between them (binary64), so the card holds one
@@ -1836,103 +2203,19 @@ class Window(C.CoupledGfsV17Adjoint):
         a_rate = None
         phase2 = getattr(self, "phase2", None)
         lagged_in = getattr(self, "lagged_in", [])
-        import gc as _gc
         _total_vram = int(cp.cuda.runtime.memGetInfo()[1])
         # Gate VRAM trimming on actual FREE device headroom (measured on live 60 km 96 GiB runs:
         # dynamics taped forward needs +39.4 GiB peak, so require 50% / >=48 GiB free on 96 GiB cards
         # before launching dynamics, capped at 60% on smaller cards!).
-        _min_free_headroom = min(int(_total_vram * 0.60), max(16 * 1024**3, int(_total_vram * 0.50)))
+        _min_free_headroom = physics_trim_floor(_total_vram)
+        # before each dynamics reverse: at least the room the door prices that phase at (physics_trim_floor)
+        _dyn_floor = physics_trim_floor(_total_vram, self.ad_dynamics_bytes)
 
-        def _trim_physics_vram(force: bool = False) -> None:
-            free_now = _device_free_bytes()
-            if not force and free_now >= _min_free_headroom:
-                return
-            try:
-                from woof.hex.ad.livetape import kernels as _ltk
-                _ltk._S2S_SCRATCH.clear()
-            except Exception:
-                pass
-            try:
-                from woof.core import column_scratch as _cs
-                if hasattr(_cs, "_ARENA") and isinstance(_cs._ARENA, dict):
-                    _cs._ARENA.clear()
-            except Exception:
-                pass
-            try:
-                from woof.ad.gfsv17_drag_photochem import drag_fast as _df
-                if hasattr(_df, "release_scratch_tapes"):
-                    _df.release_scratch_tapes(current_only=True)
-            except Exception:
-                pass
-            try:
-                from woof.ad.gfsv17 import surface as _sf
-                _sf._SHARED_TAPES.clear()
-                _sf._SHARED_WORK.clear()
-            except Exception:
-                pass
-            # Release large transient tape/workspace buffers across ALL cached widths inside shared twins
-            # WITHOUT destroying compiled modules / loaded tables!
-            for _tw in list(getattr(self.physics_op, "_shared_twins", {}).values()):
-                _inners = [getattr(_tw, _attr, None) for _attr in ("_twin", "_twin_fast", "_tl", "_ad")]
-                _tcache = getattr(_tw, "_twin_cache", None)
-                if isinstance(_tcache, dict):
-                    _inners.extend(_tcache.values())
-                    # Clear multi-width caches owning large tapes/arenas/stacks (surface, SAMF, CNVC90)
-                    # P1-07: NEVER overwrite a callable method such as SamfChainSlotTwin._twin()!
-                    if any(hasattr(_x, "tape") or hasattr(_x, "_tape_nodes") or hasattr(_x, "arena") or hasattr(_x, "vstack")
-                           for _x in _tcache.values()):
-                        _tcache.clear()
-                        for _attr in ("_twin", "_tl", "_ad"):
-                            if hasattr(_tw, _attr) and not callable(getattr(_tw, _attr, None)):
-                                setattr(_tw, _attr, None)
-                for _inner in _inners:
-                    if _inner is None or callable(_inner):
-                        continue
-                    if hasattr(_inner, "_tape_nodes"):
-                        _inner._tape_nodes = _inner._tape_adj = None
-                        _inner._tape_cap = 0
-                    # UgwpAdFastTwin lazy GPU workspaces (~11.62 GB at 60 km!)
-                    for _ws_attr in ("_ws_tl", "_ws_ngw", "_ws_psl"):
-                        if hasattr(_inner, _ws_attr):
-                            setattr(_inner, _ws_attr, None)
-                    if hasattr(_inner, "tape") and not callable(getattr(_tw, "_twin", None)):
-                        _tw._twin = None
-            _rtw = getattr(self.physics_op, "_radii_tw", None)
-            if _rtw is not None:
-                for _attr in ("_slab_tag", "_slab_b", "_slab_p", "_work", "_states", "_scratch_av", "_scratch_dd_h", "_scratch_dd_l", "_live_buf", "_remap_buf"):
-                    if hasattr(_rtw, _attr):
-                        try:
-                            setattr(_rtw, _attr, None)
-                        except Exception:
-                            pass
-                for _cattr in ("_work_cap", "_states_cap", "_slab_cap"):
-                    if hasattr(_rtw, _cattr):
-                        try:
-                            setattr(_rtw, _cattr, 0)
-                        except Exception:
-                            pass
-            _gc.collect()
-            cp.get_default_memory_pool().free_all_blocks()
-            # Emergency fallback ONLY if free VRAM is still critically low (< 4 GiB)
-            if _device_free_bytes() < 4 * 1024**3:
-                if hasattr(self.physics_op, "_shared_twins"):
-                    self.physics_op._shared_twins.clear()
-                if hasattr(self.physics_op, "_bindings_cache"):
-                    self.physics_op._bindings_cache.clear()
-                try:
-                    from woof.ad.gfs_v17.radiation import slots as _rad_slots_mod
-                    if hasattr(_rad_slots_mod, "_TWIN_CACHE"):
-                        _rad_slots_mod._TWIN_CACHE.clear()
-                except Exception:
-                    pass
-                try:
-                    from woof.ad.gfs_v17.radiation import step as _rad_step_mod
-                    if hasattr(_rad_step_mod, "clear_caches"):
-                        _rad_step_mod.clear_caches()
-                except Exception:
-                    pass
-                _gc.collect()
-                cp.get_default_memory_pool().free_all_blocks()
+        def _trim_physics_vram(force: bool = False, floor: int | None = None) -> None:
+            if floor is None:
+                self._trim_physics_card(_min_free_headroom, force=force)
+            else:
+                self._trim_physics_card(floor, force=force, emergency_bytes=floor)
 
         self.ad_telemetry = []
         _do_tel = bool(getattr(self, "stabilize_policy", None) is not None and self.stabilize_policy.telemetry)
@@ -1951,7 +2234,8 @@ class Window(C.CoupledGfsV17Adjoint):
                 if hasattr(getattr(phase2, "tw", None), "release"):
                     phase2.tw.release()
                 release_card()
-            _trim_physics_vram()
+            # what the physics' reverse of step k + 1 left warm goes before this step's dynamics reverse needs the room
+            _trim_physics_vram(floor=_dyn_floor)
             memlog(f"step {k}: before the dynamics reverse")
             # (1) the dynamics and external tendency reverse (with the lagged heating the step took)
             restore_fn(self.dycore, self.state_snaps[k], rebuild_saved=True, skip_saved=True) if fast_ckpt else restore_fn(self.dycore, self.state_snaps[k], rebuild_saved=True)
@@ -1964,7 +2248,24 @@ class Window(C.CoupledGfsV17Adjoint):
             dyn_words = {"diabatic": diabatic} if phase2 is not None else {}
             # P1-07: On OOM, close the failed engine completely (discarding both tape & _offload_ops!),
             # force physics VRAM trim, restore step state, and retry once with a brand-new engine!
-            for _attempt in range(2):
+            in_parts = None
+            if self.ad_offload_dir and self.ad_in_parts:
+                restore = (lambda: restore_fn(self.dycore, self.state_snaps[k], rebuild_saved=True, skip_saved=True)
+                           if fast_ckpt else restore_fn(self.dycore, self.state_snaps[k], rebuild_saved=True))
+                try:
+                    in_parts = self._dynamics_in_parts(k, xbar, ext_dev, diabatic, dyn_words, restore, host,
+                                                       zeros_like_buf)
+                except cp.cuda.memory.OutOfMemoryError:
+                    pass
+                if in_parts is None:
+                    print(f"gfs_v17 reverse, step {k}: the card has no room for the dynamics in parts; this step is kept "
+                          f"on the host and in files under {self.ad_offload_dir}", flush=True)
+                    _trim_physics_vram(force=True)
+                    restore()
+                else:
+                    xbar_dyn, atend, a_rate = in_parts
+            in_arrs = out_arrs = None
+            for _attempt in range(2 if in_parts is None else 0):
                 self._offload_now = True
                 try:
                     eng_d = self._new_ad_engine()
@@ -2019,7 +2320,7 @@ class Window(C.CoupledGfsV17Adjoint):
             del ext_dev, in_arrs, out_arrs
             try:
                 from .compiled.kernels import mpas_dycore_ad as _mda
-                for _tk in list(_mda._TAPE_POOL): _mda._TAPE_POOL[_tk] = None
+                _mda.clear_tape_pool()
             except Exception:
                 pass
             release_card(min_free_bytes=_min_free_headroom)
@@ -2036,6 +2337,8 @@ class Window(C.CoupledGfsV17Adjoint):
                 eng_p = self._new_ad_engine()
             finally:
                 self._offload_now = False
+            if self.ad_offload_prep and self.ad_in_parts and self.ad_dynamics_bytes:
+                eng_p.keep_on_card(min(self._card_room(), int(self.ad_dynamics_bytes)))
             with eng_p:
                 self._mark_static(eng_p)
                 in_arrs = E.dycore_state_arrays(self.dycore, include_saved=False)
@@ -2113,17 +2416,23 @@ class Window(C.CoupledGfsV17Adjoint):
                     prepared, species, theta_m_before = self._phase2_inputs(self.obs_cache)
                     eng0.active = False
                 self._refuse_unhandled(eng0, "the phase-two adjoint")
-                rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
+                rec = self._phase2_run(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
                 try:
                     th_new = rec["theta"].astype(cp.float64)
                     qv_new = rec["species"]["qv"]
                     mask = ~cp.signbit(qv_new)
                     coeff = 1.0 + rvord * cp.where(mask, qv_new.astype(cp.float64), 0.0)
                     rho = self.dycore.atmosphere.state.rho.astype(cp.float64)
+                    pol = getattr(self, "stabilize_policy", None)
                     for lane in range(n):
                         a_rt = cp.asarray(xbars[lane]["rho_theta"], dtype=cp.float64)
                         a_rate = (cp.zeros_like(th_new) if a_rates[lane] is None
                                   else cp.asarray(a_rates[lane], dtype=cp.float64))
+                        # the transpose of the tangent's lagged-rate scale (C._phase2_tl), as the one-seed _phase2_ad
+                        # applies it.  THE BREAKAGE THIS PREVENTS: with WOOF_AD_STAB_LAGGED_RATE_SCALE (or the 6h
+                        # preset) the batched reverse of the adjoint-test door used the unscaled rate while the
+                        # tangent scaled it, so the door's dot pair compared two different operators.
+                        a_rate = C.scale_lagged_rate(pol, a_rate)
                         a_thm_after = a_rt * rho + a_rate / float(self.dt)
                         a_rho = a_rt * th_new * coeff
                         a_tmb = -a_rate / float(self.dt)
@@ -2210,6 +2519,7 @@ class Window(C.CoupledGfsV17Adjoint):
             release_card()
         return results  # type: ignore[return-value]
 
+    @_gives_back_pinned_tape
     def run_ad_many(self, seeds: Sequence[Mapping[str, Any]], *, tape_batch: int = AD_TAPE_BATCH) -> list[dict[str, Any]]:
         """Multi-seed reverse adjoint over one window pass: reuses each chunk's physics replay, TEMPO's forward,
         and (in offload mode or bounded batches) the dynamics and preparation tapes across all seeds.
@@ -2290,6 +2600,8 @@ class Window(C.CoupledGfsV17Adjoint):
         a_rates: list[Any] = [None] * n
         phase2 = getattr(self, "phase2", None)
         lagged_in = getattr(self, "lagged_in", [])
+        # before each dynamics reverse: at least the room the door prices that phase at (physics_trim_floor)
+        dyn_floor = physics_trim_floor(int(cp.cuda.runtime.memGetInfo()[1]), self.ad_dynamics_bytes)
         for k in reversed(range(self.nsteps)):
             # (0) after-microphysics + phase-two (TEMPO) reverse
             if phase2 is not None:
@@ -2297,6 +2609,8 @@ class Window(C.CoupledGfsV17Adjoint):
                 xbars = self._phase2_ad_many(k, xbars, a_rates, a_surfaces, tape_batch=tape_batch)
                 del a_surfaces
                 release_card()
+            # what the physics' reverse of step k + 1 left warm goes before this step's dynamics reverse needs the room
+            self._trim_physics_card(dyn_floor, emergency_bytes=dyn_floor)
             memlog(f"step {k}: before the dynamics multi-seed reverse ({n} seeds)")
             # (1) dynamics + external tendency reverse (all seeds in 1 replay under offload, else bounded batches)
             xbars_dyn: list[dict[str, np.ndarray]] = [{} for _ in range(n)]
@@ -2596,13 +2910,30 @@ class Window(C.CoupledGfsV17Adjoint):
         self.forward_seconds = time.perf_counter() - t0
         return _fast_snapshot_dycore_state(self.dycore)
 
+    #: columns in a physics chunk the last wide forward had to come down to (None: none had to)
+    forward_columns_found: int | None = None
+
     def forward_from(self, x: Mapping[str, np.ndarray], nsteps: int,
                      carried_out: dict | None = None,
                      branch_record=None) -> dict[str, np.ndarray]:
         """The window's forward from the start ``x`` (a snapshot of the dycore state), keeping nothing; the dycore
         is left at the window's recorded start afterwards.  ``carried_out`` (gates): filled with this forward's
         GFS pool at its end, {chunk: host fields}.  ``branch_record`` (comparison forwards only): optional
-        :class:`woof.hex.ad.gfs_v17_branches.BranchRecord` populated with the forward's own discrete switches."""
+        :class:`woof.hex.ad.gfs_v17_branches.BranchRecord` populated with the forward's own discrete switches.
+
+        The physics runs as many columns at a time as the card has room for (:func:`free_forward_columns`): the
+        window's own chunk is sized for the reverse.  At 120 km a step took 36 s in the window's chunks of 2,048 and
+        TEMPO's tiles of 512, and 5.4 s in chunks of 13,654 and tiles of 8,192, with every word of the end state the
+        same (one 24 GB card, 19 Dec 2026).  ``carried_out`` and ``branch_record`` are read by chunk, so they keep the
+        window's own."""
+        if branch_record is not None or carried_out is not None:
+            return self._forward_from(x, nsteps, carried_out, branch_record)
+        return in_wide_chunks(self.physics_op, int(np.asarray(x["rho"]).shape[-1]), self,
+                              lambda: self._forward_from(x, nsteps))
+
+    def _forward_from(self, x: Mapping[str, np.ndarray], nsteps: int,
+                      carried_out: dict | None = None,
+                      branch_record=None) -> dict[str, np.ndarray]:
         cp = _cp()
         from .compiled import engine as E
         restore_fn = _fast_restore_dycore_state if _fast_ckpt_enabled() else E.restore_dycore_state

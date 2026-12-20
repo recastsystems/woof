@@ -386,7 +386,15 @@ def _cadence_steps(name: str, seconds: float, dt: float) -> int:
     """Mirror frozen Arwen v2's pure-host exact integer cadence refusal."""
 
     ratio = seconds / dt
-    rounded = int(round(ratio))
+    rounded = math.floor(ratio + 0.5)           # WRF's NINT, as the engine's counter: round() takes 2.5 steps to 2
+    if name == "radiation_seconds" and (rounded < 1 or abs(ratio - rounded) > 1.0e-9 * max(ratio, 1.0)):
+        # Radiation an interval dt does not divide runs at WRF's MAX(NINT(interval/dt), 1) steps: the engine's own
+        # counter (woof.core.mpas_column_batch._cadence_steps) does so from gpuwm 3.0.11; before, it refused it
+        # after the card was reserved, so this mirror refused it first.  Surface/PBL and cumulus stay exact.
+        print(f"woof hex: {name}={seconds:g} s is not a whole number of dt={dt:g} s steps; radiation runs every "
+              f"{max(rounded, 1)} step{'' if max(rounded, 1) == 1 else 's'} ({max(rounded, 1) * dt:g} s), WRF's "
+              "MAX(NINT(interval/dt), 1), as the engine's counter does from woof 3.0.11", flush=True)
+        return max(rounded, 1)
     if rounded < 1 or abs(ratio - rounded) > 1.0e-9 * max(ratio, 1.0):
         raise ValueError(
             f"{name}={seconds} s is not a positive integer multiple of "
@@ -1621,6 +1629,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                 "coupling_kernel_sha256": CUDA_PHYSICS_V841_KERNEL_SHA256,
             },
             "constructor": dict(self._constructor.receipt()),
+            # The radiation chunk width this seam runs (woof.hex.radiation_chunk_v841): the
+            # forecast door does not relay the seam's stdout, so the run's own receipt names it.
+            "radiation_chunk": dict(getattr(self, "radiation_chunk_receipt", None) or {}),
             "sea_ice_energy": {"implementation": "MPAS-A v8.4.2 Noah seaice GPU",
                 "enabled": self._seam._driver.noahmp_params is not None,
                 "cadence_seconds": self._seam._driver.bldt_seconds,
@@ -1968,6 +1979,11 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                 ngw_drag.before_phase1(self._seam, start)
             if gfs_drag is not None:
                 gfs_drag.before_phase1(self._seam, start)
+            if _begin_step_num == 1 and getattr(self._seam, "_gfs_group", False):
+                # gfs_v17's drag coordinate from the vertical grid, not from this start's mean over every column
+                # (woof.hex.gfs_v17_drag_coordinate): registered before the host's kdt-1 phase one reads it.
+                from . import gfs_v17_drag_coordinate
+                gfs_v17_drag_coordinate.register(atmosphere.vertical.rdzw, self._constructor.n_columns)
             if getattr(self, "_surface_updates", None) is not None:
                 self._surface_updates.advance(start, dt)
             else:

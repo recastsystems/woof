@@ -1044,7 +1044,8 @@ fn append_scale_key(sheet: &RgbaImage, label: &str, scale: &ColorScale) -> Resul
             }
         }
         let text = if bin == 0 {
-            format!("< {}", short(discrete.levels[1]))
+            // A value on an edge is in the bin farther from zero, on both sides.
+            format!("<= {}", short(discrete.levels[1]))
         } else if bin + 1 == bins {
             format!(">= {}", short(discrete.levels[bin as usize]))
         } else {
@@ -1252,14 +1253,21 @@ fn parse_options(args: &[String]) -> Result<Option<Options>, String> {
     }
     options.mode = mode.ok_or("--mode is required")?;
     options.out_dir = out_dir.ok_or("--out-dir is required")?;
+    let sized = options.width != 0 || options.height != 0;
     let (width, height) = if options.mode == Mode::Stamp { (600, 450) } else { (1_200, 900) };
-    if options.width == 0 {
-        options.width = width;
+    // No size: each panel's canvas is planned from the grid (`panel::PLANNED`, zero for both). A page of stamps
+    // keeps its small cells.
+    if sized || options.mode == Mode::Stamp {
+        if options.width == 0 {
+            options.width = width;
+        }
+        if options.height == 0 {
+            options.height = height;
+        }
     }
-    if options.height == 0 {
-        options.height = height;
-    }
-    if !(256..=4096).contains(&options.width) || !(256..=4096).contains(&options.height) {
+    if (sized || options.mode == Mode::Stamp)
+        && (!(256..=4096).contains(&options.width) || !(256..=4096).contains(&options.height))
+    {
         return Err(format!(
             "panel size {}x{} is outside 256..4096 on a side",
             options.width, options.height
@@ -1307,7 +1315,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     receipt["schema"] = serde_json::json!("gpuwm.da-sheet.v1");
     receipt["mode"] = serde_json::json!(options.mode.name());
     receipt["sheet"] = serde_json::json!(path);
-    receipt["panel_size"] = serde_json::json!([options.width, options.height]);
+    receipt["panel_size"] = serde_json::json!([drawn.panel.0, drawn.panel.1]);
     receipt["source_label"] = serde_json::json!(options.source_label);
     std::fs::write(
         path.with_extension("json"),
@@ -1322,6 +1330,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 /// receipt body.
 struct Drawn {
     image: RgbaImage,
+    /// One panel's pixels: the size asked for, or the canvas planned from the grid.
+    panel: (u32, u32),
     stem: String,
     receipt: serde_json::Value,
 }
@@ -1565,9 +1575,11 @@ fn increment_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
         format!("increment input: {}", member_word(options.increment.len()))
     }];
     let header = header_text(options, "Analysis increments", &grid, facts);
+    let panel = rows[0][0].dimensions();
     let image = compose_sheet_rows(&rows, &header)?;
     Ok(Drawn {
         image,
+        panel,
         stem: format!(
             "increment_{}_{}",
             options.fields.iter().map(|f| safe_component(f, "field")).collect::<Vec<_>>().join("-"),
@@ -1703,9 +1715,11 @@ fn spread_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
         }
     }
     let header = header_text(options, "Ensemble mean and spread", &grid, vec![format!("{n} members, spread with ddof=1")]);
+    let panel = rows[0][0].dimensions();
     let image = compose_sheet_rows(&rows, &header)?;
     Ok(Drawn {
         image,
+        panel,
         stem: format!(
             "spread_{}_{}",
             fields.iter().map(|f| safe_component(f, "field")).collect::<Vec<_>>().join("-"),
@@ -1804,7 +1818,7 @@ fn stamp_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
                                 show_extrema: false,
                                 pattern: Default::default(),
                                 major_every: None,
-                                major_width: None,
+                                major_width: None, rules: None,
                             })
                             .collect();
                         row.push(draw(&canvas, index, Panel {
@@ -1885,9 +1899,11 @@ fn stamp_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
     println!("PAINTBALL_LEGEND\t{roster}");
     let header = header_text(options, &format!("{} ensemble: stamps, paintball, maximum, PMM", expr.title), &grid,
         vec![format!("{}{phrase}", expr.title), format!("paintball at {} {}", thresholds.iter().map(|t| short(*t)).collect::<Vec<_>>().join(", "), style.units)]);
+    let panel = rows[0][0].dimensions();
     let image = compose_sheet_rows(&rows, &header)?;
     Ok(Drawn {
         image,
+        panel,
         stem: format!("stamp_{key}_{}", safe_component(&grid.valid, "valid")),
         receipt: serde_json::json!({
             "field": expr.key, "level": where_, "thresholds": thresholds, "extras": options.extras,
@@ -2162,12 +2178,14 @@ fn omb_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
         facts.push(format!("shading: {} {} ({})", expr.title, level.text(expr), style.rule));
     }
     let header = header_text(options, &format!("{} by observation type", options.quantity_label), &grid, facts);
+    let panel = row.first().ok_or("a sheet needs at least one panel")?.dimensions();
     let mut image = compose_sheet_rows(&[row], &header)?;
     for (label, scale) in &keys {
         image = append_scale_key(&image, label, scale)?;
     }
     Ok(Drawn {
         image,
+        panel,
         stem: format!(
             "{}_{}",
             safe_component(&options.quantity_label.to_ascii_lowercase(), "omb"),

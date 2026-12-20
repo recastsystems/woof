@@ -53,7 +53,7 @@ have other caches and are not touched.
 """
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -67,7 +67,43 @@ START, MID, END = 0, 1, 2
 # arithmetic on the other side cannot overdraw it
 _RESERVE_MARGIN = 1.0 - 2.0 ** -20
 
-_SOURCE = CUDA_FTZ_HELPERS + r"""
+# Keep the physical arrays and the cumulative FP64 counters separate. A block
+# contributes one partial for exactly one tracer. Even an all-zero block writes
+# its slot. A second launch on the same stream visits the slots in a fixed order.
+_AMOUNT_SOURCE = r"""
+#define LTS_TRACER_LOOP(count) \
+    for (long long element = (long long)blockIdx.y * (count) + (long long)blockDim.x * blockIdx.x + threadIdx.x; \
+         element < ((long long)blockIdx.y + 1) * (count); element += (long long)gridDim.x * blockDim.x)
+
+__device__ __forceinline__ void lts_partial(double *partials, double value)
+{
+    __shared__ double work[256];
+    const int lane = threadIdx.x;
+    work[lane] = value;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride; stride /= 2) {
+        if (lane < stride) work[lane] += work[lane + stride];
+        __syncthreads();
+    }
+    if (!lane) partials[blockIdx.y * gridDim.x + blockIdx.x] = work[0];
+}
+
+extern "C" __global__ void lts_commit_amount(
+    int blocks, int width, int column, const double *partials, double *totals)
+{
+    const int tracer = blockIdx.x;
+    double sum = 0.0, correction = 0.0;
+    for (int b = 0; b < blocks; ++b) {
+        const double x = partials[tracer * blocks + b];
+        const double next = sum + x;
+        correction += (fabs(sum) >= fabs(x)) ? (sum - next) + x : (x - next) + sum;
+        sum = next;
+    }
+    totals[tracer * width + column] += sum + correction;
+}
+"""
+
+_SOURCE = CUDA_FTZ_HELPERS + _AMOUNT_SOURCE + r"""
 #define LTS_LOOP(total) \
     for (long long element = (long long)blockDim.x * blockIdx.x + threadIdx.x; \
          element < (long long)(total); element += (long long)gridDim.x * blockDim.x)
@@ -176,7 +212,8 @@ extern "C" __global__ void lts_donor_guard(
     float *upwind, float *residual, float *mass, float *vertical_residual,
     unsigned long long *stats, double *amounts)
 {
-    LTS_LOOP((long long)ntr * n) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)n) {
         const int row = (int)(element % n);
         const long long tracer = element / n;
         const int c = cell[row];
@@ -216,7 +253,7 @@ extern "C" __global__ void lts_donor_guard(
             if (outflow <= 0.0) continue;
             atomicAdd(&stats[0], 1ULL);
             const double keep = reduce < outflow ? (outflow - reduce) / outflow : 0.0;
-            atomicAdd(&amounts[3 * tracer + 2], (1.0 - keep) * outflow / inverse_area);
+            subtotal += (1.0 - keep) * outflow / inverse_area;
             const float scale = (float)keep;
             for (int s = 0; s < count; ++s) {
                 const int edge = edges_on_cell[c * max_edges + s];
@@ -241,6 +278,7 @@ extern "C" __global__ void lts_donor_guard(
             }
         }
     }
+    lts_partial(amounts, subtotal);
 }
 
 /* Fine side, one thread per (tracer, level, coarse interface column): what
@@ -260,7 +298,8 @@ extern "C" __global__ void lts_reserve_cap(
     const double *content_start, const double *air_start, const double *reg_mass,
     float *upwind, float *residual, float *hold, unsigned long long *stats, double *amounts)
 {
-    LTS_LOOP((long long)ntr * nlev * n) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)nlev * n) {
         const int row = (int)(element % n);
         const long long tk = element / n;
         const long long k = tk % nlev;
@@ -295,8 +334,7 @@ extern "C" __global__ void lts_reserve_cap(
             atomicAdd(&stats[3], 1ULL);
         }
         if (keep_high < 1.0)
-            atomicAdd(&amounts[3 * (tk / nlev) + 1],
-                      (1.0 - keep_low) * low + (1.0 - keep_high) * high);
+            subtotal += (1.0 - keep_low) * low + (1.0 - keep_high) * high;
         for (int w = 0; w < width; ++w) {
             const double c = coef[row * width + w];
             if (c == 0.0) continue;
@@ -310,6 +348,7 @@ extern "C" __global__ void lts_reserve_cap(
             hold[tk * nslots + s] = upwind[qe];
         }
     }
+    lts_partial(amounts, subtotal);
 }
 
 /* Fine side, after the limiter: the accepted packet of every interface edge
@@ -322,7 +361,8 @@ extern "C" __global__ void lts_packet_capture(
     const float *hold, const float *residual, double *reg_scalar, double *reserve,
     double *amounts)
 {
-    LTS_LOOP((long long)ntr * nlev * n) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)nlev * n) {
         const int row = (int)(element % n);
         const long long tk = element / n;
         double net = 0.0, moved = 0.0;
@@ -337,8 +377,9 @@ extern "C" __global__ void lts_packet_capture(
             moved += fabs(packet);
         }
         reserve[tk * n + row] -= net;
-        if (moved != 0.0) atomicAdd(&amounts[3 * (tk / nlev)], moved);
+        if (moved != 0.0) subtotal += moved;
     }
+    lts_partial(amounts, subtotal);
 }
 
 /* A coarse interface column's reserve at its accepted state: area * rho * q,
@@ -379,7 +420,8 @@ extern "C" __global__ void lts_clamp_audit(
     const float *horizontal_residual, const float *vertical_residual, const float *mass,
     const double *weight, double *created, unsigned long long *count)
 {
-    LTS_LOOP((long long)ntr * nlev * nowned) {
+    double subtotal = 0.0;
+    LTS_TRACER_LOOP((long long)nlev * nowned) {
         const int cell = (int)(element % nowned);
         const long long tk = element / nowned;
         const int k = (int)(tk % nlev);
@@ -396,10 +438,11 @@ extern "C" __global__ void lts_clamp_audit(
         value = mpas_sub(value, mpas_mul(rdzw[k], mpas_sub(
             vertical_residual[qi + ncells], vertical_residual[qi])));
         if (value < 0.0f) {
-            atomicAdd(&created[tracer], -(double)value * weight[(long long)k * nowned + cell]);
+            subtotal += -(double)value * weight[(long long)k * nowned + cell];
             atomicAdd(&count[tracer], 1ULL);
         }
     }
+    lts_partial(created, subtotal);
 }
 """
 
@@ -413,6 +456,52 @@ _FINISH = ("fct_finish_v841", "fct_finish_elem_v841")
 STAT_NAMES = ("donor_guard_levels", "packets_overdrew_levels", "reserve_capped_low_order",
               "reserve_capped_residual")
 AMOUNT_NAMES = ("packet_throughput", "withheld_by_reserve_cap", "withheld_by_donor_guard")
+
+
+# (position of counter argument, counters per tracer, channel)
+_AMOUNT_TARGETS = {
+    "lts_donor_guard": (-1, 3, 2), "lts_guard_keep": (-1, 3, 2),
+    "lts_reserve_cap": (-1, 3, 1), "lts_cap_keep": (-1, 3, 1),
+    "lts_packet_capture": (-1, 3, 0), "lts_clamp_audit": (-2, 1, 0),
+}
+
+
+def _scalar_kernel(cache: Any, name: str) -> Any:
+    # Wheel discovery evaluates the source and key in the module namespace.
+    def load(symbol: str) -> Any:
+        return cache.raw_kernel(symbol, _SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars")
+
+    return _ordered_kernel(name, load)
+
+
+def _ordered_kernel(name: str, load: Callable[[str], Any]) -> Any:
+    kernel = load(name)
+    if name not in _AMOUNT_TARGETS:
+        return kernel
+    arg, width, column = _AMOUNT_TARGETS[name]
+    commit = load("lts_commit_amount")
+    # The launchers are per driver. Retain the allocation for graph replay and
+    # never share a mutable buffer between independent streams.
+    buffers = {}
+
+    def launch(grid, block, args):
+        import cupy as cp
+
+        tracers, levels, rows = map(int, args[:3])
+        per_tracer = rows if column == 2 else levels * rows
+        groups = min(256, (per_tracer + 255) // 256)
+        if not groups or not tracers:
+            return
+        key = (cp.cuda.runtime.getDevice(), cp.cuda.get_current_stream().ptr, tracers)
+        if key not in buffers:
+            buffers[key] = cp.empty((tracers, 256), dtype=cp.float64)
+        partials = buffers[key]
+        actual = list(args)
+        actual[arg] = partials
+        kernel((groups, tracers), (256,), tuple(actual))
+        commit((tracers,), (1,), (np.int32(groups), np.int32(width), np.int32(column), partials, args[arg]))
+
+    return launch
 
 
 def tap_kernel(module: Any, cache: Any, name: str, *, before: Any = None, after: Any = None,
@@ -517,8 +606,7 @@ class ClampAudit:
         self.ntr = int(driver.atmosphere.state.scalars.shape[0])
         self.created = cp.zeros(self.ntr, dtype=cp.float64)
         self.count = cp.zeros(self.ntr, dtype=cp.uint64)
-        self._kernel = kernel_cache.raw_kernel(
-            "lts_clamp_audit", _SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars")
+        self._kernel = _scalar_kernel(kernel_cache, "lts_clamp_audit")
         self.tapped = False
         if type(self) is ClampAudit:
             for name in _FINISH:
@@ -687,8 +775,7 @@ class ScalarInterfaces:
         self.packets = True    # False: diagnostic arm, the coarse side applies its own flux (does not conserve)
         self.guard = True      # False: diagnostic arm, the coarse column may be overdrawn
         self.cap = True        # False: diagnostic arm, the finer class may overdraw a reserve
-        self._kernels = {name: kernel_cache.raw_kernel(
-            name, _SOURCE, module_key="hexcore.cuda_fullstep_lts_scalars") for name in _KERNEL_NAMES}
+        self._kernels = {name: _scalar_kernel(kernel_cache, name) for name in _KERNEL_NAMES}
         self.depth = int(plan.level_depth)
         self.truth_plane = SCALAR_PLANES * self.depth
         self.n_mail = max(int(plan.n_mail_cells), 1)

@@ -33,10 +33,10 @@ def _default_bill() -> tuple[float, float]:
 
 
 def _wrf_bill() -> tuple[float, float]:
-    """``--datasets wrf``: GB to download, GiB unpacked (the units Recast WOOF's README states it in)."""
+    """``--datasets wrf``: GB to download, GB unpacked (README.md, in the unit every other page uses since 1.2.3)."""
     from woof.geog_assets import GEOG_ARCHIVES, GEOG_CONSUMER_WRF
     rows = [a for a in GEOG_ARCHIVES if a.fetch_by_default and not a.licence_hold and GEOG_CONSUMER_WRF in a.required_by]
-    return (sum(a.archive_bytes for a in rows) / 1e9, sum(a.extracted_bytes for a in rows) / 1024 ** 3)
+    return (sum(a.archive_bytes for a in rows) / 1e9, sum(a.extracted_bytes for a in rows) / 1e9)
 
 
 def test_the_geography_size_is_one_number_in_both_pages() -> None:
@@ -46,7 +46,7 @@ def test_the_geography_size_is_one_number_in_both_pages() -> None:
     said = []
     # Recast WOOF's README states the regional set, `fetch-geog --datasets wrf`, not the default set: it is read
     # against that set's rows of the same pinned table.
-    m = re.search(r"`fetch-geog --datasets wrf` downloads.*?about ([\d.]+) GB, about ([\d.]+) GiB\s+unpacked", readme,
+    m = re.search(r"`fetch-geog --datasets wrf` downloads.*?about ([\d.]+) GB, about ([\d.]+) GB\s+unpacked", readme,
                   re.S)
     assert m, "README no longer states the geography download"
     wrf_download, wrf_unpacked = _wrf_bill()

@@ -489,7 +489,9 @@ def _transform_functions_mixed(text: str) -> str:
                 # Keep hot vertical substep loops in fast mp_real (float32), while
                 # accumulating the surface precipitation in mp_acc (binary64) through TAccPtr.
                 sig_n = sig_n.replace("TSP<mp_real> precip", "TAccPtr precip")
-                if fname == "sedimentation":
+                if "inflow;" in body_n or "sl_net_flx[j]" in body_n:
+                    pass
+                elif fname == "sedimentation":
                     body_n = _replace_once(
                         body_n,
                         "*precip = *precip + sed_r[1] * C.global_dt * (1.0f / (mp_real)steps);",

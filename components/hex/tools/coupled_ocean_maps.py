@@ -1,5 +1,5 @@
 """Maps and a books summary of a coupled run's ocean (``RUN/coupled-ocean/``), drawn by woof's
-Rust renderer through woof global's ocean maps (SST, surface current, sea level, and the SST change
+Rust renderer through gpuwm-global's ocean maps (SST, surface current, sea level, and the SST change
 since the start).
 
     python tools/coupled_ocean_maps.py RUN/coupled-ocean --grid grid.npz [--out MAPS]

@@ -34,7 +34,7 @@ pub mod store_render;
 #[path = "windowed_store.rs"]
 pub mod windowed_store;
 
-pub use store_render::{StoreFieldSource, StoreRenderSkip};
+pub use store_render::{NEST_FOOTPRINT_VARIABLE, NestWindow, StoreFieldSource, StoreRenderSkip};
 
 /// Which products were asked for, and whether unresolvable ones fail the
 /// run (only explicit slug lists are strict; the catalog keywords render
@@ -524,7 +524,7 @@ pub fn render_hour_products(
             title_provenance: config.title_provenance.clone(),
         };
         if config.title_provenance.is_local_import() && direct_slugs.iter().any(|slug| {
-            matches!(slug.as_str(), "snowfall_window" | "snow_10to1_window" | "snow_kuchera_window" | "snowfall_liquid_equivalent" | "snow_depth_change")
+            matches!(slug.as_str(), "snowfall_window" | "snow_10to1_window" | "snow_kuchera_window" | "snow_nbm_window" | "snowfall_liquid_equivalent" | "snow_depth_change")
         }) {
             let since = std::env::var("GPUWM_SNOW_SINCE").ok()
                 .filter(|value| !value.trim().is_empty());
@@ -724,7 +724,7 @@ pub fn render_windowed_products(
     let rendered = render_windowed_products_from_store_grids(
         &windowed_request,
         config.cycle_utc,
-        &store.full_grid(),
+        &store.stored_grid(),
         store.projection(),
         &grids,
     )?;
@@ -777,6 +777,28 @@ mod tests {
             geographic_overlays: None,
             panel_annotations: None,
         }
+    }
+
+    #[test]
+    fn a_moving_nests_maps_name_the_area_they_show() {
+        use crate::batch_render::{NEST_FRAME_AREA, NEST_TRACK_AREA, name_the_nest_area};
+        // A per-frame map: after the grid spacing, the frame position.
+        let mut frame = presentation_config(Some("\u{0394}x 1 km"), None);
+        name_the_nest_area(&mut frame, NEST_FRAME_AREA);
+        assert_eq!(
+            hour_presentation(&frame, 3, None).unwrap().subtitle_left,
+            Some("Init 04/03 18Z | F003 | Valid 04/03 21Z | WRF | \u{0394}x 1 km | nest at frame position".to_string())
+        );
+        // A run-total swath: the union of the track, and what blank means.
+        let mut track = presentation_config(Some("\u{0394}x 1 km"), None);
+        name_the_nest_area(&mut track, NEST_TRACK_AREA);
+        assert_eq!(
+            track.subtitle_spacing.as_deref(),
+            Some("\u{0394}x 1 km | union of nest track, blank = never covered")
+        );
+        let mut bare = presentation_config(None, None);
+        name_the_nest_area(&mut bare, NEST_FRAME_AREA);
+        assert_eq!(bare.subtitle_spacing.as_deref(), Some(NEST_FRAME_AREA));
     }
 
     #[test]

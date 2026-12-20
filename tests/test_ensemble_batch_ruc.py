@@ -26,8 +26,13 @@ def _entries(source, prefix=""):
 @pytest.mark.parametrize("nzs", [6, 9])
 @pytest.mark.parametrize("lineage", ["wrf_45", "wrf_461"])
 @pytest.mark.parametrize("snow", ["wrf_45", "wrf_461"])
-def test_every_original_science_body_and_other_source_byte_is_retained(nzs, lineage, snow):
-    """All six bodies and every shared helper keep their source of record."""
+@pytest.mark.parametrize("drip", [False, True])
+def test_every_original_science_body_and_other_source_byte_is_retained(
+        nzs, lineage, snow, drip, monkeypatch):
+    """All six bodies and every shared helper keep their source of record,
+    with WRF's canopy drip and with the closed one a fast run takes."""
+    from woof.core import ruc_tier
+    monkeypatch.setattr(ruc_tier, "canopy_drip_closed", lambda: drip)
     ordinary = ruc_fused_source(nzs, soilprop=lineage, snow=snow)
     packed = packed_ruc_source(nzs, soilprop=lineage, snow=snow)
     left, right = _entries(ordinary), _entries(packed, "packed_")

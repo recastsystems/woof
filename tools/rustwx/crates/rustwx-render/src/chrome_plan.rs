@@ -53,6 +53,13 @@ pub fn display_units(raw: &str) -> String {
     }
 }
 
+/// [`display_units`] for the colour bar of a fixed canvas (a postage stamp), which draws in the fixed face: the
+/// display spelling when that face draws it, else the lane's own.
+pub fn fixed_display_units(raw: &str) -> String {
+    let display = display_units(raw);
+    if text::fixed_font_covers(&display) { display } else { raw.trim().to_string() }
+}
+
 /// U+2212 for a negative tick when the chrome font has it: a hyphen is
 /// shorter than a plus and reads as a dash beside a number.
 pub fn signed_label(label: &str) -> String {
@@ -103,6 +110,33 @@ pub(crate) fn split_domain_label(title: &str) -> (String, Option<String>) {
     (trimmed.to_string(), None)
 }
 
+/// A title that names its units once, in the display spelling: `raw` is the
+/// lane's own spelling of the units.  A title that already names them in
+/// the display spelling keeps them; one that names them in the lane's own
+/// spelling (`Ensemble mean 2 m temperature (degF)`, or a mesh field's
+/// `ter [1e3 m]`) has that group respelled in place; any other title gets
+/// them appended.
+///
+/// THE BREAKAGE THIS CLOSES (a 10-member HRRR ensemble on its planned
+/// canvas, 14 Dec 2026): the ensemble lane titles its maps with the units
+/// in its own spelling, and the header appended the display spelling after
+/// them, so every map whose units the table respells read them twice:
+/// "Ensemble mean 2 m temperature (degF) (°F)", "Ensemble max 2-5 km
+/// updraft helicity (m2 s-2) (m²/s²)".
+pub fn title_with_units(title: String, raw: &str) -> String {
+    let raw = raw.trim();
+    let display = display_units(raw);
+    if title.is_empty() || display.is_empty() || title.contains(&format!("({display})")) {
+        return title;
+    }
+    for own in [format!("({raw})"), format!("[{raw}]")] {
+        if let Some(at) = title.rfind(&own) {
+            return format!("{}({display}){}", &title[..at], &title[at + own.len()..]);
+        }
+    }
+    format!("{title} ({display})")
+}
+
 pub(crate) fn is_lead_token(token: &str) -> bool {
     let mut chars = token.chars();
     chars.next() == Some('F') && chars.next().is_some_and(|ch| ch.is_ascii_digit())
@@ -117,12 +151,9 @@ impl PlanHeaderText {
         subtitle_right: Option<&str>,
     ) -> Self {
         let (base, domain) = split_domain_label(present(title).unwrap_or(""));
-        let units = present(units).map(display_units).filter(|units| !units.is_empty());
-        let title = match units {
-            Some(units) if !base.contains(&format!("({units})")) && !base.is_empty() => {
-                format!("{base} ({units})")
-            }
-            _ => base,
+        let title = match present(units) {
+            Some(raw) => title_with_units(base, raw),
+            None => base,
         };
         let tokens: Vec<&str> = present(subtitle_left)
             .map(|left| left.split(" | ").map(str::trim).filter(|t| !t.is_empty()).collect())
@@ -230,6 +261,54 @@ pub fn draw_strip_label(img: &mut RgbaImage, label: &str, x: u32, y: u32, h: u32
     draw_on_baseline(img, label, x as i32, baseline, color, size, true);
 }
 
+/// A strip caption's facts on lines no wider than its map: packed in order
+/// at " | "; a fact wider than a line (a long source line) starts a line of
+/// its own and breaks at its " · " separators, then at its spaces.
+pub fn strip_fact_lines(facts: &[String], width: u32, size: f32) -> Vec<String> {
+    let mut cut = false;
+    let mut lines = Vec::new();
+    let mut waiting: Vec<&str> = Vec::new();
+    for fact in facts.iter().map(|fact| fact.trim()).filter(|fact| !fact.is_empty()) {
+        if text::text_width_px(fact, size, false) <= width {
+            waiting.push(fact);
+            continue;
+        }
+        lines.extend(pack_tokens(&std::mem::take(&mut waiting), " | ", width, size, false, &mut cut));
+        let parts: Vec<&str> = fact.split(" · ").collect();
+        lines.extend(pack_tokens(&parts, " · ", width, size, false, &mut cut));
+    }
+    lines.extend(pack_tokens(&waiting, " | ", width, size, false, &mut cut));
+    lines
+}
+
+/// One strip map's text rows, inside `row` (which ends where the map
+/// starts): the name, then its facts on the rows the plan gave them
+/// ([`crate::layout_plan::LayoutTable::plan_strip_for`]).
+pub fn draw_strip_caption(
+    img: &mut RgbaImage,
+    strip: &crate::layout_plan::StripPlan,
+    row: crate::layout_plan::PlanRect,
+    caption: &crate::StripCaption,
+    name_color: Rgba,
+    fact_color: Rgba,
+) {
+    let name = ellipsized_px(caption.name.trim(), row.w, strip.name_px, true);
+    draw_strip_label(img, &name, row.x, row.y, strip.name_row_h, name_color, strip.name_px);
+    let lines = strip_fact_lines(&caption.facts, row.w, strip.fact_px);
+    for (index, line) in lines.iter().take(strip.fact_rows as usize).enumerate() {
+        let baseline = (row.y + strip.name_row_h) as f32 + strip.fact_row_h as f32 * (index as f32 + 0.66);
+        draw_on_baseline(img, line, row.x as i32, baseline, fact_color, strip.fact_px, false);
+    }
+}
+
+/// A panel label on lines no wider than `width`, wrapped at its spaces; `None` when one of its words is wider.
+pub(crate) fn label_lines(label: &str, width: u32, size: f32) -> Option<Vec<String>> {
+    let words: Vec<&str> = label.split(' ').filter(|word| !word.is_empty()).collect();
+    let mut cut = false;
+    let lines = pack_tokens(&words, " ", width, size, true, &mut cut);
+    (!cut).then_some(lines)
+}
+
 /// Draw the planned header.  Returns true when any text had to be cut
 /// (the layout law says it never should; the caller reports it).
 pub fn draw_plan_header(
@@ -290,6 +369,10 @@ pub fn draw_plan_header(
     let right_w = right_label
         .map(|label| text::text_width_px(label, plan.meta_px, false))
         .unwrap_or(0);
+    // THE BREAKAGE THIS CLOSES (3.0.16 fold check, 15 Dec 2026): a map with no valid time of its own in the header
+    // (hub-height) has the source line alone on its row, where nothing measured it: on a 132 x 300 domain
+    // "WOOF 3.0.16 · Init ERA5 ..." started off the canvas, at "3.0.16". Counted as a cut, it is wrapped.
+    cut |= right_w > width;
     let meta_rows: Vec<(Option<&str>, String)> = if plan.header_rows >= 3 {
         vec![
             (when.filter(|_| !when_on_title_row), String::new()),
@@ -325,6 +408,186 @@ pub fn draw_plan_header(
     cut
 }
 
+/// A header laid out on as many rows as its words need (`wrapped_plan_header`): the title's lines, then the metadata
+/// rows, each its bold part (the valid time), its regular part (init, domain, model, grid spacing...) and its
+/// right-aligned part (the source line, or a run of its " · " segments).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrappedPlanHeader {
+    pub title_px: f32,
+    pub title_lines: Vec<String>,
+    pub meta_lines: Vec<(String, String, String)>,
+    /// True when a single word was wider than the whole header and had to be shortened.
+    pub cut: bool,
+}
+
+/// Whether the planned header as drawn on its own rows (draw_plan_header) cuts any of its text.
+pub fn plan_header_cuts(plan: &CanvasPlan, header: &PlanHeaderText) -> bool {
+    let ink = Rgba::with_alpha(0, 0, 0, 255);
+    draw_plan_header(&mut RgbaImage::new(1, 1), plan, header, ink, ink)
+}
+
+/// `tokens` packed in order onto lines at most `width` pixels wide, joined by `sep`; a token wider than a line is
+/// split at its spaces, and a word wider than a line is shortened (said in the flag).
+fn pack_tokens(tokens: &[&str], sep: &str, width: u32, size: f32, bold: bool, cut: &mut bool) -> Vec<String> {
+    let fits = |text: &str| text::text_width_px(text, size, bold) <= width;
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for token in tokens {
+        let trial = if line.is_empty() { token.to_string() } else { format!("{line}{sep}{token}") };
+        if fits(&trial) {
+            line = trial;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if fits(token) {
+            line = token.to_string();
+            continue;
+        }
+        let words: Vec<&str> = token.split(' ').filter(|word| !word.is_empty()).collect();
+        for word in words {
+            let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if fits(&trial) {
+                line = trial;
+            } else {
+                if !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                }
+                if fits(word) {
+                    line = word.to_string();
+                } else {
+                    *cut = true;
+                    lines.push(ellipsized_px(word, width, size, bold));
+                }
+            }
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The planned header on as many rows as it needs, every word drawn at the plan's own sizes: the title on one line, else
+/// wrapped at its spaces; then the valid time and the metadata, packed at their " | "
+/// separators; then the source line right-aligned on the last metadata row when it fits beside it, else on rows of its
+/// own, wrapped at its " · " separators. Used where the header on its planned rows would cut a word
+/// (plan_header_cuts); a header that fits is drawn as it always was.
+/// THE BREAKAGE THIS PREVENTS (12 Dec 2026): on a tall auto-layout map the planned header cut the valid time to "Valid
+/// 12/12..." beside a long licence credit, or ran the start of the source line off the canvas ("nit HRDPS ..."); the
+/// header must never cut the model's name, the grid spacing, the valid time or the licence credit.
+pub fn wrapped_plan_header(plan: &CanvasPlan, header: &PlanHeaderText) -> WrappedPlanHeader {
+    let width = plan.header.w.max(1);
+    let gap = (24.0 * plan.scale).round() as u32;
+    let mut cut = false;
+    let title = header.title.trim();
+    let (title_px, title_lines) = if title.is_empty() {
+        (plan.title_px, Vec::new())
+    } else if text::text_width_px(title, plan.title_px, true) <= width {
+        (plan.title_px, vec![title.to_string()])
+    } else {
+        // Wrapped at its " | " pieces first, and at the spaces of a piece only when that piece is wider than a line, so
+        // a piece a line holds ("Valid 12/18 18Z", "80 m above ground") is never split. A title with no " | " is one
+        // piece, wrapped at its spaces as before.
+        // THE BREAKAGE THIS CLOSES (3.0.18 header lane, 17 Dec 2026): on a 480 px wide hub-height map the title
+        // "Wind shear exponent ... | 80 m-100 m above ground | Valid 12/18 18Z | F000" was wrapped at its spaces
+        // alone, and the valid time broke across two lines as "Valid 12/18" / "18Z | F000".
+        let pieces: Vec<&str> = title.split(" | ").map(str::trim).filter(|piece| !piece.is_empty()).collect();
+        (plan.title_px, pack_tokens(&pieces, " | ", width, plan.title_px, true, &mut cut))
+    };
+    let size = plan.meta_px;
+    let bold_w = |text: &str| text::text_width_px(text, size, true);
+    let regular_w = |text: &str| text::text_width_px(text, size, false);
+    let line_w = |bold: &str, regular: &str| match (bold.is_empty(), regular.is_empty()) {
+        (true, _) => regular_w(regular),
+        (false, true) => bold_w(bold),
+        (false, false) => bold_w(bold) + gap / 2 + regular_w(regular),
+    };
+    let mut meta_lines: Vec<(String, String, String)> = Vec::new();
+    let mut bold = header.when.as_deref().map(str::trim).unwrap_or("").to_string();
+    if !bold.is_empty() && bold_w(&bold) > width {
+        let parts: Vec<&str> = bold.split(" | ").collect();
+        let mut lines = pack_tokens(&parts, " | ", width, size, true, &mut cut);
+        bold = lines.pop().unwrap_or_default();
+        meta_lines.extend(lines.into_iter().map(|line| (line, String::new(), String::new())));
+    }
+    let mut regular = String::new();
+    for token in header.meta.split(" | ").map(str::trim).filter(|token| !token.is_empty()) {
+        let trial = if regular.is_empty() { token.to_string() } else { format!("{regular} | {token}") };
+        if line_w(&bold, &trial) <= width {
+            regular = trial;
+            continue;
+        }
+        if !bold.is_empty() || !regular.is_empty() {
+            meta_lines.push((std::mem::take(&mut bold), std::mem::take(&mut regular), String::new()));
+        }
+        let mut lines = pack_tokens(&[token], " | ", width, size, false, &mut cut);
+        regular = lines.pop().unwrap_or_default();
+        meta_lines.extend(lines.into_iter().map(|line| (String::new(), line, String::new())));
+    }
+    if !bold.is_empty() || !regular.is_empty() {
+        meta_lines.push((bold, regular, String::new()));
+    }
+    if let Some(right) = header.right.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        let beside = meta_lines
+            .last()
+            .is_some_and(|(bold, regular, _)| line_w(bold, regular) + gap + regular_w(right) <= width);
+        if beside {
+            if let Some(last) = meta_lines.last_mut() {
+                last.2 = right.to_string();
+            }
+        } else {
+            let parts: Vec<&str> = right.split(" · ").collect();
+            for line in pack_tokens(&parts, " · ", width, size, false, &mut cut) {
+                meta_lines.push((String::new(), String::new(), line));
+            }
+        }
+    }
+    WrappedPlanHeader { title_px, title_lines, meta_lines, cut }
+}
+
+/// The height of `wrapped` on `plan`'s rows: the plan's top and bottom pads, a title row per title line and a
+/// metadata row per metadata line.
+pub fn wrapped_header_height(plan: &CanvasPlan, wrapped: &WrappedPlanHeader) -> u32 {
+    let planned_rows = plan.title_row_h + u32::from(plan.header_rows.saturating_sub(1)) * plan.meta_row_h;
+    let pad_bottom = plan.header.h.saturating_sub(plan.pad_top + planned_rows);
+    let title_lines = wrapped.title_lines.len().max(1) as u32;
+    plan.pad_top + title_lines * plan.title_row_h + wrapped.meta_lines.len() as u32 * plan.meta_row_h + pad_bottom
+}
+
+/// Draw `wrapped` (wrapped_plan_header) in `plan`'s header band.
+pub fn draw_wrapped_plan_header(
+    img: &mut RgbaImage,
+    plan: &CanvasPlan,
+    wrapped: &WrappedPlanHeader,
+    title_color: Rgba,
+    meta_color: Rgba,
+) {
+    let left = plan.header.x as i32;
+    let right = plan.header.right() as i32;
+    let gap = (24.0 * plan.scale).round() as u32;
+    for (index, line) in wrapped.title_lines.iter().enumerate() {
+        let baseline = plan.pad_top as f32 + plan.title_row_h as f32 * (index as f32 + 0.72);
+        draw_on_baseline(img, line, left, baseline, title_color, wrapped.title_px, true);
+    }
+    let meta_top = plan.pad_top as f32 + plan.title_row_h as f32 * wrapped.title_lines.len().max(1) as f32;
+    for (index, (bold, regular, right_part)) in wrapped.meta_lines.iter().enumerate() {
+        let baseline = meta_top + plan.meta_row_h as f32 * (index as f32 + 0.70);
+        let mut x = left;
+        if !bold.is_empty() {
+            draw_on_baseline(img, bold, x, baseline, title_color, plan.meta_px, true);
+            x += (text::text_width_px(bold, plan.meta_px, true) + gap / 2) as i32;
+        }
+        if !regular.is_empty() {
+            draw_on_baseline(img, regular, x, baseline, meta_color, plan.meta_px, false);
+        }
+        if !right_part.is_empty() {
+            draw_right_on_baseline(img, right_part, right, baseline, meta_color, plan.meta_px, false);
+        }
+    }
+}
+
 /// A tick label shortened to fit `span` pixels: thousands as `k`.
 fn compact_label(label: &str, value: f64, span: u32, size: f32) -> String {
     if text::text_width_px(label, size, false) <= span || value.abs() < 1000.0 {
@@ -355,6 +618,10 @@ pub(crate) fn draw_plan_colorbar(
     lo: f64,
     hi: f64,
 ) {
+    let (x, y, w, h) = colorbar::draw_pointed_ends(
+        img, cmap, (bar.x, bar.y, bar.w, bar.h), side == BarSide::Right, presentation,
+    );
+    let bar = PlanRect { x, y, w, h };
     match side {
         BarSide::Right => colorbar::draw_vertical_colorbar(
             img, cmap, bar.x, bar.y, bar.w, bar.h, mode, presentation,
@@ -379,6 +646,8 @@ pub(crate) fn draw_plan_colorbar(
     let min_spacing = (plan.tick_spacing_px as f64 * 0.6).max(line_h as f64 + 4.0);
     let mut last: Option<f64> = None;
     let mut last_right = i32::MIN / 4;
+    // An end label may stand a little past its bar, never against the canvas edge.
+    let overhang = if plan.header.x >= 8 { 8 } else { plan.header.x.saturating_sub(2) as i32 };
     for (value, label) in ticks.iter().zip(labels.iter()) {
         let frac = (value - lo) / range;
         if !frac.is_finite() || !(-1e-9..=1.0 + 1e-9).contains(&frac) {
@@ -417,7 +686,7 @@ pub(crate) fn draw_plan_colorbar(
                     put(img, px, bar.bottom() + dy, tick_color);
                 }
                 let left = (x.round() as i32 - label_w / 2)
-                    .clamp(bar.x as i32 - 8, bar.right() as i32 + 8 - label_w)
+                    .clamp(bar.x as i32 - overhang, bar.right() as i32 + overhang - label_w)
                     .clamp(0, img.width() as i32 - label_w);
                 let spaced = last.is_none_or(|previous| (x - previous) >= min_spacing);
                 if !spaced || left < last_right + (8.0 * plan.scale) as i32 {
@@ -435,6 +704,70 @@ pub(crate) fn draw_plan_colorbar(
                     false,
                 );
             }
+        }
+    }
+    draw_band_names(img, plan, bar, side, cmap, presentation, &labels);
+}
+
+/// The names of a bar's bands between its edge labels: every name, or none when one does not fit.
+///
+/// Beside a bar a name may take two lines and shrink to ten pixels, and it keeps clear of the edge labels above and
+/// below it. Under a bar it stands on the edge labels' own row, between the two labels of its band.
+fn draw_band_names(
+    img: &mut RgbaImage, plan: &CanvasPlan, bar: PlanRect, side: BarSide, cmap: &LeveledColormap,
+    presentation: ColorbarPresentation, edges: &[String],
+) {
+    let bands = cmap.band_names.len();
+    if bands == 0 {
+        return;
+    }
+    let widest_edge = edges.iter().map(|label| text::text_width_px(label, plan.tick_px, false)).max().unwrap_or(0);
+    let edge_h = text::line_height_px(plan.tick_px, false);
+    let mut size = plan.tick_px;
+    let placed = loop {
+        let line_h = text::line_height_px(size, false);
+        let fit: Option<Vec<Vec<String>>> = match side {
+            BarSide::Right => {
+                let room = img.width().saturating_sub(bar.right() + plan.bar_tick_gap + 4);
+                let height = (bar.h / bands as u32).saturating_sub(edge_h + 4);
+                cmap.band_names.iter().map(|name| {
+                    let whole = text::text_width_px(name, size, false) <= room;
+                    let lines: Vec<String> = if whole { vec![name.clone()] }
+                        else { name.split_whitespace().map(str::to_owned).collect() };
+                    (lines.len() as u32 * line_h <= height
+                        && lines.iter().all(|line| text::text_width_px(line, size, false) <= room)).then_some(lines)
+                }).collect()
+            }
+            BarSide::Bottom => {
+                let room = (bar.w / bands as u32).saturating_sub(widest_edge + (8.0 * plan.scale) as u32);
+                cmap.band_names.iter()
+                    .map(|name| (text::text_width_px(name, size, false) <= room).then(|| vec![name.clone()])).collect()
+            }
+        };
+        match fit {
+            Some(lines) => break lines,
+            None if size > 10.0 => size = (size - 1.0).max(10.0),
+            None => return,
+        }
+    };
+    let line_h = text::line_height_px(size, false) as i32;
+    for (band, lines) in placed.iter().enumerate() {
+        let centre = (band as f64 + 0.5) / bands as f64;
+        for (row, line) in lines.iter().enumerate() {
+            let (x, y) = match side {
+                BarSide::Right => {
+                    let middle = bar.y as f64 + (1.0 - centre) * bar.h as f64;
+                    let top = middle.round() as i32 - line_h * lines.len() as i32 / 2 + line_h * row as i32;
+                    ((bar.right() + plan.bar_tick_gap) as i32, top)
+                }
+                BarSide::Bottom => {
+                    let middle = bar.x as f64 + centre * bar.w as f64;
+                    let width = text::text_width_px(line, size, false) as i32;
+                    (middle.round() as i32 - width / 2,
+                     (bar.bottom() + plan.bar_tick_gap) as i32 + (edge_h as i32 - line_h) / 2)
+                }
+            };
+            text::draw_text_px(img, line, x, y, presentation.label_color, size, false);
         }
     }
 }
@@ -486,6 +819,51 @@ mod tests {
         assert_eq!(header.right.as_deref(), Some("source: ArWen"));
     }
 
+    /// A source line alone on its row (a hub-height map has no valid time beside it) and wider than the row is a cut
+    /// header, so the map gets the rows it needs; one that fits is drawn as it was.
+    #[test]
+    fn a_source_line_alone_on_its_row_is_wrapped_when_it_is_wider_than_the_row() {
+        let plan = crate::LayoutTable::builtin().plan_map(0.44, crate::SizeClass::Standard, 1.0);
+        let source = "WOOF 3.0.16 · Init ERA5 2024-07-15 18Z · Contains modified Copernicus C3S information 2025";
+        let header = |right: &str| PlanHeaderText {
+            title: "Hub wind speed (m/s)".into(),
+            when: None,
+            meta: "Init 07/15 20Z | F003 | WOOF".into(),
+            right: Some(right.into()),
+        };
+        assert!(text::text_width_px(source, plan.meta_px, false) > plan.header.w);
+        assert!(plan_header_cuts(&plan, &header(source)));
+        let wrapped = wrapped_plan_header(&plan, &header(source));
+        assert!(!wrapped.cut);
+        let drawn: Vec<&str> = wrapped.meta_lines.iter().map(|line| line.2.as_str()).filter(|line| !line.is_empty()).collect();
+        assert_eq!(drawn.join(" · "), source);
+        assert!(!plan_header_cuts(&plan, &header("source: WOOF 3.0.16")));
+    }
+
+    #[test]
+    fn a_title_that_names_its_units_in_the_lanes_spelling_names_them_once_in_the_display_spelling() {
+        // The ensemble lane's titles (14 Dec 2026: "(degF) (°F)" and "(m2 s-2) (m²/s²)").
+        for (title, raw, want) in [
+            ("Ensemble mean 2 m temperature (degF)", "degF", "Ensemble mean 2 m temperature (°F)"),
+            ("Ensemble max 2-5 km updraft helicity (m2 s-2)", "m2 s-2", "Ensemble max 2-5 km updraft helicity (m²/s²)"),
+            ("Ensemble mean 10 m wind speed (kt)", "kt", "Ensemble mean 10 m wind speed (kt)"),
+            ("Ensemble max 24 h total precipitation (since 12/12 00Z) (in)", "in",
+             "Ensemble max 24 h total precipitation (since 12/12 00Z) (in)"),
+            ("Ensemble mean 2 m temperature (°F)", "degF", "Ensemble mean 2 m temperature (°F)"),
+            // A lane that leaves the units to the header (the control maps) gets them appended, as before.
+            ("2m AGL Temperature", "degF", "2m AGL Temperature (°F)"),
+            ("Updraft Helicity 2-5 km", "m2/s2", "Updraft Helicity 2-5 km (m²/s²)"),
+        ] {
+            let header = PlanHeaderText::compose(Some(title), Some(raw), Some("Valid Mon 14 Dec 18Z"), None, None);
+            assert_eq!(header.title, want, "{title} with units {raw}");
+            assert_eq!(header.title.matches('(').count(), want.matches('(').count(), "{}", header.title);
+        }
+        assert_eq!(title_with_units(String::new(), "degF"), "");
+        assert_eq!(title_with_units("Orography".into(), ""), "Orography");
+        // An unstructured mesh's field names its units in square brackets.
+        assert_eq!(title_with_units("ter [1e3 m]".into(), "1e3 m"), "ter (1e3 m)");
+    }
+
     #[test]
     fn a_header_without_a_valid_time_keeps_every_token() {
         let header = PlanHeaderText::compose(Some("Orography"), None, Some("F000 | WRF"), None, None);
@@ -508,5 +886,172 @@ mod tests {
         assert_eq!(compact_label("12000", 12000.0, 20, 14.0), "12k");
         assert_eq!(compact_label("1500", 1500.0, 20, 14.0), "1.5k");
         assert_eq!(compact_label("120", 120.0, 20, 14.0), "120");
+    }
+}
+
+#[cfg(test)]
+mod band_name_tests {
+    use super::*;
+    use crate::colormap::{ColormapBuildOptions, Extend, LegendControls};
+    use crate::layout_plan::{LayoutTable, SizeClass};
+
+    fn drawn(aspect: f64, names: &[&str]) -> (RgbaImage, BarSide) {
+        let levels = [0.0, 82.7, 86.1, 89.2, 93.0, 96.0, 101.0];
+        let palette: Vec<Rgba> = (0..6u8).map(|band| Rgba::new(40 * band, 90, 250 - 40 * band)).collect();
+        let mut cmap = LeveledColormap::from_palette_with_options(&palette, &levels, Extend::Both, None,
+            ColormapBuildOptions {
+                legend: LegendControls { mode: LegendMode::Thresholds, ..LegendControls::default() },
+                ..ColormapBuildOptions::default()
+            });
+        cmap.band_names = names.iter().map(|name| (*name).to_owned()).collect();
+        let plan = LayoutTable::builtin().plan_map(aspect, SizeClass::Standard, 1.0);
+        let mut img = RgbaImage::new(plan.canvas_w, plan.canvas_h);
+        draw_plan_colorbar(&mut img, &plan, plan.bar.unwrap(), plan.bar_side, &cmap, LegendMode::Thresholds,
+            crate::presentation::RenderPresentation::for_mode(
+                crate::presentation::ProductVisualMode::FilledMeteorology).colorbar, &levels, 0.0, 101.0);
+        (img, plan.bar_side)
+    }
+
+    /// Every name or none: half a list of class names would put a name beside the wrong end of the scale.
+    #[test]
+    fn class_names_are_drawn_all_together_or_not_at_all() {
+        let classes = ["low", "moderate", "high", "very high", "extreme", "very extreme"];
+        let long = ["low", "moderate", "high", "very high", "extreme",
+            "a-class-name-far-longer-than-any-band-of-any-colour-bar-has-room-for-in-this-picture"];
+        let mut sides = [false, false];
+        for aspect in [0.5, 1.0, 1.8, 2.6] {
+            let (bare, side) = drawn(aspect, &[]);
+            let (named, _) = drawn(aspect, &classes);
+            let (refused, _) = drawn(aspect, &long);
+            assert!(bare.as_raw() == refused.as_raw(), "{aspect}: part of a list was drawn");
+            if side == BarSide::Bottom {
+                assert!(bare.as_raw() != named.as_raw(), "{aspect}: the six class names fit under this bar");
+            }
+            sides[usize::from(side == BarSide::Bottom)] = true;
+        }
+        assert_eq!(sides, [true, true], "both sides of the bar were tried");
+    }
+}
+
+#[cfg(test)]
+mod wrapped_header_tests {
+    use super::*;
+    use crate::layout_plan::{LayoutTable, SizeClass};
+
+    #[test]
+    fn a_wrapped_header_keeps_every_word_inside_its_width() {
+        let header = PlanHeaderText::compose(
+            Some("Composite Reflectivity / UH (Core zoom 3-4.7 km) incl. parameterised convection"),
+            Some("dBZ"),
+            Some("Init 12/12 06Z | F006 | Valid 12/12 12Z | hex | render grid 3.07 km"),
+            None,
+            Some("Init ICON 2026-12-12 06Z · Deutscher Wetterdienst, modified"),
+        );
+        for aspect in [0.4, 0.2, 3.0] {
+            let plan = LayoutTable::builtin().plan_map(aspect, SizeClass::Standard, 1.0);
+            let wrapped = wrapped_plan_header(&plan, &header);
+            assert!(!wrapped.cut, "{aspect}: {wrapped:?}");
+            for line in &wrapped.title_lines {
+                assert!(text::text_width_px(line, wrapped.title_px, true) <= plan.header.w, "{line}");
+            }
+            let mut words: Vec<String> = wrapped.title_lines.clone();
+            for (bold, regular, right) in &wrapped.meta_lines {
+                let mut width = 0;
+                if !bold.is_empty() {
+                    width += text::text_width_px(bold, plan.meta_px, true);
+                }
+                if !regular.is_empty() {
+                    width += text::text_width_px(regular, plan.meta_px, false);
+                }
+                assert!(width <= plan.header.w, "{aspect}: {bold} {regular}");
+                if !right.is_empty() {
+                    assert!(text::text_width_px(right, plan.meta_px, false) <= plan.header.w, "{right}");
+                }
+                words.extend([bold.clone(), regular.clone(), right.clone()]);
+            }
+            let all = words.join(" ");
+            for word in ["parameterised", "convection", "Valid 12/12 12Z", "hex", "3.07 km", "Deutscher", "modified"] {
+                assert!(all.contains(word), "{aspect}: {word} missing from {all}");
+            }
+            assert!(wrapped_header_height(&plan, &wrapped) >= plan.header.h || !plan_header_cuts(&plan, &header));
+        }
+    }
+
+    #[test]
+    fn a_wrapped_title_keeps_each_piece_a_line_holds_on_one_line() {
+        // A hub-height title carries its height, valid time and lead as " | " pieces. On a narrow map each piece a
+        // line holds stays whole on one line; only a piece wider than a line is wrapped at its spaces. 3.0.17 broke
+        // "Valid 12/18 18Z" across two lines on a 480 px wide map (aspect 140 / 480).
+        let title = "Wind shear exponent between adjacent requested heights (1) | 80 m-100 m above ground \
+                     | Valid 12/18 18Z | F000";
+        let header = PlanHeaderText::compose(
+            Some(title),
+            Some("1"),
+            Some("Init 12/18 18Z | F000 | WOOF-NAM · log speed ratio / log AGL height ratio"),
+            None,
+            Some("Source label · Init GFS 2026-12-17 18Z"),
+        );
+        assert_eq!(header.title, title);
+        let mut narrow = 0;
+        for aspect in [140.0 / 480.0, 0.2, 0.4, 0.6] {
+            let plan = LayoutTable::builtin().plan_map(aspect, SizeClass::Standard, 1.0);
+            let wrapped = wrapped_plan_header(&plan, &header);
+            if wrapped.title_lines.len() < 2 {
+                continue;
+            }
+            narrow += 1;
+            assert!(!wrapped.cut, "{aspect}: {wrapped:?}");
+            for piece in title.split(" | ") {
+                if text::text_width_px(piece, wrapped.title_px, true) <= plan.header.w {
+                    assert!(
+                        wrapped.title_lines.iter().any(|line| line.contains(piece)),
+                        "{aspect}: {piece:?} is split across {:?}",
+                        wrapped.title_lines
+                    );
+                }
+            }
+            for line in &wrapped.title_lines {
+                assert!(text::text_width_px(line, wrapped.title_px, true) <= plan.header.w, "{aspect}: {line}");
+                assert!(!line.starts_with('|') && !line.ends_with('|'), "{aspect}: {line:?}");
+            }
+        }
+        assert!(narrow > 0, "no aspect wrapped the title");
+        // A title with no " | " wraps at its spaces exactly as before.
+        let plain = PlanHeaderText::compose(
+            Some("Composite Reflectivity / UH (Core zoom 3-4.7 km) incl. parameterised convection"),
+            Some("dBZ"),
+            None,
+            None,
+            None,
+        );
+        let plan = LayoutTable::builtin().plan_map(0.2, SizeClass::Standard, 1.0);
+        let wrapped = wrapped_plan_header(&plan, &plain);
+        let words: Vec<&str> = plain.title.split(' ').collect();
+        let mut cut = false;
+        assert_eq!(wrapped.title_lines, pack_tokens(&words, " ", plan.header.w.max(1), plan.title_px, true, &mut cut));
+    }
+
+    #[test]
+    fn a_rate_names_its_units_in_the_display_spelling() {
+        assert_eq!(display_units("mm h-1"), "mm/h");
+        // The fixed face (a postage stamp's colour bar) draws the display spellings too.
+        for (raw, display) in [("degF", "°F"), ("m2 s-2", "m²/s²"), ("mm h-1", "mm/h"), ("m s-1", "m/s"), ("kt", "kt")] {
+            assert_eq!(fixed_display_units(raw), display);
+        }
+        let header = PlanHeaderText::compose(Some("Ensemble max freezing rain rate (mm h-1)"), Some("mm h-1"), None, None, None);
+        assert_eq!(header.title, "Ensemble max freezing rain rate (mm/h)");
+    }
+
+    #[test]
+    fn a_header_its_rows_hold_is_not_wrapped() {
+        let header = PlanHeaderText::compose(
+            Some("2m AGL Temperature (d01 3 km)"),
+            Some("degF"),
+            Some("Init 05/26 15Z | F002 | Valid 05/26 17Z | WRF"),
+            None,
+            Some("source: ArWen"),
+        );
+        let plan = LayoutTable::builtin().plan_map(1.0, SizeClass::Standard, 1.0);
+        assert!(!plan_header_cuts(&plan, &header));
     }
 }

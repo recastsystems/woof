@@ -132,7 +132,7 @@ spawn = { trigger = "time", at_s = 300.0 }
 
 [case_data]
 forcing = ["${GPUWM_CASE_DATA_ROOT}/era5/era5-combined.grib"]
-vtable = "${GPUWM_PACKAGE_ROOT}/woof/data/vtables/Vtable.ERA5_CDO"
+vtable = "${WOOF_PACKAGE_ROOT}/woof/data/vtables/Vtable.ERA5_CDO"
 forcing_interval_s = 3600.0
 wps_namelist = "nest_spawn_oneshot_20240521_4km.namelist.wps"
 geog_root = "${GPUWM_CASE_DATA_ROOT}/WPS_GEOG"

@@ -905,6 +905,10 @@ def ruc_soil_temperature_step_cuda(
         name: _float_field(values[name], horizontal_shape, name, batch=batch)
         for name in RUC_SOIL_TEMPERATURE_COLUMN_INPUTS
     }
+    closure = _snow_closure()
+    if closure:
+        columns["cst"] = _float_field(values["cst"], horizontal_shape, "cst",
+                                      batch=batch)
     batch.refuse_if_any(
         profiles["thdif"][0] <= cp.float32(0.0),
         "RUC CUDA soiltemp top-level thdif must be positive")
@@ -955,6 +959,7 @@ def ruc_soil_temperature_step_cuda(
             *(outputs[name] for name in (
                 "soilt", "qvg", "qsg", "qcg", "storage"
             )),
+            *((columns["cst"],) if closure else ()),
             np.int32(ncolumn),
         ),
     )
@@ -1089,6 +1094,7 @@ def ruc_soil_step_cuda(
                 "emiss", "rnet", "qkms", "tkms", "pc", "rho", "vegfrac",
                 "lai", "dqm", "qmin", "bclh",
             )},
+            "cst": columns["cst"],
             "drycan": canopy["drycan"],
             "wetcan": canopy["wetcan"],
             "transum": transpiration.transum,
@@ -1981,6 +1987,11 @@ def ruc_snow_temperature_step_cuda(
         name: _float_field(values[name], horizontal_shape, name, batch=batch)
         for name in RUC_SNOW_TEMPERATURE_COLUMN_INPUTS
     }
+    closure = _snow_closure()
+    if closure:
+        for name in ("cst", "tsnav"):
+            columns[name] = _float_field(values[name], horizontal_shape, name,
+                                         batch=batch)
     roots = _root_count_field(nroot, horizontal_shape, nzs=nzs, batch=batch)
     raw_layers = cp.asarray(ilnb)
     if raw_layers.dtype.kind not in "iu":
@@ -2046,6 +2057,7 @@ def ruc_snow_temperature_step_cuda(
                 for name in _RUC_SNOW_TEMPERATURE_SCALAR_OUTPUTS
             ),
             layer_out,
+            *(_closure_snow_args(columns, values, ncolumn) if closure else ()),
             np.int32(ncolumn),
         ),
     )
@@ -2194,6 +2206,10 @@ def ruc_snow_soil_step_cuda(
         name: _float_field(values[name], horizontal_shape, name, batch=batch)
         for name in RUC_SNOW_SOIL_COLUMN_INPUTS
     }
+    closure = _snow_closure()
+    if closure:
+        columns["tsnav"] = _float_field(values["tsnav"], horizontal_shape,
+                                        "tsnav", batch=batch)
     batch.refuse_if_any(columns["dqm"] <= cp.float32(0.0),
                         "RUC CUDA snowsoil dqm must be positive")
     batch.refuse_if_any(columns["psis"] >= cp.float32(0.0),
@@ -2328,6 +2344,8 @@ def ruc_snow_soil_step_cuda(
             "qkms", "tkms", "rho", "vegfrac", "soilt", "soilt1", "qvg",
         )},
     }
+    if closure:
+        snowtemp_inputs["prcpms"] = columns["infwater"]
     snow_names = _RUC_SNOW_TEMPERATURE_SCALAR_OUTPUTS
     snow = {
         name: cp.empty(horizontal_shape, dtype=DTYPE) for name in snow_names
@@ -2353,6 +2371,7 @@ def ruc_snow_soil_step_cuda(
             updated_tso,
             *(snow[name] for name in _RUC_SNOW_TEMPERATURE_SCALAR_OUTPUTS),
             updated_layers,
+            *(_closure_snow_args(columns, values, ncolumn) if closure else ()),
             np.int32(ncolumn),
         ),
     )
@@ -2399,7 +2418,8 @@ def ruc_snow_soil_step_cuda(
             "dew": zeros,
             "smelt": snow["smelt"],
             "vegfrac": columns["vegfrac"],
-            "snowfrac": columns["snowfrac"],
+            "snowfrac": (cp.ones_like(columns["snowfrac"]) if closure
+                         else columns["snowfrac"]),
             "soilres": cp.ones(horizontal_shape, dtype=DTYPE),
             "dqm": columns["dqm"],
             "qmin": columns["qmin"],
@@ -2433,6 +2453,8 @@ def ruc_snow_soil_step_cuda(
             )),
             timestep, xlvm,
             *(final[name] for name in final_names),
+            *((columns["snowfrac"], columns.get("mavail", np.uint64(0)))
+              if closure else ()),
             np.int32(ncolumn),
         ),
     )
@@ -2710,7 +2732,10 @@ def _constant_array(values, *, dtype):
     with _RUC_CONSTANT_LOCK:
         cached = _RUC_CONSTANT_CACHE.get(key)
         if cached is not None:
-            if stream.ptr != cached[2]:
+            # A finished upload needs no wait, and a stream being captured
+            # (the digital filter's passes) may not wait on one recorded
+            # outside its capture (cudaErrorStreamCaptureIsolation).
+            if stream.ptr != cached[2] and not cached[1].done:
                 stream.wait_event(cached[1])
             return cached[0]
         array = cp.asarray(host)
@@ -3053,6 +3078,28 @@ def _sfctmp_raise_from_words(words, context_key):
         raise ValueError(message)
 
 
+def _snow_closure() -> bool:
+    from woof.core.ruc_tier import ruc_snow_closure_active
+    return ruc_snow_closure_active()
+
+
+def _swe_ptr(values, n):
+    """The closure's binary64 SWE work array, or a null pointer."""
+    work = values.get("_swe")
+    if work is None:
+        return np.uint64(0)
+    if not (isinstance(work, cp.ndarray) and work.dtype == cp.float64 and
+            work.size == n and work.flags.c_contiguous):
+        raise ValueError("Expected contiguous float64 SWE work array")
+    return work
+
+
+def _closure_snow_args(columns, values, ncolumn):
+    """The four arguments the closure's snow temperature step adds."""
+    return (columns["cst"], columns["tsnav"], _swe_ptr(values, ncolumn),
+            columns.get("mavail", np.uint64(0)))
+
+
 def ruc_sfctmp_full_width_fused(
     values: Mapping[str, object], *, run, delt: float, conflx, ivgtyp,
     iland, nroot, ilnb, isice: int, c1sn: float, c2sn: float,
@@ -3199,9 +3246,11 @@ def ruc_sfctmp_full_width_fused(
         scalars = (timestep, np.float32(c1sn), np.float32(c2sn),
                    rsmax, np.int32(ice), np.int32(urban), np.int32(ncategory),
                    np.int32(min(errors, default=len(_SFCTMP_CHECKS))), np.int32(n))
+        closure = _snow_closure()
         for stage in range(3):
+            extra = (_swe_ptr(values, n),) if closure and stage == 1 else ()
             ruc_fused_kernel(f'ruc_sfctmp_stage{stage}', nzs, soilprop, snow)(
-                ((n + 127) // 128,), (128,), (pointers, run, active_flags, alive, *scalars))
+                ((n + 127) // 128,), (128,), (pointers, run, active_flags, alive, *scalars, *extra))
     if flags is None:
         ruc_sfctmp_raise_from_flags(active_flags)
     return out

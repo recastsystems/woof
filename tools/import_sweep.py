@@ -84,6 +84,9 @@ OPTIONAL_MODULES: dict[str, str] = {
     "h5py": "recast-woof[publish]",
     # The PyTorch front for the native adjoints (woof.ad.torch): an extra per CUDA major.
     "torch": "recast-woof[gpu-cu13,regional-torch] / recast-woof[gpu-cu12,regional-torch-cu12]",
+    # (1.2.10) gpuwm-hex 0.7.12: woof.hex.torch_bridge.huggingface registers the hex model with Transformers
+    # on request; nothing else imports it, and no extra of this package installs it.
+    "transformers": "pip install transformers",
     # The Rust extension modules, which are built rather than pip-installed.
     "rw_odim": "cargo build --release (tools/rustwx)",
     "rw_wps": "cargo build --release (tools/rw_wps)",

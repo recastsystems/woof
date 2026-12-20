@@ -563,7 +563,7 @@ class DistributedMoving:
         # ranks it would gather every card's pressure every step on the critical path, so it is off here (the
         # one-card run keeps it). THE BREAKAGE THIS FIXES: the door always asks for it, runtime_v842 prepares the columns
         # only on the steps this class says are due, and it holds no `shock`, so step 1 died on every same-host moving run,
-        # "'NoneType' object has no attribute 'psfc_p'" (run_d96c5f5d5b30cfa5, four-way box, 2026-10-31).
+        # "'NoneType' object has no attribute 'psfc_p'" (the recorded run, four-way box, 2026-10-31).
         self.route.shock = False
         if prepared['control'] is not None:
             from ..moving_control import MovingControl
@@ -582,7 +582,7 @@ class DistributedMoving:
         self.offset_seconds = float(getattr(self.route, 'offset_seconds', 0.0) or 0.0)
         # runtime_v842.moving_publication_due reads these to prepare the columns at a frame step. THE BREAKAGE THIS FIXES:
         # without them a frame found the resident wind reconstruction, "'SimpleNamespace' object has no attribute 'psfc_p'"
-        # (run_b7f4e675dd39903b, four-way box, 2026-10-31).
+        # (the recorded run, four-way box, 2026-10-31).
         self.control, self.frame_seconds = self.route.control, self.route.frame_seconds
         # A checkpoint, restart or DA analysis on the run's own mesh (checkpoint_v842 CheckpointRoute.fixed_mesh)
         # moves nothing, on every rank as on one card.  THE BREAKAGE THIS FIXES: this class did not carry the flag,

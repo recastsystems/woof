@@ -126,6 +126,19 @@ def stop_event(out) -> threading.Event:
         return _STOPS.setdefault(_stop_key(out), threading.Event())
 
 
+def share_stop(asked, out) -> None:
+    """Let the stop registered for ``asked`` also end the fetch into ``out``.
+
+    A run registers its stop before its fetch has chosen a folder of its own
+    inside the one it was given (:func:`woof.fetch_folder.settle`).
+    """
+
+    with _STOPS_LOCK:
+        event = _STOPS.get(_stop_key(asked))
+        if event is not None:
+            _STOPS[_stop_key(out)] = event
+
+
 def release_stop(out) -> None:
     """Forget ``out``'s stop once its fetch has ended."""
 
@@ -192,10 +205,14 @@ class PostingLoop:
                  nest_start_leads: Mapping[str, int] | None = None,
                  probe=None, now: Callable[[], datetime] | None = None,
                  sleep: Callable[[float], None] | None = None,
+                 native_extras: Sequence[str] = (),
                  progress=print) -> None:
         self.window = window
         self.out = Path(out)
         self.folder = self.out / POSTING_DIRNAME
+        #: ``{name: sha256}`` of the files already here that match this
+        #: request, when the fetch looked (:mod:`woof.fetch_folder`).
+        self.verified: Mapping[str, str] | None = None
         self.probe = probe
         self.now = now if now is not None else (lambda: now_utc())
         self.sleep = sleep
@@ -221,6 +238,11 @@ class PostingLoop:
         self.document["expected_ready_at"] = rows.instant(
             max(stamps) if stamps else None)
         self.document["schedule_path"] = str(self.folder / POSTING_SCHEDULE_NAME)
+        if native_extras:
+            # What this fetch selects beyond the source's default inventory.
+            # A preparation beside it starts before ``fetch-manifest.json``
+            # exists, so the schedule is where it reads this.
+            self.document["native_extras"] = list(native_extras)
         self._rows = {int(row["lead"]): row for row in self.document["leads"]}
         self._lock = threading.RLock()
         self._lead_locks: dict[int, threading.Lock] = {}
@@ -279,10 +301,31 @@ class PostingLoop:
                     marker.unlink(missing_ok=True)
                     continue
                 if (known.get("cycle") != self.document["cycle"]
-                        or known.get("source") != self.window.source):
+                        or known.get("source") != self.window.source
+                        or not self._files_stand(known)):
                     marker.unlink(missing_ok=True)
                     continue
         self.write_schedule()
+
+    def _files_stand(self, marker: Mapping[str, object]) -> bool:
+        """Whether every file a kept marker names is still the one it names.
+
+        THE BREAKAGE THIS PREVENTS (15 Dec 2026, :mod:`woof.fetch_folder`):
+        a marker outlived the receipt of its files, so a preparation started
+        on files this fetch had yet to check and then replaced.  A marker
+        dropped here is written again as soon as its lead is verified.
+        """
+
+        for item in marker_files(marker):
+            path = self.out / str(item.get("name"))
+            try:
+                if path.stat().st_size != item.get("bytes"):
+                    return False
+            except OSError:
+                return False
+        return self.verified is None or all(
+            self.verified.get(str(item.get("name"))) == item.get("sha256")
+            for item in marker.get("objects") or ())
 
     def write_schedule(self) -> None:
         with self._lock:
@@ -866,7 +909,7 @@ class PostingLoop:
                 # waits were spent: the source is not behind, the transfer
                 # failed, so the refusal (each host and why) ends the fetch,
                 # never SourceBehind's exit 75.  Breakage it prevents (WOOF
-                # 2026-10-29, run_19793057ff2979e3): ECMWF's AWS mirror
+                # 2026-10-29, the recorded run): ECMWF's AWS mirror
                 # throttled one file of a cycle posted hours before and the
                 # run failed "did not verify by 03:30Z, 60 min after its
                 # scheduled time".
@@ -1132,4 +1175,5 @@ __all__ = ["LEGACY_TRANSFER_FAULTS", "MARKER_SCHEMA", "OBJECT_ABSENT_REASON",
            "SOURCE_BEHIND_EXIT",
            "SourceBehind", "composed_objects", "fetch_legacy_as_posted",
            "fetch_route_as_posted", "legacy_objects", "marker_files",
-           "marker_name", "posting_note", "route_objects", "span_words"]
+           "marker_name", "posting_note", "route_objects", "share_stop",
+           "span_words"]

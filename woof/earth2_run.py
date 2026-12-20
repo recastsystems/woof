@@ -13,14 +13,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import threading
 
 # netCDF4's HDF5 build is not thread-safe; the ensemble door prepares members on threads of one
-# process, and concurrent opens failed with "NetCDF: Can't open HDF5 attribute".
-_HDF5_LOCK = threading.Lock()
+# process, and concurrent opens failed with "NetCDF: Can't open HDF5 attribute". The process lock, not one of its own.
+from woof.io.netcdf_serialization import NETCDF4_IO_LOCK as _HDF5_LOCK  # noqa: E402
 
 TABLE = Path(__file__).with_name("authorities") / "earth2-models.v1.json"
-PYTHON_ENV = "WOOF_EARTH2_PYTHON"
 RECEIPT = "earth2-run.json"
 PREP_HANDOFF_SCHEMA = "gpuwm-fetch-prep-arguments-v1"
 PUBLISHES_PREP_HANDOFF = True
@@ -199,18 +197,29 @@ def require_inference_vram(model_id, row):
     return measured
 
 
-def earth2_python() -> str:
-    """Require the table's version, before any model or donor download."""
+def model_python(row: dict) -> str:
+    """The interpreter a model row runs in: earth2_python(), or for a transformers row one holding its extra."""
+    if not row.get("transformers"):
+        return earth2_python(row)
+    # A transformers row runs on packages beside earth2studio (its extra in earth2-env.v1.json); the
+    # interpreter must hold them, and the managed environment is built with them on first use.
+    from woof import earth2_env
+    return earth2_env.earth2_python("earth2 " + row["transformers"]["model_class"],
+                                    extras=[row.get("earth2studio_extra")], exact=True, provision=True)
+
+
+def earth2_python(row: dict | None = None) -> str:
+    """Require the table's version and what the row's model imports, before any model or donor download."""
     # WOOF_EARTH2_PYTHON, then the managed environment `woof setup --with-earth2` builds, then
     # this interpreter (woof.earth2_env). Model extras that need source builds are not built here.
     from woof import earth2_env
     runtime = model_table()["runtime"]
-    found, notes = earth2_env.find_python(exact=True)
+    extras = earth2_env.model_extras(row or {})
+    found, notes = earth2_env.find_python(extras, exact=True)
     if found:
         return found
     raise ValueError(f"no interpreter has earth2studio=={runtime['pinned_version']} ({'; '.join(notes)}). "
-                     f"Run `{earth2_env.SETUP_COMMAND}`, or use runtime.install_recipes in {TABLE} and "
-                     f"set {PYTHON_ENV} to that venv's python")
+                     f"Remedy: {earth2_env.remedy(extras)}")
 
 
 def members_from_flag(member) -> list[int]:
@@ -289,7 +298,7 @@ def _donor(*, table, row, cycle, area, out, force):
         candidates = list(analysis.glob(recipe["output"]))
         if not candidates and not recipe.get("inputs"):
             # The fetch's own list of the payloads it delivered (inputs.txt), when the table's name is not
-            # the one this transport wrote. Named breakage (WOOF run_6b3482bc3f8d1785, 2026-10-26): under
+            # the one this transport wrote. Named breakage (a recorded run, 2026-10-26): under
             # WOOF_FETCH_POLICY=aws the GDAS analysis arrives whole from S3 as gdas.tHHz.pgrb2.0p25.f000,
             # not as the NOMADS subset (gdas.*.subset.grib2) the table names, so every Earth-2 run from a
             # recent GFS cycle stopped at 'donor recipe expected one gdas.*.subset.grib2, found 0'.
@@ -360,6 +369,44 @@ def preparation_profile(args, adapter):
     return report["profile"]
 
 
+def donor_supplements(analysis, profile, base=None):
+    """Every supplement role a donor-variant profile binds, by path.
+
+    The donor analysis supplies its own role (``base``). A role the profile
+    binds beyond it is one the donor's fetch route declares and fetches beside
+    the analysis, named in that folder's own prep-arguments.json: the IFS
+    donor's sea ice is the same cycle's GFS ICEC record (seaice_data), since
+    ECMWF open data publishes no concentration. The path is read relative to
+    the analysis folder, so a copied fetch reads its own copy, and a fetch made
+    before this binding existed needs nothing new. Named breakage: every
+    Earth-2 prep from the IFS donor stopped at "donor lacks requested
+    sea_ice_fraction" (Mini smoke, 2026-12-18).
+    """
+    from woof.source_authorities import packaged_composition
+    roles = dict(base or {"physical_analysis_surface_data": str(Path(analysis).resolve())})
+    if profile is None:  # a receipt that names no profile binds only its analysis
+        return roles
+    wanted = [binding["data_role"] for binding in packaged_composition(profile).get("field_sources", {}).values()
+              if binding["data_role"] not in roles]
+    if not wanted:
+        return roles
+    folder = Path(analysis).resolve().parent
+    handoff = folder / "prep-arguments.json"
+    if not handoff.is_file():
+        raise ValueError(f"{profile} binds {', '.join(wanted)}; the donor folder {folder} has no fetch handoff naming it")
+    argv = json.loads(handoff.read_text())["argv"]
+    recorded = Path(argv[argv.index("--input-list") + 1]).parent
+    named = dict(argv[index + 1].split("=", 1) for index, token in enumerate(argv) if token == "--supplement")
+    for role in wanted:
+        if role not in named:
+            raise ValueError(f"{profile} binds {role}; the donor fetch at {folder} supplies none")
+        path = folder / Path(named[role]).relative_to(recorded)
+        if not path.is_file():
+            raise ValueError(f"{profile} {role} is missing: {path}")
+        roles[role] = str(path)
+    return roles
+
+
 def publish_handoffs(receipt, out):
     """Use only forecast and donor paths recorded by this completed fetch."""
     # The generic acquisition handoff already owns every field needed by go.
@@ -374,7 +421,9 @@ def publish_handoffs(receipt, out):
         listing.write_text("".join(f"{path}\n" for path in paths), encoding="utf-8")
         tokens = ["--source", prep_source, "--input-list", str(listing),
                   "--author-input-manifest", str(out / f"manifest-m{member:04d}.json")]
-        for role, path in sorted(receipt["donor"]["supplements"].items()):
+        profile = receipt.get("profile") or receipt["donor"].get("profile")
+        for role, path in sorted(donor_supplements(receipt["donor"]["analysis"], profile,
+                                                   receipt["donor"]["supplements"]).items()):
             tokens += ["--supplement", f"{role}={path}"]
         # Every member keeps its own handoff; go consumes one selected
         # trajectory. Fetching a list never merges members into one state.
@@ -415,10 +464,15 @@ def reuse_completed(*, root, out, model_id, row, cycle, hours, crop,
         value = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None
                 else value.astimezone(timezone.utc))
+    # The producer's table digest is lineage, as in the job door's cache: an
+    # unrelated row added to the installed table does not invalidate an
+    # identical model row. Named breakage: any table edit after a fetch made
+    # every roster member that names it run the model again.
+    variants = model_table()["donor_policy"]["profile_variants"].get(row.get("profile"), {})
     if (saved.get("schema") != "gpuwm-earth2-fetch-v2"
             or saved.get("model") != model_id or saved.get("source") != f"earth2-{model_id}"
             or saved.get("model_row") != row
-            or saved.get("model_table_sha256") != hashlib.sha256(TABLE.read_bytes()).hexdigest()
+            or variants.get((saved.get("donor") or {}).get("id")) != saved.get("profile")
             or saved.get("initial_condition_source") != ic_source
             or utc(saved["cycle"]) != utc(cycle.isoformat())
             or not set(members).issubset(saved.get("members", []))):
@@ -545,7 +599,7 @@ def run_model(*, model: str | None, cycle: datetime, hours: int, area, out: Path
         raise ValueError(f"{NO_LOCAL_GPU_ENV} is set; Earth2 generation cannot open the local GPU. "
                          "Run generation in an admitted GPU environment with this switch unset")
     memory_admission = None if prepare_only else require_inference_vram(model_id, row)
-    python = earth2_python()
+    python = model_python(row)
     out.mkdir(parents=True, exist_ok=True)
     forecast = out / f"earth2-{model_id}-{cycle:%Y%m%dT%H}.nc"
     existing = list(out.glob(forecast.stem + "-m*-f*.nc"))
@@ -558,7 +612,7 @@ def run_model(*, model: str | None, cycle: datetime, hours: int, area, out: Path
     cache = Path(os.environ.get(cache_policy["environment"], cache_policy["default"])).expanduser().resolve()
     cache.mkdir(parents=True, exist_ok=True)
     request = {"memory_admission": memory_admission,
-               "model_class": row["earth2studio_class"], "ic_class": ic["earth2studio_class"],
+               "model_class": row.get("earth2studio_class"), "ic_class": ic["earth2studio_class"],
                "init": cycle.isoformat(), "steps": (hours + forecast_start_hour) // step,
                "output": str(forecast), "area": crop, "members": members,
                "seed": int(row.get("seed", row.get("member", {}).get("seed", 0))) + members[0], "weight_cache": str(cache),
@@ -571,6 +625,8 @@ def run_model(*, model: str | None, cycle: datetime, hours: int, area, out: Path
                "output_grid": row.get("output_grid"),
                "ic_kwargs": dict(ic.get("kwargs", {}), **row.get("ic_kwargs", {})),
                "runtime_env": row.get("runtime_env", {})}
+    if row.get("transformers"):
+        request["transformers"] = row["transformers"]
     if row.get("members"):
         policy = row["members"]
         request["member_policy"] = policy

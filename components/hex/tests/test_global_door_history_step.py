@@ -77,7 +77,18 @@ def test_the_door_step_reads_the_forecast_flags_as_the_forecast_door_does():
 
 
 _CROSS = r"""
-import contextlib, io, json, sys
+import contextlib, importlib.util, io, json, sys, types
+
+# The engine imports CuPy for its state dtype even during CPU planning.
+# Supply only that dtype in this child when CuPy is absent. Any attempt
+# to allocate an array or run a kernel still fails.
+if importlib.util.find_spec("cupy") is None:
+    import numpy
+    dtype_only = types.ModuleType("cupy")
+    dtype_only.float32 = numpy.float32
+    dtype_only.ndarray = numpy.ndarray
+    sys.modules["cupy"] = dtype_only
+
 from woof.hex import forecast_door, global_door
 from woof.hex.cli import build_parser
 from woof.hex.forecast_door import MeshRow

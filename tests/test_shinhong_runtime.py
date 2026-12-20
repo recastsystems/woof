@@ -451,20 +451,29 @@ def test_preflight_roster_and_cold_start_match_the_authorities():
       sase_limits precedent, so it carries the literal).
     """
     from woof.core import preflight as pf
-    from woof.core.shinhong import (_SHINHONG_2D_OUTPUTS,
+    from woof.core.shinhong import (_SH480_2D_FLOAT_OUTPUTS,
+                                     _SH480_3D_FLOAT_OUTPUTS,
+                                     _SHINHONG_2D_OUTPUTS,
                                      _SHINHONG_3D_FLOAT_OUTPUTS)
     from woof.verify.shinhong_ref import EPSQ2L
 
     assert pf._SHINHONG_3D == _SHINHONG_3D_FLOAT_OUTPUTS
     assert pf._SHINHONG_2D == _SHINHONG_2D_OUTPUTS
+    # launch_shinhong_480's roster: its floats plus the int32 kpbl.
+    assert pf._SHINHONG480_3D == _SH480_3D_FLOAT_OUTPUTS
+    assert set(pf._SHINHONG480_2D) == set(_SH480_2D_FLOAT_OUTPUTS) | {"kpbl"}
     assert SHINHONG_TKE_COLD_START == np.float32(0.5) * EPSQ2L
 
     import dataclasses
 
     cfg = _micro_run_config()
     assert pf.shinhong_output_transient_shapes(cfg) == {}   # bl=1: none
-    shapes = pf.shinhong_output_transient_shapes(
-        dataclasses.replace(cfg, bl_pbl_physics=11))
-    assert len(shapes) == 13
-    assert shapes["shinhong_output/du"] == (cfg.nz, cfg.ny, cfg.nx)
-    assert shapes["shinhong_output/kpbl"] == (cfg.ny, cfg.nx)
+    # shinhong_version defaults to wrf_480 (b91254f8cf): 10 + 6 outputs;
+    # the wrf_461 generation keeps the 6 + 4 + 3 roster of 13.
+    assert cfg.shinhong_version == "wrf_480"
+    for version, count in (("wrf_480", 16), ("wrf_461", 13)):
+        shapes = pf.shinhong_output_transient_shapes(dataclasses.replace(
+            cfg, bl_pbl_physics=11, shinhong_version=version))
+        assert len(shapes) == count, (version, sorted(shapes))
+        assert shapes["shinhong_output/du"] == (cfg.nz, cfg.ny, cfg.nx)
+        assert shapes["shinhong_output/kpbl"] == (cfg.ny, cfg.nx)

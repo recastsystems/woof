@@ -16,6 +16,8 @@ from __future__ import annotations
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _CUDA_SRC = r"""
 #define G_CONST 9.81
 #ifndef AC_MAX_LEV
@@ -44,6 +46,33 @@ void diagnose_p_level_bwd(
     double th_ref = thb_k + thp_k;
     double inv_chm = 1.0 / chm;
     double al = -(alt_k * (c1h_k * mu_pp_c) + rdnw_k * (ph_hi - ph_lo)) * inv_chm;
+#ifdef AD_SINGLE
+    // Single precision: p = c2a * pn / chm with the two alt * c1h * mu_pp terms of the form below cancelled on
+    // paper.  Left to single precision they cancel to their last digits, and the gradient with respect to mu_pp
+    // of a frame column (what is left once they have) was 15 % off.
+    double pn = alt_k * th_pp_k / th_ref + rdnw_k * (ph_hi - ph_lo);
+    double pv = pn * inv_chm;
+    b_c2a += bp * pv;
+    double b_pn = bp * c2a_k * inv_chm;
+    b_alt += b_pn * th_pp_k / th_ref;
+    b_th_pp += b_pn * alt_k / th_ref;
+    double b_theta = b_pn * (-alt_k * th_pp_k / (th_ref * th_ref));
+    double b_dph = b_pn * rdnw_k;
+    double b_mass = -bp * c2a_k * pv * inv_chm - bal * al * inv_chm;
+    double sa = -bal * inv_chm;
+    b_alt += sa * (c1h_k * mu_pp_c);
+    b_mu_pp += sa * (alt_k * c1h_k);
+    b_dph += sa * rdnw_k;
+    b_ph_hi += b_dph;
+    b_ph_lo += -b_dph;
+    double bcs = b_mass * c1h_k;
+    b_mub2d += bcs;
+    b_mup += bcs;
+    b_mu_pp += bcs;
+    b_thp += b_theta;
+    if (base3d) b_thb += b_theta;
+    return;
+#endif
     double num1 = alt_k * (th_pp_k - c1h_k * mu_pp_c * th_ref);
     double den1 = chm * th_ref;
     double term1 = num1 / den1;
@@ -105,6 +134,16 @@ void diagnose_p_level_jvp(
     double al = num_al / chm;
     double dal = (dnum_al * chm - num_al * dchm) / (chm * chm);
 
+#ifdef AD_SINGLE
+    // the same cancelled form as diagnose_p_level_bwd's, so that the two stay each other's transpose
+    double pn = alt_k * th_pp_k / th_ref + rdnw_k * (ph_hi - ph_lo);
+    double pv = pn / chm;
+    double dpn = (d_alt * th_pp_k + alt_k * d_th_pp) / th_ref
+               - alt_k * th_pp_k * dth_ref / (th_ref * th_ref) + rdnw_k * (d_ph_hi - d_ph_lo);
+    j_al = dal;
+    j_p = d_c2a * pv + c2a_k * (dpn - pv * dchm) / chm;
+    return;
+#endif
     double diff_t = th_pp_k - c1h_k * mu_pp_c * th_ref;
     double ddiff_t = d_th_pp - c1h_k * (d_mu_pp * th_ref + mu_pp_c * dth_ref);
     double num1 = alt_k * diff_t;
@@ -221,9 +260,15 @@ void advance_frame_phi_w_ring_bwd(
         double num = c1fk * mu_old + c2fk;
         double den = c1fk * muts + c2fk;
         double ratio = num / den;
+#ifdef AD_SINGLE
+        // num - den is exactly -c1f dtau rmu_t: ratio - 1 is written as that, not as a difference of near ones
+        ph_new[k] = (double)ph_pp[tid] + dtau * ((double)rph_t[tid]
+                  - c1fk * (double)rmu_t[c] * ((double)ph_pp[tid] + (double)php[tid])) / den;
+#else
         ph_new[k] = (double)ph_pp[tid] * ratio
                   + (dtau * (double)rph_t[tid]) / den
                   + (double)php[tid] * (ratio - 1.0);
+#endif
     }
 
     // w_pp on ring: if nested, w_new = w_old + dtau * rw_t; else overwritten from interior!
@@ -282,6 +327,16 @@ void advance_frame_phi_w_ring_bwd(
         double php0 = (double)php[tid];
         double rph0 = (double)rph_t[tid];
 
+#ifdef AD_SINGLE
+        double shrink = c1fk * dtau * (double)rmu_t[c] * inv_den;         // 1 - ratio
+        double tend = rph0 - c1fk * (double)rmu_t[c] * (ph0 + php0);
+        if (g_ph) g_ph[tid] += bph * (1.0 - shrink);
+        if (g_rph_t) g_rph_t[tid] += bph * dtau * inv_den;
+        if (g_php) g_php[tid] += -bph * shrink;
+        b_mu_old += c1fk * bph * (ph0 + php0) * inv_den;                  // only rmu_t's gradient reads it below
+        b_muts += -c1fk * bph * dtau * tend * inv_den * inv_den;
+        continue;
+#endif
         if (g_ph) g_ph[tid] += bph * ratio;
         if (g_rph_t) g_rph_t[tid] += bph * dtau * inv_den;
         if (g_php) g_php[tid] += bph * (ratio - 1.0);
@@ -295,7 +350,9 @@ void advance_frame_phi_w_ring_bwd(
 
     // Reverse mu_old = muts - dtau * rmu_t, muts = mub2d + mup + mu_pp
     if (g_rmu_t) g_rmu_t[c] += -dtau * b_mu_old;
-    b_muts += b_mu_old;
+#ifndef AD_SINGLE
+    b_muts += b_mu_old;                     // in single the loop above gave muts its whole share
+#endif
     b_mub_c += b_muts;
     b_mup_c += b_muts;
     b_mupp_c += b_muts;
@@ -373,10 +430,19 @@ void advance_frame_phi_w_ring_jvp(
         double ph0 = (double)ph_pp[tid], dph0 = d_ph ? d_ph[tid] : 0.0;
         double rph0 = (double)rph_t[tid], drph0 = d_rph_t ? d_rph_t[tid] : 0.0;
         double php0 = (double)php[tid], dphp0 = d_php ? d_php[tid] : 0.0;
+#ifdef AD_SINGLE
+        double rmu0 = (double)rmu_t[c], drmu0 = d_rmu_t ? d_rmu_t[c] : 0.0;
+        double shrink = c1fk * dtau * rmu0 / den;
+        double tend = rph0 - c1fk * rmu0 * (ph0 + php0);
+        ph_new[k] = ph0 + dtau * tend / den;
+        dph_new[k] = dph0 * (1.0 - shrink) - dphp0 * shrink
+                   + dtau * (drph0 - c1fk * drmu0 * (ph0 + php0)) / den - dtau * tend * dden / (den * den);
+#else
         ph_new[k] = ph0 * ratio + (dtau * rph0) / den + php0 * (ratio - 1.0);
         dph_new[k] = dph0 * ratio + ph0 * dratio
                    + (dtau * drph0 * den - dtau * rph0 * dden) / (den * den)
                    + dphp0 * (ratio - 1.0) + php0 * dratio;
+#endif
         j_ph[tid] = dph_new[k];
         if (nested) {
             j_w[tid] = (d_w ? d_w[tid] : 0.0) + dtau * (d_rw_t ? d_rw_t[tid] : 0.0);
@@ -3095,15 +3161,9 @@ def _get_mod(nz: int | None = None):
     The arithmetic is the same at any bound.
     """
     lev = 257 if nz is None else int(nz) + 1
-    mod = _MODS.get(lev)
-    if mod is None:
-        from woof.certify.kernel_manifest import record_module
-        options = ("-std=c++17", f"-DAC_MAX_LEV={lev}", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1")
-        mod = cp.RawModule(code=_CUDA_SRC, options=options)
-        mod.compile()
-        record_module(f"woof.ad.regional:acoustic_col_ad[{lev}]", source=_CUDA_SRC, options=options, module=mod)
-        _MODS[lev] = mod
-    return mod
+    return load_unit(_MODS, lev, _CUDA_SRC,
+                     ("-std=c++17", f"-DAC_MAX_LEV={lev}", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"),
+                     f"woof.ad.regional:acoustic_col_ad[{lev}]")
 
 def _ptr(arr):
     return arr.data.ptr if arr is not None else 0
@@ -3112,7 +3172,7 @@ def _cot(cotangents_out, idx):
     v = cotangents_out.get(idx)
     if v is None:
         return None
-    return cp.ascontiguousarray(v, dtype=cp.float64)
+    return cp.ascontiguousarray(v, dtype=W.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -3141,7 +3201,7 @@ def bwd_advance_frame_phi_w_ring(meta_launch, pre_args, cotangents_out, grads_in
             pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
             pre_args[12], pre_args[13], pre_args[14], pre_args[15], pre_args[16],
             pre_args[17], pre_args[18], pre_args[19], pre_args[20],
-            np.float64(dtau), np.int32(spec_zone), np.int32(base3d), np.int32(nested),
+            W.scalar(dtau), np.int32(spec_zone), np.int32(base3d), np.int32(nested),
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.uint64(_ptr(cot_ph)), np.uint64(_ptr(cot_w)),
             np.uint64(_ptr(cot_p)), np.uint64(_ptr(cot_al)),
@@ -3163,11 +3223,11 @@ def jvp_advance_frame_phi_w_ring(pre_args, tangents_in):
     base3d = int(pre_args[23])
     nested = int(pre_args[24])
     nz, ny, nx = int(pre_args[25]), int(pre_args[26]), int(pre_args[27])
-    j_ph = cp.zeros(pre_args[0].shape, dtype=cp.float64)
-    j_w = cp.zeros(pre_args[1].shape, dtype=cp.float64)
-    j_p = cp.zeros(pre_args[2].shape, dtype=cp.float64)
-    j_al = cp.zeros(pre_args[3].shape, dtype=cp.float64)
-    t = [cp.ascontiguousarray(tangents_in[i], dtype=cp.float64) if i in tangents_in else None for i in range(16)]
+    j_ph = cp.zeros(pre_args[0].shape, dtype=W.dtype)
+    j_w = cp.zeros(pre_args[1].shape, dtype=W.dtype)
+    j_p = cp.zeros(pre_args[2].shape, dtype=W.dtype)
+    j_al = cp.zeros(pre_args[3].shape, dtype=W.dtype)
+    t = [cp.ascontiguousarray(tangents_in[i], dtype=W.dtype) if i in tangents_in else None for i in range(16)]
     ncol = ny * nx
     block = 256
     grid = (ncol + block - 1) // block
@@ -3179,7 +3239,7 @@ def jvp_advance_frame_phi_w_ring(pre_args, tangents_in):
             pre_args[7], pre_args[8], pre_args[9], pre_args[10], pre_args[11],
             pre_args[12], pre_args[13], pre_args[14], pre_args[15], pre_args[16],
             pre_args[17], pre_args[18], pre_args[19], pre_args[20],
-            np.float64(dtau), np.int32(spec_zone), np.int32(base3d), np.int32(nested),
+            W.scalar(dtau), np.int32(spec_zone), np.int32(base3d), np.int32(nested),
             np.int32(nz), np.int32(ny), np.int32(nx),
             *(np.uint64(_ptr(x)) for x in t),
             j_ph, j_w, j_p, j_al,
@@ -3208,13 +3268,13 @@ def bwd_advance_mu_th(meta_launch, pre_args, cotangents_out, grads_in):
     if all(x is None for x in (cot_mu_pp, cot_mu_pp_old, cot_mudf, cot_th_pp, cot_th_pp_old, cot_ww_pp, cot_p_pp_old)):
         return
 
-    b_dmdt_rf = cp.empty((ny, nx), dtype=cp.float64)
-    b_dvp = cp.empty((nz, ny, nx), dtype=cp.float64)
-    b_muw = cp.empty((ny, nx), dtype=cp.float64)
-    b_mue = cp.empty((ny, nx), dtype=cp.float64)
-    b_mus = cp.empty((ny, nx), dtype=cp.float64)
-    b_mun = cp.empty((ny, nx), dtype=cp.float64)
-    b_th_vert = cp.empty((nz, ny, nx), dtype=cp.float64)
+    b_dmdt_rf = cp.empty((ny, nx), dtype=W.dtype)
+    b_dvp = cp.empty((nz, ny, nx), dtype=W.dtype)
+    b_muw = cp.empty((ny, nx), dtype=W.dtype)
+    b_mue = cp.empty((ny, nx), dtype=W.dtype)
+    b_mus = cp.empty((ny, nx), dtype=W.dtype)
+    b_mun = cp.empty((ny, nx), dtype=W.dtype)
+    b_th_vert = cp.empty((nz, ny, nx), dtype=W.dtype)
 
     mod = _get_mod(nz)
     block = 256
@@ -3227,7 +3287,7 @@ def bwd_advance_mu_th(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4],
             pre_args[7], pre_args[10], pre_args[11], pre_args[18], pre_args[19],
             pre_args[20], pre_args[21], pre_args[22], pre_args[23], pre_args[24],
-            np.float64(rdx), np.float64(rdy), np.float64(dtau),
+            W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
             np.int32(write_mudf), np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             np.uint64(_ptr(cot_mu_pp)), np.uint64(_ptr(cot_mu_pp_old)),
@@ -3251,7 +3311,7 @@ def bwd_advance_mu_th(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[18], pre_args[22], pre_args[23],
                 np.uint64(_ptr(cot_th_pp)), b_dmdt_rf, b_dvp,
                 np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(2))),
-                np.float64(rdx), np.float64(dtau),
+                W.scalar(rdx), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(spec_zone),
             ),
@@ -3265,7 +3325,7 @@ def bwd_advance_mu_th(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[18], pre_args[22], pre_args[23],
                 np.uint64(_ptr(cot_th_pp)), b_dmdt_rf, b_dvp,
                 np.uint64(_ptr(grads_in.get(1))), np.uint64(_ptr(grads_in.get(3))),
-                np.float64(rdy), np.float64(dtau),
+                W.scalar(rdy), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_y), np.int32(spec_zone),
             ),
@@ -3288,7 +3348,7 @@ def bwd_advance_mu_th(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[0], pre_args[1],
                 np.uint64(_ptr(cot_th_pp)), b_th_vert,
                 np.uint64(_ptr(grads_in.get(10))), np.uint64(_ptr(grads_in.get(11))),
-                np.float64(rdx), np.float64(rdy), np.float64(dtau),
+                W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             ),
@@ -3302,17 +3362,17 @@ def jvp_advance_mu_th(pre_args, tangents_in):
     nz, ny, nx = int(pre_args[29]), int(pre_args[30]), int(pre_args[31])
     open_x, open_y, spec_zone = int(pre_args[32]), int(pre_args[33]), int(pre_args[34])
 
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
 
-    j_mu_pp = cp.zeros(pre_args[5].shape, dtype=cp.float64)
-    j_mu_pp_old = cp.zeros(pre_args[6].shape, dtype=cp.float64)
-    j_mudf = cp.zeros(pre_args[8].shape, dtype=cp.float64)
-    j_th_pp = cp.zeros(pre_args[12].shape, dtype=cp.float64)
-    j_th_pp_old = cp.zeros(pre_args[13].shape, dtype=cp.float64)
-    j_ww_pp = cp.zeros(pre_args[15].shape, dtype=cp.float64)
-    j_p_pp_old = cp.zeros(pre_args[17].shape, dtype=cp.float64)
+    j_mu_pp = cp.zeros(pre_args[5].shape, dtype=W.dtype)
+    j_mu_pp_old = cp.zeros(pre_args[6].shape, dtype=W.dtype)
+    j_mudf = cp.zeros(pre_args[8].shape, dtype=W.dtype)
+    j_th_pp = cp.zeros(pre_args[12].shape, dtype=W.dtype)
+    j_th_pp_old = cp.zeros(pre_args[13].shape, dtype=W.dtype)
+    j_ww_pp = cp.zeros(pre_args[15].shape, dtype=W.dtype)
+    j_p_pp_old = cp.zeros(pre_args[17].shape, dtype=W.dtype)
 
     ncol = ny * nx
     block = 256
@@ -3323,7 +3383,7 @@ def jvp_advance_mu_th(pre_args, tangents_in):
             pre_args[0], pre_args[1], pre_args[2], pre_args[3], pre_args[4], pre_args[7],
             pre_args[10], pre_args[11], pre_args[18], pre_args[19],
             pre_args[20], pre_args[21], pre_args[22], pre_args[23], pre_args[24],
-            np.float64(rdx), np.float64(rdy), np.float64(dtau),
+            W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
             np.int32(write_mudf), np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
@@ -3363,7 +3423,7 @@ def bwd_advance_w_phi(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_w is None and cot_ph is None and cot_p is None and cot_al is None:
         return
 
-    bw_bc_buf = cp.empty((ny, nx), dtype=cp.float64)
+    bw_bc_buf = cp.empty((ny, nx), dtype=W.dtype)
     mod = _get_mod(nz)
     block = 256
     ncol = ny * nx
@@ -3380,10 +3440,10 @@ def bwd_advance_w_phi(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[23], pre_args[24], pre_args[25], pre_args[26],
             pre_args[27], pre_args[28], pre_args[29], pre_args[30],
             pre_args[31], pre_args[32], np.int32(moist_cq),
-            np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.float64(rdx), np.float64(rdy),
-            np.float64(dtau), np.float64(epssm),
-            np.float64(dampmag), np.float64(zdamp),
+            W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            W.scalar(rdx), W.scalar(rdy),
+            W.scalar(dtau), W.scalar(epssm),
+            W.scalar(dampmag), W.scalar(zdamp),
             np.int32(boundary_x), np.int32(boundary_y),
             np.int32(spec_zone), np.int32(base3d), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),
@@ -3413,8 +3473,8 @@ def bwd_advance_w_phi(meta_launch, pre_args, cotangents_out, grads_in):
             (
                 pre_args[22], bw_bc_buf,
                 np.uint64(_ptr(grads_in.get(19))), np.uint64(_ptr(grads_in.get(20))),
-                np.float64(cf1), np.float64(cf2), np.float64(cf3),
-                np.float64(rdx), np.float64(rdy),
+                W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+                W.scalar(rdx), W.scalar(rdy),
                 np.int32(boundary_x), np.int32(boundary_y), np.int32(spec_zone),
                 np.int32(ny), np.int32(nx),
             ),
@@ -3425,8 +3485,8 @@ def bwd_advance_w_phi(meta_launch, pre_args, cotangents_out, grads_in):
             (
                 pre_args[19], pre_args[20], bw_bc_buf,
                 np.uint64(_ptr(grads_in.get(22))),
-                np.float64(cf1), np.float64(cf2), np.float64(cf3),
-                np.float64(rdx), np.float64(rdy),
+                W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+                W.scalar(rdx), W.scalar(rdy),
                 np.int32(boundary_x), np.int32(boundary_y), np.int32(spec_zone),
                 np.int32(ny), np.int32(nx),
             ),
@@ -3443,14 +3503,14 @@ def jvp_advance_w_phi(pre_args, tangents_in):
     spec_zone, base3d, top_lid = int(pre_args[47]), int(pre_args[48]), int(pre_args[49])
     nz, ny, nx = int(pre_args[50]), int(pre_args[51]), int(pre_args[52])
 
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
 
-    j_w = cp.zeros(pre_args[0].shape, dtype=cp.float64)
-    j_ph = cp.zeros(pre_args[1].shape, dtype=cp.float64)
-    j_p = cp.zeros(pre_args[34].shape, dtype=cp.float64)
-    j_al = cp.zeros(pre_args[35].shape, dtype=cp.float64)
+    j_w = cp.zeros(pre_args[0].shape, dtype=W.dtype)
+    j_ph = cp.zeros(pre_args[1].shape, dtype=W.dtype)
+    j_p = cp.zeros(pre_args[34].shape, dtype=W.dtype)
+    j_al = cp.zeros(pre_args[35].shape, dtype=W.dtype)
 
     ncol = ny * nx
     block = 256
@@ -3466,10 +3526,10 @@ def jvp_advance_w_phi(pre_args, tangents_in):
             pre_args[23], pre_args[24], pre_args[25], pre_args[26],
             pre_args[27], pre_args[28], pre_args[29], pre_args[30],
             pre_args[31], pre_args[32], np.int32(moist_cq),
-            np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.float64(rdx), np.float64(rdy),
-            np.float64(dtau), np.float64(epssm),
-            np.float64(dampmag), np.float64(zdamp),
+            W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            W.scalar(rdx), W.scalar(rdy),
+            W.scalar(dtau), W.scalar(epssm),
+            W.scalar(dampmag), W.scalar(zdamp),
             np.int32(boundary_x), np.int32(boundary_y),
             np.int32(spec_zone), np.int32(base3d), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),
@@ -3514,13 +3574,13 @@ def bwd_advance_mu_th_msf(meta_launch, pre_args, cotangents_out, grads_in):
     if all(x is None for x in (cot_mu_pp, cot_mu_pp_old, cot_mudf, cot_th_pp, cot_th_pp_old, cot_ww_pp, cot_p_pp_old)):
         return
 
-    b_dmdt_rf = cp.empty((ny, nx), dtype=cp.float64)
-    b_dvp = cp.empty((nz, ny, nx), dtype=cp.float64)
-    b_muw = cp.empty((ny, nx), dtype=cp.float64)
-    b_mue = cp.empty((ny, nx), dtype=cp.float64)
-    b_mus = cp.empty((ny, nx), dtype=cp.float64)
-    b_mun = cp.empty((ny, nx), dtype=cp.float64)
-    b_th_vert = cp.empty((nz, ny, nx), dtype=cp.float64)
+    b_dmdt_rf = cp.empty((ny, nx), dtype=W.dtype)
+    b_dvp = cp.empty((nz, ny, nx), dtype=W.dtype)
+    b_muw = cp.empty((ny, nx), dtype=W.dtype)
+    b_mue = cp.empty((ny, nx), dtype=W.dtype)
+    b_mus = cp.empty((ny, nx), dtype=W.dtype)
+    b_mun = cp.empty((ny, nx), dtype=W.dtype)
+    b_th_vert = cp.empty((nz, ny, nx), dtype=W.dtype)
 
     mod = _get_mod(nz)
     block = 256
@@ -3534,7 +3594,7 @@ def bwd_advance_mu_th_msf(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[7], pre_args[10], pre_args[11], pre_args[18], pre_args[19],
             pre_args[20], pre_args[21], pre_args[22], pre_args[23], pre_args[24],
             pre_args[25], pre_args[26], pre_args[27],
-            np.float64(rdx), np.float64(rdy), np.float64(dtau),
+            W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
             np.int32(write_mudf), np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             np.uint64(_ptr(cot_mu_pp)), np.uint64(_ptr(cot_mu_pp_old)),
@@ -3559,7 +3619,7 @@ def bwd_advance_mu_th_msf(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[25], pre_args[26],
                 np.uint64(_ptr(cot_th_pp)), b_dmdt_rf, b_dvp,
                 np.uint64(_ptr(grads_in.get(0))), np.uint64(_ptr(grads_in.get(2))),
-                np.float64(rdx), np.float64(dtau),
+                W.scalar(rdx), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(spec_zone),
             ),
@@ -3574,7 +3634,7 @@ def bwd_advance_mu_th_msf(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[25], pre_args[27],
                 np.uint64(_ptr(cot_th_pp)), b_dmdt_rf, b_dvp,
                 np.uint64(_ptr(grads_in.get(1))), np.uint64(_ptr(grads_in.get(3))),
-                np.float64(rdy), np.float64(dtau),
+                W.scalar(rdy), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_y), np.int32(spec_zone),
             ),
@@ -3597,7 +3657,7 @@ def bwd_advance_mu_th_msf(meta_launch, pre_args, cotangents_out, grads_in):
                 pre_args[0], pre_args[1], pre_args[25],
                 np.uint64(_ptr(cot_th_pp)), b_th_vert,
                 np.uint64(_ptr(grads_in.get(10))), np.uint64(_ptr(grads_in.get(11))),
-                np.float64(rdx), np.float64(rdy), np.float64(dtau),
+                W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
                 np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
                 np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             ),
@@ -3611,17 +3671,17 @@ def jvp_advance_mu_th_msf(pre_args, tangents_in):
     nz, ny, nx = int(pre_args[32]), int(pre_args[33]), int(pre_args[34])
     open_x, open_y, spec_zone = int(pre_args[35]), int(pre_args[36]), int(pre_args[37])
 
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
 
-    j_mu_pp = cp.zeros(pre_args[5].shape, dtype=cp.float64)
-    j_mu_pp_old = cp.zeros(pre_args[6].shape, dtype=cp.float64)
-    j_mudf = cp.zeros(pre_args[8].shape, dtype=cp.float64)
-    j_th_pp = cp.zeros(pre_args[12].shape, dtype=cp.float64)
-    j_th_pp_old = cp.zeros(pre_args[13].shape, dtype=cp.float64)
-    j_ww_pp = cp.zeros(pre_args[15].shape, dtype=cp.float64)
-    j_p_pp_old = cp.zeros(pre_args[17].shape, dtype=cp.float64)
+    j_mu_pp = cp.zeros(pre_args[5].shape, dtype=W.dtype)
+    j_mu_pp_old = cp.zeros(pre_args[6].shape, dtype=W.dtype)
+    j_mudf = cp.zeros(pre_args[8].shape, dtype=W.dtype)
+    j_th_pp = cp.zeros(pre_args[12].shape, dtype=W.dtype)
+    j_th_pp_old = cp.zeros(pre_args[13].shape, dtype=W.dtype)
+    j_ww_pp = cp.zeros(pre_args[15].shape, dtype=W.dtype)
+    j_p_pp_old = cp.zeros(pre_args[17].shape, dtype=W.dtype)
 
     ncol = ny * nx
     block = 256
@@ -3633,7 +3693,7 @@ def jvp_advance_mu_th_msf(pre_args, tangents_in):
             pre_args[10], pre_args[11], pre_args[18], pre_args[19],
             pre_args[20], pre_args[21], pre_args[22], pre_args[23], pre_args[24],
             pre_args[25], pre_args[26], pre_args[27],
-            np.float64(rdx), np.float64(rdy), np.float64(dtau),
+            W.scalar(rdx), W.scalar(rdy), W.scalar(dtau),
             np.int32(write_mudf), np.int32(base3d), np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(open_x), np.int32(open_y), np.int32(spec_zone),
             np.uint64(_ptr(_t(0))), np.uint64(_ptr(_t(1))),
@@ -3675,7 +3735,7 @@ def bwd_advance_w_phi_msf(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_w is None and cot_ph is None and cot_p is None and cot_al is None:
         return
 
-    bw_bc_buf = cp.empty((ny, nx), dtype=cp.float64)
+    bw_bc_buf = cp.empty((ny, nx), dtype=W.dtype)
     mod = _get_mod(nz)
     block = 256
     ncol = ny * nx
@@ -3693,10 +3753,10 @@ def bwd_advance_w_phi_msf(meta_launch, pre_args, cotangents_out, grads_in):
             pre_args[27], pre_args[28], pre_args[29], pre_args[30],
             pre_args[31], pre_args[32], np.int32(moist_cq),
             pre_args[34],
-            np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.float64(rdx), np.float64(rdy),
-            np.float64(dtau), np.float64(epssm),
-            np.float64(dampmag), np.float64(zdamp),
+            W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            W.scalar(rdx), W.scalar(rdy),
+            W.scalar(dtau), W.scalar(epssm),
+            W.scalar(dampmag), W.scalar(zdamp),
             np.int32(boundary_x), np.int32(boundary_y),
             np.int32(spec_zone), np.int32(base3d), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),
@@ -3726,8 +3786,8 @@ def bwd_advance_w_phi_msf(meta_launch, pre_args, cotangents_out, grads_in):
             (
                 pre_args[22], bw_bc_buf,
                 np.uint64(_ptr(grads_in.get(19))), np.uint64(_ptr(grads_in.get(20))),
-                np.float64(cf1), np.float64(cf2), np.float64(cf3),
-                np.float64(rdx), np.float64(rdy),
+                W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+                W.scalar(rdx), W.scalar(rdy),
                 np.int32(boundary_x), np.int32(boundary_y), np.int32(spec_zone),
                 np.int32(ny), np.int32(nx),
             ),
@@ -3738,8 +3798,8 @@ def bwd_advance_w_phi_msf(meta_launch, pre_args, cotangents_out, grads_in):
             (
                 pre_args[19], pre_args[20], bw_bc_buf,
                 np.uint64(_ptr(grads_in.get(22))),
-                np.float64(cf1), np.float64(cf2), np.float64(cf3),
-                np.float64(rdx), np.float64(rdy),
+                W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+                W.scalar(rdx), W.scalar(rdy),
                 np.int32(boundary_x), np.int32(boundary_y), np.int32(spec_zone),
                 np.int32(ny), np.int32(nx),
             ),
@@ -3756,14 +3816,14 @@ def jvp_advance_w_phi_msf(pre_args, tangents_in):
     spec_zone, base3d, top_lid = int(pre_args[48]), int(pre_args[49]), int(pre_args[50])
     nz, ny, nx = int(pre_args[51]), int(pre_args[52]), int(pre_args[53])
 
-    t_keep = {k: cp.ascontiguousarray(v, dtype=cp.float64) for k, v in tangents_in.items()}
+    t_keep = {k: cp.ascontiguousarray(v, dtype=W.dtype) for k, v in tangents_in.items()}
     def _t(i):
         return t_keep.get(i)
 
-    j_w = cp.zeros(pre_args[0].shape, dtype=cp.float64)
-    j_ph = cp.zeros(pre_args[1].shape, dtype=cp.float64)
-    j_p = cp.zeros(pre_args[35].shape, dtype=cp.float64)
-    j_al = cp.zeros(pre_args[36].shape, dtype=cp.float64)
+    j_w = cp.zeros(pre_args[0].shape, dtype=W.dtype)
+    j_ph = cp.zeros(pre_args[1].shape, dtype=W.dtype)
+    j_p = cp.zeros(pre_args[35].shape, dtype=W.dtype)
+    j_al = cp.zeros(pre_args[36].shape, dtype=W.dtype)
 
     ncol = ny * nx
     block = 256
@@ -3780,10 +3840,10 @@ def jvp_advance_w_phi_msf(pre_args, tangents_in):
             pre_args[27], pre_args[28], pre_args[29], pre_args[30],
             pre_args[31], pre_args[32], np.int32(moist_cq),
             pre_args[34],
-            np.float64(cf1), np.float64(cf2), np.float64(cf3),
-            np.float64(rdx), np.float64(rdy),
-            np.float64(dtau), np.float64(epssm),
-            np.float64(dampmag), np.float64(zdamp),
+            W.scalar(cf1), W.scalar(cf2), W.scalar(cf3),
+            W.scalar(rdx), W.scalar(rdy),
+            W.scalar(dtau), W.scalar(epssm),
+            W.scalar(dampmag), W.scalar(zdamp),
             np.int32(boundary_x), np.int32(boundary_y),
             np.int32(spec_zone), np.int32(base3d), np.int32(top_lid),
             np.int32(nz), np.int32(ny), np.int32(nx),

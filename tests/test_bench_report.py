@@ -75,7 +75,8 @@ def test_second_half_agrees_with_the_campaign_parser(tmp_path):
         assert result["statistic"] == "second-half"
         assert result["s_per_fh"] == _campaign_hr2(run / "chain" / "run" / "progress.jsonl", 15.0)
         assert result["step_range"] == [241, 480]
-        assert result["inputs"]["progress"].endswith("chain/run/progress.jsonl")
+        # A native path: backslashes on Windows (public ci 48251380541 compared it with a "/" suffix).
+        assert Path(result["inputs"]["progress"]).parts[-3:] == ("chain", "run", "progress.jsonl")
 
 
 def test_run_facts_come_from_the_run(tmp_path):

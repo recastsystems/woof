@@ -105,18 +105,18 @@ def test_exact_mode_applies_nothing_and_correct_mode_applies_every_fix_the_runni
     assert str(correct.backends["microphysics"]) == "hex-cuda" and str(correct.backends["pbl"]) == "hex-cuda"
     assert correct.selectors["microphysics"] == "mp_tempo" and correct.selectors["pbl"] == "bl_mynnedmf"
     assert correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7"})
+    assert correct.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
     record = correct.receipt()["correct_mode"]
-    assert record["applied"] == ["MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7"]
+    assert record["applied"] == ["MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"]
     assert record["in_scheme_versions"] == {k: v for k, v in SIX.items() if k.startswith("TP")}
     assert record["gaps"][0]["finding"] == specification(correct)["correct_mode_inventory"]["finding"]
     warning = correct.gap_warning()
-    assert "applied fork corrections: MY1, MY2, MY3, MY4, MY5, RC1, SF1, TP4, TP5, TP6, TP7" in warning
+    assert "applied fork corrections: MY1, MY2, MY3, MY4, MY5, RC1, SF1, TP4, TP5, TP6, TP7, TP8, TP9" in warning
     assert "already in the running scheme versions: TP1 (rrfs.tempo_v325), TP2 (rrfs.tempo_v325)" in warning
     # A correct-mode run that names the TEMPO pin gets the pin with all four TEMPO fixes.
     pinned = route_namelist(deck() + PINS, physics_mode="correct")
     assert pinned.options["config_tempo_version"] == "v3.0.3"
-    assert pinned.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"})
+    assert pinned.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
     assert not pinned.fork_carried()
 
 
@@ -125,13 +125,13 @@ def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_tp4
     # which declares no correction) runs the slot: SlotRegistry.require would refuse every default run.
     correct = route_namelist(deck(), physics_mode="correct", table_key=K44)
     assert correct.mynn_version == "mynn-v6.1" and correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"RC1", "TP4", "TP5", "TP6", "TP7"})
+    assert correct.corrections == frozenset({"RC1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
     assert dict(correct.fork_carried()) == SIX
     assert correct.receipt()["correct_mode"]["in_scheme_versions"] == SIX
     # The surface-layer half alone: MYNN-EDMF stays the pin, so MY1 to MY5 are applied there.
     half = route_namelist(deck() + "\n&hex_mpasphys config_mynn_version='mynn-sfc-v6.1.0' /",
                           physics_mode="correct", table_key=K44)
-    assert half.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "TP4", "TP5", "TP6", "TP7"})
+    assert half.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"})
     # Naming every pin in correct mode: every row is applied as a text pair.
     pins = route_namelist(deck() + PINS + "\n&hex_mpasphys config_mynn_version='pinned' /",
                           physics_mode="correct", table_key=K44)
@@ -224,11 +224,11 @@ def test_tp5_snow_moments_takes_the_mass_moment_at_bm_s_2_in_both_tempo_generati
 def test_skip_list_names_fork_ids_and_native_cpu_slot_is_a_named_gap():
     skipped = route_namelist(deck() + PINS + "\n&nhyd_model config_physics_correct_skip='TP2,MY1' /",
                              physics_mode="correct")
-    assert skipped.corrections == frozenset({"MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP3", "TP4", "TP5", "TP6", "TP7"}) and skipped.correct_skip >= {"TP2", "MY1"}
+    assert skipped.corrections == frozenset({"MY2", "MY3", "MY4", "MY5", "RC1", "SF1", "TP1", "TP3", "TP4", "TP5", "TP6", "TP7", "TP8", "TP9"}) and skipped.correct_skip >= {"TP2", "MY1"}
     with pytest.raises(ValueError, match="only with config_physics_mode='correct'"):
         route_namelist(deck(), physics_mode="exact", correct_skip=("TP1",))
     with pytest.raises(ValueError, match="unknown"):
-        route_namelist(deck(), physics_mode="correct", correct_skip=("TP9",))
+        route_namelist(deck(), physics_mode="correct", correct_skip=("TP99",))
     cpu = route_namelist(deck() + "\n&hex_mpasphys config_microp_backend='native-cpu' /", physics_mode="correct")
     assert cpu.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "RC1", "SF1"})
     gaps = {g["finding"]: g for g in cpu.receipt()["correct_mode"]["gaps"]}
@@ -240,7 +240,7 @@ def test_registry_takes_fork_declarations_and_require_catches_a_missing_one():
     registry = SlotRegistry()
     for slot, scheme in config.selectors.items():
         if config.active(slot) and not config.native_embedded(slot):
-            declared = {"microphysics": ALL5 + ("TP6", "TP7"), "pbl": ("MY1", "MY2", "MY3", "MY4", "MY5"), "surface_layer": ("SF1",), "cloudiness": ("RC1",)}.get(slot, ())
+            declared = {"microphysics": ALL5 + ("TP6", "TP7", "TP8", "TP9"), "pbl": ("MY1", "MY2", "MY3", "MY4", "MY5"), "surface_layer": ("SF1",), "cloudiness": ("RC1",)}.get(slot, ())
             registry.register(slot, scheme, config.backends[slot], lambda call: None, corrections=declared)
     registry.require(config)
     bare = SlotRegistry()
@@ -274,12 +274,12 @@ def test_surface_layer_cold_start_condition_is_upstreams():
     assert "(!(restart||loc_cycle))" in fixed and sfc._SF1[0] not in fixed
 
 
-def test_state_reflectivity_takes_the_snow_moments_correction_and_no_other():
+def test_state_reflectivity_takes_the_snow_moments_correction():
     """tempo_refl_v303 (the f000 frame's reflectivity) calls snow_moments: with TP5 it compiles the corrected
-    routine, on both TEMPO generations; without TP5, whatever else a run applies, its text is the pinned one."""
+    routine, on both TEMPO generations; without TP5 or TP9 the text is the pinned one."""
     from woof.hex.mpasphys.rrfs import tempo_refl_v303 as refl
     mark = "smo2_ = *smob;\n  } else {\n    loga_ = SA(1)"
-    assert refl.REFL_CORRECTIONS == ("TP5",)
+    assert refl.REFL_CORRECTIONS == ("TP5", "TP9")
     for version in ("v3.0.3", "v3.2.5"):
         plain = refl.module_source(59, version)
         assert mark not in plain, version

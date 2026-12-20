@@ -102,11 +102,11 @@ def test_tipbuild_env_words_and_folders_are_not_missing_artifacts(tmp_path):
     env.write_text(
         f"export WOOF_TIPBUILD_KEY=a50d163c424c525f GPUWM_TIPBUILD_DIR={tmp_path} "
         "GPUWM_TIPBUILD_COMMIT=78768c6571e14b387f45c3debb743d3872c5a832\n"
-        f"export WOOF_RW_FETCH={binary}\n", encoding="utf-8")
+        f"export GPUWM_RW_FETCH={binary}\n", encoding="utf-8")
     targets, missing = m.discover_targets(env_files=[env])
     assert missing == [] and binary in targets
     environ = {"WOOF_FETCH_LOCK_ROOT": str(tmp_path / "made-on-first-use"), "WOOF_SURFACE_OBS_CACHE": str(tmp_path),
-               "WOOF_RW_FETCH": str(binary)}
+               "GPUWM_RW_FETCH": str(binary)}
     targets, missing = m.discover_targets(check_env=True, environ=environ)
     assert missing == [] and targets == [binary]
 

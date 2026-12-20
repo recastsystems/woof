@@ -19,7 +19,7 @@ footprint of the named card, checks the result is not rougher than
 anything that has been integrated, and drives the binary::
 
     woof mesh --out kansas.grid.nc \\
-        --refine 39.0,-98.0,1200,15 --background-km 120 --card rtx-5090
+        --refine 39.0,-98.0,1200,15,1800 --background-km 120 --card rtx-5090
 
 Regions are DATA.  A second place to refine is a second ``--refine``
 row and a second element of ``regions`` in the spec the binary reads;
@@ -1068,7 +1068,7 @@ def geometry_words(geometry: int | None = None,
     """The generator words for a geometry: nothing at all for the default.
 
     With neither given the argument vector is the one this door always
-    sent, so a default mesh is the same bytes.  ``ramp_onset`` belongs to
+    sent, so the default geometry is the same.  ``ramp_onset`` belongs to
     geometry 2 (geometry 1 has rings and no ramp to bend) and is refused
     without it, as the generator itself refuses it.
     """
@@ -1094,6 +1094,48 @@ def geometry_words(geometry: int | None = None,
     if ramp_onset is not None:
         words += ["--ramp-onset", repr(float(ramp_onset))]
     return words
+
+
+#: The largest --edge-ratio-floor the generator accepts; a regular hexagon
+#: reads 0.577 and the cells round a sphere's twelve pentagons 0.394.
+MAX_EDGE_RATIO_FLOOR = 0.30
+
+
+def edge_ratio_words(floor: float | None = None) -> list[str]:
+    """The generator words for the smallest dvEdge/dcEdge a mesh may have.
+
+    Nothing at all when none is named: the generator's own default (0.15)
+    then repairs a mesh that needs it and leaves every other one alone.
+    """
+
+    if floor is None:
+        return []
+    if not 0.0 <= float(floor) <= MAX_EDGE_RATIO_FLOOR:
+        raise MeshRequestError(
+            f"--edge-ratio-floor {floor:g} is not between 0 (off) and "
+            f"{MAX_EDGE_RATIO_FLOOR:g}: a regular hexagon reads 0.577 and the "
+            "cells round the twelve pentagons every sphere has read 0.394, so "
+            "a higher floor asks for a mesh that does not exist")
+    return ["--edge-ratio-floor", repr(float(floor))]
+
+
+def edge_ratio_report(receipt: dict) -> str | None:
+    """The mesh's smallest dvEdge/dcEdge, from the generator's receipt."""
+
+    inner = receipt.get("receipt") or {}
+    smallest = (inner.get("mesh") or {}).get("min_dv_over_dc")
+    if smallest is None:
+        return None
+    line = f"smallest dvEdge/dcEdge {smallest:.4f}"
+    finish = inner.get("edge_ratio") or {}
+    if finish.get("cells_moved"):
+        line += (f" ({finish['min_dv_over_dc_before']:.4f} before the edge "
+                 f"finish, which opened {finish['edges_below_floor_before']:,} "
+                 f"edges and moved {finish['cells_moved']:,} cells)")
+    if finish.get("edges_below_floor_after"):
+        line += (f"; {finish['edges_below_floor_after']:,} edges are still "
+                 f"under {finish['floor']:g}")
+    return line
 
 
 def plan(*, spec: dict, cells: int, workdir: Path,
@@ -1133,12 +1175,13 @@ def generate(*, spec: dict, cells: int, out: Path, workdir: Path,
              sweeps: int | None = None, tolerance: float | None = None,
              triangulation: str | None = None,
              geometry: list[str] | None = None,
+             edge_ratio: list[str] | None = None,
              progress=None) -> dict:
     """Generate the mesh and return the binary's receipt."""
 
     arguments = ["--spec", str(_spec_file(spec, workdir)),
                  "--cells", str(int(cells)), "--out", str(out),
-                 *(geometry or [])]
+                 *(geometry or []), *(edge_ratio or [])]
     if clobber:
         arguments.append("--clobber")
     if receipt is not None:
@@ -1427,7 +1470,7 @@ Make an MPAS mesh at the resolution you ask for.
 Say WHERE to refine, HOW FINE there, HOW COARSE everywhere else, and
 WHICH CARD it has to run on:
 
-  woof mesh --out kansas.grid.nc --refine 39.0,-98.0,1200,15 \\
+  woof mesh --out kansas.grid.nc --refine 39.0,-98.0,1200,15,1800 \\
       --background-km 120 --card rtx-5090
 
 Refinement regions are data: a second place to refine is a second
@@ -1524,6 +1567,14 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
         help="EXPERIMENTAL, --geometry 2 only: transition widths (0 to 6) "
              "over which the ramp's growth rises to its full rate, so the "
              "fine zone's line is a bend and not a corner.  Default 0")
+    parser.add_argument(
+        "--edge-ratio-floor", type=float, default=None, metavar="X",
+        help="the smallest dvEdge/dcEdge the mesh may have, 0 (off) to 0.3.  "
+             "The generator's default is 0.15: the cells round an edge under "
+             "it are moved until it opens, and a mesh with no such edge is "
+             "the same file, byte for byte.  Naming a floor "
+             "makes it a promise: a mesh that still has an edge under it is "
+             "refused")
     parser.add_argument(
         "--clobber", action="store_true",
         help="replace an existing --out")
@@ -1716,6 +1767,8 @@ def mesh_main(args) -> int:
         cells, sizing_note = _resolve_cells(args, sizing)
         words = geometry_words(getattr(args, "geometry", None),
                                getattr(args, "ramp_onset", None))
+        edge_ratio = edge_ratio_words(
+            getattr(args, "edge_ratio_floor", None))
         if not args.dry_run and args.out is None:
             raise MeshRequestError(
                 "--out was not given, and it has no default.  Add "
@@ -1786,6 +1839,7 @@ def mesh_main(args) -> int:
                 clobber=args.clobber, receipt=args.receipt,
                 sweeps=args.sweeps, tolerance=args.tolerance,
                 triangulation=args.triangulation, geometry=words,
+                edge_ratio=edge_ratio,
                 progress=lambda line: print(f"woof mesh: {line}"))
         # REPORTED, not judged.  See DeliveredSmoothness: this metric is
         # a max over every edge and reads 14.07 % on a mesh with no
@@ -1795,6 +1849,9 @@ def mesh_main(args) -> int:
             "max_adjacent_spacing_ratio")
         if delivered is not None:
             print(f"woof mesh: {sizing.delivered.report(delivered)}")
+        ratio = edge_ratio_report(receipt)
+        if ratio is not None:
+            print(f"woof mesh: {ratio}")
         emitted = receipt.get("emitted") or {}
         if emitted:
             print(f"woof mesh: wrote {emitted.get('path')} "
@@ -1860,5 +1917,6 @@ __all__ = [
     "Smoothness", "build_parser", "build_spec", "build_static", "crate_dir",
     "default_static_path", "runnability_verdict", "static_geog_refusal",
     "generate", "load_sizing", "mesh_main", "plan", "register_cli",
-    "GEOMETRIES", "geometry_words",
+    "GEOMETRIES", "MAX_EDGE_RATIO_FLOOR", "edge_ratio_report",
+    "edge_ratio_words", "geometry_words",
 ]

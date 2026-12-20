@@ -3,7 +3,8 @@
 
 Each input is a ``gpuwm.kernel-pack/v1`` file that tools/build_firstrun_pack.py
 wrote without ``--max-bytes`` in one compiler's environment.  Each is copied
-to ``OUT/gpuwm-kernel-images-v<version>-<first 16 of its compiler digest>.json.xz``
+to ``OUT/gpuwm-kernel-images-v<version>-<first 16 of its compiler binding's digest>.json.xz`` (the NVRTC build,
+woof.kernel_pack.binding: one asset serves CuPy 14.2 and 14.3 installs of that NVRTC)
 (the asset uploaded beside the bridges bundle) and pinned, by size and
 SHA-256, in ``gpuwm-kernels/gpuwm_kernels/data/kernel-packs/kernel-image-pins.json``
 (woof.kernel_images fetches and checks it on first use).
@@ -31,7 +32,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from woof.kernel_images import PINS_SCHEMA
-    from woof.kernel_pack import compiler_of, digest, read
+    from woof.kernel_pack import binding, binding_digest, compiler_of, read
     version = (COMPANION / "VERSION").read_text(encoding="utf-8").strip()
     args.out.mkdir(parents=True, exist_ok=True)
     bundles = {}
@@ -40,14 +41,15 @@ def main():
         if not identity:
             raise SystemExit(f"{path}: not a readable kernel pack")
         rows = read(path, identity)          # every entry's digest checked
-        key = digest(identity)
+        key = binding_digest(identity)
+        identity = binding(identity)
         name = f"gpuwm-kernel-images-v{version}-{key[:16]}.json.xz"
         target = args.out / name
         shutil.copyfile(path, target)
         data = target.read_bytes()
         bundles[key] = {"identity_sha256": key, "filename": name, "bytes": len(data),
                         "sha256": hashlib.sha256(data).hexdigest(), "entries": len(rows),
-                        "cupy_package": identity.get("cupy_package"), "nvrtc_package": identity.get("nvrtc_package")}
+                        "nvrtc_package": identity.get("nvrtc_package")}
     document = {"schema": PINS_SCHEMA, "release": f"v{version}",
                 "note": ("Size and SHA-256 of each compiler's whole first-run kernel pack, a release asset beside the "
                          "bridges bundle, fetched on first use by woof.kernel_images. Written by "

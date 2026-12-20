@@ -3,7 +3,7 @@
 The atmosphere-only AIGFS profile proved a solo init impossible and refused
 by name.  This file pins the shape finishing that story must take: the
 source becomes runnable through a CROSS-SOURCE packaged profile -- a hybrid
-mapping whose six missing land-surface canonicals are ``composition_bound``
+mapping whose nine missing land-surface canonicals are ``composition_bound``
 and whose surface pressure is derived from its own mean-sea-level pressure, a
 composition whose ``field_sources`` binding pins the same-cycle GDAS
 analysis donor's own mapping by SHA-256, and a profile row that carries the
@@ -48,7 +48,10 @@ PROVENANCE_ROLE = "physical_analysis_surface_provenance"
 #: analysis column mass, so it is derived from each lead's own PRMSL.
 BORROWED = [
     "land_fraction",
+    "sea_ice_fraction",
     "skin_temperature",
+    "snow_depth",
+    "snow_water_equivalent",
     "soil_temperature",
     "specific_humidity_2m",
     "terrain_height",
@@ -153,7 +156,8 @@ def test_the_hybrid_mapping_keeps_the_operational_identity_pins():
     assert "pending_composition_requirements" not in target
     assert target["soil_layer_count"] == 4
     required = {item["name"] for item in target["required_fields"]}
-    assert set(BORROWED) | {"surface_pressure"} <= required
+    # Snow and sea ice are state a start may lack; the other borrowed fields are not.
+    assert set(BORROWED) - {"sea_ice_fraction", "snow_depth", "snow_water_equivalent"} | {"surface_pressure"} <= required
 
 
 def test_the_aigfs_row_is_runnable_through_the_hybrid_profile():

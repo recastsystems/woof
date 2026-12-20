@@ -165,6 +165,9 @@ def _door(tmp_path, monkeypatch, *extra):
         "init", "--physics-suite", "hrrrv5", "--met", str(met), "--static", str(tmp_path / "static.nc"),
         "--out", str(tmp_path / "init.nc"), "--start-time", "2023-07-08_12:00:00", "--nfglevels", "34",
         "--nfgsoillevels", "4", "--rrfs-worker", str(worker),
+        # These tests compare with NOAA's recipe, whose own soil step needs no file from the fake producer;
+        # tests/test_ruc_soil.py covers the default step.
+        "--ruc-soil-step", "1d6e370e",
         # The fake producer writes a one-byte placeholder, not a state file.
         "--condensate-balance", "no", *extra])
     return arguments
@@ -182,7 +185,8 @@ def test_the_door_runs_the_producer_and_writes_its_receipt(tmp_path, monkeypatch
     assert jobs[1]["config"]["n_fg_soil_levels"] == 4
     receipt = json.loads((tmp_path / "init.nc.provenance.json").read_text())
     assert receipt["producer"]["source_pin"].startswith("44c0849")
-    assert receipt["soil_handover"]["path"] == "fork-interpolation"
+    assert receipt["soil_handover"]["path"] == "four-layer-step"
+    assert receipt["source_soil"]["ruc_soil_step"] == "1d6e370e"
     assert receipt["soil_handover"]["applied"] is False
     assert receipt["soil_handover"]["requested_nfgsoillevels"] == 4
     assert [s["stage"] for s in receipt["stages"]] == ["prepare", "case7"]

@@ -40,13 +40,17 @@ GIB = 1024 ** 3
 #: grid, 1,905,141 x 8 bytes, until the compose is run again.
 ENGINE_BYTES_PER_VALID_TIME = {
     "gem-gdps": 4_842_432_000,
-    # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ifs-open-data-sea-ice.
-    "ecmwf-open-data": 838_897_920 + 1_038_240 * 8,
-    # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ecmwf-seaice-aifs-ens.
-    "aifs": 755_838_720 + 1_038_240 * 8,
-    "aigfs": 789_062_400,
-    "aigefs": 789_062_400,
-    "gefs": 422_110_080,
+    # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ifs-open-data-sea-ice, and the
+    # files' own snow water and snow density since 3.0.19.
+    "ecmwf-open-data": 838_897_920 + 3 * 1_038_240 * 8,
+    # 2026-09-28 stream plus the sea-ice layer bound from the GFS analysis since fix/ecmwf-seaice-aifs-ens, and the
+    # snow water of the same analysis since 3.0.19.
+    "aifs": 755_838_720 + 2 * 1_038_240 * 8,
+    # 2026-09-28 streams plus snow water, snow depth and sea ice from the GDAS analysis since 3.0.19.
+    "aigfs": 789_062_400 + 3 * 1_038_240 * 8,
+    "aigefs": 789_062_400 + 3 * 1_038_240 * 8,
+    # 2026-09-28 stream plus snow water and snow depth since 3.0.19.
+    "gefs": 422_110_080 + 2 * 259_920 * 8,
     "hrrr-prs": 6_980_436_624 + 1_905_141 * 8,
     "rrfs": 4_557_097_272,
     "rap": 233_561_968,

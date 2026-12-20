@@ -113,3 +113,11 @@ def test_strict_build_matches_compiled_wrf_on_every_output_word():
     assert words == 1_158_624
     different = {f: t for f, t in total.items() if t["different"]}
     assert not different, different
+
+
+@pytest.fixture(autouse=True)
+def _own_oracle_cases():
+    """This file's oracle imports read tools/wrf_diffusion_oracle/cases.py, whatever ran before (tests/_oracle_cases.py)."""
+    from pathlib import Path as _Path
+    from _oracle_cases import pin
+    pin(_Path(__file__).resolve().parents[1] / "tools/wrf_diffusion_oracle")

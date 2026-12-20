@@ -25,3 +25,12 @@ def test_the_verifier_applies_both():
     source = inspect.getsource(verify_mpas)
     assert "run_command = proof_no_store(run_command)" in source
     assert "- door_run_metadata(out)" in source
+
+
+def test_a_deck_names_the_hex_door_as_it_is_typed():
+    rest = ["forecast", "--physics-namelist", "{namelist}", "--streams", "{streams}", "--init", "{init}", "--out", "{out}"]
+    for door in (["woof", "hex"], ["woof hex"], ["gpuwm-hex"]):
+        command = verify_mpas.door_command([*door, *rest])
+        assert command == ["woof hex", *rest]
+        verify_mpas.validate_model_command(command)
+    assert "command = door_command(deck.get" in __import__("inspect").getsource(verify_mpas)

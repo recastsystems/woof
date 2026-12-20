@@ -266,10 +266,64 @@ def test_the_surface_donor_holds_the_new_cells_gfs_surface_type():
     # new 1 is land: its MPAS-role donor (old 2) is open water, so the land cell it overlaps (old 1) gives the column;
     # new 2 is land and overlaps only sea ice: it keeps its donor and the receipt counts it.
     assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 1.0, 3.0]
-    assert receipt["surface_type_donors"] == {"checked": 3, "replaced": 1, "unmatched": 1}
+    assert receipt["surface_type_donors"] == {"checked": 3, "replaced": 1, "nearest": 0,
+                                              "nearest_distance_max_km": 0.0, "unmatched": 1}
 
 
 # --------------------------------------------------------------------------------------------- refusals by name
+def test_a_new_cell_no_overlapping_old_cell_of_its_type_takes_the_nearest_of_that_type():
+    """Recorded run (18 Dec 2026, gfs_v17 moving region, GFS 3 Dec 00Z): 112 new cells overlapped no old cell of their
+    own GFS surface type; a new land cell took Noah-MP soil at 0 K from an open-water donor and the dynamics refused
+    300 s after the move with 657,580 non-finite densities. Such a cell now takes the nearest old cell of its type."""
+    nlev = 5
+    w = _Weights()          # new 1 overlaps old 1 (0.25) and old 2 (0.75), both open water; old 3 is land
+    layouts = [SimpleNamespace(cell_l2g=np.arange(4), n_owned_cells=4)]
+    src = _export(4, nlev, 0.0)
+    src["arrays"]["sea_land_ice_mask"] = np.array([1.0, 0.0, 0.0, 1.0])
+    src["arrays"]["soil_temperature"][:, 1:3] = 0.0              # open water holds no soil
+    fresh = _export(3, nlev, 100.0)
+    fresh["arrays"]["sea_land_ice_mask"] = np.array([1.0, 1.0, 1.0])
+    # Old cells 0..3 along the equator at 0, 10, 20, 30 degrees; new 1 at 26 degrees: old 3 (land) is nearest.
+    def mesh(degrees):
+        r = np.radians(np.asarray(degrees, dtype=float))
+        return SimpleNamespace(attrs={"sphere_radius": 6371229.0},
+                               arrays={"xCell": np.cos(r), "yCell": np.sin(r), "zCell": np.zeros_like(r)})
+    args = dict(payload_layouts=layouts, weights=w, layout=SimpleNamespace(cell_l2g=np.arange(3), n_owned_cells=3),
+                donors=np.array([0, 2, 3]), step=1)
+    state, receipt = mg.carry([src], fresh, source_mesh=mesh([0, 10, 20, 30]), target_mesh=mesh([0, 26, 30]),
+                              **args)
+    assert receipt["surface_type_donors"]["nearest"] == 1 and receipt["surface_type_donors"]["unmatched"] == 0
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 3.0, 3.0]
+    assert 400 < receipt["surface_type_donors"]["nearest_distance_max_km"] < 500
+    # With no mesh to measure distance the earlier rule stands: the column keeps its donor and is counted.
+    state, receipt = mg.carry([src], fresh, **args)
+    assert receipt["surface_type_donors"]["unmatched"] == 1
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 0.0, 3.0]
+
+
+def test_a_new_soil_column_never_takes_a_land_ice_donor():
+    """Recorded run (18 Dec 2026, gfs_v17 moving region, GFS 3 Dec 00Z): MPAS's static called 13 ice-edge cells land
+    ice where the GFS start had tundra or forest on soil; their role-matched donors were GFS land-ice columns (soil
+    water 1.0, all frozen) and Noah-MP's soil branch gave non-finite soil water at the first step after the move.
+    Land ice (land of the land-ice vegetation type) is a surface type of its own for the donor."""
+    nlev = 5
+    w = _Weights()          # new 1 overlaps old 1 (0.25, tundra) and old 2 (0.75, land ice)
+    layouts = [SimpleNamespace(cell_l2g=np.arange(4), n_owned_cells=4)]
+    src = _export(4, nlev, 0.0)
+    src["arrays"]["sea_land_ice_mask"] = np.ones(4)
+    src["arrays"]["vegetation_type_classification"] = np.array([18.0, 18.0, 15.0, 15.0])
+    src["arrays"]["soil_temperature"][:, 2:] = 263.0
+    fresh = _export(3, nlev, 100.0)
+    fresh["arrays"]["sea_land_ice_mask"] = np.ones(3)
+    fresh["arrays"]["vegetation_type_classification"] = np.array([18.0, 18.0, 15.0])
+    state, receipt = mg.carry([src], fresh, payload_layouts=layouts, weights=w,
+                              layout=SimpleNamespace(cell_l2g=np.arange(3), n_owned_cells=3),
+                              donors=np.array([0, 2, 3]), step=1)
+    assert state["arrays"]["soil_temperature"][0].tolist() == [0.0, 1.0, 263.0]
+    assert receipt["surface_type_donors"]["replaced"] == 1 and receipt["surface_type_donors"]["unmatched"] == 0
+    assert mg.surface_type(src).tolist() == [1, 1, mg.LAND_ICE, mg.LAND_ICE]
+
+
 def _lts(mode):
     return SimpleNamespace(fullstep_local_timestep=True, fullstep_lts_mode=mode)
 

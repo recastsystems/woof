@@ -59,7 +59,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import render_door
+from . import render_door, step_watch
 
 SCHEMA = "gpuwm-hex.store-index/v1"
 RECEIPT_SCHEMA = "gpuwm-hex.store-receipt/v1"
@@ -844,7 +844,8 @@ def _held_lock(path: Path):
         yield
         return
     with open(path, "a+b") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        with step_watch.waiting():      # the forecast door's follower may hold it
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
             yield
         finally:
@@ -932,11 +933,14 @@ def _run_measured(command: list[str], env: dict) -> tuple[subprocess.CompletedPr
     for reader in readers:
         reader.start()
     began = time.monotonic()
-    _, status, usage = os.wait4(process.pid, 0)
+    with step_watch.guard(process.pid) as watch:
+        _, status, usage = os.wait4(process.pid, 0)
     wall = time.monotonic() - began
     process.returncode = os.waitstatus_to_exitcode(status)
     for reader in readers:
         reader.join()
+    if watch.stalled is not None:       # the step's refusal quotes the child's last line
+        out["stderr"] = out.get("stderr", "") + "\n" + step_watch.stalled_words(Path(command[0]).name, watch.stalled)
     cpu = usage.ru_utime + usage.ru_stime
     measures = {"cpu_seconds": round(cpu, 2), "cores": round(cpu / wall, 2) if wall > 0 else None,
                 "max_rss_mb": round(usage.ru_maxrss / 1024, 1)}
@@ -1522,7 +1526,7 @@ class Record:
             threads = {v["name"]: max(2, round(self.cpu_threads * int(v.get("points") or 1) / total)) for v in todo}
         else:
             threads = {v["name"]: max(2, self.cpu_threads // at_once) for v in todo}
-        with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="store") as pool:
+        with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="store", **step_watch.pool_words()) as pool:
             rows = list(pool.map(lambda v: self._keep_view_hour_locked(v, history, hour, source, threads[v["name"]]),
                                  todo))
         return self._hour_done(hour, [row for row in rows if row is not None])
@@ -2310,7 +2314,7 @@ def redraw(store: Path, *, products: str, hours: str = "all", view: str | None =
     if drawing.get("units_place") and render_door.UNITS_PLACE_ENV not in os.environ:
         env[render_door.UNITS_PLACE_ENV] = drawing["units_place"]
     if render_door.engine_accepts(exe, "--source-label") and source_label is None:
-        source_label = "Hex forecast"
+        source_label = render_door.default_source_label()
     started = time.monotonic()
     drawn: list[str] = []
     refused: list[str] = []
@@ -2374,6 +2378,11 @@ def redraw(store: Path, *, products: str, hours: str = "all", view: str | None =
                 view_env = env
                 if v.get("role") == "globe" and drawing.get("globe_central_meridian") is not None:
                     view_env = {**env, render_door.GLOBE_CENTRAL_MERIDIAN_ENV: f"{drawing['globe_central_meridian']:.2f}"}
+                # Every hour asked is a renderer start of its own: they share the colour scales the run's maps hold
+                # (beside the store, in the same delivered tree), else ones of this redraw's own folder.
+                held = store.parent if (store.parent / render_door.SCALE_HOLD_FOLDER).is_dir() else out
+                view_env = {**view_env, **render_door.scale_environment(
+                    held, index.get("simulation_start"), globe=v.get("role") == "globe", env=view_env)}
                 result = subprocess.run(command, capture_output=True, text=True, errors="replace", env=view_env)
                 for line in result.stdout.splitlines():
                     if line.startswith("SKIPPED "):

@@ -22,46 +22,42 @@ from typing import Any, Callable
 import cupy as cp
 import numpy as np
 
+from woof.ad.regional.precision import W, load_unit
+
 _HERE = pathlib.Path(__file__).resolve().parent
-_BWD_MOD = None
-_JVP_MOD = None
+_BWD_MOD: dict = {}
+_JVP_MOD: dict = {}
+
+#: The guards of the incomplete gamma function's continued fraction (hail_duration's Student-t tail): a
+#: smallest denominator and a largest start, as single precision can hold them.
+_SINGLE_LITERALS = {"1.e-300": "1.e-30f", "1.e300": "1.e30f"}
 
 
 def _get_bwd_kernel(name: str):
-    global _BWD_MOD
-    if _BWD_MOD is None:
-        src = (_HERE / "kernels_bwd.cu").read_text(encoding="utf-8")
-        _BWD_MOD = cp.RawModule(code=src, options=("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _BWD_MOD.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:kernels_bwd", source=src, options=("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_BWD_MOD)
-    return _BWD_MOD.get_function(name)
+    return load_unit(_BWD_MOD, "kernels_bwd", (_HERE / "kernels_bwd.cu").read_text(encoding="utf-8"),
+                     ("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), "woof.ad.regional:kernels_bwd",
+                     literals=_SINGLE_LITERALS).get_function(name)
 
 
 def _get_jvp_kernel(name: str):
-    global _JVP_MOD
-    if _JVP_MOD is None:
-        src = (_HERE / "kernels_jvp.cu").read_text(encoding="utf-8")
-        _JVP_MOD = cp.RawModule(code=src, options=("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"))
-        _JVP_MOD.compile()
-        from woof.certify.kernel_manifest import record_module
-        record_module("woof.ad.regional:kernels_jvp", source=src, options=("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), module=_JVP_MOD)
-    return _JVP_MOD.get_function(name)
+    return load_unit(_JVP_MOD, "kernels_jvp", (_HERE / "kernels_jvp.cu").read_text(encoding="utf-8"),
+                     ("--std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1"), "woof.ad.regional:kernels_jvp",
+                     literals=_SINGLE_LITERALS).get_function(name)
 
 
 def _cot(cotangents_out: dict[int, cp.ndarray], idx: int, like: cp.ndarray) -> cp.ndarray:
     arr = cotangents_out.get(idx)
     if arr is None:
-        return cp.zeros(like.shape, dtype=cp.float64)
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+        return cp.zeros(like.shape, dtype=W.dtype)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _ensure_grad(grads_in: dict[int, cp.ndarray], idx: int, like: cp.ndarray) -> cp.ndarray:
     arr = grads_in.get(idx)
     if arr is None:
-        arr = cp.zeros(like.shape, dtype=cp.float64)
+        arr = cp.zeros(like.shape, dtype=W.dtype)
         grads_in[idx] = arr
-    elif arr.dtype != cp.float64 or not arr.flags.c_contiguous:
+    elif arr.dtype != W.dtype or not arr.flags.c_contiguous:
         raise TypeError(f"grads_in[{idx}] must be C-contiguous float64, got {arr.dtype} contig={arr.flags.c_contiguous}")
     return arr
 
@@ -69,13 +65,13 @@ def _ensure_grad(grads_in: dict[int, cp.ndarray], idx: int, like: cp.ndarray) ->
 def _tan(tangents_in: dict[int, cp.ndarray], idx: int, like: cp.ndarray) -> cp.ndarray:
     arr = tangents_in.get(idx)
     if arr is None:
-        return cp.zeros(like.shape, dtype=cp.float64)
-    return cp.ascontiguousarray(arr, dtype=cp.float64)
+        return cp.zeros(like.shape, dtype=W.dtype)
+    return cp.ascontiguousarray(arr, dtype=W.dtype)
 
 
 def _null_ptr() -> cp.ndarray:
     """Zero-size placeholder when a pointer is guarded by a flag; never dereferenced."""
-    return cp.empty((1,), dtype=cp.float64)
+    return cp.empty((1,), dtype=W.dtype)
 
 
 def _cdiv(n: int, b: int = 256) -> int:
@@ -139,7 +135,7 @@ class _WordTableIO:
         """The destination's whole output cotangent (a copy the caller may change), or None."""
         if self.ptr_cot is not None or self.ptr_grad is not None:
             c = (self.ptr_cot or {}).get(ptr)
-            return None if c is None else cp.array(c, dtype=cp.float64).ravel()
+            return None if c is None else cp.array(c, dtype=W.dtype).ravel()
         i = self.ptr_to_idx.get(ptr)
         return None if i is None else _cot(self.cot, i, self.pre_args[i]).ravel().copy()
 
@@ -156,7 +152,7 @@ class _WordTableIO:
         if self.ptr_tan is not None:
             t = self.ptr_tan.get(ptr)
             if t is not None:
-                return cp.array(t, dtype=cp.float64).ravel()
+                return cp.array(t, dtype=W.dtype).ravel()
             return None
         i = self.ptr_to_idx.get(ptr)
         return None if i is None else _tan(self.tans, i, self.pre_args[i]).ravel().copy()
@@ -215,7 +211,7 @@ def _jvp_word_table(kind: str, meta_launch, pre_args, tangents_in):
             continue
         if dst_p not in work:
             t = io.tangent(dst_p)
-            work[dst_p] = t if t is not None else cp.zeros(int(np.prod(io.shape(dst_p))), cp.float64)
+            work[dst_p] = t if t is not None else cp.zeros(int(np.prod(io.shape(dst_p))), W.dtype)
         if n <= 0:
             continue
         w = work[dst_p]
@@ -224,7 +220,7 @@ def _jvp_word_table(kind: str, meta_launch, pre_args, tangents_in):
             continue
         t_src = io.tangent(src_p) if src_p != 0 else None
         if t_src is None:
-            t_src = cp.zeros(n, cp.float64)
+            t_src = cp.zeros(n, W.dtype)
         if kind == "copy":
             w[:n] = t_src[:n]
         else:
@@ -358,7 +354,7 @@ def _jvp_mp_ring_copy(meta_launch, pre_args, tangents_in):
         else:
             if ai is not None and bi is not None:
                 ta = _tan(tangents_in, ai, pre_args[ai]).reshape(nlev, ny, nx)
-                db = cp.empty(pre_args[bi].shape, dtype=cp.float64)
+                db = cp.empty(pre_args[bi].shape, dtype=W.dtype)
                 db.reshape(nlev, nj, ni)[:] = ta[:, j0:j0 + nj, i0:i0 + ni]
                 out[bi] = db
     return out
@@ -405,9 +401,9 @@ def _jvp_calc_p_alpha(meta_launch, pre_args, tangents_in):
      nz, ny, nx, j0, i0, nyw, nxw, p, al, alt) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
     moist_i = int(moist)
-    d_p = cp.empty(p.shape, dtype=cp.float64)
-    d_al = cp.empty(al.shape, dtype=cp.float64)
-    d_alt = cp.empty(alt.shape, dtype=cp.float64)
+    d_p = cp.empty(p.shape, dtype=W.dtype)
+    d_al = cp.empty(al.shape, dtype=W.dtype)
+    d_alt = cp.empty(alt.shape, dtype=W.dtype)
     _get_jvp_kernel("calc_p_alpha_jvp")(
         (_cdiv(ny_i * nx_i),), (256,),
         (thp, php, mup, thb, phb, dphbr, alb, rdnw, c1h, c2h, c3h, c4h,
@@ -438,7 +434,7 @@ def _bwd_average_mass_faces(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_average_mass_faces(meta_launch, pre_args, tangents_in):
     mu, out, ny, nx, yface = pre_args
     ny_i, nx_i, yf = int(ny), int(nx), int(yface)
-    d_out = cp.empty(out.shape, dtype=cp.float64)
+    d_out = cp.empty(out.shape, dtype=W.dtype)
     total = (nx_i + (0 if yf else 1)) * (ny_i + (1 if yf else 0))
     _get_jvp_kernel("average_mass_faces_jvp")(
         (_cdiv(total),), (256,),
@@ -467,7 +463,7 @@ def _bwd_glue_total_theta(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_glue_total_theta(meta_launch, pre_args, tangents_in):
     thb, thp, dst, n, ncol, full = pre_args
     n_i, ncol_i, full_i = int(n), int(ncol), int(full)
-    d_dst = cp.empty(dst.shape, dtype=cp.float64)
+    d_dst = cp.empty(dst.shape, dtype=W.dtype)
     _get_jvp_kernel("glue_total_theta_jvp")(
         (_cdiv(n_i),), (256,),
         (_tan(tangents_in, 0, thb), _tan(tangents_in, 1, thp), d_dst,
@@ -494,7 +490,7 @@ def _bwd_add_held_heating(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_add_held_heating(meta_launch, pre_args, tangents_in):
     rth, hd, mub, mup, c1, c2, msft, n, ncol, mapped = pre_args
     n_i = int(n)
-    d_rth = cp.empty(rth.shape, dtype=cp.float64)
+    d_rth = cp.empty(rth.shape, dtype=W.dtype)
     _get_jvp_kernel("add_held_heating_jvp")(
         (_cdiv(n_i),), (256,),
         (hd, mub, mup, c1, c2, msft,
@@ -525,7 +521,7 @@ def _bwd_w_damp(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_w_damp(meta_launch, pre_args, tangents_in):
     rw_t, ww, w, mup, mub2d, c1f, c2f, rdnw, dt, w_damp_on, w_crit_cfl, nz, ny, nx = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_rw_t = cp.empty(rw_t.shape, dtype=cp.float64)
+    d_rw_t = cp.empty(rw_t.shape, dtype=W.dtype)
     total = (nz_i + 1) * ny_i * nx_i
     _get_jvp_kernel("w_damp_jvp")(
         (_cdiv(total),), (256,),
@@ -568,7 +564,7 @@ def _jvp_set_surface_w(meta_launch, pre_args, tangents_in):
     u, v, ht, msft, w, cf1, cf2, cf3, half_rdx, half_rdy, mapped, bx, by, ny, nx = pre_args
     ny_i, nx_i = int(ny), int(nx)
     nz_i = int(w.shape[0]) - 1
-    d_w = cp.empty(w.shape, dtype=cp.float64)
+    d_w = cp.empty(w.shape, dtype=W.dtype)
     _get_jvp_kernel("set_surface_w_jvp")(
         (_cdiv((nz_i + 1) * ny_i * nx_i),), (256,),
         (ht, msft, np.float32(cf1), np.float32(cf2), np.float32(cf3),
@@ -643,7 +639,7 @@ def _jvp_couple_mass_rates(meta_launch, pre_args, tangents_in):
         active_in = active_out and bool((present >> s) & 1)
         dins.append(_tan(tangents_in, 4 + s, ins[s]) if active_in else _null_ptr())
         if active_out:
-            d = cp.empty(outs[s].shape, dtype=cp.float64)
+            d = cp.empty(outs[s].shape, dtype=W.dtype)
             douts.append(d)
             res[10 + s] = d
         else:
@@ -652,8 +648,8 @@ def _jvp_couple_mass_rates(meta_launch, pre_args, tangents_in):
     if momentum:
         d_du = _tan(tangents_in, 20, du)
         d_dv = _tan(tangents_in, 21, dv)
-        d_mu = cp.empty(mass_u.shape, dtype=cp.float64)
-        d_mv = cp.empty(mass_v.shape, dtype=cp.float64)
+        d_mu = cp.empty(mass_u.shape, dtype=W.dtype)
+        d_mv = cp.empty(mass_v.shape, dtype=W.dtype)
         res[22] = d_mu
         res[23] = d_mv
     else:
@@ -687,8 +683,8 @@ def _bwd_couple_faces(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_couple_faces(meta_launch, pre_args, tangents_in):
     mass_u, mass_v, msfu, msfv, ru, rv, mask_ring, open_x, open_y, has_msf, nz, ny, nx = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_ru = cp.empty(ru.shape, dtype=cp.float64)
-    d_rv = cp.empty(rv.shape, dtype=cp.float64)
+    d_ru = cp.empty(ru.shape, dtype=W.dtype)
+    d_rv = cp.empty(rv.shape, dtype=W.dtype)
     total = ru.size + rv.size
     _get_jvp_kernel("couple_faces_jvp")(
         (_cdiv(total),), (256,),
@@ -731,7 +727,7 @@ def _jvp_slow_buoyancy(meta_launch, pre_args, tangents_in):
     (rw_t, p, pb, mup, mub2d, qv, qc, qr, qi, qs, qg, qh,
      rdn, rdnw, c1f, c2f, msft, moist_mode, has_msf, base3d, nz, ny, nx) = pre_args
     mm, nz_i, ny_i, nx_i = int(moist_mode), int(nz), int(ny), int(nx)
-    d_rw_t = cp.empty(rw_t.shape, dtype=cp.float64)
+    d_rw_t = cp.empty(rw_t.shape, dtype=W.dtype)
     _get_jvp_kernel("slow_buoyancy_jvp")(
         (_cdiv((nz_i + 1) * ny_i * nx_i),), (256,),
         (p, pb, mup, mub2d, qv, qc, qr, qi, qs, qg, qh,
@@ -781,7 +777,7 @@ def _jvp_small_step_init_column(meta_launch, pre_args, tangents_in):
      mub2d, thb, c1h, c2h, c1f, c2f, rdnw, msft,
      has_msf, base3d, nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    outs = [cp.empty(pre_args[i].shape, dtype=cp.float64) for i in range(7)]
+    outs = [cp.empty(pre_args[i].shape, dtype=W.dtype) for i in range(7)]
     _get_jvp_kernel("small_step_init_column_jvp")(
         (_cdiv(ny_i * nx_i),), (256,),
         (w0, w, thp0, thp, php0, php, p, alt, mup0, mup,
@@ -823,7 +819,7 @@ def _jvp_small_step_finish_column(meta_launch, pre_args, tangents_in):
      hdiab_dt, remove_hdiab, has_msf, base3d, nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
     rm = int(remove_hdiab)
-    outs = [cp.empty(pre_args[i].shape, dtype=cp.float64) for i in range(4)]
+    outs = [cp.empty(pre_args[i].shape, dtype=W.dtype) for i in range(4)]
     _get_jvp_kernel("small_step_finish_column_jvp")(
         (_cdiv(ny_i * nx_i),), (256,),
         (w, thp, mup, w_pp, th_pp, mu_pp, mub2d, thb, c1h, c2h, c1f, c2f, msft, h_diabatic,
@@ -868,8 +864,8 @@ def _jvp_small_step_init_uv(meta_launch, pre_args, tangents_in):
     (u_pp, v_pp, u0, v0, u, v, mup0, mup, mub2d,
      c1h, c2h, msfu, msfv, has_msf, bx, by, nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_u_pp = cp.empty(u_pp.shape, dtype=cp.float64)
-    d_v_pp = cp.empty(v_pp.shape, dtype=cp.float64)
+    d_u_pp = cp.empty(u_pp.shape, dtype=W.dtype)
+    d_v_pp = cp.empty(v_pp.shape, dtype=W.dtype)
     _get_jvp_kernel("small_step_init_uv_jvp")(
         (_cdiv(nz_i * (ny_i + 1) * (nx_i + 1)),), (256,),
         (u0, v0, u, v, mup0, mup, mub2d, c1h, c2h, msfu, msfv,
@@ -909,8 +905,8 @@ def _jvp_small_step_finish_uv(meta_launch, pre_args, tangents_in):
     (u, v, u_pp, v_pp, mup, mu_pp, mub2d,
      c1h, c2h, msfu, msfv, has_msf, bx, by, nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_u = cp.empty(u.shape, dtype=cp.float64)
-    d_v = cp.empty(v.shape, dtype=cp.float64)
+    d_u = cp.empty(u.shape, dtype=W.dtype)
+    d_v = cp.empty(v.shape, dtype=W.dtype)
     _get_jvp_kernel("small_step_finish_uv_jvp")(
         (_cdiv(nz_i * (ny_i + 1) * (nx_i + 1)),), (256,),
         (u, v, u_pp, v_pp, mup, mu_pp, mub2d, c1h, c2h, msfu, msfv,
@@ -972,8 +968,8 @@ def _jvp_slow_pgf(meta_launch, pre_args, tangents_in):
      nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
     ucq = int(use_cq)
-    d_ru_t = cp.empty(ru_t.shape, dtype=cp.float64)
-    d_rv_t = cp.empty(rv_t.shape, dtype=cp.float64)
+    d_ru_t = cp.empty(ru_t.shape, dtype=W.dtype)
+    d_rv_t = cp.empty(rv_t.shape, dtype=W.dtype)
     _get_jvp_kernel("slow_pgf_jvp")(
         (_cdiv(nz_i * (ny_i + 1) * (nx_i + 1)),), (256,),
         (p, pb, al, alt, php, phb, mup, mub2d, c1h, c2h, rdnw, fnm, fnp,
@@ -1053,7 +1049,7 @@ def _jvp_slow_geopotential(meta_launch, pre_args, tangents_in):
      has_msf, bx, by, specified, order, add_vertical, base3d,
      nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_rph_t = cp.empty(rph_t.shape, dtype=cp.float64)
+    d_rph_t = cp.empty(rph_t.shape, dtype=W.dtype)
     _get_jvp_kernel("slow_geopotential_jvp")(
         (_cdiv((nz_i + 1) * ny_i * nx_i),), (256,),
         (ww, w, u, v, php, phb, mup, mub2d, rdnw, fnm, fnp, c1f, c2f,
@@ -1081,7 +1077,7 @@ def _bwd_coriolis_curvature(meta_launch, pre_args, cotangents_out, grads_in):
     cot_rv_t = _cot(cotangents_out, 20, rv_t)
     cot_rw_t = _cot(cotangents_out, 21, rw_t)
 
-    g_vxgm = cp.empty((nz_i, ny_i, nx_i), dtype=cp.float64)
+    g_vxgm = cp.empty((nz_i, ny_i, nx_i), dtype=W.dtype)
     _get_bwd_kernel("coriolis_bwd_vxgm")(
         (_cdiv(nz_i * ny_i * nx_i),), (256,),
         (ru, rv, np.int32(bx), np.int32(by), np.int32(nz_i), np.int32(ny_i), np.int32(nx_i),
@@ -1116,9 +1112,9 @@ def _jvp_coriolis_curvature(meta_launch, pre_args, tangents_in):
      c1f, c2f, fzm, fzp, rdx, rdy, ru_t, rv_t, rw_t,
      bx, by, nz, ny, nx) = pre_args
     nz_i, ny_i, nx_i = int(nz), int(ny), int(nx)
-    d_ru_t = cp.empty(ru_t.shape, dtype=cp.float64)
-    d_rv_t = cp.empty(rv_t.shape, dtype=cp.float64)
-    d_rw_t = cp.empty(rw_t.shape, dtype=cp.float64)
+    d_ru_t = cp.empty(ru_t.shape, dtype=W.dtype)
+    d_rv_t = cp.empty(rv_t.shape, dtype=W.dtype)
+    d_rw_t = cp.empty(rw_t.shape, dtype=W.dtype)
     _get_jvp_kernel("coriolis_curvature_jvp")(
         (_cdiv((nz_i + 1) * (ny_i + 1) * (nx_i + 1)),), (256,),
         (ru, rv, u, v, w, mut, msft, msfu, msfv, f, e, sina, cosa, c1f, c2f, fzm, fzp,
@@ -1167,10 +1163,10 @@ def _bwd_hail_prepare(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_hail_prepare(meta_launch, pre_args, tangents_in):
     theta, p, alt, qv, phb, php, w, t, z, rho, mask, nx, ny, nz, base_profile = pre_args
     nx_i, ny_i, nz_i = int(nx), int(ny), int(nz)
-    d_t = cp.empty(t.shape, dtype=cp.float64)
-    d_z = cp.empty(z.shape, dtype=cp.float64)
-    d_rho = cp.empty(rho.shape, dtype=cp.float64)
-    d_mask = cp.zeros(mask.shape, dtype=cp.float64)
+    d_t = cp.empty(t.shape, dtype=W.dtype)
+    d_z = cp.empty(z.shape, dtype=W.dtype)
+    d_rho = cp.empty(rho.shape, dtype=W.dtype)
+    d_mask = cp.zeros(mask.shape, dtype=W.dtype)
     _get_jvp_kernel("hail_prepare_jvp")(
         (_cdiv(nx_i * ny_i),), (256,),
         (theta, p, alt, qv, np.int32(nx_i), np.int32(ny_i), np.int32(nz_i),
@@ -1195,7 +1191,7 @@ def _bwd_hail_duration(meta_launch, pre_args, cotangents_out, grads_in):
 def _jvp_hail_duration(meta_launch, pre_args, tangents_in):
     mask, oldmask, olddur, dur, nx, ny, dt, px, py = pre_args
     nx_i, ny_i = int(nx), int(ny)
-    d_dur = cp.empty(dur.shape, dtype=cp.float64)
+    d_dur = cp.empty(dur.shape, dtype=W.dtype)
     _get_jvp_kernel("hail_duration_jvp")(
         (_cdiv(nx_i * ny_i),), (256,),
         (mask, oldmask, olddur, np.int32(nx_i), np.int32(ny_i), np.int32(px), np.int32(py),
@@ -1237,7 +1233,7 @@ def _jvp_hail_psd(meta_launch, pre_args, tangents_in):
     nx_i, ny_i, nz_i = int(nx), int(ny), int(nz)
     ng_f, vg_f, nh_f, vh_f = int(num_g), int(vol_g), int(num_h), int(vol_h)
     hail_on = bool(nh_f or float(intercept_h) > 0.0)
-    outs = [cp.empty(pre_args[i].shape, dtype=cp.float64) for i in (7, 8, 9, 10)]
+    outs = [cp.empty(pre_args[i].shape, dtype=W.dtype) for i in (7, 8, 9, 10)]
     _get_jvp_kernel("hail_psd_jvp")(
         (_cdiv(nx_i * ny_i),), (256,),
         (rho, qg, ng, vg, qh, nh, vh, lowest, column, runlowest, runcolumn,
@@ -1276,7 +1272,7 @@ def _bwd_hailcast_columns_wrf39(meta_launch, pre_args, cotangents_out, grads_in)
 
 def _jvp_hailcast_columns_wrf39(meta_launch, pre_args, tangents_in):
     dur = pre_args[12]
-    mask = (dur <= 900.0).astype(cp.float64)
+    mask = (dur <= 900.0).astype(W.dtype)
     return {oi: _tan(tangents_in, oi, pre_args[oi]) * mask for oi in range(13, 22)}
 
 

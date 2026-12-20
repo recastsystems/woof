@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -284,8 +285,16 @@ def test_inventory_declares_the_direct_modules_a_fresh_install_compiled_at_every
         assert len(matches) == 1 and matches[0]["physics_family"] == family, (family, len(matches))
 
     served("regional_lbc", CUDA_REGIONAL_SOURCE, numerics.options(REGIONAL_CUDA_OPTIONS, numerics=mode))
+    # Fast RUC passes intercepted water to soil as a rate. A strict
+    # reference image cannot serve the fast launcher even for identical dimensions.
+    ruc_source = ruc.forecast_source(mode)
+    if mode == "strict":
+        assert ruc_source == ruc.CUDA_SOURCE
+    else:
+        assert ruc_source != ruc.CUDA_SOURCE
+        assert "infwater = __fadd_rn(infwater, __fdiv_rn(dripliq, delt));" in ruc_source
     for context in ((), ("-DRUC_ICE_ENTRY_CONTEXT",)):
-        served("rrfs_ruc_lsm", ruc.shared_math_source() + ruc.CUDA_SOURCE,
+        served("rrfs_ruc_lsm", ruc.shared_math_source() + ruc_source,
                (*numerics.options(ruc.CUDA_OPTIONS, keep_ftz=True, numerics=mode), *context), cache_in_memory=True)
     # the engine's final options in a fast process: --fmad=false dropped (woof.numerics.effective_options)
     final = [option for option in refl.module_options() if mode == "strict" or option != "--fmad=false"]
@@ -332,13 +341,9 @@ def test_incremental_build_preserves_other_images_and_compiles_only_missing(tmp_
     assert result["entries"] == 5
 
 
-def test_release_build_prunes_stale_images_and_resumes_from_its_job_directory(tmp_path, monkeypatch):
-    """THE BREAKAGE: a release pack rebuilt with --base-pack kept every image of kernels the tree no longer
-    has (0.4.10's 13.0/13.2 packs: 764 stale of 2,340), and a long whole-pack compile killed part way
-    (OOM, a restart) started again from nothing.  tools/build_kernel_packs.py builds with --prune --job-dir."""
+def stub_compiler(monkeypatch):
+    """The pack builder with no compiler: ``(aot_build, identity)``."""
     from woof.hex.cuda_backend import aot_build
-    from woof.hex.cuda_backend.aot import ARCHITECTURES
-    from woof.hex.kernel_pack import read, write
     from woof.certify import compile_platform
 
     identity = {"compiler": "test"}
@@ -347,6 +352,33 @@ def test_release_build_prunes_stale_images_and_resumes_from_its_job_directory(tm
     monkeypatch.setattr(compile_platform, "nvrtc_banner", lambda: "test banner")
     monkeypatch.setattr(compile_platform, "nvrtc_build", lambda _: "test")
     monkeypatch.setattr(compile_platform, "nvrtc_build_id", lambda _: "CL-test")
+    return aot_build, identity
+
+
+def test_the_builder_waits_only_for_the_compiles_it_started(tmp_path, monkeypatch):
+    """THE BREAKAGE (19 Dec 2026, one full test run): the builder asked for any finished child of its process. Another
+    child that had ended first stopped the build with "KeyError: 1594523", and whoever started that child read exit
+    0 for it whatever it had been."""
+    from woof.hex.cuda_backend.aot import ARCHITECTURES
+
+    aot_build, _ = stub_compiler(monkeypatch)
+    monkeypatch.setattr(aot_build, "compile_entry", lambda entry, arch: row(arch))
+    stranger = subprocess.Popen(["sh", "-c", "exit 7"])
+    os.waitid(os.P_PID, stranger.pid, os.WEXITED | os.WNOWAIT)     # ended, and not yet read by its owner
+    result = aot_build.build(tmp_path / "pack.json", entries=[row()], workers=2, job_dir=tmp_path / "jobs",
+                             reserve_bytes=0)
+    assert stranger.wait() == 7
+    assert result["compiled"] == len(ARCHITECTURES), result
+
+
+def test_release_build_prunes_stale_images_and_resumes_from_its_job_directory(tmp_path, monkeypatch):
+    """THE BREAKAGE: a release pack rebuilt with --base-pack kept every image of kernels the tree no longer
+    has (0.4.10's 13.0/13.2 packs: 764 stale of 2,340), and a long whole-pack compile killed part way
+    (OOM, a restart) started again from nothing.  tools/build_kernel_packs.py builds with --prune --job-dir."""
+    from woof.hex.cuda_backend.aot import ARCHITECTURES
+    from woof.hex.kernel_pack import read, write
+
+    aot_build, identity = stub_compiler(monkeypatch)
     calls = tmp_path / "calls"
     calls.mkdir()
     def compile_(entry, arch):
@@ -979,6 +1011,7 @@ def test_a_worker_stopped_mid_result_does_not_hold_the_exit():
 _POOL_OPENER = """
 import os, sys, threading, time
 from woof.hex import kernel_plan
+kernel_plan.compile_memory.available_mib = lambda: 64_000   # not this machine's free memory
 pools = []
 def setup():
     pool = kernel_plan.compiler_pool(2)
@@ -1029,7 +1062,7 @@ def test_compile_workers_end_with_the_process_that_opened_them(end):
         if end == "kill":
             opener.send_signal(signal.SIGKILL)
         opener.wait(60)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while any(_pid_running(pid) for pid in workers) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not [pid for pid in workers if _pid_running(pid)]

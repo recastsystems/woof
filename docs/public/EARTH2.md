@@ -56,6 +56,37 @@ It completed with receipt-checked acquisition reuse in 284.2 seconds at
 6,633 MiB peak device memory above baseline. These two members demonstrate
 the mixed-source workflow; they do not establish ensemble calibration.
 
+Start 3 km WOOF-ArWen runs from a WeatherNext 2 global ensemble, one member to one member:
+
+```sh
+woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 30 \
+  --member 0,1 --out wn2-fetch
+woof earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 24 \
+  --area 28,-100,38,-82 --earth2-input wn2-fetch --out wn2-arwen
+woof earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 2 --ensemble 2 \
+  --area 28,-100,38,-82 --earth2-input wn2-fetch --out wn2-arwen-ens
+```
+
+`--earth2-input` reads the completed fetch in place and runs no model. A single
+run takes member 0 of a multi-member fetch. With `--ensemble N`, WOOF-ArWen member k
+is started and bounded by member k of the fetch (noise members `n0333`,
+`n0334`, ... from the row's first seed); each member's lineage records its
+source member and generation seed, and the members get no physics or surface
+draws of their own. The fetch must hold every requested member, the cycle, the
+start source and the leads, or the job refuses before it runs. Without
+`--earth2-input`, `--ensemble N` makes its own members on the card.
+The WeatherNext 2 rows start from the IFS analysis and take land, soil, snow
+and sea-surface fields from the same-cycle ECMWF open-data analysis (skin
+temperature over water as the SST), with sea ice from the same-cycle GFS
+analysis.
+
+On one RTX PRO 6000 (96 GB) the fetch of two members to 30 hours took 101 s at
+15,546 MiB peak card memory. The 24 hour single run (584 x 390 x 49 at 3 km,
+default physics) completed in 1,088 s: preparation 150.5 s, simulation 904.0 s
+at 17,882 MiB peak card memory, while another job shared the machine's eight
+CPU cores. The two-member, two hour ensemble on the same grid completed in
+227 s at 29,718 MiB peak.
+
 Fetch the public FCN3 weights with the example below. It reads the model's
 repository from the model authority and passes `token=False` to Hugging Face.
 
@@ -85,9 +116,36 @@ with receipt-checked forcing reuse in 151.2 seconds at
 2,926 MiB peak device memory above baseline. DerivedWS needs no weights;
 the map displays wind speed in knots.
 
+## WeatherNext 2 (experimental)
+
+WeatherNext 2 is Google DeepMind's global medium-range model, run here from its Hugging Face checkpoints
+(`weathernext-community/weathernext2`, CC BY 4.0) with transformers 5.27.1 (Apache-2.0). It is a research model per
+Google DeepMind's own model card, not an official warning system; its rows are experimental and never a default.
+Initial conditions are the ECMWF IFS 0.25 degree analysis from ECMWF open data (CC BY 4.0, Google Cloud mirror), two
+frames six hours apart, read anonymously with no account or token. Open data has no sea surface temperature, so the
+row derives it from skin temperature over water, floored at 271.46 K, 271.46 K under sea ice, missing over land
+(0.26 K mean absolute difference from ERA5's SST on a December test day).
+
+Run a 10-day, 8-member global ensemble at 0.25 degree:
+
+```sh
+woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 \
+  --member 0,1,2,3,4,5,6,7 --out wn2-ensemble
+```
+
+Each member and 6-hour lead is one NetCDF file (`earth2-weathernext2-<cycle>-m<member>-f<lead>.nc`) in the vocabulary
+every Earth-2 row writes, carrying `earth2_member` and `earth2_generation_seed`. Member k uses seed 333 + k and the
+row runs torch's deterministic algorithms, so a member run alone repeats bitwise. Measured on one RTX PRO 6000 (96 GB)
+in the row's float32 with the Hub kernels: 1.7 to 2.3 minutes of inference per member for its 40 steps and a card peak
+of 15,666 MiB; the command above took 23 minutes there end to end and wrote 110 GB. The row refuses a card with less
+than 16 GiB free before any download, so the 0.25 degree rows need a 24 GB card or larger.
+
+`weathernext2-model2`, `-model3` and `-model4` are the other three published training runs at the same size;
+`weathernext2-mini` is the 1 degree model and needs 4 GiB.
+
 <!-- earth2-models:begin -->
 Generated from `woof/authorities/earth2-models.v1.json`.
-Authority SHA-256: `774e56548edd6cff296d707d590380102508312a9a8385feb9e551a950ef81ee`.
+Authority SHA-256: `e5ec16f00c0b3a66babeaa2e3c847b0b244a5366887f4012edaeea7194df3e60`.
 
 These are authority declarations, not a list of measured forecasts.
 Gated rows declared here: none.
@@ -126,8 +184,13 @@ Account-required rows declared here: none.
 | stormcast | StormCast | 1 | Apache-2.0 | See declared licence | No account declared | earth2-stormcast-hrrr-netcdf-v1 | Capacity floor not declared |
 | stormcast-conus | StormCastCONUS | 1 | OpenMDW-1.1 | See declared licence | No account declared | earth2-stormcast-conus-hrrr-netcdf-v1 | Capacity floor not declared |
 | ucast | UCast | 12 | Apache-2.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | Capacity floor not declared |
-| weathernext2 | WeatherNext2Cyclones | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | Capacity floor not declared |
-| weathernext2-mini | WeatherNext2CyclonesMini | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | Capacity floor not declared |
+| weathernext-cyclones | WeatherNext2Cyclones | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | Capacity floor not declared |
+| weathernext-cyclones-mini | WeatherNext2CyclonesMini | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | Capacity floor not declared |
+| weathernext2 | WeatherNext 2 | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | 16.0 GiB free; WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). |
+| weathernext2-mini | WeatherNext 2 Mini | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | 4.0 GiB free; WeatherNext 2 Mini (1 degree) needs 4 GiB of free GPU memory in float32 with the Hub kernels, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, woof fetch --source earth2 --model weathernext2-mini --cycle 2026-12-08T00 --hours 6 --member 0 through the managed Earth-2 environment: card memory peak 3,370 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 2.385 GiB, max_memory_reserved 2.598 GiB (earth2-run.json); 4 GiB is that peak rounded up. On an RTX 5070 Ti 16 GB, 2 members to 24 h, torch peaked at 2.425 GiB allocated. |
+| weathernext2-model2 | WeatherNext 2 (training run 2) | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | 16.0 GiB free; WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2. |
+| weathernext2-model3 | WeatherNext 2 (training run 3) | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | 16.0 GiB free; WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2. |
+| weathernext2-model4 | WeatherNext 2 (training run 4) | 6 | CC BY 4.0 | See declared licence | No account declared | earth2-pl13-q-netcdf-v1 | 16.0 GiB free; WeatherNext 2 at 0.25 degree needs 16 GiB of free GPU memory (a 24 GB card or larger; a 16 GB card has less than 16 GiB free) in the row's float32 with the Hub kernels and deterministic algorithms, on the pinned stack (transformers 5.27.1, torch 2.14.1 cu13, Hub kernels activation 6064191d and weathernext2-banded-attention 5fb41c8e). Measured on an RTX PRO 6000 96 GB, 2026-12-18, woof fetch --source earth2 --model weathernext2 --cycle 2026-12-08T00 --hours 240 --member 0,1,2,3,4,5,6,7 (batch 1 per member): card memory peak 15,666 MiB (process-tree nvidia-smi sampler), torch max_memory_allocated 13.795 GiB, max_memory_reserved 14.605 GiB (earth2-run.json); 16 GiB is that peak rounded up. Deterministic algorithms leave the peak unchanged (15,568 against 15,566 MiB for one synthetic state). Without the Hub kernels one step peaks at 83,764 MiB (44.8 GiB allocated); in bfloat16 with them at 11,760 MiB (not the row's dtype). This checkpoint has the weathernext2 architecture and file sizes; the floor was measured on weathernext2. |
 | windgust | Wind Gust AFNO | 1 | NVIDIA Community Model License | Explicit --accept-licence required | Not declared | Not declared | Capacity floor not declared |
 <!-- earth2-models:end -->
 

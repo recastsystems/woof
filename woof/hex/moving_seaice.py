@@ -11,8 +11,8 @@ from woof.ocean.seaice import COLD_SEEDED
 
 # The engine's own list of the carriers it creates together, read rather than copied. THE BREAKAGE THIS FIXES: a copy here
 # went stale when woof's sea ice gained ice_ocean_owed and ice_ocean_coupled, so a member holding polar ice stopped at its
-# first move, "unknown lazy physics carrier: fields/ice_ocean_coupled" (run_84cabe12ce57b858), and with the flag dropped at
-# the move its next segment stopped with KeyError 'ice_ocean_coupled' (run_3218e3dc972bb517).
+# first move, "unknown lazy physics carrier: fields/ice_ocean_coupled" (the recorded run), and with the flag dropped at
+# the move its next segment stopped with KeyError 'ice_ocean_coupled' (the recorded run).
 SEAICE_FIELDS = frozenset('fields/' + name for name in COLD_SEEDED)
 
 
@@ -67,6 +67,36 @@ def prepare_restart_ice(seam, arrays):
             fields[name] = cp.zeros_like(fields['tsk'])
 
 
+def runs_gfs_v17(payload):
+    """True when the old member ran gfs_v17: its classes carry the GFS host's own state."""
+    return any(((b.get('seam') or {}).get('scalars') or {}).get('gfs_v17_host') is not None
+               for b in payload['backends'])
+
+
+def drop_seed_without_ice_area(old, source_area):
+    """gfs_v17: this model's volume and snow in a column the run holds no ice in are not carried.
+
+    Under gfs_v17 no scheme reads this model's stores: the GFS host steps its own sea ice, and ``xice`` is that
+    host's concentration (woof's ``_GFS_SURFACE_PUBLISH``, the k-icec fix of hex 0.7.5). The stores keep the cold
+    seed :func:`woof.ocean.seaice.initialize` made from the init's xice before that publish (volume = init xice x
+    the seed thickness). Where the init called a column ice and the GFS start calls it open water, the column holds
+    seed volume and no ice area; it is no ice of the run, so it is dropped here, before the area and the volume are
+    carried together. Columns with ice area are untouched. Returns the dropped columns and inventories.
+
+    THE BREAKAGE THIS PREVENTS (18 Dec 2026: gfs_v17, 15 km region in a 60 km globe, GFS 3 Dec 2026 00Z, path 37N
+    102W to 40N 88W, the opt-in WOOF_HEX_GFS_V17_MOVING=1): the first move (1800 s) stopped with "carried ice
+    volume has no carried ice area". The old member held 0.03-0.32 m of seed volume, xice 0, in 426 class columns
+    (259 cells), where the init's xice was 0.03-0.32 and the GFS start's fice and slmsk were 0 (open water)."""
+    none = old['fields/xice'] <= 0
+    stale = none & ((old['fields/ice_volume'] > 0) | (old['fields/ice_snow_mass'] > 0))
+    dropped = {}
+    for key in ('fields/ice_volume', 'fields/ice_snow_mass'):
+        value = old[key]
+        dropped[key] = float(np.sum(np.where(none, value, 0).astype(float) * source_area))
+        old[key] = np.where(none, value.dtype.type(0), value)
+    return dict(columns=int(np.count_nonzero(stale)), inventories=dropped)
+
+
 def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
     """Carry native ice inventories only to wet cells of the new geography.
 
@@ -82,6 +112,8 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
         return gather_owner_columns([b['seam']['arrays'][key] for b in payload['backends']],
                                     payload['layouts'], len(weights.source_area))[0]
     old = {key: gather(key) for key in SEAICE_FIELDS | {'fields/xice'}}
+    gfs_v17_dropped = (drop_seed_without_ice_area(old, weights.source_area)
+                       if runs_gfs_v17(payload) else None)
     source_wet = (gather('fields/landmask').reshape(-1) < .5) & (
         gather('fields/lakemask').reshape(-1) < .5)
     target_wet = np.asarray(target_landmask).reshape(-1) < .5
@@ -154,5 +186,6 @@ def remap_ocean_ice(payload, weights, target_mesh, target_landmask):
         concentration_capped_cells=int(np.count_nonzero(concentration_raw > 1)),
         concentration_raw_max=float(concentration_raw.max()), inventories=inventory,
         target_land_ice_cells=int(np.count_nonzero(volume[..., ~target_wet])),
-        area_units='same as atmospheric physical overlap', snow_density_kg_m3=330.)
+        area_units='same as atmospheric physical overlap', snow_density_kg_m3=330.,
+        gfs_v17_seed_without_ice_area=gfs_v17_dropped)
     return mapped, receipt

@@ -185,6 +185,12 @@ def run_member(*, base_config, member_dir, index: int, seed: int,
     # [simulated_radar] is refused by name instead of silently not written.
     from woof.experiment import refuse_unrouted_simulated_radar
     refuse_unrouted_simulated_radar(exp, "ensemble member (frozen single-domain loop)")
+    if restart is None:
+        # The frozen loop has no digital-filter call; a fresh member leg
+        # with dfi_opt is refused by name (a resume continues a trajectory
+        # some other route filtered).
+        from woof.dfi_control import refuse_unfiltered_route
+        refuse_unfiltered_route(exp, "ensemble member (frozen single-domain loop)")
     if len(exp.domains) != 1:
         raise ValueError(
             f"{base_config} declares {len(exp.domains)} domains; the "

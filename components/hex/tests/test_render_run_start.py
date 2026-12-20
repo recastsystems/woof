@@ -69,6 +69,39 @@ def test_a_given_start_wins_and_several_frames_still_refuse_two_starts(tmp_path)
         render_door.door_run_start(frames, None)
 
 
+def test_one_frame_with_no_start_takes_its_run_receipt(tmp_path):
+    """woof hex 0.7.8, 17 Dec 2026: an ArWen-route frame (cuda-history, no config_start_time) of a 60 km gfs_v17 run
+    from 12Z was rendered "Init 12/16 13Z | F000 | Valid 12/16 13Z"; its run's receipt beside it named 12Z."""
+    import json
+    frame = _history(tmp_path, "2026-12-16_13.00.00", None)
+    frame = frame.rename(tmp_path / "cuda-history.2026-12-16_13.00.00.nc")
+    (tmp_path / "cuda-v841-forecast-receipt.json").write_text(
+        json.dumps({"schedule": {"start_time": "2026-12-16_12:00:00", "steps": 10}}), encoding="utf-8")
+    assert render_door.door_run_start([frame], None) == "2026-12-16_12:00:00"
+
+
+def test_several_frames_with_no_start_take_their_run_receipt(tmp_path):
+    import json
+    frames = [_history(tmp_path, f"2026-12-16_1{h}.00.00", None) for h in (2, 3, 4)]
+    (tmp_path / "forecast-receipt.json").write_text(
+        json.dumps({"schedule": {"start_time": "2026-12-16T12:00:00"}}), encoding="utf-8")
+    assert render_door.histories_run_start(frames) == "2026-12-16_12:00:00"
+    assert render_door.door_run_start(frames, None) == "2026-12-16_12:00:00"
+
+
+def test_a_frame_start_wins_over_the_receipt_and_frames_of_two_folders_take_none(tmp_path):
+    import json
+    (tmp_path / "cuda-v841-forecast-receipt.json").write_text(
+        json.dumps({"schedule": {"start_time": "2026-12-16_00:00:00"}}), encoding="utf-8")
+    frame = _history(tmp_path, "2026-12-16_13.00.00", "2026-12-16_12:00:00")
+    assert render_door.door_run_start([frame], None) == "2026-12-16_12:00:00"
+    other = tmp_path / "other"
+    other.mkdir()
+    frames = [_history(tmp_path, "2026-12-16_14.00.00", None), _history(other, "2026-12-16_15.00.00", None)]
+    with pytest.raises(render_door.RenderDoorError, match="--simulation-start"):
+        render_door.histories_run_start(frames)
+
+
 def test_the_door_asks_door_run_start():
     source = Path(render_door.__file__).read_text(encoding="utf-8")
     assert "args.simulation_start = door_run_start(histories, None)" in source

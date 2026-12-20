@@ -37,7 +37,8 @@ def rotate_grid(source, output, *, start, end, file_id=None):
     rotation = rotation_between(start, end)
     shutil.copyfile(source, output)
     changed=[]
-    with Dataset(output, 'r+') as ds:
+    from .netcdf_lock import NETCDF
+    with NETCDF, Dataset(output, 'r+') as ds:
         old_normal = None
         if 'angleEdge' in ds.variables:
             lat, lon = np.asarray(ds['latEdge'][:]), np.asarray(ds['lonEdge'][:])

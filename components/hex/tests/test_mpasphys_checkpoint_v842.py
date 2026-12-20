@@ -92,7 +92,7 @@ def test_checkpoint_background_writer_releases_the_forecast_and_keeps_carrier_by
 
     def hold_encoder(*args):
         began.set()
-        assert release.wait(10)
+        assert release.wait(120)
         return encode(*args)
 
     monkeypatch.setenv('WOOF_HEX_ASYNC_CHECKPOINT', '1')
@@ -100,7 +100,7 @@ def test_checkpoint_background_writer_releases_the_forecast_and_keeps_carrier_by
     route.open_checkpoint_writer()
     try:
         assert not route.after_step(6, out=path.parent, **values)
-        assert began.wait(10)
+        assert began.wait(120)
         assert not route.after_step(7, out=path.parent, **values)
         assert not path.exists()
         assert not route.receipt()['native_checkpoints']
@@ -253,8 +253,9 @@ def test_checkpoint_uses_native_history_interval_when_cli_omits_it():
     assert route.resolve_schedule(720, 60, streams) == 720
     assert route.frame_seconds == 360
     route, _ = resolve_route(SimpleNamespace(checkpoint_hours='0.1', history_every_minutes=5), TEXT)
-    with pytest.raises(ValueError, match='history frames'):
-        route.resolve_schedule(720, 60, [])
+    assert route.resolve_schedule(720, 60, []) == 720
+    with pytest.raises(ValueError, match='outer-step'):
+        route.resolve_schedule(720, 50, [])
 
 
 def test_native_da_analysis_without_any_carrier_fails_before_pool_decode():

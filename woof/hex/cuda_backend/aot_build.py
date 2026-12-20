@@ -326,8 +326,8 @@ def toolkit_includes():
     layout or without CuPy, so the recorded layout stands.
     """
     try:
-        from cupy._core import core
-        assembled = core.assemble_cupy_compiler_options(())
+        from .cupy_compat import cupy_include_options
+        assembled = cupy_include_options()  # CuPy 14.3 adds them outside assemble_cupy_compiler_options
     except Exception:
         return None
     portable = portable_options([option for option in assembled if str(option).startswith("-I")])
@@ -509,7 +509,7 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     # compiled it on one core beside its set-up, 7.3 s of a 1 h forecast's 61 s on a fresh install.
     from woof.hex.mpasphys.rrfs import ruc_lsm_8c9f1a8 as ruc
     for context in ((), ("-DRUC_ICE_ENTRY_CONTEXT",)):
-        rows.append({**recipe({"source": ruc.shared_math_source() + ruc.CUDA_SOURCE,
+        rows.append({**recipe({"source": ruc.shared_math_source() + ruc.forecast_source(numerics),
                                "options": [*_hex_numerics.options(ruc.CUDA_OPTIONS, keep_ftz=True, numerics=numerics),
                                            *context],
                                "cache_in_memory": True,
@@ -529,7 +529,7 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
                                    "cache_in_memory": True,
                                    "route": "direct-nvrtc", "filename": "kim_gwdo_2026.cu"}),
                          "physics_family": "kim_gwdo"})
-        for corrections in ((), ("WB3",)):
+        for corrections in ((), ("WB3",), ("WB1", "WB3")):
             source = thompson.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
                                           max_levels=levels, corrections=corrections, workspace=True, numerics=numerics)
             rows.append({**recipe({"source": source,
@@ -550,12 +550,13 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
         # THE BREAKAGE THIS ENDS: absent here, every pack missed the default's microphysics
         # (direct lookup module_missing at 55 and 59 levels, both numerics, every arch, while mp_thompson
         # hit), so a fresh box compiled the whole Thompson column on one core at the first microphysics step.
-        source = thompson_aero.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
-                                           max_levels=levels, workspace=True, numerics=numerics)
-        rows.append({**recipe({"source": source,
-                               "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=numerics)),
-                               "route": "direct-nvrtc", "filename": "kern.cu"}),
-                     "physics_family": "thompson_aero_workspace"})
+        for corrections in ((), ("WB1", "WB3")):
+            source = thompson_aero.cuda_source(device_math_source=resources.thompson_maths(resources._vendored_maths()),
+                                               max_levels=levels, corrections=corrections, workspace=True, numerics=numerics)
+            rows.append({**recipe({"source": source,
+                                   "options": list(_hex_numerics.options(thompson.COMPILE_OPTIONS, numerics=numerics)),
+                                   "route": "direct-nvrtc", "filename": "kern.cu"}),
+                         "physics_family": "thompson_aero_workspace"})
     from woof.hex.mpasphys import wsm6_v842 as wsm6
     from woof.hex.mpasphys.rrfs import wsm6 as rrfs_wsm6
     from woof.hex.rkind_libm import wsm6_device_math_header
@@ -1010,10 +1011,11 @@ def _compile_jobs(jobs, *, workers, identity, job_dir, reserve_bytes):
     large_at_once = int(os.environ.get("WOOF_HEX_AOT_LARGE_AT_ONCE") or 6)
     ledger = _Ledger(os.environ.get("WOOF_HEX_AOT_LEDGER"))
     while pending or running:
-        while running:
-            pid, status, usage = os.wait4(-1, os.WNOHANG)
-            if pid == 0:
-                break
+        for pid in list(running):
+            # Only the compiles started here: any other child of this process is its starter's to wait for.
+            ended, status, usage = os.wait4(pid, os.WNOHANG)
+            if ended == 0:
+                continue
             index, estimate, started = running.pop(pid)
             row, arch = jobs[index]
             module = selection(row)

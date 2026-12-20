@@ -1,5 +1,7 @@
 # SMS-3DTKE (`km_opt=5`)
 
+Experimental, opt-in and off by default.
+
 SMS-3DTKE is WRF 4.6.1's scale-adaptive, three-dimensional turbulence
 closure. It evolves turbulent kinetic energy (TKE), computes horizontal
 and vertical mixing, and solves vertical transport implicitly. The closure

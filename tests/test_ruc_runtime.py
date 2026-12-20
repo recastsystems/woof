@@ -127,7 +127,7 @@ def _build(*, nx: int = 8, ny: int = 6, nz: int = 40, vegtyp: int = _GRASSLAND,
            mp_physics: int = 6, sf_sfclay_physics: int = 1,
            bl_pbl_physics: int = 1, nzs: int = _NSOIL,
            ruc_soilprop: str = "wrf_45", ruc_snow: str = "wrf_45",
-           fractional_seaice: int = 0):
+           fractional_seaice: int = 0, ruc_snow_closure: bool = False):
     """One RUC forecast configuration.
 
     ``nzs`` defaults to :data:`_NSOIL`, which is what keeps every caller in
@@ -155,7 +155,8 @@ def _build(*, nx: int = 8, ny: int = 6, nz: int = 40, vegtyp: int = _GRASSLAND,
                     bl_pbl_physics=bl_pbl_physics, bldt=0.0,
                     ra_physics=ra_physics, radt_minutes=radt_minutes,
                     ruc_soilprop=ruc_soilprop, ruc_snow=ruc_snow,
-                    fractional_seaice=fractional_seaice)
+                    fractional_seaice=fractional_seaice,
+                    ruc_snow_closure=ruc_snow_closure)
 
     def theta(z):
         z = np.asarray(z, np.float64)
@@ -1007,6 +1008,62 @@ def test_the_snow_mass_budget_closes_and_a_cold_pack_persists():
     assert float(cp.asnumpy(driver.fields["rhosnf"]).max()) == -1000.0
 
 
+@requires_gpu
+def test_the_snow_closure_holds_a_snow_skin_at_melting_and_closes_mass():
+    """The opt-in RUC snow energy closure (``ruc_snow_closure``).
+
+    A 30 mm / 0.15 m pack handed a 303 K skin over 295..303 K soil, under
+    the operational wrf_45 snow scheme.  The WRF transcription (the default)
+    leaves the skin of snow-covered cells above 0 C: the thin-snow blend and
+    the mosaic put soil heat into the skin, as operational HRRR's own output
+    shows on real snow.  The closure solves snow and soil together and holds
+    the skin of every cell that still carries snow at the melting point or
+    below, and its binary64 SWE closes the pack's budget.  The default arm
+    is asserted too, so this test fails if the switch stops switching.
+    """
+    from woof.core.dycore import step
+
+    def run(closure):
+        state, cfg, driver = _build(nx=6, ny=4, nz=20, snow_mm=30.0,
+                                    snow_depth_m=0.15, soil_moisture=0.30,
+                                    ruc_snow="wrf_45",
+                                    ruc_snow_closure=closure)
+        swe0 = float(_land(cp.asnumpy(driver.fields["snow"]), cfg).mean())
+        for _ in range(12):
+            step(state, cfg)
+        out = {name: _land(cp.asnumpy(driver.fields[name]), cfg)
+               for name in ("snow", "tsk", "acsnom", "sfcevp")
+               if name in driver.fields}
+        if "ruc_swe_lo" in driver.fields:
+            out["lo"] = _land(cp.asnumpy(driver.fields["ruc_swe_lo"]), cfg)
+        return swe0, out
+
+    swe0, off = run(False)
+    snow = off["snow"] > 0.0
+    assert snow.any()
+    assert "lo" not in off
+    print("closure off: snow cells", int(snow.sum()), "max skin on snow",
+          float(off["tsk"][snow].max()))
+    assert float(off["tsk"][snow].max()) > 273.15, (
+        "the WRF transcription's skin over this thin pack is above 0 C; "
+        f"it read {off['tsk'][snow].max()} K, so the default arm changed")
+
+    swe0, on = run(True)
+    assert np.isfinite(on["tsk"]).all() and np.isfinite(on["snow"]).all()
+    snow = on["snow"] > 0.0
+    budget = float((on["snow"] + on["lo"] + on["acsnom"]
+                    + on["sfcevp"]).mean()) - swe0
+    print("closure on: snow cells", int(snow.sum()), "max skin on snow",
+          float(on["tsk"][snow].max()) if snow.any() else None,
+          "mean swe", float(on["snow"].mean()), "budget residual", budget)
+    assert snow.any(), "the closure melted the whole pack in 144 s"
+    assert float(on["tsk"][snow].max()) <= 273.15 + 1e-3, (
+        f"a snow cell's skin reached {on['tsk'][snow].max()} K under the "
+        "closure")
+    assert abs(budget) < 0.01, (
+        f"closure snow budget residual {budget} mm of {swe0} mm")
+
+
 # ---------------------------------------------------------------------------
 # the two open leads
 # ---------------------------------------------------------------------------
@@ -1231,6 +1288,39 @@ def test_a_ruc_restart_round_trips_and_reproduces_the_next_step(tmp_path):
         np.testing.assert_array_equal(
             cp.asnumpy(getattr(fresh_state, name)),
             cp.asnumpy(getattr(state, name)), err_msg=f"after/{name}")
+
+
+@requires_gpu
+def test_the_snow_closures_swe_remainder_is_checkpointed(tmp_path):
+    """``ruc_swe_lo`` is the snow mass binary32 SNOW cannot hold.  A restart
+    that dropped it would lose that mass at every resume and leave the
+    uninterrupted run's trajectory.  It is an ordinary binary32 surface
+    field: as binary64 the forecast's GPU health gate refused the run."""
+    from woof.core.dycore import step
+    from woof.io.restart import restore_restart, write_restart
+
+    snow = dict(nx=6, ny=4, nz=20, snow_mm=30.0, snow_depth_m=0.15,
+                soil_moisture=0.30, ruc_snow="wrf_45", ruc_snow_closure=True)
+    state, cfg, driver = _build(**snow)
+    for _ in range(6):
+        step(state, cfg)
+    from woof.core.health import gpu_integer_policy
+    assert gpu_integer_policy("surface.ruc_swe_lo",
+                              driver.fields["ruc_swe_lo"].dtype) == 0
+    assert bool(cp.any(driver.fields["ruc_swe_lo"] != 0))
+    path = tmp_path / "closure.npz"
+    write_restart(path, state, cfg)
+    fresh_state, fresh_cfg, fresh_driver = _build(**snow)
+    restore_restart(path, fresh_state, fresh_cfg)
+    names = (*_CARRIED, "ruc_swe_lo")
+    for after in ("restored", "stepped"):
+        for name in names:
+            got, want = fresh_driver.fields[name], driver.fields[name]
+            assert got.dtype == want.dtype, name
+            np.testing.assert_array_equal(
+                cp.asnumpy(got), cp.asnumpy(want), err_msg=f"{after}/{name}")
+        step(state, cfg)
+        step(fresh_state, fresh_cfg)
 
 
 #: Every array the round trip compares, so a perturbation is scored against

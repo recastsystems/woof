@@ -10,10 +10,26 @@ use std::{collections::BTreeMap, path::Path};
 pub struct ProductRow {
     #[serde(default)]
     pub levels: Vec<f64>,
+    /// Whose classes the edges are ("EFFIS classes"): written in the subtitle, so nobody takes them for another
+    /// agency's.
+    #[serde(default)]
+    pub class_standard: Option<String>,
+    /// A name per class, lowest first: on the bar beside its edges where every name fits.
+    #[serde(default)]
+    pub class_names: Vec<String>,
+    /// The quantity means nothing over open water: left blank there when the file carries a land mask.
+    #[serde(default)]
+    pub land_only: bool,
+    /// Title the map with the product first, then the file's `source`.
+    #[serde(default)]
+    pub title_first: bool,
     pub names: Vec<String>,
     pub standard_names: Vec<String>,
     pub product: String,
     pub title: String,
+    /// Prefix the table title with the selected record's accumulation duration when known.
+    #[serde(default)]
+    pub accumulation: bool,
     pub recipe: Option<String>,
     pub default_units: String,
     pub display_units: String,
@@ -58,7 +74,35 @@ impl CfScale {
     }
 }
 
+/// The colours of `classes` classes that bring none of their own: the nine-step blue to red ladder, as it is for nine
+/// classes and sampled evenly end to end for any other number.
+fn class_colors(classes: usize) -> Vec<Color> {
+    const LADDER: [[u8; 3]; 9] = [[49,54,149],[69,117,180],[116,173,209],[171,217,233],
+        [224,243,248],[254,224,144],[253,174,97],[244,109,67],[165,0,38]];
+    let last = LADDER.len() - 1;
+    (0..classes).map(|class| {
+        let place = if classes == 1 { last as f64 / 2.0 } else { (class * last) as f64 / (classes - 1) as f64 };
+        let (low, part) = ((place.floor() as usize).min(last - 1), place);
+        let part = part - low as f64;
+        let mix = |k: usize| (f64::from(LADDER[low][k]) * (1.0 - part) + f64::from(LADDER[low + 1][k]) * part).round() as u8;
+        Color::rgba(mix(0), mix(1), mix(2), 255)
+    }).collect()
+}
+
 impl ProductRow {
+    pub(crate) fn label_window(&mut self, seconds: Option<u32>) {
+        if self.accumulation && let Some(s) = seconds.filter(|&s| s > 0) {
+            let duration = if s % 3600 == 0 {
+                format!("{} h", s / 3600)
+            } else if s % 60 == 0 {
+                format!("{} min", s / 60)
+            } else {
+                format!("{s} s")
+            };
+            self.title = format!("{duration} {}", self.title.to_ascii_lowercase());
+        }
+    }
+
     pub fn factor(&self, units: &str) -> Result<f64, String> {
         self.unit_factors.get(units).copied().ok_or_else(|| {
             format!(
@@ -77,6 +121,45 @@ impl ProductRow {
                 .is_some()
     }
 
+    /// Whether the row names its own class edges (`levels`, or a `scale` with its own colours).
+    ///
+    /// Such a row is drawn in those classes: one colour per class on the map, the same colours in equal bands on the
+    /// bar, a label at every edge. Breakage this prevents: drawn as a smooth ramp, colour followed the value's place
+    /// between the first and the last edge, and the edges between them did nothing. A Duff Moisture Code of 40, the
+    /// third of six classes, was painted in the blue of the first.
+    pub fn names_its_classes(&self) -> bool {
+        self.scale.is_some() || !self.levels.is_empty()
+    }
+
+    /// The classes this row's edges make.
+    fn class_count(&self) -> usize {
+        self.scale.as_ref().map_or(&self.levels, |scale| &scale.levels).len().saturating_sub(1)
+    }
+
+    /// Give the renderer the row's class names. A list that does not name every class is refused.
+    pub fn name_classes(&self) -> Result<(), String> {
+        if !self.class_names.is_empty() && self.class_names.len() != self.class_count() {
+            return Err(format!("CF row {:?}: {} class_names for {} classes",
+                self.product, self.class_names.len(), self.class_count()));
+        }
+        rustwx_render::name_bands(&self.product, &self.class_names);
+        Ok(())
+    }
+
+    /// Put a value that is exactly an edge in the class above it, where the bar's own rule puts it.
+    ///
+    /// The plane is FP32 and the edges FP64. 15.7 reads back as 15.69999981, under the edge it was meant to be, and the
+    /// point was painted in the class below. Such a value is raised by one FP32 step; every other value is untouched.
+    pub fn settle_on_edges(&self, values: &mut [f32]) {
+        let edges = self.scale.as_ref().map_or(&self.levels, |scale| &scale.levels);
+        values.par_iter_mut().for_each(|value| {
+            let above = edges.partition_point(|edge| *edge <= f64::from(*value));
+            if edges.get(above).is_some_and(|edge| *edge as f32 == *value) {
+                *value = value.next_up();
+            }
+        });
+    }
+
     pub fn scale(&self) -> Result<ColorScale, String> {
         self.scale_for_values(&[])
     }
@@ -84,15 +167,14 @@ impl ProductRow {
     pub fn scale_for_values(&self, values: &[f32]) -> Result<ColorScale, String> {
         if let Some(scale) = &self.scale { return scale.color_scale(); }
         if !self.levels.is_empty() {
-            if self.levels.len() != 10 || self.levels.iter().any(|v| !v.is_finite())
+            if self.levels.len() < 2 || self.levels.iter().any(|v| !v.is_finite())
                 || self.levels.windows(2).any(|p| p[0] >= p[1]) {
-                return Err("CF custom levels need ten increasing finite edges".into());
+                return Err(format!(
+                    "CF row {:?}: levels need two or more increasing finite edges", self.product));
             }
-            let colors = [[49,54,149],[69,117,180],[116,173,209],[171,217,233],
-                [224,243,248],[254,224,144],[253,174,97],[244,109,67],[165,0,38]];
             return Ok(ColorScale::Discrete(rustwx_render::DiscreteColorScale {
                 levels: self.levels.clone(),
-                colors: colors.iter().map(|c| rustwx_render::Color::rgba(c[0],c[1],c[2],255)).collect(),
+                colors: class_colors(self.levels.len() - 1),
                 extend: rustwx_render::ExtendMode::Both, mask_below: None,
             }));
         }
@@ -188,6 +270,44 @@ pub fn moment(value: &str) -> Result<DateTime<Utc>, String> {
     }
     Err(format!("invalid UTC time {value:?}"))
 }
+fn unit_seconds(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "seconds" | "second" | "s" => 1.0,
+        "minutes" | "minute" | "min" => 60.0,
+        "hours" | "hour" | "h" | "hr" | "hrs" => 3600.0,
+        "days" | "day" | "d" => 86400.0,
+        "milliseconds" => 0.001,
+        "microseconds" => 0.000001,
+        _ => return None,
+    })
+}
+
+fn duration_seconds(seconds: f64) -> Option<u32> {
+    let rounded = seconds.round();
+    (rounded >= 1. && rounded <= u32::MAX as f64).then_some(rounded as u32)
+}
+
+// A time coordinate's origin and the sampling interval in cell_methods need not
+// be the start or the duration of a total. Only use an explicit duration.
+fn named_duration(name: &str) -> Option<u32> {
+    let name = name.to_ascii_lowercase();
+    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|word| !word.is_empty());
+    let mut duration = None;
+    while let Some(word) = words.next() {
+        let index = word.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(word.len());
+        let (number, suffix) = word.split_at(index);
+        let Ok(value) = number.parse::<f64>() else { continue };
+        // Ignore ambiguous labels such as "6-24 hour" and "1 day 6 hours".
+        if duration.is_some() {
+            return None;
+        }
+        let unit = if suffix.is_empty() { words.next()? } else { suffix };
+        duration = Some(duration_seconds(value * unit_seconds(unit)?)?);
+    }
+    duration
+}
+
 fn cf_times(file: &File, var: &Variable) -> Result<Vec<DateTime<Utc>>, String> {
     let calendar = text(var, "calendar");
     if !["", "standard", "gregorian", "proleptic_gregorian"].contains(&calendar.as_str()) {
@@ -199,15 +319,8 @@ fn cf_times(file: &File, var: &Variable) -> Result<Vec<DateTime<Utc>>, String> {
     let (unit, origin) = units
         .split_once(" since ")
         .ok_or("CF time requires '<unit> since <origin>'")?;
-    let seconds = match unit {
-        "seconds" | "second" | "s" => 1.0,
-        "minutes" | "minute" => 60.0,
-        "hours" | "hour" | "h" => 3600.0,
-        "days" | "day" | "d" => 86400.0,
-        "milliseconds" => 0.001,
-        "microseconds" => 0.000001,
-        _ => return Err(format!("unsupported CF time unit {unit}")),
-    };
+    let seconds = unit_seconds(unit)
+        .ok_or_else(|| format!("unsupported CF time unit {unit}"))?;
     let origin = moment(origin)?;
     file.read_f64(var.name())
         .map_err(|e| e.to_string())?
@@ -244,7 +357,7 @@ pub struct CfGrid {
     pub lon: Vec<f32>,
     pub valid: DateTime<Utc>,
     pub source: String,
-    time_dim: String,
+    time_var: Variable,
     time_index: usize,
     spatial_dims: [String; 2],
     /// Source index after row seam rotation. Applied to every plane.
@@ -370,7 +483,7 @@ impl CfGrid {
             lon,
             valid: stamp,
             source,
-            time_dim: timevar.dimensions()[0].name().into(),
+            time_var: timevar,
             time_index: ti,
             spatial_dims,
             order,
@@ -400,12 +513,51 @@ impl CfGrid {
                 }
             });
     }
+    fn accumulation_seconds(&self, var: &Variable) -> Option<u32> {
+        let time = &self.time_var;
+        let bounds = text(time, "bounds");
+        let time_dim = time.dimensions()[0].name();
+        if !bounds.is_empty() && var.dimensions().iter().any(|d| d.name() == time_dim) {
+            let edges = self.file.variable(&bounds)?;
+            let [axis, pair] = edges.dimensions() else { return None };
+            if axis.name() != time_dim || pair.len() != 2 {
+                return None;
+            }
+            let selection = NcSliceInfo { selections: vec![
+                NcSliceInfoElem::Index(self.time_index as u64),
+                NcSliceInfoElem::Slice { start: 0, end: 2, step: 1 },
+            ] };
+            let data = self.file.read_array_f64_slice(&bounds, &selection).ok()?;
+            let [lo, hi] = data.values() else { return None };
+            if ["_FillValue", "missing_value"].iter()
+                .filter_map(|key| edges.attribute(key).and_then(|a| a.as_f64()))
+                .any(|v| v == *lo || v == *hi)
+            {
+                return None;
+            }
+            // Bounds inherit the coordinate's units. A packed offset cancels in the difference.
+            let units = text(time, "units");
+            let scale = edges.attribute("scale_factor").and_then(|a| a.as_f64()).unwrap_or(1.);
+            let seconds = unit_seconds(units.split_once(" since ")?.0)?;
+            return duration_seconds(((hi - lo) * scale).abs() * seconds);
+        }
+        for (key, scale) in [("accumulation_seconds", 1.), ("accumulation_hours", 3600.)] {
+            if let Some(attr) = var.attribute(key) {
+                return duration_seconds(attr.as_f64()? * scale);
+            }
+        }
+        named_duration(&text(var, "long_name"))
+    }
+
     pub fn field(&self, name: &str, rows: &[ProductRow]) -> Result<(Vec<f32>, ProductRow), String> {
         let var = self
             .file
             .variable(name)
             .ok_or_else(|| format!("no CF variable {name}"))?;
-        let row = resolve(rows, name, &text(&var, "standard_name"))?.clone();
+        let mut row = resolve(rows, name, &text(&var, "standard_name"))?.clone();
+        if row.accumulation {
+            row.label_window(self.accumulation_seconds(&var));
+        }
         let units = text(&var, "units");
         let factor = row.factor(if units.is_empty() {
             &row.default_units
@@ -425,7 +577,7 @@ impl CfGrid {
         for (i, dimension) in var.dimensions().iter().enumerate() {
             let selection = if i >= spatial_start {
                 NcSliceInfoElem::Slice { start: 0, end: u64::MAX, step: 1 }
-            } else if dimension.name() == self.time_dim {
+            } else if dimension.name() == self.time_var.dimensions()[0].name() {
                 NcSliceInfoElem::Index(self.time_index as u64)
             } else if dimension.len() == 1 {
                 // Extra producer axes are unambiguous only when singleton.
@@ -474,6 +626,34 @@ impl CfGrid {
             })
             .collect();
         Ok((values, row))
+    }
+}
+
+impl CfGrid {
+    /// Blank a `land_only` row over water, by the file's own land mask: `land_binary_mask` or `land_area_fraction`, or
+    /// a variable named as the models name theirs. Under half land is water. Says in one line when there is no mask.
+    /// Returns whether any point was blanked.
+    pub fn blank_water(&self, row: &ProductRow, values: &mut [f32]) -> Result<bool, String> {
+        if !row.land_only {
+            return Ok(false);
+        }
+        let vars = self.file.variables().map_err(|e| e.to_string())?;
+        let mask = vars.iter()
+            .find(|v| ["land_binary_mask", "land_area_fraction"].contains(&text(v, "standard_name").as_str()))
+            .or_else(|| vars.iter().find(|v| ["LANDMASK", "land_sea_mask", "lsm"].contains(&v.name())));
+        let Some(mask) = mask else {
+            eprintln!("CF {}: the file has no land mask, so open water is coloured too", row.product);
+            return Ok(false);
+        };
+        let name = mask.name().to_owned();
+        let plain = ProductRow {
+            names: vec![name.clone()], standard_names: Vec::new(), accumulation: false,
+            unit_factors: [text(mask, "units"), row.default_units.clone()].into_iter().map(|unit| (unit, 1.0)).collect(),
+            ..row.clone()
+        };
+        let (land, _) = self.field(&name, &[plain])?;
+        values.par_iter_mut().zip(&land).for_each(|(value, land)| if *land < 0.5 { *value = f32::NAN; });
+        Ok(land.par_iter().any(|land| *land < 0.5))
     }
 }
 
@@ -536,12 +716,124 @@ mod tests {
             let mut row = resolve(&rows, name, "").unwrap().clone();
             assert_eq!(row.factor(&row.default_units).unwrap(), 1.);
             assert!(row.scale().is_ok());
+            if let Some(own) = row.scale.take() {
+                row.levels = own.levels;
+                row.class_names.clear();
+            }
             assert!(row.levels.last().unwrap() > &0.);
             row.levels[1] = row.levels[0];
             assert!(row.scale().is_err());
             row.levels.clear();
             row.levels.push(f64::NAN);
             assert!(row.scale().is_err());
+        }
+    }
+    /// Rows that name their own edges: the packaged fire rows, WOOF-NAM's updraft and rain tables (uneven, and all but
+    /// the first step even), and counts other than ten. On the map every value takes its own class's colour.
+    #[test]
+    fn a_row_that_names_its_edges_gives_every_class_its_own_colour() {
+        let rows = product_rows(None).unwrap();
+        let packaged = resolve(&rows, "fwi_dmc", "").unwrap().clone();
+        let base = ProductRow {
+            levels: packaged.scale.as_ref().unwrap().levels.clone(), scale: None, class_names: Vec::new(), ..packaged.clone()
+        };
+        let mut cases = vec![packaged, base.clone(), resolve(&rows, "kbdi", "").unwrap().clone()];
+        for levels in [
+            vec![0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0],
+            vec![0.01, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0],
+            vec![0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+            vec![0.0, 5.0, 100.0],
+            vec![0.0, 1.0],
+            (0..31).map(|i| f64::from(i * i)).collect(),
+        ] {
+            cases.push(ProductRow { levels, ..base.clone() });
+        }
+        for row in cases {
+            assert!(row.names_its_classes());
+            let scale = row.scale().unwrap().resolved_discrete();
+            assert_eq!(scale.levels, *row.scale.as_ref().map_or(&row.levels, |own| &own.levels));
+            assert_eq!(scale.colors.len() + 1, scale.levels.len());
+            for pair in scale.colors.windows(2) {
+                assert_ne!(pair[0], pair[1], "{:?}: two classes read alike", row.levels);
+            }
+            let options = rustwx_render::ColormapBuildOptions {
+                legend: rustwx_render::LegendControls {
+                    mode: rustwx_render::LegendMode::Thresholds, ..Default::default() },
+                ..Default::default()
+            };
+            let map = rustwx_render::build_colormap(&ColorScale::Discrete(scale.clone()), options);
+            let bands = scale.colors.len() as f64;
+            for (class, edges) in scale.levels.windows(2).enumerate() {
+                let middle = (edges[0] + edges[1]) / 2.0;
+                let want = scale.colors[class];
+                let fill = map.map(middle);
+                let bar = map.legend_colors_for_display()[class];
+                // Exactly on the lower edge: this class, on the map (through FP32) and on the bar.
+                let mut on_edge = [edges[0] as f32];
+                row.settle_on_edges(&mut on_edge);
+                let fill_on_edge = map.map(f64::from(on_edge[0]));
+                assert_eq!((fill_on_edge.r, fill_on_edge.g, fill_on_edge.b), (want.r, want.g, want.b), "map at {}", edges[0]);
+                assert!((f64::from(on_edge[0]) - edges[0]).abs() <= edges[0].abs() * 2.4e-7, "{edges:?}");
+                let bar_on_edge = rustwx_render::legend_color_at_rel(
+                    &map, rustwx_render::LegendMode::Thresholds, (class as f64 + 1e-9) / bands);
+                assert_eq!((bar_on_edge.r, bar_on_edge.g, bar_on_edge.b), (want.r, want.g, want.b), "bar at {}", edges[0]);
+                assert!((map.legend_fraction(edges[0]).unwrap() - class as f64 / bands).abs() < 1e-12, "bar of {edges:?}");
+                assert_eq!((fill.r, fill.g, fill.b), (want.r, want.g, want.b), "fill of {edges:?}");
+                assert_eq!((bar.r, bar.g, bar.b), (want.r, want.g, want.b), "bar of {edges:?}");
+            }
+        }
+        // The edge that FP32 stores low is the one that fell into the class below.
+        assert!(f64::from(15.7_f32) < 15.7);
+        let mut values = [15.7_f32, 15.6, 15.8, f32::NAN, 0.0, 400.0];
+        base.settle_on_edges(&mut values);
+        assert!(f64::from(values[0]) > 15.7 && values[1] == 15.6 && values[2] == 15.8);
+        assert!(values[3].is_nan() && values[4] == 0.0 && values[5] == 400.0);
+        let ten = ProductRow { levels: (0..10).map(f64::from).collect(), ..base.clone() }.scale().unwrap().resolved_discrete();
+        assert_eq!(ten.colors[0], Color::rgba(49, 54, 149, 255));
+        assert_eq!(ten.colors[4], Color::rgba(224, 243, 248, 255));
+        assert_eq!(ten.colors[8], Color::rgba(165, 0, 38, 255));
+        let error = ProductRow { levels: vec![1.0], ..base }.scale().unwrap_err();
+        assert!(error.contains("fwi_dmc") && error.contains("two or more"), "{error}");
+        assert!(!resolve(&rows, "refc", "").unwrap().names_its_classes());
+        // The published classes: EFFIS for the FWI family, the 200-point stages for KBDI.
+        for (name, inner) in [
+            ("fwi_ffmc", [82.7, 86.1, 89.2, 93.0, 96.0]), ("fwi_dmc", [15.7, 27.9, 53.1, 83.6, 160.7]),
+            ("fwi_dc", [256.1, 334.1, 450.6, 600.0, 749.4]), ("fwi_isi", [3.2, 5.0, 7.5, 13.4, 26.8]),
+            ("fwi_bui", [24.2, 40.7, 73.3, 133.1, 193.1]), ("fwi_fwi", [11.2, 21.3, 38.0, 50.0, 70.0]),
+        ] {
+            let scale = resolve(&rows, name, "").unwrap().scale().unwrap().resolved_discrete();
+            assert_eq!(scale.levels[1..6], inner, "{name}");
+            // Green, then yellow to near black, each class darker than the one before it: the order reads in grey.
+            let light = |c: &Color| {
+                let part = |v: u8| ((f64::from(v) / 255.0 + 0.055) / 1.055).powf(2.4);
+                116.0 * (0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)).cbrt() - 16.0
+            };
+            assert!(scale.colors[1..].windows(2).all(|pair| light(&pair[0]) > light(&pair[1]) + 15.0), "{name}");
+            assert!((light(&scale.colors[0]) - light(&scale.colors[1])).abs() > 10.0
+                && (light(&scale.colors[0]) - light(&scale.colors[2])).abs() > 10.0, "{name}: low reads as its own grey");
+        }
+        // Only the rows whose classes are published name them, and say whose they are.
+        for row in &rows {
+            let effis = row.product.starts_with("fwi_");
+            assert_eq!(row.class_standard.as_deref(), effis.then_some("EFFIS classes"), "{}", row.product);
+            assert_eq!(row.class_names.len(), if effis { 6 } else { 0 }, "{}", row.product);
+            assert!(row.name_classes().is_ok(), "{}", row.product);
+            let fire = effis || row.product.starts_with("nfdrs_") || row.product == "kbdi";
+            assert_eq!((row.land_only, row.title_first), (fire, fire), "{}", row.product);
+        }
+        let mut short = resolve(&rows, "fwi_fwi", "").unwrap().clone();
+        short.class_names.pop();
+        let error = short.name_classes().unwrap_err();
+        assert!(error.contains("fwi_fwi") && error.contains("5 class_names for 6 classes"), "{error}");
+        // Fuel moisture: dry is the danger, so the low end is hot and the high end cool. Drawn the other way round, a
+        // snowy range was deep red and the dry hills above Los Angeles blue on the day they burned.
+        for name in ["nfdrs_mc1", "nfdrs_mc10", "nfdrs_mc100", "nfdrs_mc1000", "nfdrs_live_herb", "nfdrs_live_wood"] {
+            let colors = resolve(&rows, name, "").unwrap().scale().unwrap().resolved_discrete().colors;
+            let (dry, wet) = (colors[0], colors[colors.len() - 1]);
+            assert!(colors.len() == 9 && dry.r > 150 && dry.b < 60 && wet.b > 140 && wet.r < 60, "{name}");
+        }
+        for stage in [200.0, 400.0, 600.0, 800.0] {
+            assert!(resolve(&rows, "kbdi", "").unwrap().levels.contains(&stage));
         }
     }
     #[test]
@@ -591,6 +883,49 @@ mod tests {
             assert!((*value - i as f32 * 1.9438445).abs() < 1e-5);
         }
         std::fs::remove_file(path).unwrap();
+    }
+    /// A fire row is blank where the file's own mask says water, with the mask put through the same seam rotation as
+    /// the field; a row that is not `land_only`, and a file with no mask, keep every value.
+    #[test]
+    fn a_land_only_row_is_blank_over_water_by_the_files_own_mask() {
+        use netcdf_writer::{AttrValue, NcFormat, NcType, NcWriter, Schema, VarData};
+        for mask in [Some("LANDMASK"), Some("land_sea_mask"), None] {
+            let path = std::env::temp_dir().join(format!("cf-mask-{}-{}.nc", std::process::id(), mask.unwrap_or("none")));
+            let mut s = Schema::new(NcFormat::Offset64);
+            let t = s.def_dim("time", 1, false).unwrap();
+            let y = s.def_dim("lat", 2, false).unwrap();
+            let x = s.def_dim("lon", 4, false).unwrap();
+            let tv = s.def_var("time", NcType::Double, &[t]).unwrap();
+            let la = s.def_var("lat", NcType::Float, &[y]).unwrap();
+            let lo = s.def_var("lon", NcType::Float, &[x]).unwrap();
+            let v = s.def_var("fwi_fwi", NcType::Float, &[t, y, x]).unwrap();
+            let m = mask.map(|name| s.def_var(name, NcType::Float, &[y, x]).unwrap());
+            s.put_var_attr(tv, "units", AttrValue::Text("hours since 2025-01-08 00:00:00".into())).unwrap();
+            let mut wr = NcWriter::create(&path, s).unwrap();
+            wr.write_var(tv, VarData::F64(&[20.])).unwrap();
+            wr.write_var(la, VarData::F32(&[40., 30.])).unwrap();
+            wr.write_var(lo, VarData::F32(&[0., 90., 180., 270.])).unwrap();
+            wr.write_var(v, VarData::F32(&[10., 11., 12., 13., 14., 15., 16., 17.])).unwrap();
+            if let Some(m) = m {
+                wr.write_var(m, VarData::F32(&[1., 0., 0.49, 0.5, 0., 1., 1., 0.])).unwrap();
+            }
+            wr.finish().unwrap();
+            let rows = product_rows(None).unwrap();
+            let grid = CfGrid::open(&path, None).unwrap();
+            let (mut values, row) = grid.field("fwi_fwi", &rows).unwrap();
+            let blanked = grid.blank_water(&row, &mut values).unwrap();
+            assert_eq!(blanked, mask.is_some(), "{mask:?}");
+            let land = |value: f32| mask.is_none() || [10., 13., 15., 16.].contains(&value);
+            for (value, drawn) in [12_f32, 13., 10., 11., 16., 17., 14., 15.].into_iter().zip(&values) {
+                assert_eq!(drawn.is_nan(), !land(value), "{mask:?}: {value}");
+                assert!(drawn.is_nan() || *drawn == value);
+            }
+            let (mut all, _) = grid.field("fwi_fwi", &rows).unwrap();
+            assert!(!grid.blank_water(&ProductRow { land_only: false, ..row }, &mut all).unwrap());
+            assert!(all.iter().all(|value| value.is_finite()));
+            drop(grid);
+            std::fs::remove_file(path).unwrap();
+        }
     }
     /// A rotated lat-lon grid (NMMB's: woof-nam namgpu/grid.py rotated_to_geographic) of nx x ny points d degrees
     /// apart, centred on (lat0, lon0): geographic latitudes and longitudes (-180..180), row-major.
@@ -726,6 +1061,86 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
     }
+    #[test]
+    fn cf_rain_title_uses_the_accumulation_window_not_the_lead() {
+        use netcdf_writer::{AttrValue, NcFormat, NcType, NcWriter, Schema, VarData};
+        let rows = product_rows(None).unwrap();
+        // The same f24 and f36 valid times can represent totals or shorter intervals.
+        for bounded in [false, true] {
+            let path = std::env::temp_dir().join(format!(
+                "cf-rain-{}-{bounded}.nc", std::process::id()
+            ));
+            let mut schema = Schema::new(NcFormat::Offset64);
+            let t = schema.def_dim("time", 2, false).unwrap();
+            let y = schema.def_dim("y", 367, false).unwrap();
+            let x = schema.def_dim("x", 500, false).unwrap();
+            let time = schema.def_var("time", NcType::Double, &[t]).unwrap();
+            schema.put_var_attr(time, "units", AttrValue::Text(
+                "hours since 2026-11-18 06:00:00".into())).unwrap();
+            let lat = schema.def_var("lat", NcType::Float, &[y, x]).unwrap();
+            let lon = schema.def_var("lon", NcType::Float, &[y, x]).unwrap();
+            let rain = schema.def_var("rain", NcType::Float, &[t, y, x]).unwrap();
+            for (name, value) in [
+                ("standard_name", "precipitation_amount"), ("long_name", "24 hour precipitation"),
+                ("units", "mm"), ("coordinates", "lat lon"),
+            ] {
+                schema.put_var_attr(rain, name, AttrValue::Text(value.into())).unwrap();
+            }
+            let bounds = bounded.then(|| {
+                let nv = schema.def_dim("nv", 2, false).unwrap();
+                schema.put_var_attr(time, "bounds", AttrValue::Text("edges".into())).unwrap();
+                schema.def_var("edges", NcType::Double, &[t, nv]).unwrap()
+            });
+            let mut writer = NcWriter::create(&path, schema).unwrap();
+            writer.write_var(time, VarData::F64(&[24., 36.])).unwrap();
+            let n = 367 * 500;
+            let lats: Vec<_> = (0..n).map(|i| 24. + (i / 500) as f32 * 0.027).collect();
+            let lons: Vec<_> = (0..n).map(|i| -87. + (i % 500) as f32 * 0.03).collect();
+            writer.write_var(lat, VarData::F32(&lats)).unwrap();
+            writer.write_var(lon, VarData::F32(&lons)).unwrap();
+            writer.write_var(rain, VarData::F32(&vec![25.4; 2 * n])).unwrap();
+            if let Some(b) = bounds {
+                writer.write_var(b, VarData::F64(&[18., 24., 24., 36.])).unwrap();
+            }
+            writer.finish().unwrap();
+            let title = |valid| {
+                let grid = CfGrid::open(&path, valid).unwrap();
+                let (values, row) = grid.field("rain", &rows).unwrap();
+                assert_eq!(values.len(), n);
+                assert_eq!(row.display_units, "in");
+                row.title
+            };
+            let first = title(None);
+            let second = title(Some(moment("2026-11-19T18:00:00Z").unwrap()));
+            std::fs::remove_file(path).unwrap();
+            if bounded {
+                assert_eq!(first, "6 h total precipitation");
+                assert_eq!(second, "12 h total precipitation");
+            } else {
+                assert_eq!(first, "24 h total precipitation");
+                assert_eq!(second, first);
+            }
+        }
+    }
+
+    #[test]
+    fn cf_accumulation_labels_need_an_explicit_duration() {
+        let rows = product_rows(None).unwrap();
+        let mut row = resolve(&rows, "tp", "").unwrap().clone();
+        row.label_window(named_duration("Total precipitation"));
+        assert_eq!(row.title, "Total precipitation");
+        assert_eq!(named_duration("6-24 hour precipitation"), None);
+        assert_eq!(named_duration("24 h forecast, 6 h rain"), None);
+        assert_eq!(named_duration("0 hour precipitation"), None);
+        assert_eq!(named_duration("36-hour rainfall"), Some(129600));
+        assert_eq!(named_duration("Total precipitation (24H)"), Some(86400));
+        row.label_window(named_duration("30 minute precipitation"));
+        assert_eq!(row.title, "30 min total precipitation");
+        let mut wind = resolve(&rows, "ws10m", "").unwrap().clone();
+        wind.label_window(Some(86400));
+        assert_eq!(wind.title, "10 m wind speed");
+    }
+
     #[test]
     fn cf_table_resolves_names_and_arbitrary_standard_name() {
         let rows = product_rows(None).unwrap();

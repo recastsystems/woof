@@ -109,12 +109,13 @@ HELD_RADIATION_SCOPE = ("radiation called and its heating held across later step
                         "with held_radiation='allow', scoped out by name")
 
 
-def _adj(state, cfg, reg=None, allow_unproven_arch=False):
+def _adj(state, cfg, reg=None, allow_unproven_arch=False, precision=None):
     """The gates measure every window, held radiation included (it is scoped out of G3 by name), and every
     field the large-eddy configuration refuses by default (the TKE carrier; cloud water with Thompson)."""
     from woof.ad.regional import session
     return session.Adjoint(state, cfg, held_radiation="allow", regularisation=reg, tke="allow",
-                           cloud_water="allow", rain_water="allow", allow_unproven_arch=allow_unproven_arch)
+                           cloud_water="allow", rain_water="allow", allow_unproven_arch=allow_unproven_arch,
+                           precision=precision)
 
 
 def _scoped_out(n: int, pattern: str, cfg, held_radiation: bool = False, reg=None) -> str | None:
@@ -268,6 +269,12 @@ def _reference(python, args, log):
     bytes on storm32-radstep) and its finite differences in G3 would be of
     another forward than the gradient's.  A released wheel without the
     defaults (3.0.12 and before) reads nothing of the variable.
+
+    The defect fixes on by default in fast numerics stay on in both processes:
+    ``WOOF_FAST_DEFAULTS=0`` leaves them on, and the tape records them
+    (Thompson's closed limiter, woof.core.thompson_closed, differentiated by
+    its closed twin).  3.0.16's cut first kept WRF's limiter under the tape,
+    and G1 failed for every Thompson case (354,737 bytes on storm32-radstep).
     """
     try:   # the reference process needs the card memory this process's pool holds
         import gc
@@ -405,7 +412,25 @@ def _bytes_differing(a: dict, b: dict, fields=FIELDS) -> dict:
 G2_ROUNDINGS = 4
 
 
-def kernel_dot_test(tl_dot_w: float, dx_dot_adj: float, abs_terms: float) -> dict:
+#: The same test of a single-precision kernel (``precision="f32"``), in float32 roundings of its summed terms.
+G2_ROUNDINGS_SINGLE = 4
+#: And its gradient against the double-precision one at the same launch and the same cotangents: the L2 norm of the
+#: difference over the norm of the double gradient, input by input.
+SINGLE_AGREEMENT = 1e-3
+#: An input over that is judged against how far single-precision inputs determine the derivative at all: the farthest
+#: the double gradient moves, over this many draws, when every input is moved by G2_ROUNDINGS_SINGLE units in its
+#: last place.  The boundary layer's moves by per cents on a 3 km storm's launch, where single and double differ by
+#: tenths of one.  A kernel that takes thousands of single-precision steps rounds more often than its inputs do, so
+#: twice that movement is allowed: over five cotangents on each of four cases the ratio reached 1.3.
+RESOLUTION_DRAWS = 4
+RESOLUTION_MARGIN = 2.0
+#: an input's gradient (in its own spread) under this share of the launch's largest is compared against that share
+SINGLE_FLOOR = 1e-6
+#: And a whole window's single-precision gradient against the double one, field by field.
+SINGLE_WINDOW_AGREEMENT = 1e-2
+
+
+def kernel_dot_test(tl_dot_w: float, dx_dot_adj: float, abs_terms: float, precision: str = "f64") -> dict:
     """G2 of one regional kernel: holds when the two inner products agree to 1e-12 relative (``woof.ad.gates``),
     or within G2_ROUNDINGS roundings of their summed terms (|tl - adj| <= G2_ROUNDINGS * eps * S, S = sum |terms|
     over both sides; the floor behind G2_ROUNDINGS is above).  Each row records S, the roundings and which test
@@ -416,18 +441,68 @@ def kernel_dot_test(tl_dot_w: float, dx_dot_adj: float, abs_terms: float) -> dic
     an RTX 4090, the same words under CUDA 12 and 13), which names no defect.  The defects G2 is for stay
     failed: a wrong adjoint is about 1e12 eps * S or more (the CUDA-12 rrtmgp_sw_2stream_pair miscompile was
     7e12).  Each row records relative, S, the difference in roundings of S and which test held."""
-    row = G.dot_test(tl_dot_w, dx_dot_adj, "float64")
-    eps = float(np.finfo(np.float64).eps)
+    single = precision == "f32"
+    row = G.dot_test(tl_dot_w, dx_dot_adj, "float32" if single else "float64")
+    eps = float(np.finfo(np.float32 if single else np.float64).eps)
+    limit = G2_ROUNDINGS_SINGLE if single else G2_ROUNDINGS
     diff = abs(float(tl_dot_w) - float(dx_dot_adj))
     roundings = diff / (eps * abs_terms) if abs_terms > 0 else math.inf
-    by_rounding = bool(G2_ROUNDINGS is not None and row["both_nonzero"] and roundings <= G2_ROUNDINGS)
+    by_rounding = bool(limit is not None and row["both_nonzero"] and roundings <= limit)
     held_by = "relative" if row["holds"] else ("rounding" if by_rounding else None)
     return {**row, "abs_terms": float(abs_terms), "roundings_of_abs_terms": roundings,
-            "rounding_limit": G2_ROUNDINGS, "held_by": held_by, "holds": held_by is not None}
+            "rounding_limit": limit, "held_by": held_by, "holds": held_by is not None}
 
 
-def kernel_dot_tests(captures: dict, jvp_handlers: dict, *, constants=None, seed=7) -> dict:
+def single_against_double(single: dict, double: dict, spread: dict | None = None, moved=()) -> dict:
+    """The single-precision adjoint of one launch against the double one at the same cotangents: per input, the L2
+    norm of the difference over the double gradient's, and whether every input is within SINGLE_AGREEMENT, or within
+    RESOLUTION_MARGIN times what the double gradient itself moves by in ``moved`` (double gradients with the inputs a few units in the last
+    place away, ``resolution`` in the row).
+
+    What it catches that the dot test cannot: a tangent-linear and an adjoint that lose the same digits agree
+    with each other while both are away from the derivative.
+
+    ``spread`` is each input's own spread (1 where not given).  An input whose
+    gradient times its spread is under SINGLE_FLOOR of the launch's largest is
+    judged against that floor instead of its own norm: the mass argument of
+    ``pd_fluxes`` at small Courant numbers has an exact derivative of zero, its
+    double gradient is rounding (1e-16 of the others) and no two arithmetics
+    agree on it.
+    """
+    spread = spread or {}
+
+    def norm_and_distances(i):
+        a, size = double[i], float(spread.get(i, 1.0)) or 1.0
+        xp = np if isinstance(a, np.ndarray) else __import__("cupy")
+        ok = xp.isfinite(a)                    # padding the kernel never reads can hold any bits
+        a = xp.where(ok, a.astype(xp.float64), 0.0)
+        away = [size * float(xp.sqrt(xp.sum((a - xp.where(ok, g[i].astype(xp.float64), 0.0)) ** 2)))
+                for g in (single, *moved)]
+        return size * float(xp.sqrt(xp.sum(a * a))), away
+
+    norms = {int(i): norm_and_distances(i) for i in double if double[i] is not None and single.get(i) is not None}
+    floor = SINGLE_FLOOR * max((n for n, _ in norms.values()), default=0.0)
+    rows, resolution, worst, arg, holds = {}, {}, 0.0, None, True
+    for i, (norm, away) in norms.items():
+        base = max(norm, floor)
+        rel, *moves = [d / base if base > 0.0 else (0.0 if d == 0.0 else math.inf) for d in away]
+        rows[i] = rel
+        if moves:
+            resolution[i] = max(moves)
+        holds &= bool(rel <= max(SINGLE_AGREEMENT, RESOLUTION_MARGIN * resolution.get(i, 0.0)))
+        if not rel <= worst:                   # a NaN is the worst there is
+            worst, arg = rel, i
+    return {"by_input": rows, "worst": worst, "worst_input": arg, "limit": SINGLE_AGREEMENT,
+            "resolution": resolution, "holds": holds}
+
+
+def kernel_dot_tests(captures: dict, jvp_handlers: dict, *, constants=None, seed=7, precision: str = "f64") -> dict:
     """G2 per kernel on captured launches: <TL(dx), w> against <dx, AD(w)>, float64 handlers.
+
+    With ``precision="f32"`` both handlers run in single precision (a kernel of
+    ``precision.DOUBLE_ONLY`` in double, as in a window), the rule is
+    ``kernel_dot_test``'s single one, and the single gradient is compared with
+    the double one at the same cotangents (``single_against_double``).
 
     Every output the launch wrote gets a cotangent, as the recorder gives one in
     a run: a written output the tangent-linear handler does not return has its
@@ -435,78 +510,320 @@ def kernel_dot_tests(captures: dict, jvp_handlers: dict, *, constants=None, seed
     launched kernel with an adjoint handler and no tangent-linear handler fails,
     naming the kernel: there is nothing to check its adjoint against.
     """
-    import cupy as cp
-    from woof.ad.regional.suite import no_handler_message
+    from woof.ad.regional import precision as _precision
     rng = np.random.default_rng(seed)
     out = {}
     for name in sorted(captures):
-        cap = captures[name]
-        jvp = jvp_handlers.get(f"{cap.get('module')}::{name}") or jvp_handlers.get(name)
-        if jvp is None:
-            out[name] = {"holds": False, "reason": no_handler_message(cap.get("module", "?"), name,
-                                                                      "tangent-linear")}
+        with _precision.use("f64" if _precision.uses_double(name) else precision):
+            out[name] = _kernel_dot_test_row(on_card(captures[name]), name, jvp_handlers, constants, rng,
+                                             against_double=precision == "f32")
+    return out
+
+
+def on_card(cap: dict) -> dict:
+    """A captured launch with its arguments on the card (``Recorder.capture_on_host`` keeps them in host memory)."""
+    import cupy as cp
+    return {**cap, "pre_args": tuple(
+        cp.asarray(a, order="F" if a.flags.f_contiguous and not a.flags.c_contiguous else "C")
+        if isinstance(a, np.ndarray) else a for a in cap["pre_args"])}
+
+
+def _kernel_dot_test_row(cap: dict, name: str, jvp_handlers: dict, constants, rng, *, against_double: bool) -> dict:
+    """One kernel's row of :func:`kernel_dot_tests`, in the arithmetic in force."""
+    import cupy as cp
+    from woof.ad.regional import precision as _precision
+    from woof.ad.regional.suite import no_handler_message
+    real, dtype = _precision.W.name, _precision.W.dtype
+    jvp = jvp_handlers.get(f"{cap.get('module')}::{name}") or jvp_handlers.get(name)
+    if jvp is None:
+        return {"holds": False, "reason": no_handler_message(cap.get("module", "?"), name, "tangent-linear")}
+    pre = cap["pre_args"]
+    outs = cap["outputs"]
+    if not outs:
+        return {"holds": None, "reason": "no output written at this launch"}
+    held = (constants or {}).get(name, set())
+    dx = {i: cp.asarray(d, dtype=dtype) for i, d in _launch_direction(cap, held, rng).items()}
+    try:
+        tl = jvp(cap["meta"], pre, {i: v.copy() for i, v in dx.items()})
+    except Exception as exc:     # noqa: BLE001 - reported per kernel
+        return {"holds": False, "reason": f"tangent-linear handler raised {type(exc).__name__}: {exc}"}
+    w = {}
+    lhs = 0.0
+    s_tl = 0.0
+    keys = cap.get("keys", {})
+    returned = {keys.get(o) for o in outs if tl.get(o) is not None and keys.get(o) is not None}
+    for o in outs:
+        t = tl.get(o)
+        if t is None:
+            # written, and not returned: its tangent is zero.  An output that is the same
+            # memory as one the tangent-linear returns is that output, not a second one.
+            if keys.get(o) is not None and keys.get(o) in returned:
+                continue
+            if not isinstance(pre[o], cp.ndarray):
+                continue
+            w[o] = cp.asarray(rng.standard_normal(tuple(pre[o].shape)), dtype=dtype)
             continue
-        pre = cap["pre_args"]
-        outs = cap["outputs"]
-        if not outs:
-            out[name] = {"holds": None, "reason": "no output written at this launch"}
+        w[o] = cp.asarray(rng.standard_normal(tuple(t.shape)), dtype=dtype)
+        prod = cp.asarray(t, dtype=cp.float64) * w[o]
+        lhs += float(cp.sum(prod))
+        s_tl += float(cp.sum(cp.abs(prod)))
+
+    def adjoint(real_type, at=pre):
+        grads = {i: cp.zeros(pre[i].shape, dtype=real_type) for i in cap["floats"]}
+        cap["handler"](cap["meta"], at, {o: v.astype(real_type) for o, v in w.items()}, grads)
+        return grads
+
+    try:
+        grads = adjoint(dtype)
+    except Exception as exc:     # noqa: BLE001
+        return {"holds": False, "reason": f"adjoint handler raised {type(exc).__name__}: {exc}"}
+    terms = [cp.where(dx[i] != 0, grads[i].astype(cp.float64) * dx[i], 0.0) for i in dx]
+    rhs = float(sum(float(cp.sum(t)) for t in terms))
+    s_ad = float(sum(float(cp.sum(cp.abs(t))) for t in terms))
+    if lhs == 0.0 and rhs == 0.0:
+        return {"holds": None, "tl_side": 0.0, "adjoint_side": 0.0,
+                "reason": "both sides exactly zero: the outputs do not depend on the float inputs "
+                          "(a mask, a constant or a zeroing kernel)"}
+    row = {**kernel_dot_test(lhs, rhs, s_tl + s_ad, real), "constants_held": sorted(held)}
+    if against_double:
+        row["arithmetic"] = real
+    if against_double and real == "f32":
+        with _precision.use("f64"):
+            grads64 = adjoint(cp.float64)
+        both = ({i: grads[i] for i in dx}, {i: grads64[i] for i in dx},
+                {i: float(cp.sqrt(cp.mean(dx[i].astype(cp.float64) ** 2))) for i in dx})
+        row["against_double"] = single_against_double(*both)
+        if not row["against_double"]["holds"]:
+            draw, moved = np.random.default_rng(23), []
+            for _ in range(RESOLUTION_DRAWS):
+                at = list(pre)
+                for i in dx:
+                    up = cp.asarray(draw.random(pre[i].shape) < 0.5)
+                    way, x = cp.where(up, cp.inf, -cp.inf).astype(pre[i].dtype), pre[i]
+                    for _unit in range(G2_ROUNDINGS_SINGLE):
+                        x = cp.nextafter(x, way)
+                    at[i] = cp.where(cp.isfinite(pre[i]) & (pre[i] != 0), x, pre[i])
+                with _precision.use("f64"):
+                    moved.append(adjoint(cp.float64, tuple(at)))
+            row["against_double"] = single_against_double(*both, moved)
+        row["holds"] = bool(row["holds"] and row["against_double"]["holds"])
+    return row
+
+
+def _launch_direction(cap: dict, held, rng) -> dict:
+    """White noise on every float input of a captured launch at each input's own spread (float64, NumPy)."""
+    pre, dx = cap["pre_args"], {}
+    for i in cap["floats"]:
+        if i in held:
             continue
-        dx = {}
+        with np.errstate(all="ignore"):
+            a = pre[i].get().astype(np.float64)
+            # padding a kernel never reads can hold any bits (NaN, or 1e300 from a reused pool block):
+            # it gets no perturbation, and its gradient words are left out of the adjoint side
+            fin = np.isfinite(a) & (np.abs(a) < 1e30)
+            s = float(np.std(a[fin])) if fin.any() else 0.0
+        s = s if (s > 0 and math.isfinite(s)) else (float(np.max(np.abs(a[fin]))) if fin.any() else 0.0) or 1.0
+        d = rng.standard_normal(a.shape) * s
+        d[~fin] = 0.0
+        dx[i] = d
+    return dx
+
+
+def _single_window(g: dict, start, cfg, n: int, seeds: dict, double_adjoint) -> dict:
+    """``window_against_double`` of the single gradient ``g`` of ``n`` steps from ``start``.  Over the limit, the
+    double gradient is taken again from a start with every word moved by G2_ROUNDINGS_SINGLE units in its last place:
+    over several steps that is how far a single-precision start determines it."""
+    import os
+    import cupy as cp
+    from woof.ad.regional import les, session
+    from woof.ad.regional.cases import snapshot
+
+    def double(state):
+        # the double radiation kernels' stack sized by this domain's layers: about half the card memory, and last
+        # digits that do not matter to a comparison at 1e-2 (families/rrtmgp_rad, _rte_max_layers)
+        cp.get_default_memory_pool().free_all_blocks()
+        name = "WOOF_AD_REGIONAL_RTE_LAYERS_EXACT"
+        kept = os.environ.get(name)
+        os.environ[name] = "1"
+        try:
+            return {f: v.get() for f, v in double_adjoint(state, cfg).gradient(n, seeds).items()}
+        finally:
+            os.environ.pop(name) if kept is None else os.environ.update({name: kept})
+
+    noted = ("qr",) if les.is_les(cfg) and int(getattr(cfg, "mp_physics", 0)) == 1 else ()
+    ref = double(snapshot(start))
+    row = window_against_double(g, ref, noted)
+    if row["finite"] and not row["holds"]:
+        draw, state = np.random.default_rng(29), snapshot(start)
+        for f in seeds:
+            x = session.get_field(state, f)
+            way = cp.where(cp.asarray(draw.random(x.shape) < 0.5), cp.inf, -cp.inf).astype(x.dtype)
+            y = x
+            for _unit in range(G2_ROUNDINGS_SINGLE):
+                y = cp.nextafter(y, way)
+            x[...] = cp.where(x != 0, y, x)
+        row = window_against_double(g, ref, noted, (double(state),))
+    return row
+
+
+def window_against_double(single: dict, double: dict, aside=(), moved=()) -> dict:
+    """A window's single-precision gradient against the double one (NumPy fields): per field the L2 norm of the
+    difference over the double gradient's, their cosine, and the largest of the first over the fields.  The fields
+    of ``aside`` are measured and left out of that largest: the configuration itself names their double gradient as
+    off the engine's differences (rain water with Kessler in the large-eddy configuration).  It holds when every
+    other field is within SINGLE_WINDOW_AGREEMENT, or within RESOLUTION_MARGIN times the farthest the double gradient
+    is from itself in ``moved`` (double gradients from a start a few units in the last place away)."""
+    out, holds = {}, True
+    for f, a in double.items():
+        b = np.asarray(single[f], dtype=np.float64)
+        a = np.asarray(a, dtype=np.float64)
+        na, nb, nd = (float(np.sqrt(np.sum(v * v))) for v in (a, b, a - b))
+        out[f] = {"relative_l2": nd / na if na > 0.0 else (0.0 if nd == 0.0 else math.inf),
+                  "cosine": float(np.sum(a * b)) / (na * nb) if na > 0.0 and nb > 0.0 else math.nan,
+                  "finite": bool(np.isfinite(b).all())}
+        limit = SINGLE_WINDOW_AGREEMENT
+        if len(moved):
+            away = max(float(np.sqrt(np.sum((np.asarray(m[f], dtype=np.float64) - a) ** 2))) for m in moved)
+            out[f]["resolution"] = away / na if na > 0.0 else 0.0
+            limit = max(limit, RESOLUTION_MARGIN * out[f]["resolution"])
+        holds &= f in aside or bool(out[f]["relative_l2"] <= limit)
+    return {"fields": out, "holds": holds, "worst": max((v["relative_l2"] for f, v in out.items() if f not in aside), default=0.0),
+            "finite": all(v["finite"] for v in out.values()), "aside": sorted(set(aside) & set(out))}
+
+
+#: sizes of the per-kernel finite differences, in each input's own spread
+KERNEL_SIZES = tuple(10.0 ** (-k / 2.0) for k in range(2, 10))
+#: a kernel's differences agree when the central ratio is within this of 1 at three consecutive sizes
+KERNEL_BAND = 0.02
+
+
+def judge_kernel_differences(ratios) -> tuple[str, str]:
+    """The outcome of one kernel's central differences over its derivative, by size (largest first).
+
+    ``pass``: within KERNEL_BAND of 1 at three consecutive sizes.  ``fail``: at
+    three consecutive sizes the ratios agree with each other to WRONG_STEADY and
+    stay off 1 by more than the band (a wrong term).  Otherwise ``not judged``:
+    white noise makes the kernel change branch at the large sizes, and float32
+    rounding covers the small ones."""
+    best = None
+    for k in range(len(ratios) - 2):
+        three = ratios[k:k + 3]
+        if not all(math.isfinite(r) for r in three):
+            continue
+        if all(abs(r - 1.0) <= KERNEL_BAND for r in three):
+            return "pass", f"within {KERNEL_BAND:.0%} at three sizes from number {k + 1}"
+        mean = sum(three) / 3.0
+        if mean and (max(three) - min(three)) / abs(mean) < WRONG_STEADY and abs(mean - 1.0) > KERNEL_BAND:
+            best = best or ("fail", f"steady {mean - 1.0:+.1%} at three sizes from number {k + 1}: a wrong term")
+    return best or ("not judged", "no three consecutive sizes agree with the derivative or with each other")
+
+
+def _laid_out(a, strides):
+    """A copy of ``a`` on the byte strides the launch's own array had.
+
+    A raw kernel reads its array by the strides it is passed: a column taken out of a wider array, or one
+    climatological row standing for every column (stride 0), copied tightly was read at the wrong words, and past
+    the end."""
+    import cupy as cp
+    if strides is None or tuple(strides) == tuple(a.strides) or a.size == 0:
+        return a.copy(order="K")
+    span = sum((n - 1) * st for n, st in zip(a.shape, strides)) // a.itemsize + 1
+    out = cp.ndarray(a.shape, a.dtype, cp.zeros(span, dtype=a.dtype).data, strides=tuple(strides))
+    once = tuple(slice(0, 1) if st == 0 else slice(None) for st in strides)
+    out[once] = a[once]
+    return out
+
+
+def kernel_difference_tests(captures: dict, jvp_handlers: dict, *, constants=None, seed=11, precision: str = "f64",
+                            sizes=KERNEL_SIZES) -> dict:
+    """Central differences of the engine's own kernel against its tangent-linear, kernel by kernel.
+
+    Each captured launch is run again, as the engine launched it, at
+    ``x + e dx`` and ``x - e dx`` (float32 in and out), and J = <w, output> is
+    differenced.  ``dx`` is white noise times each word's own size (its field's
+    spread where that is smaller), so a pressure stays positive, a table index
+    stays in its table, and a cell with no cloud in it gets none.  The
+    tangent-linear runs in ``precision`` (double for a kernel of
+    ``precision.DOUBLE_ONLY``).  An input it gives no derivative for (map
+    factors, vertical coefficients, constants) is left alone and listed in
+    ``no_derivative``: the window's own differences are what would show a term
+    missing there.  :func:`judge_kernel_differences` gives each kernel's outcome.
+    """
+    import cupy as cp
+    from woof.ad.regional import precision as _precision
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name in sorted(captures):
+        cap = on_card(captures[name])
+        kernel, jvp = cap.get("launch"), jvp_handlers.get(f"{cap.get('module')}::{name}") or jvp_handlers.get(name)
+        outs, pre, keys = cap["outputs"], cap["pre_args"], cap.get("keys", {})
+        if kernel is None or jvp is None or not outs:
+            out[name] = {"outcome": "not judged", "reason": "no output written at this launch" if jvp else "no "
+                         "tangent-linear"}
+            continue
         held = (constants or {}).get(name, set())
-        for i in cap["floats"]:
-            if i in held:
-                continue
-            with np.errstate(all="ignore"):
-                a = pre[i].get().astype(np.float64)
-                # padding a kernel never reads can hold any bits (NaN, or 1e300 from a reused pool block):
-                # it gets no perturbation, and its gradient words are left out of the adjoint side
-                fin = np.isfinite(a) & (np.abs(a) < 1e30)
-                s = float(np.std(a[fin])) if fin.any() else 0.0
-            s = s if (s > 0 and math.isfinite(s)) else (float(np.max(np.abs(a[fin]))) if fin.any() else 0.0) or 1.0
-            d = rng.standard_normal(a.shape) * s
-            d[~fin] = 0.0
-            dx[i] = cp.asarray(d)
-        try:
-            tl = jvp(cap["meta"], pre, {i: v.copy() for i, v in dx.items()})
-        except Exception as exc:     # noqa: BLE001 - reported per kernel
-            out[name] = {"holds": False, "reason": f"tangent-linear handler raised {type(exc).__name__}: {exc}"}
-            continue
+        dx = {}
+        for i, d in _launch_direction(cap, held, rng).items():
+            size = cp.abs(pre[i].astype(cp.float64))
+            dx[i] = cp.clip(cp.asarray(d), -3.0 * size, 3.0 * size)
+            if cap["kind"] != "elementwise" and 0 in (strides := keys[i][2] if i in keys else ()):
+                once = tuple(slice(0, 1) if st == 0 else slice(None) for st in strides)
+                dx[i] = cp.broadcast_to(dx[i][once], dx[i].shape).copy()        # one row in memory, one perturbation
+        for i in list(dx):              # one memory, one perturbation
+            first = next(j for j in dx if keys.get(j, j) == keys.get(i, i))
+            dx[i] = dx[first]
+        real = "f64" if _precision.uses_double(name) else precision
+        with _precision.use(real):
+            def tangent(of):
+                return jvp(cap["meta"], pre, {i: (v if i in of else cp.zeros_like(v)).astype(_precision.W.dtype)
+                                              for i, v in dx.items()})
+            fixed = set()
+            for i in dx:
+                alike = {j for j in dx if keys.get(j, j) == keys.get(i, i)}
+                if not any(bool(cp.any(t != 0)) for t in tangent(alike).values() if t is not None):
+                    fixed.add(i)
+            tl = tangent(set(dx) - fixed)
+        for i in fixed:
+            dx.pop(i)
         w = {}
-        lhs = 0.0
-        s_tl = 0.0
-        keys = cap.get("keys", {})
-        returned = {keys.get(o) for o in outs if tl.get(o) is not None and keys.get(o) is not None}
         for o in outs:
-            t = tl.get(o)
-            if t is None:
-                # written, and not returned: its tangent is zero.  An output that is the same
-                # memory as one the tangent-linear returns is that output, not a second one.
-                if keys.get(o) is not None and keys.get(o) in returned:
+            if tl.get(o) is not None and isinstance(pre[o], cp.ndarray):
+                spread = float(cp.sqrt(cp.mean(tl[o].astype(cp.float64) ** 2))) or 1.0
+                w[o] = cp.asarray(rng.standard_normal(tuple(tl[o].shape))) / spread
+        linear = float(sum(float(cp.sum(tl[o].astype(cp.float64) * v)) for o, v in w.items()))
+
+        def run(e):
+            made, args = {}, []
+            for i, a in enumerate(pre):
+                if not isinstance(a, cp.ndarray):
+                    args.append(a)
                     continue
-                if not isinstance(pre[o], cp.ndarray):
-                    continue
-                w[o] = cp.asarray(rng.standard_normal(tuple(pre[o].shape)))
-                continue
-            wo = rng.standard_normal(tuple(t.shape))
-            w[o] = cp.asarray(wo)
-            prod = cp.asarray(t, dtype=cp.float64) * w[o]
-            lhs += float(cp.sum(prod))
-            s_tl += float(cp.sum(cp.abs(prod)))
-        grads = {i: cp.zeros(pre[i].shape, dtype=cp.float64) for i in cap["floats"]}
-        try:
-            cap["handler"](cap["meta"], pre, {o: v.copy() for o, v in w.items()}, grads)
-        except Exception as exc:     # noqa: BLE001
-            out[name] = {"holds": False, "reason": f"adjoint handler raised {type(exc).__name__}: {exc}"}
-            continue
-        terms = [cp.where(dx[i] != 0, grads[i] * dx[i], 0.0) for i in dx]
-        rhs = float(sum(float(cp.sum(t)) for t in terms))
-        s_ad = float(sum(float(cp.sum(cp.abs(t))) for t in terms))
-        if lhs == 0.0 and rhs == 0.0:
-            out[name] = {"holds": None, "tl_side": 0.0, "adjoint_side": 0.0,
-                         "reason": "both sides exactly zero: the outputs do not depend on the float inputs "
-                                   "(a mask, a constant or a zeroing kernel)"}
-            continue
-        out[name] = {**kernel_dot_test(lhs, rhs, s_tl + s_ad), "constants_held": sorted(held)}
+                key = keys.get(i, ("argument", i))
+                if key not in made:
+                    made[key] = (a.copy(order="K") if cap["kind"] == "elementwise"
+                                 else _laid_out(a, keys[i][2] if i in keys else None))
+                    if i in dx and e != 0.0:
+                        moved = (a.astype(cp.float64) + e * dx[i]).astype(a.dtype)
+                        once = tuple(slice(0, 1) if st == 0 else slice(None) for st in made[key].strides)
+                        made[key][once] = moved[once]
+                args.append(made[key])
+            if cap["kind"] == "elementwise":
+                kernel(*args)
+            else:
+                kernel(cap["meta"]["grid"], cap["meta"]["block"], tuple(args),
+                       shared_mem=int(cap["meta"].get("shared_mem", 0)))
+            return {o: args[o].astype(cp.float64) for o in w}
+
+        rows = []
+        for e in sizes:
+            plus, minus = run(e), run(-e)
+            diff = float(sum(float(cp.sum(cp.where(cp.isfinite(plus[o] - minus[o]), plus[o] - minus[o], 0.0) * v))
+                             for o, v in w.items()))
+            rows.append(diff / (2.0 * e) / linear if linear else math.nan)
+        outcome, reason = judge_kernel_differences(rows) if linear else (
+            "not judged", "the derivative along the direction is exactly zero")
+        out[name] = {"outcome": outcome, "reason": reason, "sizes": [float(e) for e in sizes], "ratios": rows,
+                     "arithmetic": real, "no_derivative": sorted(fixed)}
     return out
 
 
@@ -870,8 +1187,15 @@ def _g3_clean(case, n, x0, start, cfg, dnames, sizes, work, py, log, grad_cache,
 def adjoint_test(case: str = "storm32", steps=(1, 6), *, directions=DEFAULT_DIRECTIONS,
                  sizes=SIZES, slots=(3,), reference_python: str | None = None,
                  kernel_g2: bool = True, workdir=None, log=print, regularisation=None,
-                 allow_unproven_arch: bool = False) -> dict:
+                 allow_unproven_arch: bool = False, precision: str | None = None) -> dict:
     """Run the gates on ``case``; returns the receipt (``passed`` is the verdict).
+
+    ``precision`` is the derivative's arithmetic (``woof.ad.regional.precision``;
+    None: ``WOOF_AD_GRAD_PREC``, then ``"f64"``).  In single precision every gate
+    runs on the single-precision gradient by the same rules, each kernel's dot
+    test is judged in float32 roundings, its gradient is compared with the
+    double one, and each window's gradient is compared with the double window's
+    (``single_window``).
 
     A case whose derivative families were not proven on this card's
     architecture (the large-eddy cases: the ``les`` family in
@@ -890,10 +1214,12 @@ def adjoint_test(case: str = "storm32", steps=(1, 6), *, directions=DEFAULT_DIRE
     arch = None
     if case in CASES and CASES[case].les:
         arch = session.require_proven_families(case_config(CASES[case]), allow_unproven_arch=allow_unproven_arch)
+    from woof.ad.regional import precision as _precision
+    precision = _precision.resolve(precision)
     reg = regularisation or options.Regularisation()
     with options.use(reg):
         receipt = _adjoint_test(case, steps, directions, sizes, slots, reference_python, kernel_g2, workdir,
-                                log, reg, allow_unproven_arch)
+                                log, reg, allow_unproven_arch, precision)
     if arch is not None:
         receipt["card_arch"] = arch
         receipt["allow_unproven_arch"] = bool(allow_unproven_arch)
@@ -901,13 +1227,13 @@ def adjoint_test(case: str = "storm32", steps=(1, 6), *, directions=DEFAULT_DIRE
 
 
 def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kernel_g2, workdir, log, reg,
-                  allow_unproven_arch=False):
+                  allow_unproven_arch=False, precision="f64"):
     from woof.ad.regional import session
     from woof.ad.regional.cases import build_case, case_note, snapshot
     rec = session.attach()
 
     def new_adjoint(st, cfg):
-        return _adj(st, cfg, reg, allow_unproven_arch)
+        return _adj(st, cfg, reg, allow_unproven_arch, precision)
     import cupy as cp
     import woof
 
@@ -917,7 +1243,7 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
     props = cp.cuda.runtime.getDeviceProperties(0)
     receipt = {"case": case, "case_note": case_note(case), "steps": steps, "sizes": list(sizes),
                "woof": woof.__version__, "cupy": cp.__version__, "card": props["name"].decode(),
-               "reference_python": reference_python, "regularisation": reg.as_dict(),
+               "reference_python": reference_python, "regularisation": reg.as_dict(), "precision": precision,
                "windows": {}, "kernels": None}
 
     start, cfg = build_case(case)
@@ -928,6 +1254,7 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
     spread = total_spread(start, fields) if les.is_les(cfg) else None
     receipt["response_spread"] = spread
 
+    singles = []
     for n in steps:
         win = {}
         receipt["windows"][str(n)] = win
@@ -965,6 +1292,9 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
         win["g4"] = {"repeat": G.repeatable(np.concatenate([g[f].ravel() for f in fields]),
                                             np.concatenate([g_again[f].ravel() for f in fields])),
                      "zero_seed": G.zero_in_zero_out(*[v for v in g_zero.values()])}
+        if precision == "f32":
+            win["double_launches"] = adj.info.get("double_launches", {})
+            singles.append((n, g, {f: dy_all[f] for f in fields}))
         # ---- checkpoints ---------------------------------------------------------------------------
         if n > 1:
             ck = {}
@@ -980,7 +1310,8 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
             py = reference_python or sys.executable
             win["g3_clean"] = _g3_clean(case, n, x0, start, cfg, expand_directions(directions, fields), sizes, work,
                                         py, log, {("all", "white", tuple(FIELDS)): g},
-                                        new_adjoint=lambda st, c: _adj(st, c, None, allow_unproven_arch),
+                                        new_adjoint=lambda st, c: _adj(st, c, None, allow_unproven_arch,
+                                                                       precision),
                                         spread=spread)
             win["g3"] = {}
             continue
@@ -1029,17 +1360,29 @@ def _adjoint_test(case, steps, directions, sizes, slots, reference_python, kerne
                          "reference": {k: fd[k] for k in ("woof", "gpuwm_file", "adjoint_imported", "record")}}
             log(f"  G3 {dname}: {res.outcome} ({res.reason})")
         win["g3"] = g3
+    # ---- each window's single gradient against the double one.  After every difference process has run: the double
+    # kernels' stack and tapes stay on the card, and on a 192 x 192 x 50 domain left those no room on a 32 GB one.
+    adj = st = None
+    for n, g, seeds in singles:
+        receipt["windows"][str(n)]["single_window"] = _single_window(g, start, cfg, n, seeds,
+                                                                     lambda st, c: _adj(st, c, reg, allow_unproven_arch,
+                                                                                        "f64"))
     # ---- G2 per kernel, on one recorded step ----------------------------------------------------------
     if kernel_g2:
         cp.get_default_memory_pool().free_all_blocks()
         _, jvp, _ = session.load_handlers()
-        rec.capture = True
+        rec.capture = rec.capture_on_host = True
         rec.captures = {}
         try:
             new_adjoint(snapshot(start), cfg).gradient(1, {"thp": np.zeros_like(x0["thp"])})
         finally:
-            rec.capture = False
-        receipt["kernels"] = kernel_dot_tests(rec.captures, jvp, constants=session.constant_arguments())
+            rec.capture = rec.capture_on_host = False
+        receipt["kernels"] = kernel_dot_tests(rec.captures, jvp, constants=session.constant_arguments(),
+                                              precision=precision)
+        if precision == "f32":
+            receipt["kernel_differences"] = kernel_difference_tests(rec.captures, jvp,
+                                                                    constants=session.constant_arguments(),
+                                                                    precision=precision)
         rec.captures = {}
     receipt["regularisation_active"] = reg.active
     receipt["seconds"] = time.time() - t0
@@ -1055,8 +1398,11 @@ def _verdict(r: dict) -> bool:
         ok &= all(v["bytes_differing"] == 0 for v in win.get("checkpoints", {}).values())
         ok &= all(v["outcome"] != "fail" for v in win["g3"].values() if not v.get("scoped_out"))
         ok &= all(v["outcome"] != "fail" or v.get("refused_by_name") for v in win.get("g3_clean", {}).values())
+        if "single_window" in win:
+            ok &= win["single_window"]["finite"] and win["single_window"]["holds"]
     if r.get("kernels"):
         ok &= all(v.get("holds") is not False for v in r["kernels"].values())
+    ok &= all(v["outcome"] != "fail" for v in r.get("kernel_differences", {}).values())
     return bool(ok)
 
 
@@ -1069,11 +1415,26 @@ def summary_lines(r: dict) -> list[str]:
     if r.get("regularisation_active"):
         lines.append("derivative-only options (experimental): "
                      + ", ".join(f"{k}={v}" for k, v in r["regularisation"].items()))
+    if r.get("precision") == "f32":
+        lines.append("derivative in single precision (experimental, --ad-grad-prec): every gate below runs on it")
     for n, win in r["windows"].items():
         g1 = ", ".join(f"{k} {v['bytes_differing']} B" for k, v in win["g1"].items())
         lines.append(f"{n} step(s): G1 recorded forward vs engine with nothing attached: {g1}")
         lines.append(f"  G4 repeat {win['g4']['repeat']['bytes_differing']} B; zero seed "
                      f"{win['g4']['zero_seed']['nonzero_words']} nonzero words")
+        if "single_window" in win:
+            sw = win["single_window"]
+            judged = {f: v["relative_l2"] for f, v in sw["fields"].items() if f not in sw.get("aside", ())}
+            lines.append(f"  single against double gradient: largest relative L2 difference {sw['worst']:.1e} "
+                         f"({max(judged, key=judged.get)})"
+                         + "".join(f"; {f}, which this configuration notes as approximate, "
+                                   f"{sw['fields'][f]['relative_l2']:.1e}" for f in sw.get("aside", ()))
+                         + "".join(f"; {f} over the {SINGLE_WINDOW_AGREEMENT:g} limit, where the double gradient "
+                                   f"moves by {sw['fields'][f]['resolution']:.1e} from a start {G2_ROUNDINGS_SINGLE} "
+                                   "units in the last place away" for f, v in judged.items()
+                                   if v > SINGLE_WINDOW_AGREEMENT and "resolution" in sw["fields"][f])
+                         + (f"; launches kept in double: {win['double_launches']}" if win.get("double_launches")
+                            else ""))
         for s, v in win.get("checkpoints", {}).items():
             lines.append(f"  checkpoints, {s} slots: {v['bytes_differing']} B differing from the whole recording "
                          f"({v['advances']} forward steps)")
@@ -1101,6 +1462,23 @@ def summary_lines(r: dict) -> list[str]:
         worst = max((v["relative"] for v in k.values() if v.get("holds")), default=0.0)
         lines.append(f"G2 per kernel: {len(held)} hold (worst {worst:.1e}), {len(failed)} fail {failed}, "
                      f"{len(none)} with nothing to compare (no output written, or both sides exactly zero)")
+    if r.get("kernel_differences"):
+        kd = r["kernel_differences"]
+        by = {o: [n for n, v in kd.items() if v["outcome"] == o] for o in ("pass", "fail", "not judged")}
+        agree = {n: v["against_double"]["worst"] for n, v in r["kernels"].items() if v.get("against_double")}
+        far = max(agree, key=agree.get, default="none")
+        lines.append(f"G2 single against double, per kernel: {len(agree)} kernels, largest relative L2 difference "
+                     f"{agree.get(far, 0.0):.1e} ({far}; limit {SINGLE_AGREEMENT:g})")
+        for n, v in r["kernels"].items():
+            res = (v.get("against_double") or {}).get("resolution")
+            if res:
+                i, far_by = max(((i, d) for i, d in v["against_double"]["by_input"].items()
+                                 if not d <= SINGLE_AGREEMENT), key=lambda x: x[1] / max(res[x[0]], 1e-300))
+                lines.append(f"  {n}: over that limit, judged by how far the double gradient moves when its inputs do "
+                             f"by {G2_ROUNDINGS_SINGLE} units in the last place: {far_by:.1e} against {res[i]:.1e} "
+                             f"(argument {i})")
+        lines.append(f"finite differences of the engine's kernels against their single-precision derivative: "
+                     f"{len(by['pass'])} pass, {len(by['fail'])} fail {by['fail']}, {len(by['not judged'])} not judged")
     red = sorted({d for win in r["windows"].values() for d, v in win.get("g3_clean", {}).items()
                   if v["outcome"] == "fail"})
     named = f"; red, refused by name: {', '.join(red)}" if red and r["passed"] else (

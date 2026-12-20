@@ -22,6 +22,7 @@ and ``sm_100`` cards, as well as 24 km 8-GPU GEFS (~128k cols/rank) and 60 km L1
 """
 from __future__ import annotations
 
+import calendar
 import math
 import os
 from datetime import datetime, timedelta
@@ -2028,8 +2029,9 @@ class GfsV17HostF32:
     def _load_start(self, path):
         import cupy as cp
         from netCDF4 import Dataset
+        from woof.io.netcdf_serialization import netcdf4_session
         f = self.f
-        with Dataset(path) as d:
+        with netcdf4_session(), Dataset(path) as d:
             d.set_auto_mask(False)
             idx = self.cells
             _full = (idx.size == self.nmesh and np.array_equal(idx, np.arange(self.ncol, dtype=np.int64)))
@@ -2123,6 +2125,8 @@ class GfsV17HostF32:
         f["forecast_utc_hour"] = valid.hour + valid.minute / 60.0 + valid.second / 3600.0
         doy = valid.timetuple().tm_yday
         f["forecast_julian_day"] = (doy - 1) + f["forecast_utc_hour"] / 24.0
+        # the pool template is of 2024: a run in another year kept its 366 days
+        f["number_of_days_in_current_year"] = 366 if calendar.isleap(valid.year) else 365
         date_us = (valid.year, valid.month, valid.day, 0, valid.hour, valid.minute, valid.second, 0)
         self._last_date_us = date_us
         if self._fast_fwd and self._date_us_dev is not None:
@@ -2418,9 +2422,9 @@ class GfsV17HostF32:
         self._atmosphere(**inputs)
         if self.kdt == 1:
             from woof.core import gfs_v17_whole_mesh     # the whole mesh's columns on a rank (see the module)
-            pi = gfs_v17_whole_mesh.interface_pressure(f["air_pressure_at_interface"], nmesh=self.nmesh)
             f["sigma_pressure_hybrid_coordinate_a_coefficient"].fill(0)
-            b = (pi.mean(axis=1) / pi[0].mean()).astype(cp.float32)
+            b = gfs_v17_whole_mesh.drag_sigma(f["air_pressure_at_interface"], f["geopotential_at_interface"] / CON_G,
+                                              nmesh=self.nmesh).astype(cp.float32)
             f["sigma_pressure_hybrid_coordinate_b_coefficient"][...] = b
             f["sigma_pressure_hybrid_vertical_coordinate"][...] = b
         self._reset()

@@ -1705,6 +1705,9 @@ REGISTRY_VAR_META: dict[str, tuple[str, str]] = {
     # mp=50 wrfout more than a one-moment ice field: without the rime pair a
     # reader cannot recover rime fraction qir/qi or rime density qir/qib,
     # which are the two indices P3's whole ice inventory is built on.
+    "V_ICE": ("Mass-weighted ice fallspeed cat 1", "m s-1"),
+    "D_ICE": ("Mass-weighted mean ice size cat 1", "m"),
+    "RHO_ICE": ("Mass-weighted mean ice density cat 1", "kg m-3"),
     "v_ice": ("Mass-weighted ice fallspeed cat 1", "m s-1"),
     "d_ice": ("Mass-weighted mean ice size cat 1", "m"),
     "rho_ice": ("Mass-weighted mean ice density cat 1", "kg m-3"),

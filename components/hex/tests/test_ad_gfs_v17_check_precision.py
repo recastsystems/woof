@@ -97,3 +97,57 @@ def test_f64_transform_rewrites_cuda_f32_intrinsics_and_w_filter_to_pure_binary6
             os.environ["CUPY_CACHE_DIR"] = old_env
 
 
+
+
+def test_the_binary64_forward_takes_the_window_s_own_radii_call():
+    """Every argument name WindowPhysics passes to its radii recorder is one the binary64 stand-in takes: it lacked
+    keep_record, and every --check-precision f64 run stopped with a TypeError at its first comparison forward."""
+    import ast
+    import inspect
+    from woof.hex.ad import f64_comparison as F, gfs_v17_window as W
+    calls = [n for n in ast.walk(ast.parse(inspect.getsource(W)))
+             if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "_record_radii"]
+    stand_ins = [n.value for n in ast.walk(ast.parse(inspect.getsource(F)))
+                 if isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda)
+                 and getattr(n.targets[0], "attr", "") == "_record_radii"]
+    assert calls and len(stand_ins) == 1
+    takes = {a.arg for a in stand_ins[0].args.kwonlyargs}
+    for call in calls:
+        assert {k.arg for k in call.keywords} <= takes
+        assert len(call.args) == len(stand_ins[0].args.args)
+
+
+def test_the_window_as_built_waits_on_the_host_and_makes_the_same_binary64_copy(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: the binary64 copy made after the recorded forward stepped to NaN, and made before it stayed
+    on the card through the reverse.  Kept on the host as built, it is what the early copy was, whatever ran since."""
+    import types
+    import numpy as np
+    from woof.hex.ad import f64_comparison as F
+
+    class Card(np.ndarray):
+        pass
+    card = lambda a, dtype=None: np.array(a, dtype=dtype).view(Card)
+    fake = types.SimpleNamespace(ndarray=Card, float64=np.float64, dtype=np.dtype, RawKernel=type("RawKernel", (), {}),
+                                 asnumpy=lambda a: np.array(a).view(np.ndarray), asarray=card, ascontiguousarray=card)
+    monkeypatch.setattr(F, "_cp", lambda: fake)
+
+    class Dycore:
+        pass
+    class Geometry:
+        __slots__ = ("edges", "area")
+    window, area = types.SimpleNamespace(dycore=Dycore(), phys_geom=Geometry(), prep_geom={"kind": np.dtype(np.float32)}), card([0.1, 0.2], np.float32)
+    window.dycore.rho, window.dycore.area, window.dycore.dt = card([1.1, 2.2, 3.3], np.float32), area, np.float32(0.1)
+    window.dycore.kernels = {"a": fake.RawKernel(), "levels": [card([1, 2], np.int32)]}
+    window.phys_geom.edges, window.phys_geom.area = card([[3, 4]], np.int32), area
+    early = F.promote_tree_f64({n: getattr(window, n) for n in ("dycore", "phys_geom", "prep_geom")}, {})
+    held = F.hold_window(window)
+    assert isinstance(held["dycore"].rho, F._OnHost) and held["dycore"].dt.dtype == np.float32
+    assert F.held_bytes(held) == 3 * 4 + 2 * 4 + 2 * 4 + 2 * 4          # the array both own once
+    window.dycore.rho[...] = np.nan                                       # a forward was recorded
+    late = F.promote_tree_f64(held, {})
+    for a, b in ((early["dycore"].rho, late["dycore"].rho), (early["phys_geom"].edges, late["phys_geom"].edges),
+                 (early["dycore"].kernels["levels"][0], late["dycore"].kernels["levels"][0])):
+        assert isinstance(b, Card) and a.dtype == b.dtype and np.array_equal(a, b)
+    assert late["dycore"].rho.dtype == np.float64 and late["dycore"].dt == np.float64(np.float32(0.1))
+    assert late["dycore"].area is late["phys_geom"].area and "a" not in late["dycore"].kernels
+    assert late["prep_geom"]["kind"] == np.dtype(np.float64)

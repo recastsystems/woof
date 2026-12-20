@@ -198,6 +198,92 @@ pub fn draw_vertical_colorbar(
     }
 }
 
+/// A colour bar's rectangle, `(x, y, width, height)`.
+type BarRect = (u32, u32, u32, u32);
+
+/// `bar` with room cut off for the pointed ends `pointed` asks for (low,
+/// high): the bar that is left, and the low and the high end's rectangle.
+pub(crate) fn pointed_rects(
+    bar: BarRect,
+    vertical: bool,
+    pointed: [bool; 2],
+) -> (BarRect, Option<BarRect>, Option<BarRect>) {
+    let (x, y, w, h) = bar;
+    let (length, across) = if vertical { (h, w) } else { (w, h) };
+    let point = across.min(length / 8);
+    let [low, high] = pointed.map(|is_pointed| if is_pointed { point } else { 0 });
+    let left = length - low - high;
+    let (bar, low_end, high_end) = if vertical {
+        ((x, y + high, w, left), (x, y + high + left, w, low), (x, y, w, high))
+    } else {
+        ((x + low, y, left, h), (x, y, low, h), (x + low + left, y, high, h))
+    };
+    (bar, (low > 0).then_some(low_end), (high > 0).then_some(high_end))
+}
+
+/// Draw the pointed ends `cmap` asks for, each in the colour a value past it
+/// takes, and return the rectangle left for the bar and its ticks.
+pub(crate) fn draw_pointed_ends(
+    img: &mut RgbaImage,
+    cmap: &LeveledColormap,
+    bar: BarRect,
+    vertical: bool,
+    presentation: ColorbarPresentation,
+) -> BarRect {
+    let (bar, low_end, high_end) = pointed_rects(bar, vertical, cmap.pointed);
+    let [under, over] = cmap.end_colors();
+    for (end, high, color) in [(low_end, false, under), (high_end, true, over)] {
+        if let Some((x, y, w, h)) = end {
+            draw_pointed_end(img, x, y, w, h, vertical, high, color, presentation.frame_color);
+        }
+    }
+    bar
+}
+
+/// A pointed end of a vertical (`vertical`) or horizontal bar: the triangle
+/// that fills `(x, y, width, height)`, its point at the bar's high end
+/// (`high`) or its low one, in `color` with `frame` along its two free sides.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pointed_end(
+    img: &mut RgbaImage,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    vertical: bool,
+    high: bool,
+    color: Rgba,
+    frame: Rgba,
+) {
+    let (length, across) = if vertical { (height, width) } else { (width, height) };
+    if length == 0 || across == 0 {
+        return;
+    }
+    let frame = if frame == Rgba::TRANSPARENT { COLORBAR_FRAME } else { frame };
+    let middle = (f64::from(across) - 1.0) / 2.0;
+    for along in 0..length {
+        // `along` counts from the point to the bar.
+        let half = middle * (f64::from(along) + 1.0) / f64::from(length);
+        let low = (middle - half).round() as u32;
+        let top = ((middle + half).round() as u32).min(across - 1);
+        for side in low..=top {
+            let edge = side == low || side == top || along == 0;
+            let color = if edge { frame } else { color };
+            // The point is at the top of a vertical bar's high end and at
+            // the right of a horizontal one's.
+            let (px, py) = match (vertical, high) {
+                (true, true) => (x + side, y + along),
+                (true, false) => (x + side, y + height - 1 - along),
+                (false, true) => (x + width - 1 - along, y + side),
+                (false, false) => (x + along, y + side),
+            };
+            if px < img.width() && py < img.height() {
+                img.put_pixel(px, py, color.to_image_rgba());
+            }
+        }
+    }
+}
+
 /// The colorbar color at fractional position `rel` in `[0, 1]` (0 = the
 /// lowest legend level, 1 = the highest) — exactly the per-pixel sampling
 /// [`draw_colorbar`]/[`draw_vertical_colorbar`] paint, exposed so external
@@ -220,6 +306,9 @@ pub fn legend_color_at_rel(cmap: &LeveledColormap, mode: LegendMode, rel: f64) -
                 None => Rgba::TRANSPARENT,
             }
         }
+        LegendMode::Cropped => cmap.legend_value_at(rel)
+            .map(|value| cmap.map(value))
+            .unwrap_or(Rgba::TRANSPARENT),
         LegendMode::SmoothRamp if cmap.levels.len() > 1 && !cmap.colors.is_empty() => {
             smooth_color_at_rel(&cmap.levels, &cmap.colors, rel)
         }
@@ -401,7 +490,7 @@ mod tests {
             over_color: None,
             mask_below: None,
             categories: false,
-            equal_bands: false,
+            equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
         };
         let mut img = RgbaImage::new(200, 8);
 
@@ -435,7 +524,7 @@ mod tests {
             over_color: None,
             mask_below: None,
             categories: false,
-            equal_bands: false,
+            equal_bands: false, band_names: Vec::new(), pointed: [false; 2],
         };
         let mut img = RgbaImage::new(12, 120);
 

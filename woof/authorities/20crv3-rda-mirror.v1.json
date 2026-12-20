@@ -1,0 +1,2010 @@
+{
+ "schema": "gpuwm-cf-archive-mirror-v1",
+ "name": "NCAR RDA ds131.3",
+ "describes": "NOAA/CIRES/DOE 20th Century Reanalysis V3 ensemble mean, 3-hourly analysis, on its own T254 Gaussian grid (256 x 512), one NetCDF-4 file per year and field, read by HTTP byte range with no login",
+ "reference": "https://gdex.ucar.edu/datasets/d131003/",
+ "roots": [
+  "https://data.gdex.ucar.edu/d131003",
+  "https://thredds.rda.ucar.edu/thredds/fileServer/files/g/d131003"
+ ],
+ "max_concurrent": 2,
+ "tries": 4,
+ "margin_degrees": 1.5,
+ "why": "THE BREAKAGE IT PREVENTS (17 Dec 2026): PSL's subset and OPeNDAP services both timed out on cold 1925 files while a 2015 request answered in 0.2 s, and a paid box lost a 20CRv3 start after 38 min. NCAR holds the same analysis; PSL's 1 degree grid is NCEP's budget interpolation of it, so the same interpolation of NCAR's values reproduces PSL's within PSL's own packing step.",
+ "interpolation": {
+  "method": "budget",
+  "subpoints": [
+   -0.4,
+   -0.2,
+   0.0,
+   0.2,
+   0.4
+  ],
+  "minimum_weight": 0.5,
+  "about": "NCEP ip2lib budget interpolation (its defaults): each 1 degree point is the mean of 5 x 5 bilinear values at offsets of -0.4 to 0.4 of the grid spacing; an input point without a value adds no weight, and an output point with less than half of the full weight has none"
+ },
+ "round_off": "Measured on 17 Dec 2026 against PSL's own answers over Missouri (2015-12-31 15-21Z, all 11 fields here; 1925-03-18 18-21Z, the same 11): every value within 0.71 of PSL's packing step (0.1 K, 0.1 m, 0.1 m/s, 1e-5 kg/kg, 1 Pa), the same points missing; snow water and sea ice measured on 20 Dec 2026 over north-east America (2015-01-15 00-03Z): every value within 0.51 of the packing step (1 kg m-2, 0.01), no point missing in either",
+ "eras": {
+  "SI": "si",
+  "MO": "mo"
+ },
+ "era_attributes": {
+  "SI": {
+   "prs/shum": {
+    "standard_name": "specific_humidity"
+   }
+  }
+ },
+ "coordinate_attributes": {
+  "lat": [
+   [
+    "units",
+    "degrees_north",
+    "text"
+   ],
+   [
+    "actual_range",
+    [
+     90.0,
+     -90.0
+    ],
+    "f4"
+   ],
+   [
+    "long_name",
+    "Latitude",
+    "text"
+   ],
+   [
+    "standard_name",
+    "latitude",
+    "text"
+   ],
+   [
+    "axis",
+    "Y",
+    "text"
+   ],
+   [
+    "coordinate_defines",
+    "point",
+    "text"
+   ]
+  ],
+  "lon": [
+   [
+    "units",
+    "degrees_east",
+    "text"
+   ],
+   [
+    "long_name",
+    "Longitude",
+    "text"
+   ],
+   [
+    "actual_range",
+    [
+     0.0,
+     359.0
+    ],
+    "f4"
+   ],
+   [
+    "standard_name",
+    "longitude",
+    "text"
+   ],
+   [
+    "axis",
+    "X",
+    "text"
+   ],
+   [
+    "coordinate_defines",
+    "point",
+    "text"
+   ]
+  ],
+  "time": [
+   [
+    "units",
+    "hours since 1800-1-1 00:00:0.0",
+    "text"
+   ],
+   [
+    "long_name",
+    "Time",
+    "text"
+   ],
+   [
+    "standard_name",
+    "time",
+    "text"
+   ],
+   [
+    "axis",
+    "T",
+    "text"
+   ],
+   [
+    "coordinate_defines",
+    "point",
+    "text"
+   ],
+   [
+    "actual_range",
+    "@year_range",
+    "f8"
+   ],
+   [
+    "delta_t",
+    "0000-00-00 03:00:00",
+    "text"
+   ],
+   [
+    "calendar",
+    "gregorian",
+    "text"
+   ]
+  ]
+ },
+ "globals": [
+  [
+   "Conventions",
+   "CF-1.2",
+   "text"
+  ],
+  [
+   "title",
+   "8x Daily NOAA/CIRES/DOE 20th Century Reanalysis V3",
+   "text"
+  ],
+  [
+   "dataset_title",
+   "NOAA/CIRES/DOE 20th Century Reanalysis (V3)",
+   "text"
+  ],
+  [
+   "version",
+   "3{era}",
+   "text"
+  ],
+  [
+   "spatial_resolution",
+   "1.0 degree",
+   "text"
+  ],
+  [
+   "References",
+   "https://www.psl.noaa.gov/data/gridded/data.20thC_ReanV3.html",
+   "text"
+  ]
+ ],
+ "fields": {
+  "prs/air": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Air Temperature on Pressure Levels",
+     "text"
+    ],
+    [
+     "units",
+     "degK",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "TMP",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Air temperature",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Pressure Levels",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "air_temperature",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      100.0,
+      500.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "levels": [
+    1000.0,
+    975.0,
+    950.0,
+    925.0,
+    900.0,
+    850.0,
+    800.0,
+    750.0,
+    700.0,
+    650.0,
+    600.0,
+    550.0,
+    500.0,
+    450.0,
+    400.0,
+    350.0,
+    300.0,
+    250.0,
+    200.0,
+    150.0,
+    100.0,
+    70.0,
+    50.0,
+    30.0,
+    20.0,
+    10.0,
+    5.0,
+    1.0
+   ],
+   "level_attributes": [
+    [
+     "units",
+     "millibar",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      1000.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "long_name",
+     "Level",
+     "text"
+    ],
+    [
+     "positive",
+     "down",
+     "text"
+    ],
+    [
+     "axis",
+     "Z",
+     "text"
+    ],
+    [
+     "coordinate_defines",
+     "point",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_TMP_pres.nc",
+   "source_variable": "t",
+   "packing_step": 0.1
+  },
+  "prs/hgt": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Geopotential Height on Pressure Levels",
+     "text"
+    ],
+    [
+     "units",
+     "m",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "HGT",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Geopotential height",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Pressure Levels",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "geopotential_height",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -1500.0,
+      60000.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "levels": [
+    1000.0,
+    975.0,
+    950.0,
+    925.0,
+    900.0,
+    850.0,
+    800.0,
+    750.0,
+    700.0,
+    650.0,
+    600.0,
+    550.0,
+    500.0,
+    450.0,
+    400.0,
+    350.0,
+    300.0,
+    250.0,
+    200.0,
+    150.0,
+    100.0,
+    70.0,
+    50.0,
+    30.0,
+    20.0,
+    10.0,
+    5.0,
+    1.0
+   ],
+   "level_attributes": [
+    [
+     "units",
+     "millibar",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      1000.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "long_name",
+     "Level",
+     "text"
+    ],
+    [
+     "positive",
+     "down",
+     "text"
+    ],
+    [
+     "axis",
+     "Z",
+     "text"
+    ],
+    [
+     "coordinate_defines",
+     "point",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_HGT_pres.nc",
+   "source_variable": "gh",
+   "packing_step": 0.1
+  },
+  "prs/shum": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Specific Humidity on Pressure Levels",
+     "text"
+    ],
+    [
+     "units",
+     "kg/kg",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "SPFH",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Specific Humidity",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Pressure Levels",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "geopotential_height",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -9.999999747378752e-05,
+      0.06543099880218506
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "levels": [
+    1000.0,
+    975.0,
+    950.0,
+    925.0,
+    900.0,
+    850.0,
+    800.0,
+    750.0,
+    700.0,
+    650.0,
+    600.0,
+    550.0,
+    500.0,
+    450.0,
+    400.0,
+    350.0,
+    300.0,
+    250.0,
+    200.0,
+    150.0,
+    100.0
+   ],
+   "level_attributes": [
+    [
+     "units",
+     "millibar",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      1000.0,
+      100.0
+     ],
+     "f4"
+    ],
+    [
+     "long_name",
+     "Level",
+     "text"
+    ],
+    [
+     "positive",
+     "down",
+     "text"
+    ],
+    [
+     "axis",
+     "Z",
+     "text"
+    ],
+    [
+     "coordinate_defines",
+     "point",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_SPFH_pres.nc",
+   "source_variable": "q",
+   "packing_step": 1e-05
+  },
+  "prs/uwnd": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly U-wind on Pressure Levels",
+     "text"
+    ],
+    [
+     "units",
+     "m/s",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "UGRD",
+     "text"
+    ],
+    [
+     "var_desc",
+     "u-wind",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Pressure Levels",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "eastward_wind",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -280.0,
+      350.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "levels": [
+    1000.0,
+    975.0,
+    950.0,
+    925.0,
+    900.0,
+    850.0,
+    800.0,
+    750.0,
+    700.0,
+    650.0,
+    600.0,
+    550.0,
+    500.0,
+    450.0,
+    400.0,
+    350.0,
+    300.0,
+    250.0,
+    200.0,
+    150.0,
+    100.0,
+    70.0,
+    50.0,
+    30.0,
+    20.0,
+    10.0,
+    5.0,
+    1.0
+   ],
+   "level_attributes": [
+    [
+     "units",
+     "millibar",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      1000.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "long_name",
+     "Level",
+     "text"
+    ],
+    [
+     "positive",
+     "down",
+     "text"
+    ],
+    [
+     "axis",
+     "Z",
+     "text"
+    ],
+    [
+     "coordinate_defines",
+     "point",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_UGRD_pres.nc",
+   "source_variable": "u",
+   "packing_step": 0.1
+  },
+  "prs/vwnd": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly V-wind on Pressure Levels",
+     "text"
+    ],
+    [
+     "units",
+     "m/s",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "VGRD",
+     "text"
+    ],
+    [
+     "var_desc",
+     "v-wind",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Pressure Levels",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "northward_wind",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -280.0,
+      350.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "levels": [
+    1000.0,
+    975.0,
+    950.0,
+    925.0,
+    900.0,
+    850.0,
+    800.0,
+    750.0,
+    700.0,
+    650.0,
+    600.0,
+    550.0,
+    500.0,
+    450.0,
+    400.0,
+    350.0,
+    300.0,
+    250.0,
+    200.0,
+    150.0,
+    100.0,
+    70.0,
+    50.0,
+    30.0,
+    20.0,
+    10.0,
+    5.0,
+    1.0
+   ],
+   "level_attributes": [
+    [
+     "units",
+     "millibar",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      1000.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "long_name",
+     "Level",
+     "text"
+    ],
+    [
+     "positive",
+     "down",
+     "text"
+    ],
+    [
+     "axis",
+     "Z",
+     "text"
+    ],
+    [
+     "coordinate_defines",
+     "point",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_VGRD_pres.nc",
+   "source_variable": "v",
+   "packing_step": 0.1
+  },
+  "sfc/pres.sfc": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Pressure at Surface",
+     "text"
+    ],
+    [
+     "units",
+     "Pa",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "PRES",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Pressure",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "air_pressure",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      46500.0,
+      112000.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_PRES_sfc.nc",
+   "source_variable": "sp",
+   "packing_step": 1.0
+  },
+  "sfc/skt": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly SST/Land Skin Temperature",
+     "text"
+    ],
+    [
+     "units",
+     "degK",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "TMP",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Skin Temperature",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "surface_temperature",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      100.0,
+      500.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_TMP_sfc.nc",
+   "source_variable": "t",
+   "packing_step": 0.1
+  },
+  "sfc/icec": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Ice Concentration at surface",
+     "text"
+    ],
+    [
+     "units",
+     "frac.",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "ICEC",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Ice Concentration",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "sea_ice_area_fraction",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      0.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_ICEC_sfc.nc",
+   "source_variable": "siconc",
+   "packing_step": 0.01
+  },
+  "accums/weasd": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Water Equiv. of Accum. Snow Depth at surface",
+     "text"
+    ],
+    [
+     "units",
+     "kg/m^2",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "WEASD",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Water Equiv. of Accum. Snow Depth",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "surface_snow_amount",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      0.0,
+      65530.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_WEASD_sfc.nc",
+   "source_variable": "sdwe",
+   "packing_step": 1.0
+  },
+  "2m/air.2m": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Air Temperature at 2 m",
+     "text"
+    ],
+    [
+     "units",
+     "degK",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "TMP",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "2 m",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "air_temperature",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      100.0,
+      500.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Air temperature",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_TMP_2m.nc",
+   "source_variable": "t2m",
+   "packing_step": 0.1
+  },
+  "2m/shum.2m": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly Specific Humidity at 2 m",
+     "text"
+    ],
+    [
+     "units",
+     "kg/kg",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "SPFH",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Specific Humidity",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "2 m",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "specific_humidity",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -0.009999999776482582,
+      0.05553000047802925
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_SPFH_2m.nc",
+   "source_variable": "q",
+   "packing_step": 1e-05
+  },
+  "10m/uwnd.10m": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly U-wind at 10m",
+     "text"
+    ],
+    [
+     "units",
+     "m/s",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "UGRD10mFcst",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "10 m",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "eastward_wind",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -300.0,
+      300.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "var_desc",
+     "u-wind",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_UGRD_10m.nc",
+   "source_variable": "u10",
+   "packing_step": 0.1
+  },
+  "10m/vwnd.10m": {
+   "variable_attributes": [
+    [
+     "long_name",
+     "3-hourly V wind at 10m",
+     "text"
+    ],
+    [
+     "units",
+     "m/s",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "VGRD10mFcst",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3{era}",
+     "text"
+    ],
+    [
+     "level_desc",
+     "10 m",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "northward_wind",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -300.0,
+      300.0
+     ],
+     "f4"
+    ],
+    [
+     "statistic_method",
+     "Ensemble mean is calculated by averaging over all 80 ensemble members at each time step",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "var_desc",
+     "v-wind",
+     "text"
+    ]
+   ],
+   "file": "anl/anl_mean_{year}_VGRD_10m.nc",
+   "source_variable": "v10",
+   "packing_step": 0.1
+  },
+  "subsfc/tsoil": {
+   "refused": "NCAR's NetCDF copy holds 2 of PSL's 4 soil layers (0-10 and 100-200 cm): its 10-40 and 40-100 cm layers did not survive the conversion from GRIB (the layer depth was written as a whole number of metres, so the top three layers fell on one value)"
+  },
+  "subsfc/soilw": {
+   "refused": "NCAR's NetCDF copy holds 2 of PSL's 4 soil layers (0-10 and 100-200 cm): its 10-40 and 40-100 cm layers did not survive the conversion from GRIB (the layer depth was written as a whole number of metres, so the top three layers fell on one value)"
+  }
+ },
+ "invariants": {
+  "timeInvariantSI/hgt.sfc.nc": {
+   "file": "invariants/surface_height.nc",
+   "variable": "hgt",
+   "source_variable": "orog",
+   "method": "bilinear-pole-mean",
+   "round_off": "PSL's hgt.sfc is the bilinear interpolation of this T254 orography, each pole the mean of the outermost Gaussian row; measured 17 Dec 2026 over the whole globe: within 0.37 m everywhere, 0.04 m at the poles",
+   "resolution_degrees": 1.0,
+   "variable_attributes": [
+    [
+     "long_name",
+     "Geopotential Height at Surface",
+     "text"
+    ],
+    [
+     "units",
+     "m",
+     "text"
+    ],
+    [
+     "GRIB_name",
+     "HGT",
+     "text"
+    ],
+    [
+     "var_desc",
+     "Geopotential height",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "geopotential_height",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "valid_range",
+     [
+      -1500.0,
+      60000.0
+     ],
+     "f4"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3si",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      -164.31857299804688,
+      5393.58154296875
+     ],
+     "f4"
+    ]
+   ],
+   "coordinates": {
+    "time": {
+     "values": [
+      315552.0
+     ],
+     "attributes": [
+      [
+       "units",
+       "hours since 1800-1-1 00:00:0.0",
+       "text"
+      ],
+      [
+       "long_name",
+       "Time",
+       "text"
+      ],
+      [
+       "standard_name",
+       "time",
+       "text"
+      ],
+      [
+       "axis",
+       "T",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        315552.0,
+        315552.0
+       ],
+       "f8"
+      ],
+      [
+       "delta_t",
+       "0000-00-00 03:00:00",
+       "text"
+      ]
+     ]
+    },
+    "lat": {
+     "values": null,
+     "attributes": [
+      [
+       "units",
+       "degrees_north",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        90.0,
+        -90.0
+       ],
+       "f4"
+      ],
+      [
+       "long_name",
+       "Latitude",
+       "text"
+      ],
+      [
+       "standard_name",
+       "latitude",
+       "text"
+      ],
+      [
+       "axis",
+       "Y",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ]
+     ]
+    },
+    "lon": {
+     "values": null,
+     "attributes": [
+      [
+       "units",
+       "degrees_east",
+       "text"
+      ],
+      [
+       "long_name",
+       "Longitude",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        0.0,
+        359.0
+       ],
+       "f4"
+      ],
+      [
+       "standard_name",
+       "longitude",
+       "text"
+      ],
+      [
+       "axis",
+       "X",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ]
+     ]
+    }
+   },
+   "dimensions": [
+    "time",
+    "lat",
+    "lon"
+   ]
+  },
+  "timeInvariantSI/land.nc": {
+   "file": "invariants/land_mask.nc",
+   "variable": "land",
+   "source_variable": "lsm",
+   "method": "nearest",
+   "round_off": "PSL's land is the nearest T254 point's land-sea mask; measured 17 Dec 2026: equal at all 65160 points",
+   "resolution_degrees": 1.0,
+   "variable_attributes": [
+    [
+     "long_name",
+     "time-invariant Land-sea Mask Gaussian Grid",
+     "text"
+    ],
+    [
+     "valid_range",
+     [
+      0.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "units",
+     "frac.",
+     "text"
+    ],
+    [
+     "missing_value",
+     [
+      -9.969209968386869e+36
+     ],
+     "f4"
+    ],
+    [
+     "var_desc",
+     "Land-sea mask",
+     "text"
+    ],
+    [
+     "level_desc",
+     "Surface",
+     "text"
+    ],
+    [
+     "statistic",
+     "Ensemble Mean",
+     "text"
+    ],
+    [
+     "parent_stat",
+     "Other",
+     "text"
+    ],
+    [
+     "standard_name",
+     "land_area_fraction",
+     "text"
+    ],
+    [
+     "GridType",
+     "Cylindrical Equidistant Projection Grid",
+     "text"
+    ],
+    [
+     "datum",
+     "wgs84",
+     "text"
+    ],
+    [
+     "dataset",
+     "NOAA/CIRES/DOE 20th Century Reanalysis version 3si",
+     "text"
+    ],
+    [
+     "actual_range",
+     [
+      0.0,
+      1.0
+     ],
+     "f4"
+    ],
+    [
+     "GRIB_name",
+     "LAND",
+     "text"
+    ]
+   ],
+   "coordinates": {
+    "time": {
+     "values": [
+      315552.0
+     ],
+     "attributes": [
+      [
+       "units",
+       "hours since 1800-1-1 00:00:0.0",
+       "text"
+      ],
+      [
+       "long_name",
+       "Time",
+       "text"
+      ],
+      [
+       "standard_name",
+       "time",
+       "text"
+      ],
+      [
+       "axis",
+       "T",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        315552.0,
+        315552.0
+       ],
+       "f8"
+      ],
+      [
+       "delta_t",
+       "0000-00-00 03:00:00",
+       "text"
+      ]
+     ]
+    },
+    "lat": {
+     "values": null,
+     "attributes": [
+      [
+       "units",
+       "degrees_north",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        90.0,
+        -90.0
+       ],
+       "f4"
+      ],
+      [
+       "long_name",
+       "Latitude",
+       "text"
+      ],
+      [
+       "standard_name",
+       "latitude",
+       "text"
+      ],
+      [
+       "axis",
+       "Y",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ]
+     ]
+    },
+    "lon": {
+     "values": null,
+     "attributes": [
+      [
+       "units",
+       "degrees_east",
+       "text"
+      ],
+      [
+       "long_name",
+       "Longitude",
+       "text"
+      ],
+      [
+       "actual_range",
+       [
+        0.0,
+        359.0
+       ],
+       "f4"
+      ],
+      [
+       "standard_name",
+       "longitude",
+       "text"
+      ],
+      [
+       "axis",
+       "X",
+       "text"
+      ],
+      [
+       "coordinate_defines",
+       "point",
+       "text"
+      ]
+     ]
+    }
+   },
+   "dimensions": [
+    "time",
+    "lat",
+    "lon"
+   ]
+  }
+ }
+}

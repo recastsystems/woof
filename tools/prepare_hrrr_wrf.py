@@ -1156,6 +1156,18 @@ def _validated_physics_receipt(
     for name, (expected_float32, expected_uint32_bits) \
             in expected_state_fields.items():
         observed = initialization["state_source_absent_fields"][name]
+        if isinstance(observed, dict) and "carried_from_source" in observed:
+            # The source's own number (HRRR's NCONCD, NCCICE or SPNCR, the
+            # HRRR start's extras, woof.preparation_assets.HRRR_START_EXTRAS),
+            # installed by initialize_real and proved finite and at or above
+            # zero by the producer; it is not source-absent.
+            if observed != {"carried_from_source": observed["carried_from_source"],
+                            "all_finite_at_or_above_zero": True} or \
+                    observed["carried_from_source"] not in ("QNC", "QNI", "QNR"):
+                raise RuntimeError(
+                    "HRRR preparation omitted deterministic cold-start "
+                    "evidence")
+            continue
         if name in ndcnst_numbers:
             # Correct-mode HN1 Morrison: the producer
             # (tools/hrrr_single_domain_benchmark._initial_hrrr_microphysics_
@@ -1925,8 +1937,11 @@ def _prepare_from_argv(argv: list[str] | None = None) -> int:
         if not path.is_file():
             raise FileNotFoundError(f"declared PMSL donor is missing: {path}")
     _configured_defaults(args)
-    with preprocessing_math_scope(args.preprocess_backend, cpu_bridge=args.cpu_preprocess_bridge,
-                                  workers=args.preprocess_workers):
+    from woof.fetch_folder import reading
+
+    with reading([getattr(args, "source_root", None)]), preprocessing_math_scope(
+            args.preprocess_backend, cpu_bridge=args.cpu_preprocess_bridge,
+            workers=args.preprocess_workers):
         return _run_configured(args)
 
 

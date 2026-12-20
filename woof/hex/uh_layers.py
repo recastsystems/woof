@@ -64,6 +64,27 @@ BANDS = (
     ("updraft_helicity_max_03", 0.0, 3000.0),
 )
 NAMES = tuple(name for name, _, _ in BANDS)
+_CHECKPOINT_KEYS = tuple("uh_layers_" + name for name in NAMES)
+
+
+def checkpoint_words(layers):
+    """Copy the unfinished interval. Only a history write may consume it."""
+    if layers is None or layers.error:
+        return {}
+    values = layers.cp.asnumpy(layers.acc)
+    # One vector per band so that native continuation can project by cell.
+    return dict(zip(_CHECKPOINT_KEYS, values, strict=True))
+
+
+def restore_words(layers, words):
+    if layers is None or not any(key in words for key in _CHECKPOINT_KEYS):
+        return  # Older checkpoints did not include these layers.
+    rows = [words.get(key) for key in _CHECKPOINT_KEYS]
+    if any(row is None or row.shape != layers.acc.shape[1:] or row.dtype != layers.acc.dtype
+           for row in rows):
+        raise ValueError("incomplete or incompatible checkpoint updraft-helicity layers")
+    layers.acc[...] = layers.cp.asarray(np.stack(rows))
+
 UNITS = "m2 s-2"
 
 _SOURCE = r"""

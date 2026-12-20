@@ -171,3 +171,136 @@ def test_a_boundary_series_publishes_only_the_contiguous_prefix_it_has(monkeypat
     order, _ = hn.complete_state_numbers(_loaded(fields, species), species, ("ni", "nr", "nc", "nwfa"),
                                          scheme=None, xland=None)
     assert order == transfer.SPECIES + ("nwfa",)
+
+
+def _frame(path, *names):
+    with Dataset(path, "w") as d:
+        d.createDimension("Time", None)
+        d.createDimension("nCells", 5)
+        d.createDimension("nVertLevels", 4)
+        for name in names:
+            d.createVariable(name, "f4", ("Time", "nCells", "nVertLevels"))[0] = np.ones((5, 4))
+    return path
+
+
+P3_ROW = ("qv", "qc", "qr", "qi", "ni", "nr", "qir", "qib")
+
+
+@pytest.mark.parametrize("args, mp", [
+    (["--physics-suite=arwen_mpas_column", "--physics=config_microp_scheme=mp_p3"], 50),
+    (["--physics-suite", "arwen_mpas_column", "--physics", "config_microp_scheme=mp_p3"], 50),
+    (["--physics=config_microp_scheme=mp_p3"], 50),
+    (["--physics-suite=arwen_mpas_column", "--physics=config_microp_scheme=mp_thompson"], 8),
+    (["--physics-suite=arwen_mpas_column"], 6),
+    (["--physics-suite=arwen_mpas_column", "--physics=config_microp_scheme=no_such_scheme"], 6)])
+def test_a_scheme_picked_by_itself_is_the_regions_row(args, mp):
+    """THE BREAKAGE: --physics picks were not read, so a P3 region was taken for its suite's WSM6."""
+    names = hn.region_row_names(args, nominal_dx_m=3000.0)
+    assert hn._row_mp(names) == mp
+    assert (names == P3_ROW) is (mp == 50)
+    assert hn.diagnose_scheme(args, nominal_dx_m=3000.0) == (mp if mp != 6 else None)
+
+
+def test_a_p3_region_takes_its_parents_rime_and_no_other_region_does(tmp_path, monkeypatch):
+    """THE BREAKAGE: the rime mass and volume were in no handed-on list, so a P3 region cut from a P3 parent started
+    its graupel and hail as unrimed snow and drove unrimed ice in at its rings."""
+    frame = _frame(tmp_path / "cuda-history.nc", "ni", "nr", "qir", "qib")
+    assert hn.frame_number_species(frame) == ("ni", "nr", "qir", "qib")
+    monkeypatch.setattr(hn, "region_row_names", lambda *a, **k: P3_ROW)
+    assert hn.region_number_species(None, frame) == ("ni", "nr", "qir", "qib")
+    assert hn.diagnose_scheme(None) == 50
+    monkeypatch.setattr(hn, "region_row_names", lambda *a, **k: ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr"))
+    assert hn.region_number_species(None, frame) == ("ni", "nr")
+
+
+def test_a_parent_with_snow_and_graupel_gives_a_p3_region_rimed_ice():
+    """THE BREAKAGE: P3 reads no snow or graupel, so a P3 region cut from a Thompson or WSM6 parent started, and was
+    driven at its rings, without most of the storm's frozen water."""
+    fields = native()
+    qi, qs, qg = (np.zeros((4, 5), np.float32) for _ in range(3))
+    qi[2, 1] = qi[3, 3] = 1.0e-4
+    qs[2, 1], qg[1, 4] = 5.0e-4, 2.0e-3
+    fields.update(qi=qi.copy(), qs=qs, qg=qg)
+    numbers = ("ni", "nr", "qir", "qib")
+    cloud = hn.diagnose("ni", fields, xland=None)
+    receipt = hn.complete_numbers(fields, numbers, scheme=50, xland=None)
+    assert receipt["snow_and_graupel_to_ice"] == 2 and receipt["cold_zero"] == []
+    assert np.array_equal(fields["qi"], qi + qs + qg) and np.array_equal(fields["qir"], qs + qg)
+    assert not fields["qs"].any() and not fields["qg"].any()
+    assert fields["qib"][2, 1] == pytest.approx(5.0e-6) and fields["qib"][1, 4] == pytest.approx(5.0e-6)
+    # Cloud ice alone keeps its own number; the rest gets an exponential's, far under P3's 48.8 mg ceiling.
+    assert fields["ni"][3, 3] == cloud[3, 3] > 0
+    assert 1.0e-9 < 2.0e-3 / fields["ni"][1, 4] < 5.0e-6
+    assert hn.published_numbers(numbers, receipt, prefix=True) == numbers
+    # An exact run hands the masses on as before, and so does a region of another scheme.
+    for scheme, wanted in ((None, numbers), (8, ("ni", "nr"))):
+        fields = native()
+        fields.update(qi=qi.copy(), qs=qs.copy(), qg=qg.copy())
+        hn.complete_numbers(fields, wanted, scheme=scheme, xland=None)
+        assert np.array_equal(fields["qs"], qs) and np.array_equal(fields["qi"], qi)
+
+
+def test_a_p3_parents_frame_has_no_snow_or_graupel_and_is_read(tmp_path, monkeypatch):
+    """THE BREAKAGE: the history of a P3 run holds no qs or qg, and the region cut from it stopped with
+    "qs=None is refused: requested scalar is absent from the input stream"."""
+    from woof.hex import analysis_remap as transfer
+    from woof.hex import driver, nest_boundary
+
+    frame = _frame(tmp_path / "cuda-history.nc", "qv", "qc", "qr", "qi", "ni", "nr", "qir", "qib")
+    with Dataset(frame, "a") as d:
+        d.createDimension("nEdges", 7)
+        d.createVariable("indexToCellID", "i4", ("nCells",))[:] = np.arange(5)
+        d.createVariable("indexToEdgeID", "i4", ("nEdges",))[:] = np.arange(7)
+        d.createVariable("normal_u", "f4", ("nEdges",))[:] = 0.0  # a frame without the edge wind is refused before this
+
+    def loader(path, mesh, vertical, *, scalar_names, **_):
+        with Dataset(path) as d:
+            missing = [name for name in scalar_names if name not in d.variables]
+            if missing:
+                raise ValueError(f"{missing[0]}=None is refused")
+            block = np.stack([np.asarray(d[name][0]).T * (1 + i) for i, name in enumerate(scalar_names)])
+        return SimpleNamespace(scalars=block), None, None
+
+    monkeypatch.setattr(driver, "load_mpas_initial_state", loader)
+    geometry = SimpleNamespace(mesh=SimpleNamespace(is_regional=True), vertical=None, terrain_metrics=None)
+    species = transfer.SPECIES + ("ni", "nr", "qir", "qib")
+    block = nest_boundary.load_history(frame, frame, geometry, species).state.scalars
+    assert [float(plane.max()) for plane in block] == [1, 2, 3, 4, 0, 0, 5, 6, 7, 8]
+    # A region of another scheme would take the rimed ice for cloud ice, so it is still refused.
+    with pytest.raises(ValueError, match="qs=None"):
+        nest_boundary.load_history(frame, frame, geometry, transfer.SPECIES + ("ni", "nr"))
+
+
+def test_p3s_rime_pair_is_in_every_list_its_ice_is_in():
+    """The boundary reader, the driven block, the ensemble recentre and the zoom roster name the pair beside qi."""
+    from woof.hex import lbc, recentre, zoom_roster
+    from woof.hex.species_row import MASS_COMPONENT, VOLUME, engine_species_row, species_row_for_scheme
+
+    row = species_row_for_scheme("mp_p3")
+    assert row.names() == P3_ROW and all(item.transported for item in row.species)
+    for name in ("qir", "qib"):
+        assert lbc.LBC_OPTIONAL_SCALAR_VARIABLES[f"lbc_{name}"] == ("Time", "nCells", "nVertLevels")
+        assert recentre.FIELD_KINDS[name] == "count" and name in zoom_roster.UNTOUCHED
+    # The packages whose row comes from the engine's plan: the pair is a mass and a volume there too, never a count.
+    derived = engine_species_row(scheme_name="p3-test", mp_physics=53,
+                                 species=("qv", "qc", "qr", "qi", "nc", "ni", "nr", "qir", "qib", "qzi"),
+                                 mass_species=("qv", "qc", "qr", "qi"))
+    kinds = {item.name: item.species_class for item in derived.species}
+    assert (kinds["qir"], kinds["qib"]) == (MASS_COMPONENT, VOLUME)
+    units = {item.name: item.units for item in derived.species}
+    assert (units["qir"], units["qib"], units["ni"]) == ("kg kg^{-1}", "m^3 kg^{-1}", "kg^{-1}")
+
+
+def test_an_engine_that_cannot_number_convective_ice_is_named(monkeypatch):
+    import importlib.util
+
+    from woof.hex.cuda_suite_physics_v841 import unnumbered_convective_ice as notice
+    found = {"fed": None}
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: found["fed"] if name == "woof.core.fed_numbers" else real(name, *a))
+    assert "woof 3.0.16" in notice({"mp_physics": 50, "cu_physics": 3})
+    assert notice({"mp_physics": 50, "cu_physics": 0}) is None
+    assert notice({"mp_physics": 8, "cu_physics": 3}) is None
+    found["fed"] = object()
+    assert notice({"mp_physics": 50, "cu_physics": 3}) is None

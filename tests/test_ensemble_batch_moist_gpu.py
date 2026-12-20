@@ -17,7 +17,7 @@ class _Tendencies:
         return self.fields.get(name)
 
 
-def _pack(count, *, mapped, boundary, sources, vorder=3):
+def _pack(count, *, mapped, boundary, sources, vorder=3, qv_mass="standard"):
     import cupy as cp
     from woof.config import RunConfig
     from woof.core.device_inventory import state_array_shapes
@@ -28,7 +28,7 @@ def _pack(count, *, mapped, boundary, sources, vorder=3):
     from woof.ensemble.batch_storage import BatchArraySpec
     from test_ensemble_batch_bigstep_gpu import _scalar_state
     cfg = RunConfig(nx=11, ny=11, nz=5, dx=3000., dy=3000., ztop=9000., dt=3., run_seconds=6.,
-        moist=True, mp_physics=8, km_opt=1, diff_opt=2,
+        moist=True, mp_physics=8, km_opt=1, diff_opt=2, qv_relaxation_mass=qv_mass,
         specified=boundary == 'specified', open_x=boundary == 'open', v_sca_adv_order=vorder)
     shapes = state_array_shapes(cfg)
     specs = batch_moist.workspace_specs(cfg)
@@ -162,14 +162,16 @@ def test_sumflux_zero_accumulate_and_finish_match_original_all_words(count):
 @pytest.mark.parametrize('count', (1, 4, 10, 20))
 @pytest.mark.parametrize('mapped', (False, True))
 @pytest.mark.parametrize('supply_more', (False, True))
-def test_supplied_scalar_tables_preserve_held_and_recomputed_stage_words(count, mapped, supply_more):
+@pytest.mark.parametrize('qv_mass', ('standard', 'step_start'))
+def test_supplied_scalar_tables_preserve_held_and_recomputed_stage_words(count, mapped, supply_more, qv_mass):
     import cupy as cp
     from types import SimpleNamespace
     from woof.core import moist as original
     from woof.ingest import lateral_bc as lateral
     from woof.ensemble.batch_boundaries import MemberBoundaryTables
     from woof.ensemble.batch_moist import prepare_scalars_stage
-    batch, references, _ = _pack(count, mapped=mapped, boundary='specified', sources=False)
+    batch, references, _ = _pack(count, mapped=mapped, boundary='specified', sources=False,
+                                 qv_mass=qv_mass)
     cfg = batch.cfg
     boundaries = []
     for member, reference in enumerate(references):

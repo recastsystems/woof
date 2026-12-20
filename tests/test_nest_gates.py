@@ -447,18 +447,18 @@ def test_bitwise_ratchet_definitions():
     assert n3_d01.kind == "bitwise"
     assert "Phase-4" in n3_d01.convention
     assert "13:00" in n3_d01.convention
-    assert "real74-t7-final-r3" in n3_d01.convention
+    assert "reference-t7-final-r3" in n3_d01.convention
     assert "Davies clock bind" in n3_d01.convention
     assert "must NOT bind" not in n3_d01.convention
     n4_d01 = ng.gate("N4", "d01_bitwise_vs_phase4_13z")
     assert n4_d01.kind == "bitwise" and "Phase 4" in n4_d01.convention
-    assert "real74-t7-final-r3" in n4_d01.convention
+    assert "reference-t7-final-r3" in n4_d01.convention
     n4_d02 = ng.gate("N4", "d02_bitwise_vs_n3")
     assert n4_d02.kind == "bitwise" and "N3" in n4_d02.convention
     n5_d03 = ng.gate("N5", "d03_bitwise_vs_n4")
     assert n5_d03.kind == "bitwise" and "N4" in n5_d03.convention
     n6_d01 = ng.gate("N6", "d01_13z_gates_unchanged")
-    assert "real74-t7-final-r3" in n6_d01.convention
+    assert "reference-t7-final-r3" in n6_d01.convention
     for row in (n3_d01, n4_d01, n4_d02, n5_d03):
         assert "protects the registered non-mutating-coupling deviation" in (
             row.convention)

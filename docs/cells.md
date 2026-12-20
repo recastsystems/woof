@@ -111,10 +111,6 @@ nothing is lowered, and a key in `--titan-config` is never overridden.
 engine elsewhere. `catalog` alone re-joins an existing bundle to its
 series (a second profile, a re-run over the same frames).
 
-The MCP server exposes the same chain as `arwen_cells` (a job) and the
-catalog as `arwen_cells_catalog` (a reader); see
-[the MCP page](mcp-server.md).
-
 ## The height ladder and the interpolation rule
 
 titan wants one set of level heights shared by every column; a model's

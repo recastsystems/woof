@@ -34,16 +34,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 106921.96250000001,
-              "minimum": 95134.3625,
+              "maximum": 106402.40625,
+              "minimum": 96109.80625000001,
               "missing": 0,
-              "sha256": "6e9d1a1bd99d8985d472ab64be0df6fee2c879ed65623daf8d845b01df971ede",
+              "sha256": "957a7c1aa953b52faa8f254a91584c8873c67a97c712d5a9330633fa13b22342",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f000.grib2:3"
+                "aigfs.20261219.t12z.sfc.f000.grib2:3"
               ]
             },
             "air_temperature": {
@@ -52,29 +52,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 315.93,
-              "minimum": 181.47,
+              "maximum": 318.45,
+              "minimum": 186.22,
               "missing": 0,
-              "sha256": "823edaa73823e61ae2b2e50ce8afeceaae029adb5f4d500da416deddb433aa33",
+              "sha256": "89febb1ec15ad9ca36655412cfe6368f7018eb061caffeb31caa53a5f32053d1",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:26",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:27",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:28",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:29",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:30",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:31",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:32",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:33",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:34",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:35",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:36",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:37",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:38"
+                "aigfs.20261219.t12z.pres.f000.grib2:26",
+                "aigfs.20261219.t12z.pres.f000.grib2:27",
+                "aigfs.20261219.t12z.pres.f000.grib2:28",
+                "aigfs.20261219.t12z.pres.f000.grib2:29",
+                "aigfs.20261219.t12z.pres.f000.grib2:30",
+                "aigfs.20261219.t12z.pres.f000.grib2:31",
+                "aigfs.20261219.t12z.pres.f000.grib2:32",
+                "aigfs.20261219.t12z.pres.f000.grib2:33",
+                "aigfs.20261219.t12z.pres.f000.grib2:34",
+                "aigfs.20261219.t12z.pres.f000.grib2:35",
+                "aigfs.20261219.t12z.pres.f000.grib2:36",
+                "aigfs.20261219.t12z.pres.f000.grib2:37",
+                "aigfs.20261219.t12z.pres.f000.grib2:38"
               ]
             },
             "air_temperature_2m": {
@@ -82,16 +82,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 316.1,
-              "minimum": 211.70000000000002,
+              "maximum": 318.0,
+              "minimum": 217.5,
               "missing": 0,
-              "sha256": "dd86a4fca0bdd2327fc199acc63ef7a473745d69218cb803fffab3430e40eb56",
+              "sha256": "6bdffeb4e30ea3e5b982c623f641f6c2d29431e26ede8f6232fb6793b70d173c",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f000.grib2:2"
+                "aigfs.20261219.t12z.sfc.f000.grib2:2"
               ]
             },
             "eastward_wind": {
@@ -100,29 +100,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 88.0789,
-              "minimum": -47.175000000000004,
+              "maximum": 101.2878,
+              "minimum": -39.1027,
               "missing": 0,
-              "sha256": "f194d770409d797ea0acf6aef32f01f33a8122f2d87decf98107d6062cc6f01a",
+              "sha256": "62ee09fe814622da2095424e612738666f43a7887d2177dc8cd8d2cbdc5ede63",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:39",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:40",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:41",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:42",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:43",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:44",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:45",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:46",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:47",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:48",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:49",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:50",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:51"
+                "aigfs.20261219.t12z.pres.f000.grib2:39",
+                "aigfs.20261219.t12z.pres.f000.grib2:40",
+                "aigfs.20261219.t12z.pres.f000.grib2:41",
+                "aigfs.20261219.t12z.pres.f000.grib2:42",
+                "aigfs.20261219.t12z.pres.f000.grib2:43",
+                "aigfs.20261219.t12z.pres.f000.grib2:44",
+                "aigfs.20261219.t12z.pres.f000.grib2:45",
+                "aigfs.20261219.t12z.pres.f000.grib2:46",
+                "aigfs.20261219.t12z.pres.f000.grib2:47",
+                "aigfs.20261219.t12z.pres.f000.grib2:48",
+                "aigfs.20261219.t12z.pres.f000.grib2:49",
+                "aigfs.20261219.t12z.pres.f000.grib2:50",
+                "aigfs.20261219.t12z.pres.f000.grib2:51"
               ]
             },
             "eastward_wind_10m": {
@@ -130,16 +130,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 22.490000000000002,
-              "minimum": -27.98,
+              "maximum": 24.89,
+              "minimum": -24.62,
               "missing": 0,
-              "sha256": "ebc3494ac8aec8e29f00aaab09fb09be3aa4713b8648b4d58c168f9e17b48d9b",
+              "sha256": "57b2e88e85ac4b2c5e843e6dfd996f7a8159d6144d11eea3b5ca82191b8fc9bb",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f000.grib2:0"
+                "aigfs.20261219.t12z.sfc.f000.grib2:0"
               ]
             },
             "geopotential_height": {
@@ -148,29 +148,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 21132.585,
-              "minimum": -400.9498828125,
+              "maximum": 20808.79625,
+              "minimum": -317.6019921875,
               "missing": 0,
-              "sha256": "8d8e1ea4216846927689e1c97a20adba49dc99a248a9f806c114d6c822bdb3a0",
+              "sha256": "412f82ccacd233746673b91a4024772a92fc08a42bb77514d5b3131a05cefa90",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:0",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:1",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:2",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:3",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:4",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:5",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:6",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:7",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:8",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:9",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:10",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:11",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:12"
+                "aigfs.20261219.t12z.pres.f000.grib2:0",
+                "aigfs.20261219.t12z.pres.f000.grib2:1",
+                "aigfs.20261219.t12z.pres.f000.grib2:2",
+                "aigfs.20261219.t12z.pres.f000.grib2:3",
+                "aigfs.20261219.t12z.pres.f000.grib2:4",
+                "aigfs.20261219.t12z.pres.f000.grib2:5",
+                "aigfs.20261219.t12z.pres.f000.grib2:6",
+                "aigfs.20261219.t12z.pres.f000.grib2:7",
+                "aigfs.20261219.t12z.pres.f000.grib2:8",
+                "aigfs.20261219.t12z.pres.f000.grib2:9",
+                "aigfs.20261219.t12z.pres.f000.grib2:10",
+                "aigfs.20261219.t12z.pres.f000.grib2:11",
+                "aigfs.20261219.t12z.pres.f000.grib2:12"
               ]
             },
             "northward_wind": {
@@ -179,29 +179,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 78.55,
-              "minimum": -83.55,
+              "maximum": 63.9,
+              "minimum": -73.89,
               "missing": 0,
-              "sha256": "df44ea39cbd8aec601e183585a253c6d1d35f43dab9cfd276e70525e083c1144",
+              "sha256": "14a586354812ea6b8398d9c0b89035d21679c5da9b8ac1869bd66b11bf78f078",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:52",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:53",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:54",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:55",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:56",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:57",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:58",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:59",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:60",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:61",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:62",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:63",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:64"
+                "aigfs.20261219.t12z.pres.f000.grib2:52",
+                "aigfs.20261219.t12z.pres.f000.grib2:53",
+                "aigfs.20261219.t12z.pres.f000.grib2:54",
+                "aigfs.20261219.t12z.pres.f000.grib2:55",
+                "aigfs.20261219.t12z.pres.f000.grib2:56",
+                "aigfs.20261219.t12z.pres.f000.grib2:57",
+                "aigfs.20261219.t12z.pres.f000.grib2:58",
+                "aigfs.20261219.t12z.pres.f000.grib2:59",
+                "aigfs.20261219.t12z.pres.f000.grib2:60",
+                "aigfs.20261219.t12z.pres.f000.grib2:61",
+                "aigfs.20261219.t12z.pres.f000.grib2:62",
+                "aigfs.20261219.t12z.pres.f000.grib2:63",
+                "aigfs.20261219.t12z.pres.f000.grib2:64"
               ]
             },
             "northward_wind_10m": {
@@ -209,16 +209,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 25.16,
-              "minimum": -25.92,
+              "maximum": 26.64,
+              "minimum": -26.09,
               "missing": 0,
-              "sha256": "dff8641d61c0416b4a8ae018d2c68a40853ba81faf62d1d24fed846b63a3ff89",
+              "sha256": "936f9149da4ae4cb6f0a9a66999229f8adae5803a79be259af87d01e13e881f8",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f000.grib2:1"
+                "aigfs.20261219.t12z.sfc.f000.grib2:1"
               ]
             },
             "pressure_vertical_velocity": {
@@ -227,29 +227,29 @@
                 "y",
                 "x"
               ],
-              "maximum": 9.370000000000001,
-              "minimum": -30.48,
+              "maximum": 13.16,
+              "minimum": -22.32,
               "missing": 0,
-              "sha256": "1e142ca6fc6423ff920c33ff4e5a1e5c9d72846b919b3ccf2370c11c12c8dd50",
+              "sha256": "3477e15449f81a5826e7f0cbc3ad9adf5e9191c3a2b47856c4443e6ce13ce4f2",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:65",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:66",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:67",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:68",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:69",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:70",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:71",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:72",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:73",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:74",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:75",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:76",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:77"
+                "aigfs.20261219.t12z.pres.f000.grib2:65",
+                "aigfs.20261219.t12z.pres.f000.grib2:66",
+                "aigfs.20261219.t12z.pres.f000.grib2:67",
+                "aigfs.20261219.t12z.pres.f000.grib2:68",
+                "aigfs.20261219.t12z.pres.f000.grib2:69",
+                "aigfs.20261219.t12z.pres.f000.grib2:70",
+                "aigfs.20261219.t12z.pres.f000.grib2:71",
+                "aigfs.20261219.t12z.pres.f000.grib2:72",
+                "aigfs.20261219.t12z.pres.f000.grib2:73",
+                "aigfs.20261219.t12z.pres.f000.grib2:74",
+                "aigfs.20261219.t12z.pres.f000.grib2:75",
+                "aigfs.20261219.t12z.pres.f000.grib2:76",
+                "aigfs.20261219.t12z.pres.f000.grib2:77"
               ]
             },
             "specific_humidity": {
@@ -258,36 +258,36 @@
                 "y",
                 "x"
               ],
-              "maximum": 0.03824462914794922,
-              "minimum": 2.0794026553630828e-11,
+              "maximum": 0.02981540105834961,
+              "minimum": 9.999968528747559e-10,
               "missing": 0,
-              "sha256": "0305cea23f7da92f22fbbf9298b4508147d561bc810bdcf937ddfbb9a3d65366",
+              "sha256": "627b9b4bd592e4fdf3f0eef44211ca8ab2fff43fb01ed963321df76448e5da81",
               "shape": [
                 13,
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.pres.f000.grib2:13",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:14",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:15",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:16",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:17",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:18",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:19",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:20",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:21",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:22",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:23",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:24",
-                "NOMADS.aigfs.t00z.pres.f000.grib2:25"
+                "aigfs.20261219.t12z.pres.f000.grib2:13",
+                "aigfs.20261219.t12z.pres.f000.grib2:14",
+                "aigfs.20261219.t12z.pres.f000.grib2:15",
+                "aigfs.20261219.t12z.pres.f000.grib2:16",
+                "aigfs.20261219.t12z.pres.f000.grib2:17",
+                "aigfs.20261219.t12z.pres.f000.grib2:18",
+                "aigfs.20261219.t12z.pres.f000.grib2:19",
+                "aigfs.20261219.t12z.pres.f000.grib2:20",
+                "aigfs.20261219.t12z.pres.f000.grib2:21",
+                "aigfs.20261219.t12z.pres.f000.grib2:22",
+                "aigfs.20261219.t12z.pres.f000.grib2:23",
+                "aigfs.20261219.t12z.pres.f000.grib2:24",
+                "aigfs.20261219.t12z.pres.f000.grib2:25"
               ]
             }
           },
           "member": null,
-          "source_cycle": "2026-08-17T00:00:00",
+          "source_cycle": "2026-12-19T12:00:00",
           "unresolved_direct_fields": [],
-          "valid_time": "2026-08-17T00:00:00"
+          "valid_time": "2026-12-19T12:00:00"
         },
         {
           "decoded_direct_fields": [
@@ -302,16 +302,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 106578.19375,
-              "minimum": 94920.59375,
+              "maximum": 106739.0375,
+              "minimum": 96154.2375,
               "missing": 0,
-              "sha256": "7881b0cb798c3f2ac2bef0954ac905abb085767cfb70fc578f11958061ae593e",
+              "sha256": "751d172be8b00c04931d0fd21c64f5dc04b978d32f4386e401149aa18cc6c5bc",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f006.grib2:3"
+                "aigfs.20261219.t12z.sfc.f006.grib2:3"
               ]
             },
             "air_temperature_2m": {
@@ -319,16 +319,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 319.1,
-              "minimum": 211.0,
+              "maximum": 314.1,
+              "minimum": 217.4,
               "missing": 0,
-              "sha256": "324bbceab8010b6714c9132b086cd111ef35853b5d40cadf4a51a6becb6ea645",
+              "sha256": "10e0f9868da59c389f066fb9bbcc1ae08b60a9cfccac8c208daa622d5aac0d9f",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f006.grib2:2"
+                "aigfs.20261219.t12z.sfc.f006.grib2:2"
               ]
             },
             "eastward_wind_10m": {
@@ -336,16 +336,16 @@
                 "y",
                 "x"
               ],
-              "maximum": 22.400000000000002,
-              "minimum": -22.13,
+              "maximum": 23.740000000000002,
+              "minimum": -29.2,
               "missing": 0,
-              "sha256": "038fff03edb6f5971239ae2b8acd6490baf6d7ac398c290724ca7722d8e6e66c",
+              "sha256": "c33572afe6f316c968ecfee63e8d84b03250f99d44563ac517ec716d8be74de0",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f006.grib2:0"
+                "aigfs.20261219.t12z.sfc.f006.grib2:0"
               ]
             },
             "northward_wind_10m": {
@@ -353,21 +353,21 @@
                 "y",
                 "x"
               ],
-              "maximum": 23.52,
-              "minimum": -21.06,
+              "maximum": 21.38,
+              "minimum": -23.490000000000002,
               "missing": 0,
-              "sha256": "cbd36941cea1f6a259f7783c3a385b6e399c7cea959ff8d2cba05b719de50c48",
+              "sha256": "e40c16439f1b6ecbaf544aa23a9caf42b323bd050ca008fd90ad6b12e19b7ed9",
               "shape": [
                 721,
                 1440
               ],
               "source_references": [
-                "NOMADS.aigfs.t00z.sfc.f006.grib2:1"
+                "aigfs.20261219.t12z.sfc.f006.grib2:1"
               ]
             }
           },
           "member": null,
-          "source_cycle": "2026-08-17T00:00:00",
+          "source_cycle": "2026-12-19T12:00:00",
           "unresolved_direct_fields": [
             "air_temperature",
             "eastward_wind",
@@ -376,7 +376,7 @@
             "pressure_vertical_velocity",
             "specific_humidity"
           ],
-          "valid_time": "2026-08-17T06:00:00"
+          "valid_time": "2026-12-19T18:00:00"
         }
       ],
       "grid": {
@@ -387,19 +387,19 @@
       },
       "inputs": [
         {
-          "bytes": 84164044,
-          "name": "NOMADS.aigfs.t00z.pres.f000.grib2",
-          "sha256": "392a523fdd53464cc260cfab849238a1a97addb71046f1c6c542ef1a0c8d1e0e"
+          "bytes": 82097525,
+          "name": "aigfs.20261219.t12z.pres.f000.grib2",
+          "sha256": "9365348fffb3cb0528d7ac5d4d27cc743894666e30ebf07704773d6b2e1361cb"
         },
         {
-          "bytes": 3619826,
-          "name": "NOMADS.aigfs.t00z.sfc.f000.grib2",
-          "sha256": "5e265d53734faaa9787820c9a9b15046e1d64bef8ada23d819b7a833d621df31"
+          "bytes": 3585532,
+          "name": "aigfs.20261219.t12z.sfc.f000.grib2",
+          "sha256": "cff53209441ddeca05d330bbc36df59a2dc38077b3b5ab1ff830f3e041848018"
         },
         {
-          "bytes": 4565021,
-          "name": "NOMADS.aigfs.t00z.sfc.f006.grib2",
-          "sha256": "5f0a1d36da5d99c66059b3023dae86566ba10131c1c29c9b279599470b10ec46"
+          "bytes": 4508714,
+          "name": "aigfs.20261219.t12z.sfc.f006.grib2",
+          "sha256": "883d7fdefee4f82be2a6a5d44770a5b42d4b4aac50f44d86420270ba724781cd"
         }
       ],
       "mapping": {
@@ -421,8 +421,8 @@
     "verdict": "INSPECTED"
   },
   "measured_on": {
-    "machine": "AMD64",
-    "system": "Windows"
+    "machine": "x86_64",
+    "system": "Linux"
   },
   "schema": "gpuwm-mapped-parity-digest-v2",
   "source": "aigfs-nomads"
