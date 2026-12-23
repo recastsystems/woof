@@ -157,6 +157,104 @@ def _binomial_stride(length: int, free_slots: int) -> int:
     return max(1, min(length - 1, left_hi, length - right_lo))
 
 
+def outside_beside_others(whole: int, others: int, total: int, budget: int) -> int:
+    """Memory outside the pool that is this program's, raised where the others leave less of the card than the budget."""
+    return max(0, whole - others) + (max(0, others + budget - total) if budget > 0 else 0)
+
+
+def pool_room(budget: int, outside: int, stack: int) -> int:
+    """What CuPy's pool may hold, in use and freed together, beside what is outside it and the kernel stack to come."""
+    return max(0, int(budget) - int(outside) - int(stack))
+
+
+class BudgetPool:
+    """CuPy's default pool held to a limit that yields only to memory in use.
+
+    At its limit the pool gives its freed blocks back to the driver and asks again; a request that does not fit even
+    then is needed now, so the limit is raised for it (``raised`` counts these, ``over`` is the most it went past the
+    room) instead of ending the analysis.
+
+    THE BREAKAGE THIS PREVENTS: the budget was asked only before a snapshot was placed and at a few points between, and
+    the pool grew freely elsewhere. With --max-vram-gib 14 beside a live forecast the process held 15,742 MiB
+    (22 Dec 2026), memory the forecast may need."""
+
+    STEP = 128 << 20
+
+    def __init__(self) -> None:
+        self.pool = cp.get_default_memory_pool()
+        self.room = 0
+        self.raised = 0
+        self.over = 0
+
+    def hold(self, room: int) -> None:
+        """At most ``room`` bytes from here on (0: no limit); freed blocks past it go back now."""
+        self.room = int(room)
+        if self.room <= 0:
+            self.pool.set_limit(size=0)
+            return
+        if self.pool.total_bytes() > self.room:
+            self.pool.free_all_blocks()
+        self.pool.set_limit(size=max(self.room, int(self.pool.total_bytes())))
+
+    def malloc(self, size: int) -> Any:
+        try:
+            return self.pool.malloc(size)
+        except cp.cuda.memory.OutOfMemoryError:
+            if self.pool.get_limit() == 0:
+                raise
+            self.pool.set_limit(size=0)
+            try:
+                mem = self.pool.malloc(size)
+            finally:
+                total = int(self.pool.total_bytes())
+                self.pool.set_limit(size=max(self.room, total + self.STEP))
+            self.raised += 1
+            self.over = max(self.over, total - self.room)
+            return mem
+
+
+_NVML: dict[str, Any] = {}
+
+
+def card_bytes_of_this_process() -> int | None:
+    """This process's memory on the current card as the driver counts it (NVML), or None when it does not tell. A question
+    that failed is asked again: the next time where the driver has answered before, after 5 s where it never has."""
+    if not _NVML.get("told") and time.monotonic() < _NVML.get("again", 0.0):
+        return None
+    import ctypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("pid", ctypes.c_uint), ("used", ctypes.c_ulonglong), ("gi", ctypes.c_uint), ("ci", ctypes.c_uint)]
+
+    try:
+        lib = _NVML.get("lib")
+        if lib is None:                                  # opened once; the driver closes it with the process
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                raise OSError("NVML does not start")
+            _NVML["lib"] = lib
+        bus = str(cp.cuda.Device().pci_bus_id).encode()
+        card = _NVML.get(bus)
+        if card is None:
+            card = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByPciBusId_v2(bus, ctypes.byref(card)) != 0:
+                raise OSError("NVML does not know this card")
+            _NVML[bus] = card
+        n = ctypes.c_uint(256)
+        rows = (Entry * 256)()
+        if lib.nvmlDeviceGetComputeRunningProcesses_v3(card, ctypes.byref(n), rows) != 0:
+            raise OSError("NVML does not list this card's programs")
+        mine = [int(r.used) for r in rows[: n.value] if r.pid == os.getpid()]
+        if not mine or not 0 < mine[0] < 1 << 62:        # not listed (a container), or all ones: the driver does not say
+            raise OSError("NVML does not count this process")
+        _NVML["told"] = True
+        return mine[0]
+    except (OSError, AttributeError) as exc:
+        _NVML["why"] = str(exc)
+        _NVML["again"] = time.monotonic() + 5.0
+        return None
+
+
 class _CheckpointWindow:
     """One slot's nonlinear trajectory. Every state returned by advance is detached.
 
@@ -727,15 +825,41 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
     OUTSIDE_REFRESH = 16
 
     def _outside_pool_bytes(self) -> int:
-        """Card memory in use outside CuPy's default pool: the CUDA context, compiled modules and the driver's
+        """This program's card memory outside CuPy's default pool: the CUDA context, compiled modules and the driver's
         per-thread kernel stack (9.7 GiB on an RTX 5090 once the microphysics reverse has run). Never lowered."""
         n = getattr(self, "_outside_tick", 0)
         self._outside_tick = n + 1
         if n % self.OUTSIDE_REFRESH == 0:
             free, total = cp.cuda.runtime.memGetInfo()
-            outside = int(total) - int(free) - int(cp.get_default_memory_pool().total_bytes())
-            self._outside_bytes = max(getattr(self, "_outside_bytes", 0), outside)
+            self._outside_bytes = max(getattr(self, "_outside_bytes", 0), self._outside_of(int(free), int(total)))
         return getattr(self, "_outside_bytes", 0)
+
+    def _outside_of(self, free: int, total: int) -> int:
+        """What the budget must leave out, from one reading of the card.
+
+        THE BREAKAGE THIS PREVENTS: other programs' memory was counted as this program's. Beside a program that held
+        15 GiB of a 32 GB card, a run with a budget of 14 GiB planned with -5.8 GiB of room, cut every step's tape into
+        8 windows and took 683 s in place of 228 s (22 Dec 2026). The driver tells which part is this process's; where
+        it cannot (a container with process numbers of its own) or where several ranks share the card, everything
+        counts as before.  The question takes some milliseconds, so the others' share is kept, and asked for again when
+        it is 5 s old or when this program would seem to have grown or shrunk. Only growth was looked at before: beside
+        a program that gave 1.6 GiB back, this one's memory outside the pool read as nothing for up to 5 s, and the
+        process went 1.6 GiB over its budget (two 4D-Vars on one 96 GB card, 22 Dec 2026)."""
+        whole = total - free - int(cp.get_default_memory_pool().total_bytes())
+        if int(self.card_ranks or 1) > 1:
+            return max(0, whole)
+        others, asked = getattr(self, "_others_bytes", (None, 0.0))
+        now = time.monotonic()
+        if others is None or now - asked > 5.0 or abs(whole - others - getattr(self, "_own_outside", 0)) > (64 << 20):
+            mine = card_bytes_of_this_process()
+            if mine is None and others is None:
+                self._others_bytes = (None, 0.0)
+                return max(0, whole)
+            if mine is not None:            # else the last answer stands, and the next reading asks again
+                others = max(0, total - free - mine)
+                self._others_bytes = (others, now)
+                self._own_outside = whole - others
+        return outside_beside_others(whole, others, total, int(self.max_vram_bytes or 0))
 
     def _step_scratch_bytes(self) -> int:
         if self.step_scratch_override_bytes is not None:
@@ -770,6 +894,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         lim = getattr(rt, "cudaLimitStackSize", 0)
         cur = int(rt.deviceGetLimit(lim))
         if cur <= self.LOCAL_MEMORY_STACK_BYTES:
+            self.hold_to_budget(0)      # no stack was taken: the room kept for one is the pool's again
             return 0
         free0, _ = rt.memGetInfo()
         rt.deviceSetLimit(lim, self.LOCAL_MEMORY_STACK_BYTES)
@@ -778,9 +903,47 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self._local_memory_bytes = max(int(getattr(self, "_local_memory_bytes", 0)), given)
         self.local_memory_releases = int(getattr(self, "local_memory_releases", 0)) + 1
         # the budget's reading of memory outside the pool is taken again, and holds from here until the next release
-        self._outside_bytes = max(0, int(total) - int(free1) - int(cp.get_default_memory_pool().total_bytes()))
+        self._outside_bytes = self._outside_of(int(free1), int(total))
         self._outside_tick = 1
+        self.hold_to_budget(0)
         return given
+
+    def hold_to_budget(self, stack: int) -> None:
+        """Hold the pool to what the budget leaves beside a fresh reading of the memory outside it and ``stack``, the
+        part of the kernel stack the driver has still to reserve. Ranks that share a card, whose memory the reading does
+        not tell apart, are left as they are.
+
+        No limit either where the driver does not say whose memory it is (a container with process numbers of its own):
+        the reading may hold another program's memory. THE BREAKAGE THIS PREVENTS: held to a room far too small, the pool
+        gave its blocks back at every request (5,720 times in seven gradients), and a gradient took 54 to 128 s
+        (22 Dec 2026)."""
+        if int(self.max_vram_bytes or 0) <= 0 or int(self.card_ranks or 1) > 1:
+            return
+        free, total = cp.cuda.runtime.memGetInfo()
+        outside = self._outside_of(int(free), int(total))
+        if getattr(self, "_others_bytes", (None, 0.0))[0] is None:      # what _outside_of was told, asked every 5 s
+            self.release_budget_pool()
+            if not getattr(self, "_unheld_said", False):
+                self._unheld_said = True
+                print("[woof-rda] the card budget (--max-vram-gib) is not held on this machine: the driver does not say how "
+                      f"much of the card is this run's own ({_NVML.get('why', 'no answer')}). The run may take more than "
+                      "its budget", flush=True)
+            return
+        if getattr(self, "_unheld_said", False):
+            self._unheld_said = False
+            print("[woof-rda] the driver answers now: the card budget is held from here on", flush=True)
+        keeper = getattr(self, "_budget_pool", None)
+        if keeper is None:
+            keeper = self._budget_pool = BudgetPool()
+            cp.cuda.set_allocator(keeper.malloc)
+        keeper.hold(max(1, pool_room(self.max_vram_bytes, outside, stack)))
+
+    def release_budget_pool(self) -> None:
+        """The pool without a limit again, for whatever runs after this engine."""
+        keeper = self.__dict__.pop("_budget_pool", None)
+        if keeper is not None:
+            keeper.hold(0)
+            cp.cuda.set_allocator(keeper.pool.malloc)
 
     def _card_threads(self) -> tuple[int, int]:
         got = getattr(self, "_sms_tpsm", None)
@@ -800,6 +963,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             rt = cp.cuda.runtime
             cur = int(rt.deviceGetLimit(getattr(rt, "cudaLimitStackSize", 0)))
             need = local_memory_bytes(max(0, frame - cur), *self._card_threads())
+        self.hold_to_budget(max(0, need))
         if need <= 0:
             return
         free, _ = cp.cuda.runtime.memGetInfo()
@@ -1532,6 +1696,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self._unpack_buf = None
         self._arena_off = 0
         self._unpack_off = 0
+        self.release_budget_pool()
         super().close()
 
     def _capture_ptr_table_rows(self, kname: str, kargs_list: list[Any]) -> dict[int, tuple[Any, list[Any]]]:

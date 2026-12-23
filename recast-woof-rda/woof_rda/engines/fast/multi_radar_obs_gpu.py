@@ -16,6 +16,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from ..det_scatter import GatherPlan, add_at_each
+from ..fourdvar.obs_norm import ECHO_MIN_DBZ
 from .mpas_4dvar_dyn_gpu import MpasGpuGeometry
 from .tempo_refl_gpu import tempo_refl_fwd_adj_s
 
@@ -207,8 +208,9 @@ def build_obs_interp3d(
     invd = 1.0 / (d_v * d_v + 4.0e-6)
     w_h = invd / np.sum(invd, axis=1, keepdims=True)
 
-    # Vertical bracket in z_mid at nearest cell
-    z_cols = geom.z_mid_np[i_v[:, 0]]  # (n_valid, nVert)
+    # Vertical bracket in the level heights at the report's own place, the same mean of the three cells the fields get.
+    # Taken from the nearest cell alone, the value read over sloping ground belonged to another height.
+    z_cols = sum(w_h[:, i, None].astype(np.float32) * geom.z_mid_np[i_v[:, i]] for i in range(3))  # (n_valid, nVert)
     nv = geom.nVert
     # Vectorized searchsorted along vertical column
     k_hi = np.sum(z_cols < z_v[:, None], axis=1)
@@ -231,6 +233,83 @@ def build_obs_interp3d(
         wz0=cp.asarray(wz0), wz1=cp.asarray(wz1),
     )
     return interp, valid
+
+
+# A WSR-88D half-power beam is 0.925 degrees wide; seen twice, out and back, the power falls as a Gaussian of
+# width/(4 sqrt(ln 2)) about the axis. Five Gauss-Hermite points carry its mean over a profile.
+BEAM_SIGMA_RAD = math.radians(0.925) / (4.0 * math.sqrt(math.log(2.0)))
+BEAM_NODES = np.array([-2.8569700, -1.3556262, 0.0, 1.3556262, 2.8569700])
+BEAM_NODE_WEIGHTS = np.array([0.01125741, 0.22207592, 0.53333333, 0.22207592, 0.01125741])
+R_EFF_M = 4.0 / 3.0 * 6371000.0
+
+
+class BeamInterp3D:
+    """Interpolation averaged over the height of the radar beam: each report reads the model at five heights with fixed
+    weights. ``fwd`` and ``adj`` stand in for GpuObsInterp3D's; ``points`` holds the five reads of each report in a row."""
+
+    def __init__(self, points: GpuObsInterp3D, node_weights: np.ndarray) -> None:
+        self.points, self.nVert = points, points.nVert
+        self.nObs = int(points.nObs) // len(BEAM_NODES)
+        self.node_weights = cp.asarray(node_weights, dtype=cp.float32)        # (nObs, 5), each row sums to 1
+
+    @property
+    def c0(self) -> cp.ndarray:
+        return self.points.c0[:: len(BEAM_NODES)]                             # the nearest cell of each report
+
+    def fwd(self, field: cp.ndarray) -> cp.ndarray:
+        return cp.sum(self.points.fwd(field).reshape(self.nObs, -1) * self.node_weights, axis=1)
+
+    def adj(self, adj_out: cp.ndarray, adj_field: cp.ndarray) -> None:
+        self.points.adj((cp.asarray(adj_out, dtype=cp.float32)[:, None] * self.node_weights).ravel(), adj_field)
+
+
+def slant_range_m(station_ids, lats, lons, heights_msl, station_alt_m, sin_local_el) -> np.ndarray:
+    """Distance from each report to its radar: by the radar's place where the table has it, else from the height above
+    the radar and the beam's elevation at the report (4/3 earth)."""
+    from woof_rda.obs.nexrad_sites import NEXRAD_SITES
+
+    ids, inv = np.unique(np.asarray(station_ids).astype(str), return_inverse=True)
+    site = np.array([NEXRAD_SITES.get(i, (np.nan, np.nan, np.nan))[:2] for i in ids], dtype=np.float64).reshape(-1, 2)[inv]
+    dh = np.asarray(heights_msl, dtype=np.float64) - np.asarray(station_alt_m, dtype=np.float64)
+    la, lo = np.radians(lats), np.radians(lons)
+    a, o = np.radians(site[:, 0]), np.radians(site[:, 1])
+    ang = 2.0 * np.arcsin(np.sqrt(np.sin((la - a) / 2) ** 2 + np.cos(la) * np.cos(a) * np.sin((lo - o) / 2) ** 2))
+    by_place = np.hypot(6371000.0 * ang, dh)
+    up = (R_EFF_M + dh) * np.asarray(sin_local_el, dtype=np.float64)
+    by_beam = up - np.sqrt(np.maximum(up * up - ((R_EFF_M + dh) ** 2 - R_EFF_M ** 2), 0.0))
+    return np.where(np.isfinite(by_place), by_place, by_beam)
+
+
+def start_air(start_nc: Path) -> Tuple[np.ndarray, np.ndarray]:
+    """Temperature (K) and dry density (kg/m3) of a start file, cells first."""
+    with nc.Dataset(str(start_nc), "r") as ds:
+        th, qv, rho = (np.asarray(ds[k][0], dtype=np.float32) for k in ("theta", "qv", "rho"))
+    return th * (287.0 * rho * th * (1.0 + 1.6084 * qv) / 1.0e5) ** (287.0 / 717.5), rho
+
+
+def fall_speed_ms(dbz: np.ndarray, temp_k: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    """Speed (m/s, downward) at which the echo falls through the air: 2.6 Z^0.107 in rain (Joss and Waldvogel 1970),
+    0.817 Z^0.063 in snow (Atlas and others 1973), (1.2/density)^0.4 for thin air (Foote and du Toit 1969). The change
+    from snow to rain runs over the first 2 K above freezing. Zero where the report carries no reflectivity."""
+    z = np.power(10.0, 0.1 * np.clip(np.where(np.isfinite(dbz), dbz, 0.0), 0.0, 55.0))
+    rain = np.clip((temp_k - 273.15) / 2.0, 0.0, 1.0)
+    v = (rain * 2.6 * z ** 0.107 + (1.0 - rain) * 0.817 * z ** 0.063) * (1.2 / np.maximum(rho, 0.1)) ** 0.4
+    return np.where(np.isfinite(dbz) & (dbz >= 5.0), v, 0.0)
+
+
+def build_beam_interp3d(geom, tree, lats, lons, heights_msl, range_m) -> Tuple[Any, np.ndarray]:
+    """build_obs_interp3d for a radar's radial wind: the model is averaged over the beam, 2.5 km deep between half-power
+    points at 155 km. The part of the beam below the model's ground is left out."""
+    centre, valid = build_obs_interp3d(geom, tree, lats, lons, heights_msl)
+    if centre.nObs == 0:
+        return centre, valid
+    n = len(BEAM_NODES)
+    z = heights_msl[valid][:, None] + BEAM_NODES * (BEAM_SIGMA_RAD * np.maximum(range_m[valid], 0.0))[:, None]
+    points, _ = build_obs_interp3d(geom, tree, np.repeat(lats[valid], n), np.repeat(lons[valid], n), z.ravel())
+    near = cp.asnumpy(centre.c0)
+    ground = (geom.z_mid_np[near, 0] - geom.z_agl_np[near, 0]).astype(np.float64)
+    w = BEAM_NODE_WEIGHTS * ((z >= ground[:, None]) | (BEAM_NODES == 0.0))
+    return BeamInterp3D(points, w / w.sum(axis=1, keepdims=True)), valid
 
 
 def huber_loss_and_grad(
@@ -310,6 +389,7 @@ def load_nexrad_window_slots(
     sigma_vr: float = 2.0,
     w_z: float = 1.0,
     w_vr: float = 1.0,
+    start_nc: Optional[Path] = None,
 ) -> Tuple[List[Optional[RadarZSlotObs]], List[Optional[RadarVrSlotObs]]]:
     """Load 3D NEXRAD Z (echo + clear air) and 3D dealiased Vr grouped NetCDF4 obs files into 4D-Var time slots."""
     n_slots = len(slot_epochs)
@@ -344,7 +424,7 @@ def load_nexrad_window_slots(
                 inv_sigma=cp.asarray(1.0 / sig),
                 weight=cp.full((interp.nObs,), np.float32(w_z), dtype=cp.float32),
                 is_clear_air=cp.asarray(ca),
-                n_echo=int(np.sum(~ca)),
+                n_echo=int(np.sum(~ca & (zv >= ECHO_MIN_DBZ))),       # the reports the cost reads
                 n_clear=int(np.sum(ca)),
             )
 
@@ -361,6 +441,11 @@ def load_nexrad_window_slots(
             saz = np.asarray(md["sinAzimuthCosTilt"][:], dtype=np.float64)
             caz = np.asarray(md["cosAzimuthCosTilt"][:], dtype=np.float64)
             sel = np.asarray(md["sinTilt"][:], dtype=np.float64)
+            dbz = np.ma.filled(np.ma.asarray(md["reflectivity"][:], dtype=np.float64), np.nan) if "reflectivity" in md.variables else None
+            rng = slant_range_m(md["stationIdentification"][:], lats, lons, hgts, np.asarray(md["stationElevation"][:]), sel)
+        air = None
+        if start_nc is not None and dbz is not None:                       # temperature and density, for the fall speed
+            air = start_air(start_nc)
         for s, ts in enumerate(slot_epochs):
             m = (
                 (np.abs(t_ep - ts) <= half_slot_sec)
@@ -370,12 +455,18 @@ def load_nexrad_window_slots(
             )
             if not np.any(m):
                 continue
-            interp, val = build_obs_interp3d(geom, tree, lats[m], lons[m], hgts[m])
+            interp, val = build_beam_interp3d(geom, tree, lats[m], lons[m], hgts[m], rng[m])
             if interp.nObs == 0:
                 continue
+            vr_o = vr_v[m][val]
+            if air is not None:                                            # the model's wind is the air's: take the fall out
+                cell = cp.asnumpy(interp.c0)
+                lev = np.concatenate([np.argmin(np.abs(geom.z_mid_np[c] - z[:, None]), axis=1) for c, z in zip(
+                    np.array_split(cell, 1 + cell.size // 50000), np.array_split(hgts[m][val], 1 + cell.size // 50000))])
+                vr_o = vr_o + sel[m][val] * fall_speed_ms(dbz[m][val], air[0][cell, lev], air[1][cell, lev])
             vr_slots[s] = RadarVrSlotObs(
                 interp=interp,
-                vr_obs=cp.asarray(vr_v[m][val].astype(np.float32)),
+                vr_obs=cp.asarray(vr_o.astype(np.float32)),
                 inv_sigma=cp.full((interp.nObs,), np.float32(1.0 / sigma_vr), dtype=cp.float32),
                 weight=cp.full((interp.nObs,), np.float32(w_vr), dtype=cp.float32),
                 sin_az_cos_el=cp.asarray(saz[m][val].astype(np.float32)),
@@ -629,6 +720,24 @@ def load_nexrad_3d_as_mrms_grid(
     )
 
 
+def mixing_ratio(specific_humidity) -> np.ndarray:
+    """The model's water vapour (kg per kg of dry air) from the station file's (kg per kg of moist air)."""
+    q = np.ma.filled(np.ma.asarray(specific_humidity, dtype=np.float64), np.nan)
+    return q / (1.0 - q)
+
+
+STATION_HEIGHT_DIFF_MAX_M = 100.0
+
+
+def station_on_model_ground(elevation_m, geom: Any, cells) -> np.ndarray:
+    """False where a station stands more than 100 m above or below the ground of its model cell (WRFDA's
+    max_stheight_diff). Such a station, mostly a ridge or a canyon, measures air the cell does not hold: in the western
+    US, 21 Dec and 15 Jul 2026, 28 to 34 of 322 to 365 stations, 2 m temperature 2.1 and 3.9 K off HRRR by day where the
+    rest are 1.2 and 1.5, wind 7.0 m/s off where the rest are 3.5. A station with no height is kept."""
+    ground = np.asarray(geom.z_mid_np)[cells, 0].astype(np.float64) - np.asarray(geom.z_agl_np)[cells, 0]
+    return ~(np.abs(np.asarray(elevation_m, dtype=np.float64) - ground) > STATION_HEIGHT_DIFF_MAX_M)
+
+
 def load_asos_train_obs(
     asos_train_nc: Path,
     geom: MpasGpuGeometry,
@@ -645,8 +754,9 @@ def load_asos_train_obs(
         lats = np.asarray(md["latitude"][:], dtype=np.float64)
         lons = np.asarray(md["longitude"][:], dtype=np.float64)
         t_ep = np.asarray(md["dateTime"][:], dtype=np.float64)
+        elev = np.asarray(md["stationElevation"][:], dtype=np.float64) if "stationElevation" in md.variables else np.full_like(lats, np.nan)
         t_v = np.asarray(ov["airTemperature"][:], dtype=np.float64) if "airTemperature" in ov.variables else np.full_like(lats, np.nan)
-        q_v = np.asarray(ov["specificHumidity"][:], dtype=np.float64) if "specificHumidity" in ov.variables else np.full_like(lats, np.nan)
+        q_v = mixing_ratio(ov["specificHumidity"][:]) if "specificHumidity" in ov.variables else np.full_like(lats, np.nan)
         u_v = np.asarray(ov["windEastward"][:], dtype=np.float64) if "windEastward" in ov.variables else np.full_like(lats, np.nan)
         v_v = np.asarray(ov["windNorthward"][:], dtype=np.float64) if "windNorthward" in ov.variables else np.full_like(lats, np.nan)
 
@@ -656,7 +766,7 @@ def load_asos_train_obs(
     cos_ref = math.cos(math.radians(float(np.mean(geom.lat_deg))))
     dists, idx = tree.query(np.column_stack([lats[m], lons[m] * cos_ref]), k=1)
     bdy_np = geom.bdyWeight.get()
-    ok = (dists < 0.08) & (bdy_np[idx] > 0.2)
+    ok = (dists < 0.08) & (bdy_np[idx] > 0.2) & station_on_model_ground(elev[m], geom, idx)
     if not np.any(ok):
         return None
     c_idx = idx[ok].astype(np.int32)
@@ -684,14 +794,15 @@ def eval_radar_z_slot(
     n0r: cp.ndarray, n0g: cp.ndarray, rhog: cp.ndarray,
     adj_sr: cp.ndarray, adj_ss: cp.ndarray, adj_sg: cp.ndarray,
     huber_delta: float = 3.0,
+    hail_share: Optional[cp.ndarray] = None,
 ) -> float:
     """Evaluate 3D NEXRAD Reflectivity Huber cost & accumulate exact adjoint into (adj_sr, adj_ss, adj_sg)."""
-    Z_grid, _, _, _ = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, None, z_floor=1.0)
+    Z_grid, _, _, _ = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, None, z_floor=1.0, hail_share=hail_share)
     Z_obs_mod = slot.interp.fwd(Z_grid)
     loss, dJ_dZobs = huber_loss_and_grad(Z_obs_mod, slot.z_obs, slot.inv_sigma, slot.weight, huber_delta)
     dJ_dZgrid = cp.zeros_like(Z_grid)
     slot.interp.adj(dJ_dZobs, dJ_dZgrid)
-    _, g_sr, g_ss, g_sg = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, dJ_dZ=dJ_dZgrid, z_floor=1.0)
+    _, g_sr, g_ss, g_sg = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, dJ_dZ=dJ_dZgrid, z_floor=1.0, hail_share=hail_share)
     adj_sr += g_sr
     adj_ss += g_ss
     adj_sg += g_sg
@@ -732,12 +843,13 @@ def eval_mrms_3d_grid_and_cloud_rh(
     sigma_rh_cloud: float = 0.10,
     sigma_rh_clear: float = 0.08,
     huber_delta: float = 3.5,
+    hail_share: Optional[cp.ndarray] = None,
 ) -> Tuple[float, float]:
     """Evaluate dense 33-level 3D MRMS reflectivity + exact 2D column composite reflectivity
     + calibrated in-cloud saturation (Z>=35 dBZ only) & clear-air false-storm drying."""
     loss_z = 0.0
     if w_mrms_z > 0.0 or w_mrms_comp > 0.0:
-        Z_grid, _, _, _ = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, None, z_floor=1.0)
+        Z_grid, _, _, _ = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, None, z_floor=1.0, hail_share=hail_share)
         dJ_dZ_tot = cp.zeros_like(Z_grid)
 
         if w_mrms_z > 0.0:
@@ -787,7 +899,7 @@ def eval_mrms_3d_grid_and_cloud_rh(
             dzc_dZ += top * (shift / cp.sum(top, axis=1, keepdims=True, dtype=cp.float32))
             dJ_dZ_tot += dJ_dZc[:, None] * dzc_dZ
 
-        _, g_sr, g_ss, g_sg = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, dJ_dZ=dJ_dZ_tot, z_floor=1.0)
+        _, g_sr, g_ss, g_sg = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, dJ_dZ=dJ_dZ_tot, z_floor=1.0, hail_share=hail_share)
         adj_sr += g_sr
         adj_ss += g_ss
         adj_sg += g_sg

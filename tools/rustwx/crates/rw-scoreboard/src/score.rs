@@ -373,11 +373,16 @@ pub fn run(request: &Value) -> Result<Value> {
         };
         let mut continuous = Stats::default();
         let mut continuous_base = Stats::default();
+        // No echo is -35 dBZ here, -10 in HRRR and -35 in the radar grid.
+        // Reflectivity below 0 dBZ is no echo in all three, as in the
+        // end-of-run scorecard (rw-wrfbatch, REFLECTIVITY_FLOOR_DBZ).
+        let floor = if fg.variable == "reflectivity" { 0. } else { f64::NEG_INFINITY };
         for k in 0..n {
             if valid[k] {
-                continuous.add(fg.values[k].unwrap(), og.values[k].unwrap());
+                let observed = og.values[k].unwrap().max(floor);
+                continuous.add(fg.values[k].unwrap().max(floor), observed);
                 if let Some(b) = bg {
-                    continuous_base.add(b.values[k].unwrap(), og.values[k].unwrap());
+                    continuous_base.add(b.values[k].unwrap().max(floor), observed);
                 }
             }
         }

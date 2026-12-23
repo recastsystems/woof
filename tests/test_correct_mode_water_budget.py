@@ -6,7 +6,8 @@ and a test that exact mode is the arithmetic the engine ran before the
 switch existed (woof/correct_mode.py).
 
 CPU tests compile kernels/wsm6.cu through its WSM6_CPU_MIRROR route with g++
-and skip when no compiler is present.  The GPU tests need CuPy and a card.
+and skip when no compiler is present.  The image tests need CuPy (NVRTC) and
+no card; the column tests need a card.
 """
 from __future__ import annotations
 
@@ -32,6 +33,18 @@ WSM6_287_CU = ROOT / "tests" / "fixtures" / "wsm6" / "wsm6_published_287.cu"
 #: (0bf505764) -- the arithmetic exact mode must keep.
 WSM6_287_SHA256 = (
     "c8e0db791d9561372f39ef8ca9810a9ad95b44ef96487fc81dd4a372d76a955a")
+
+
+def _nvrtc_image(src: str, options) -> bytes:
+    """The PTX NVRTC compiles from ``src``, without its comment lines. PTX and not the finished machine code: NVRTC 12.9
+    returned three different machine-code images in eight compiles of one WSM7 source (8 to 12 of 644,231 bytes), while
+    its PTX repeats. NVRTC is called directly because it needs no card; only CuPy's choice of architecture asks for one."""
+    from cupy.cuda import compiler
+    out = compiler._NVRTCProgram(src, "kern.cu", method="ptx").compile(tuple(options) + ("-arch=compute_89",))[0]
+    text = out.decode() if isinstance(out, bytes) else out
+    text = "\n".join(line for line in text.splitlines() if not line.startswith("//"))
+    assert ".entry" in text, "NVRTC returned no kernel"
+    return text.encode()
 
 
 # ------------------------------------------- WB5 exact mode: the same bytes --
@@ -167,7 +180,6 @@ def test_wb5_exact_mode_compiles_the_same_ptx_as_2_8_7():
     """NVRTC sees the exact-mode unit with the macro undefined; its PTX is
     the published kernel's PTX."""
     cp = pytest.importorskip("cupy")
-    from cupy.cuda import compiler
     from woof.core.kernels import module_options, module_source
     try:
         new = module_source("wsm6")
@@ -178,15 +190,7 @@ def test_wb5_exact_mode_compiles_the_same_ptx_as_2_8_7():
     assert old != new
 
     def image(src):
-        """The image NVRTC compiles from ``src`` (CuPy 14 returns a
-        (binary, mapping) pair; older CuPy returns PTX text)."""
-        out = compiler.compile_using_nvrtc(src, options=module_options("wsm6"))
-        if isinstance(out, tuple):
-            out = out[0]
-        if isinstance(out, str):
-            out = "\n".join(line for line in out.splitlines()
-                            if not line.startswith("//")).encode()
-        return bytes(out)
+        return _nvrtc_image(src, module_options("wsm6"))
 
     assert image(new) == image(old)
     del cp
@@ -346,7 +350,6 @@ def test_wb5_wdm6_exact_mode_is_the_2_9_0_kernel_byte_for_byte():
 
 def test_wb5_wdm6_exact_mode_compiles_the_same_image():
     cp = pytest.importorskip("cupy")
-    from cupy.cuda import compiler
     from woof.core.kernels import module_options, module_source
     try:
         new = module_source("wdm6")
@@ -357,13 +360,7 @@ def test_wb5_wdm6_exact_mode_compiles_the_same_image():
     assert old != new
 
     def image(src):
-        out = compiler.compile_using_nvrtc(src, options=module_options("wdm6"))
-        if isinstance(out, tuple):
-            out = out[0]
-        if isinstance(out, str):
-            out = "\n".join(line for line in out.splitlines()
-                            if not line.startswith("//")).encode()
-        return bytes(out)
+        return _nvrtc_image(src, module_options("wdm6"))
 
     assert image(new) == image(old)
     del cp
@@ -829,7 +826,6 @@ def test_wb5_wsm_exact_mode_compiles_the_same_image(unit):
     """Exact mode's image is the image of the 2.9.0 source; the correct arm
     compiles to a different one (the macro reaches the unit)."""
     cp = pytest.importorskip("cupy")
-    from cupy.cuda import compiler
     try:
         new, options = _unit_compile(unit, False)
         fixed, _ = _unit_compile(unit, True)
@@ -839,20 +835,8 @@ def test_wb5_wsm_exact_mode_compiles_the_same_image(unit):
     old = new.replace(text, _strip_unit_correct_block(unit, text))
     assert old != new
 
-    # Reproduce the serial battery's earlier production compile. NVRTC puts this filename in
-    # internal symbols; the kernel plan must not serve its image for the kern.cu request below.
-    from woof import kernel_plan
-    kernel_plan.install()
-    compiler.compile_using_nvrtc(new, options=options, filename=f"{unit}.cu")
-
     def image(src):
-        out = compiler.compile_using_nvrtc(src, options=options)
-        if isinstance(out, tuple):
-            out = out[0]
-        if isinstance(out, str):
-            out = "\n".join(line for line in out.splitlines()
-                            if not line.startswith("//")).encode()
-        return bytes(out)
+        return _nvrtc_image(src, options)
 
     assert image(new) == image(old)
     assert image(fixed) != image(new)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import shutil
@@ -135,20 +136,21 @@ def run_doctor(
         else:
             target = gpus[0]
         if target is not None:
+            threads = vram_need.card_threads(target.get("uuid"), target.get("compute_cap"))
             sku_assessment = {
                 "selected_gpu": target,
                 "gpu_missing": False,
                 "fourdvar_96gb_ready": target["free_gib"] >= 80.0,
-                "fourdvar_max_cells_59_levels": vram_need.max_cells(target["free_gib"]),
+                "fourdvar_max_cells_59_levels": vram_need.max_cells(target["free_gib"], threads=threads),
                 "fast_32gb_ready": target["free_gib"] >= 28.6,
                 "low_fp64_blackwell_guard_needed": target["compute_cap"] in ("10.3", "12.0"),
             }
             if mesh_receipt is not None:
                 n_cells, n_levels = vram_need.mesh_size(mesh_receipt)
-                refusal, budget, need = vram_need.admit(target["free_gib"], n_cells, n_levels)
+                refusal, budget, need = vram_need.admit(target["free_gib"], n_cells, n_levels, threads=threads)
                 sku_assessment["fourdvar_mesh"] = {
                     "cells": n_cells, "levels": n_levels, "need_gib": round(need, 2),
-                    "budget_gib": round(budget, 2), "fits": refusal is None, "refusal": refusal,
+                    "budget_gib": round(budget, 2), "smallest_budget_gib": round(need, 2), "fits": refusal is None, "refusal": refusal,
                 }
         else:
             sku_assessment = {
@@ -206,7 +208,7 @@ def run_doctor(
             if mesh_fit is None and sku_assessment.get("fourdvar_max_cells_59_levels", 0) <= 0:
                 raise InsufficientVramError(
                     f"INSUFFICIENT GPU VRAM for the 4dvar engine: {free_g:.2f} GiB free holds no mesh "
-                    f"(the resident need starts at {vram_need.BASE_GIB + vram_need.CARD_MARGIN_GIB:.1f} GiB)"
+                    f"(the resident need starts at {vram_need.need_gib(0, threads=threads) + vram_need.CARD_MARGIN_GIB:.1f} GiB)"
                 )
         elif engine == "fast":
             if not gpus or not sku_assessment.get("fast_32gb_ready"):
@@ -249,6 +251,11 @@ def format_doctor_report(report: Dict[str, Any], as_json: bool = False) -> str:
             )
     else:
         lines.append("  NVIDIA GPUs: none detected (CPU mode)")
+    mesh = (report.get("sku_assessment") or {}).get("fourdvar_mesh")
+    if mesh:
+        lines.append(f"  4D-Var on GPU {report['sku_assessment']['selected_gpu']['index']}, mesh of {mesh['cells']:,} cells x {mesh['levels']} levels: "
+                     f"smallest --max-vram-gib {math.ceil(mesh['smallest_budget_gib'] * 10.0 - 1e-6) / 10.0:.1f}")
+        lines.append("    " + (f"fits: up to {mesh['budget_gib']:.1f} GiB can be given to it now" if mesh["fits"] else f"DOES NOT FIT: {mesh['refusal']}"))
     if report["warnings"]:
         lines.append("  Notes:")
         for w in report["warnings"]:

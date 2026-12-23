@@ -14,6 +14,7 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 
+from ..surface_pressure import write_surface_pressure
 from .compiled_hrrrv5_model import (
     TEMPO_SCALARS,
     RegionalCompiledHrrrv5Model,
@@ -40,15 +41,21 @@ def write_analysis(
     """Write the analysis valid at the window's end. ``model`` is the one-card model or a ``WholeMeshWriter``."""
     out_nc = Path(out_nc)
     if write_mode != "direct":
-        return model.write_incremental_analysis_to_nc(
+        stats = model.write_incremental_analysis_to_nc(
             endpoint_opt, endpoint_bg, init_nc, bg_end_nc, out_nc, stamp, update_diagnostics=update_surface_diags
         )
+        with nc.Dataset(str(out_nc), "r+") as da:
+            write_surface_pressure(da)
+        return stats
     tmp_t = out_nc.with_name(f"._tmp_dir_{out_nc.name}")
     shutil.copy2(init_nc, tmp_t)
     with nc.Dataset(str(bg_end_nc), "r") as dh, nc.Dataset(str(tmp_t), "r+") as di:
         for vn in dh.variables:
             if vn in di.variables and dh[vn].shape == di[vn].shape and "Time" in dh[vn].dimensions:
                 di[vn][:] = dh[vn][:]
+        for vn in ("ng", "qngraupel", "volg", "qvolg"):
+            if vn in di.variables and vn not in dh.variables:
+                di[vn][:] = 0.0                      # not the older start file's: the writer fills it
     stats = write_trajectory_endpoint_to_init_nc(model, endpoint_opt, tmp_t, out_nc, stamp)
     tmp_t.unlink(missing_ok=True)
     if use_mo_surface or update_surface_diags:
@@ -57,6 +64,8 @@ def write_analysis(
                 out_nc, endpoint_opt, bg_state_pad=endpoint_bg, update_diagnostics=update_surface_diags
             )
         )
+    with nc.Dataset(str(out_nc), "r+") as da:
+        write_surface_pressure(da)
     return stats
 
 

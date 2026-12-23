@@ -43,10 +43,11 @@ from woof.verify.obs.contracts import (
 
 #: Registered gross-error screen, in seam SI units.  These are the published
 #: bounds of physical plausibility for a surface report, not a tuning knob:
-#: -40 C to 55 C for temperature and dewpoint, 0 to 75 m/s for wind speed.
+#: -90 C (the lowest temperature on record is -89.2 C) to 55 C for
+#: temperature and dewpoint, 0 to 75 m/s for wind speed.
 GROSS_RANGE: Mapping[str, tuple[float, float]] = {
-    "temperature_2m": (233.15, 328.15),
-    "dewpoint_2m": (233.15, 328.15),
+    "temperature_2m": (183.15, 328.15),
+    "dewpoint_2m": (183.15, 328.15),
     "wind_speed_10m": (0.0, 75.0),
 }
 

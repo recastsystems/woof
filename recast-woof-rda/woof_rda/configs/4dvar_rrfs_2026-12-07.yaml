@@ -50,7 +50,7 @@ model:
   smooth_tempo_q_scale: 5.0e-6
   precision: "f32"
   grad_precision: "f32"
-  write_mode: "direct"
+  write_mode: "incremental"
   update_surface_diagnostics: true
   free_forecast_suite: "hrrrv5"
   free_forecast_hours: 3.0

@@ -180,7 +180,11 @@ pub fn scorecard(receipt: &VerificationReceipt, path: &Path) -> Result<(), Strin
         for row in &receipt.grid_errors {
             let title = RADAR_QUANTITIES.iter().find(|(q,_,_,_)|*q==row.quantity)
                 .map(|(_,t,_,_)|*t).unwrap_or(&row.quantity);
-            text(&mut image, &format!("{title} ({})", row.units), 28, y, ink);
+            let units = match row.floor {
+                Some(f) => format!("{}, below {f:.0} as {f:.0}", row.units),
+                None => row.units.clone(),
+            };
+            text(&mut image, &format!("{title} ({units})"), 28, y, ink);
             for (i,a) in row.arms.iter().enumerate() {
                 let line = if a.count > 0 {
                     let n=a.count as f64;

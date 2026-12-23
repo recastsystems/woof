@@ -1559,7 +1559,7 @@ fn parse_args() -> Result<Invocation, String> {
         for token in products.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             let spec = known
                 .iter()
-                .find(|spec| spec.name == token || spec.slug == token)
+                .find(|spec| spec.name == token || spec.slug == token || (token == "refl" && spec.name == "refc"))
                 .ok_or_else(|| {
                     format!(
                         "unknown product {token:?}; this build compares: {}",

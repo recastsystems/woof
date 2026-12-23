@@ -2415,6 +2415,14 @@ Takes no options of its own.
 | `--tiles {auto,off,on}` | _(the parser declares no help text for this option)_ |
 | `--watch-timeout` | observation budget in seconds; never kills forecast |
 
+## `woof rda`
+
+The WOOF-RDA door, there when WOOF-RDA is installed (`pip install "recast-woof[rda,gpu]"`).  Every word after `rda` goes to WOOF-RDA's own parser, so its commands and their options are listed by `woof rda --help` and `woof rda run --help`.
+
+| option | what it does |
+|---|---|
+| `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
+
 ## `woof remote`
 
 | option | what it does |

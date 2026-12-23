@@ -209,7 +209,12 @@ def tape_fits_as_stored(plan: Mapping[str, Any]) -> bool:
     window. The acoustic column's fused reverse (WOOF_FUSED_ACOUSTIC_COL) runs only in a step taped whole, and its
     gradient is not word for word that of the column's four reverse kernels (largest relative difference 2.4e-5 in a
     step at 129,042 columns), so a step whose tape fits one window only with its words taped once and its outputs
-    recomputed reverses the column as it did when that tape was cut into windows: one kernel at a time."""
+    recomputed reverses the column as it did when that tape was cut into windows: one kernel at a time.
+
+    Read only with WOOF_FUSED_ACOUSTIC_COL=1. THE BREAKAGE ITS DEFAULT OF 0 PREVENTS: the fused reverse was on by
+    default, so the free card memory at the first adjoint chose between two gradients, and the same analysis started
+    beside another program on the card took another path (10 August 2025, 35,879 cells, first difference at the
+    second iteration, 22 Dec 2026)."""
     stored = plan.get("stored")
     if stored is None:
         stored = sum(plan.get("bytes") or ())
@@ -396,6 +401,8 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             # this model counts its reverse steps (_dynamics_ad_step), so the arena can wait for the first one's measure
             self._ad_engine.physics_reverse_bytes = int(getattr(self, "_physics_reverse_bytes", 0) or 0)
             self._ad_engine.arena_waits_for_reverse_step = bool(self.arena_waits_for_reverse_step)
+            # the pool gives way first: what the forward left cached would stand beside the stack, over the budget
+            self._ad_engine.make_room_for_local_memory()
             # the stack is taken now, before the first adjoint fills the card, not at the TEMPO reverse's launch
             self._ad_engine.reserve_local_memory()
         else:
@@ -1110,6 +1117,7 @@ def run_tuned_all7_lbfgs_window(
                     model, st_pad,
                     z_slot=ob.get("z"), vr_slot=ob.get("vr"), rh_slot=ob.get("rh"), asos_slot=None,
                     n0r_cnz=xform.base.n0r_cnz, n0g_cnz=xform.base.n0g_cnz, rhog_cnz=xform.base.rhog_cnz,
+                    hail_cnz=xform.base.hail_cnz,
                     w_z=eff_w_z, w_clear=wc, w_vr=eff_w_vr, w_rh=w_rh, w_asos=0.0,
                     pos_z_mult=pos_z_mult, neg_z_mult=neg_z_mult,
                 )

@@ -135,13 +135,17 @@ class ObservationGradients(unittest.TestCase):
                    fzm_d=cp.full(nz+1, .35, "f"), fzp_d=cp.full(nz+1, .65, "f"),
                    w0_e_d=one, w1_e_d=one*0, coe_c0_d=ci, coe_c1_d=ci,
                    edge_to_cell_uv=lambda x: (x[:, :n], x[:, :n]))
+        if term == "abi_wv":        # a channel needs a column that cools with height
+            model.zz_d = cp.asarray(np.repeat(np.linspace(1.2, .3, nz, dtype="f")[:, None], n, 1))
+        mixed = cp.zeros((nz, n), "f")
+        mixed[16:30] = 1 / 14
         state = {k: cp.full((nz, n+1), v, "f") for k, v in (("rho", 1.), ("rho_theta", rt), ("rho_u", 0.))}
         state["rho_w"] = cp.full((nz+1, n+1), .6, "f")
         sc = state["scalars"] = cp.zeros((6, nz, n+1), "f")
         sc[0], sc[4], sc[5] = q, .001, qg
         target = sc[key] if isinstance(key, int) else state[key]
         start = float(target[0, 0])
-        slot = NS(cell_idx=ci, lev_idx=ci*0+21, n_obs=n, fed=one*8, weight=one,
+        slot = NS(path=cp.full((nz, n), 250., "f"), level_w=mixed, cell_idx=ci, lev_idx=ci*0+21, n_obs=n, fed=one*8, weight=one,
                   rh_target=one*.95, inv_sigma=one, bias_c08=0., bias_c09=0., bias_c10=0.,
                   tb_c08=one*220, tb_c09=one*220, tb_c10=one*220,
                   is_clear_air=ci < 0, z_obs=one*10,
@@ -166,6 +170,58 @@ class ObservationGradients(unittest.TestCase):
 
         self.check(f"{term}/{key}/q{q}/rt{rt}", evaluate, h, tol, flat)
 
+    def test_clear_air_cost_has_no_step(self):
+        """As the model passes 0.5 dBZ at a clear-air report the cost grows by what its slope says, and no more."""
+        import cupy as cp
+        from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D
+        from woof_rda.engines.fourdvar.obs_and_b_gpu import eval_prog_state_obs_and_cotangent
+
+        n, nz = 400, 59
+        ci = cp.arange(n, dtype="i")
+        one = cp.ones(n, dtype="f")
+        model = NS(n_cells=n, n_edges=n, nz=nz, n_edges_pad=n + 1, zz_d=cp.ones((nz, n), "f"))
+        slot = NS(is_clear_air=ci >= 0, z_obs=one * 0, weight=one, inv_sigma=one / np.float32(2.6),
+                  interp=GpuObsInterp3D(n, nz, ci, ci, ci, one, one * 0, one * 0, ci * 0 + 21, ci * 0 + 22, one, one * 0))
+        a = cp.ones((n, nz), "f")
+        costs, slopes, steps = [], [], np.linspace(1.e-7, 1.9e-6, 37)          # rain, below 0.5 dBZ to above
+        for q in steps:
+            state = {k: cp.full((nz, n + 1), v, "f") for k, v in (("rho", 1.), ("rho_theta", 300.), ("rho_u", 0.))}
+            state["rho_w"] = cp.zeros((nz + 1, n + 1), "f")
+            state["scalars"] = cp.zeros((8, nz, n + 1), "f")
+            state["scalars"][2] = np.float32(q) * (1 + .2 * cp.arange(n + 1, dtype="f") / n)
+            c, g = eval_prog_state_obs_and_cotangent(
+                model, state, z_slot=slot, vr_slot=None, rh_slot=None, asos_slot=None, n0r_cnz=a * 8e6, n0g_cnz=a * 4e6,
+                rhog_cnz=a * 400, w_z=0., w_clear=1., huber_z=3.5)
+            costs.append(c["Jo_nexrad_clear"])
+            slopes.append(float((g["scalars"][2, :, :n] * (1 + .2 * cp.arange(n, dtype="f") / n)).sum(dtype="d")))
+        costs, slopes = np.array(costs), np.array(slopes)
+        self.assertEqual(costs[0], 0.)
+        self.assertGreater(costs[-1], 15.)
+        from_slopes = np.cumsum(np.r_[0., .5 * (slopes[1:] + slopes[:-1]) * np.diff(steps)])
+        print("clear-air cost", costs.round(3).tolist(), "from its slope", from_slopes.round(3).tolist())
+        self.assertLess(abs(costs - from_slopes).max(), .02 * costs[-1])
+
+    def test_beam_mean_transpose(self):
+        """<H x, y> = <x, H' y> for the radial wind's read of the model, on random profiles and weights."""
+        import cupy as cp
+        from woof_rda.engines.fast.multi_radar_obs_gpu import BeamInterp3D, GpuObsInterp3D
+
+        rng = np.random.default_rng(5)
+        cells, nz, reports = 500, 59, 3000
+        i = lambda hi: cp.asarray(np.repeat(rng.integers(0, hi, reports), 5).astype("i4"))
+        w = rng.random((3, reports)); w = (w / w.sum(0)).repeat(5, axis=1).astype("f4")
+        k = rng.integers(0, nz - 1, 5 * reports).astype("i4")
+        up = rng.random(5 * reports).astype("f4")
+        points = GpuObsInterp3D(5 * reports, nz, i(cells), i(cells), i(cells), *(cp.asarray(a) for a in w),
+                                cp.asarray(k), cp.asarray(k + 1), cp.asarray(1 - up), cp.asarray(up))
+        node = rng.random((reports, 5)); beam = BeamInterp3D(points, node / node.sum(1, keepdims=True))
+        x = cp.asarray(rng.normal(size=(cells, nz)).astype("f4")); y = cp.asarray(rng.normal(size=reports).astype("f4"))
+        back = cp.zeros((cells, nz), "f")
+        beam.adj(y, back)
+        a = float((beam.fwd(x).astype("d") * y).sum()); b = float((x.astype("d") * back).sum())
+        print("beam mean transpose", a, b, abs(a - b) / abs(a))
+        self.assertLess(abs(a - b), 2e-6 * float(abs(beam.fwd(x).astype("d") * y).sum()))
+
     def test_glm_density(self):
         self.probe("glm_slot", "rho", .004)
 
@@ -184,8 +240,11 @@ class ObservationGradients(unittest.TestCase):
     def test_abi_saturation(self):
         self.probe("abi_wv", "rho_theta", .125, q=.00008)
 
-    def test_abi_rh_clipped(self):
-        self.probe("abi_wv", 0, .0001, q=.01)
+    def test_abi_vapour(self):
+        self.probe("abi_wv", 0, .00002, q=.002)
+
+    def test_abi_density(self):
+        self.probe("abi_wv", "rho", .004, q=.0005)
 
     def test_z_snow(self):
         self.probe("z_slot", "rho_theta", .25)

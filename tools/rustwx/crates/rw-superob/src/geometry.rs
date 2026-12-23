@@ -36,7 +36,6 @@ pub struct Gate {
 #[derive(Debug, Clone, Copy)]
 pub struct Radial {
     az_deg: f64,
-    el_deg: f64,
     sin_el: f64,
     cos_el: f64,
     cos_az_rad: f64,
@@ -80,7 +79,6 @@ impl Propagation {
         let az = azimuth_deg * DEG;
         Radial {
             az_deg: azimuth_deg,
-            el_deg: elevation_deg,
             sin_el: el.sin(),
             cos_el: el.cos(),
             cos_az_rad: az.cos(),
@@ -101,7 +99,8 @@ impl Propagation {
         let arc = centre_angle * self.effective_radius;
         let cos_local = clip(radius * radial.cos_el / slant_from_centre, -1.0, 1.0);
         let mut local_el = cos_local.acos() / DEG;
-        if radial.el_deg < 0.0 {
+        // The beam goes down only before the ray's lowest point.
+        if r + radius * radial.sin_el < 0.0 {
             local_el = -local_el;
         }
         // --- great_circle_point ---

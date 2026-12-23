@@ -14,6 +14,7 @@ Assimilated Full-Atmosphere Families (STRICTLY ZERO MRMS!):
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -26,7 +27,8 @@ from woof_rda.engines.fast.mpas_4dvar_dyn_gpu import MpasGpuGeometry
 from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D, build_obs_interp3d, huber_loss_and_grad
 from ..det_scatter import BilinearCoarseTranspose, add_at_each, edges_to_cells
 from .compiled_hrrrv5_model import CV, GAMMA, P0, RCP, RD, RVORD, RegionalCompiledHrrrv5Model
-from .obs_and_b_gpu import compute_qvs_gpu, _add_interface_density, _log_qvs_slopes, _thermo_reverse
+from .obs_and_b_gpu import _add_interface_density, _thermo_reverse
+from .whole_files import whole
 
 
 # =============================================================================
@@ -129,6 +131,7 @@ class SynopticCoarseB:
         geom: MpasGpuGeometry,
         *,
         dx_km: float = 25.0,
+        corr_km: float = 240.0,
         n_horiz_passes: int = 18,
         n_vert_passes: int = 4,
         alpha_h: float = 0.60,
@@ -165,7 +168,7 @@ class SynopticCoarseB:
             mean_l1 = float(np.mean(np.sum(S, axis=1)))
             return cp.asarray((S / max(1e-12, mean_l1)).astype(np.float32))
 
-        sigma_h_pts = 240.0 / dx_km / math.sqrt(2.0)  # B = B^{1/2} B^{1/2} has exact Gaussian length scale L = 240 km!
+        sigma_h_pts = corr_km / dx_km / math.sqrt(2.0)  # B = B^{1/2} B^{1/2} has exact Gaussian length scale L = corr_km!
         sigma_v_pts = 4.5 / math.sqrt(2.0)            # ~4.5 model levels (~1.5-2.5 km vertical correlation)
         self.Gy = _gauss_mat(self.ny, sigma_h_pts)
         self.Gx = _gauss_mat(self.nx, sigma_h_pts)
@@ -329,6 +332,7 @@ def load_upper_air_3d_obs(
     w_vad: float = 1.5,
     w_raob: float = 1.0,
     w_acars: float = 1.0,
+    acars_between: Tuple[float, float] = (-math.inf, math.inf),
 ) -> Optional[UpperAir3DObs]:
     interps: List[GpuObsInterp3D] = []
     u_l, v_l, t_l, q_l = [], [], [], []
@@ -362,7 +366,7 @@ def load_upper_air_3d_obs(
                 wq_l.append(np.zeros(n, dtype=np.float32))
 
     # 2. NWS RAOBs (interpolated in exact log(pressure_pa) when available!)
-    raob_hits = sorted(all_obs_root.glob("raob_*.npz")) if all_obs_root.is_dir() else []
+    raob_hits = whole(sorted(all_obs_root.glob("raob_*.npz"))) if all_obs_root.is_dir() else []
     p_raob = raob_hits[0] if raob_hits else (all_obs_root / "raob.npz")
     if include_raob and p_raob.is_file():
         d = np.load(p_raob, allow_pickle=True)
@@ -396,12 +400,12 @@ def load_upper_air_3d_obs(
                 wq_l.append(np.where(q_ok, w_raob, 0.0).astype(np.float32))
 
     # 3. ACARS Aircraft Profiles (CRITICAL: interpolated in exact log(pressure_pa), NOT z_m!)
-    acars_hits = sorted(all_obs_root.glob("acars_*.npz")) if all_obs_root.is_dir() else []
+    acars_hits = whole(sorted(all_obs_root.glob("acars_*.npz"))) if all_obs_root.is_dir() else []
     p_ac = acars_hits[0] if acars_hits else (all_obs_root / "acars.npz")
     if include_acars and p_ac.is_file():
         d = np.load(p_ac, allow_pickle=True)
         p_pa = d["pressure_pa"].astype(np.float64)
-        m = (d["in_da_window"] == 1) & np.isfinite(p_pa) & (p_pa >= 15000.0) & (p_pa <= 103000.0)
+        m = (d["in_da_window"] == 1) & (d["epoch"] >= acars_between[0]) & (d["epoch"] < acars_between[1]) & np.isfinite(p_pa) & (p_pa >= 15000.0) & (p_pa <= 103000.0)
         if np.any(m):
             if logp_model_cnz is not None:
                 ip_a, val_a = build_obs_interp3d_logp(geom, tree, d["lat"][m].astype(np.float64), d["lon"][m].astype(np.float64), p_pa[m], logp_model_cnz)
@@ -467,7 +471,29 @@ class DenseSurfaceObs:
     bias_u: Optional[cp.ndarray] = None
     bias_v: Optional[cp.ndarray] = None
     sigma_qv: Optional[cp.ndarray] = None
+    station: Optional[np.ndarray] = None      # per report, on the host: the station's name and its network
+    network: Optional[np.ndarray] = None      # (station_networks.network_name)
 
+
+def anchor_station_values(
+    sfc: Optional[DenseSurfaceObs], t2m_bg: cp.ndarray, q2m_bg: cp.ndarray, u10_bg: cp.ndarray, v10_bg: cp.ndarray,
+) -> bool:
+    """Set the station term's per-station (forecast - inner background) from the inner model's 2 m and 10 m values at
+    the background (whole-mesh arrays, as diagnose_surface_2m10m returns them) and the forecast's own values the slot
+    carries (bg_*_outer, filled by runner.attach_forecast_station_values).
+
+    The term then compares each station with the inner value plus that difference: the forecast's own value at the
+    background, moved by the inner increment after it, which is how the analysis file's t2m, q2, u10 and v10 are
+    written (InnerPhysicsCompiledHrrrv5Model.write_surface_soil_to_nc).  Returns False and leaves the slot as it was
+    when it carries no forecast values."""
+    if sfc is None or getattr(sfc, "bg_t_outer", None) is None:
+        return False
+    ci = sfc.cell_idx
+    sfc.bias_t = (sfc.bg_t_outer - t2m_bg[ci]).astype(cp.float32)
+    sfc.bias_qv = (sfc.bg_qv_outer - q2m_bg[ci]).astype(cp.float32)
+    sfc.bias_u = (sfc.bg_u_outer - u10_bg[ci]).astype(cp.float32)
+    sfc.bias_v = (sfc.bg_v_outer - v10_bg[ci]).astype(cp.float32)
+    return True
 
 def load_dense_surface_train_obs(
     all_obs_root: Path,
@@ -477,7 +503,7 @@ def load_dense_surface_train_obs(
     half_win_sec: float = 1200.0,
 ) -> Optional[DenseSurfaceObs]:
     """Load strictly TRAINING (split_withheld == 0) dense ASOS/Mesonet obs."""
-    sfc_hits = [p for p in sorted(all_obs_root.glob("surface_dense_*.npz")) if "verif" not in p.name.lower()] if all_obs_root.is_dir() else []
+    sfc_hits = [p for p in whole(sorted(all_obs_root.glob("surface_dense_*.npz"))) if "verif" not in p.name.lower()] if all_obs_root.is_dir() else []
     p = sfc_hits[0] if sfc_hits else (all_obs_root / "surface_dense.npz")
     if not p.is_file():
         return None
@@ -511,65 +537,95 @@ def load_dense_surface_train_obs(
     )
 
 
+# GOES clear-sky water vapour channels at 6.2, 6.9 and 7.3 um: absorption by vapour (m2/kg at 500 hPa, in proportion to
+# pressure) and central wavenumber (1/cm). One coefficient a channel, fitted to 4,426 clear GOES-19 pixels of 19 Dec 2026
+# 19Z and 21 Dec 2026 08Z over the southeast: observed minus background -0.9 to +0.8 K, spread 0.9 to 1.8 K.
+WV_CHANNELS = {"c08": (13.262, 1612.0), "c09": (4.008, 1439.0), "c10": (1.446, 1362.0)}
+
+
+def goes_longitude(name: str, mean_lon: float) -> float:
+    """The satellite's longitude: GOES-16 and 19 stand at 75.2 W, 17 and 18 at 137.0 W; the number is that of
+    goes18_... or of NOAA's own ..._G18_...; no number in the name: the nearer."""
+    number = re.search(r"(?:^goes|_G)(\d\d)", name)
+    west = number.group(1) in ("17", "18") if number else mean_lon < -106.0
+    return -137.0 if west else -75.2
+
+
+def wv_path(geom: Any, cells: np.ndarray, sat_lon: float) -> np.ndarray:
+    """Length (m) of the satellite's line of sight in every layer (levels first) above the given cells."""
+    mid = geom.z_mid_np[cells].astype(np.float64)
+    face = mid[:, 0] - geom.z_agl_np[cells, 0]
+    dz = np.empty_like(mid)
+    for k in range(mid.shape[1]):
+        dz[:, k] = 2.0 * (mid[:, k] - face)
+        face = face + dz[:, k]
+    cg = np.cos(np.radians(geom.lat_deg[cells])) * np.cos(np.radians(geom.lon_deg[cells] - sat_lon))
+    zenith = np.arctan2(np.sqrt(1.0 - cg * cg), cg - 6378.1 / 42164.2)
+    return (dz / np.maximum(0.1, np.cos(zenith))[:, None]).T.astype(np.float32)
+
+
+def wv_brightness(channel: str, temp: Any, qv: Any, rho_dry: Any, pres: Any, path: Any) -> Tuple[Any, Any]:
+    """Clear-sky brightness temperature (K) of columns (levels first), and its transpose: a function that takes the
+    sensitivity to the brightness temperature and returns those to temp, qv, rho_dry and pres.
+
+    Each layer sends Planck's radiance at its own temperature through the vapour above it; the ground stands at the
+    lowest air's temperature. With the layers' vapour depth u and A the sum of u from the top down to a layer's base,
+    R = B_top + sum over k >= 1 of exp(-A_k) (B_(k-1) - B_k)."""
+    xp = cp.get_array_module(temp)
+    kappa, nu = WV_CHANNELS[channel]
+    c1, c2 = 1.19104e-5 * nu ** 3, 1.438777 * nu
+    t, q, r, p, s = (xp.asarray(x, dtype=xp.float64) for x in (temp, qv, rho_dry, pres, path))
+    s = s * (kappa / 5.0e4)
+    tau = xp.exp(-xp.cumsum((s * q * r * p)[::-1], axis=0)[::-1])
+    ex = xp.exp(c2 / t)
+    planck = c1 / (ex - 1.0)
+    step = planck[:-1] - planck[1:]
+    rad = planck[-1] + xp.sum(tau[1:] * step, axis=0)
+    tb = c2 / xp.log1p(c1 / rad)
+
+    def back(g_tb: Any) -> Tuple[Any, Any, Any, Any]:
+        g = xp.asarray(g_tb, dtype=xp.float64) * tb * tb / c2 * c1 / (rad * (rad + c1))
+        seen = xp.concatenate([tau[1:], xp.ones_like(tau[:1])]) - tau
+        seen[0] = tau[1]
+        depth = xp.zeros_like(tau)
+        depth[1:] = -g * tau[1:] * step
+        gu = xp.cumsum(depth, axis=0) * s
+        return g * seen * planck * planck * ex * c2 / (c1 * t * t), gu * r * p, gu * q * p, gu * q * r
+
+    return tb, back
+
+
 @dataclass
 class GoesAbiClearWvObs:
     """GOES-East (GOES-19) / GOES-West (GOES-18) ABI C08/C09/C10 clear-sky water vapor superobs mapped to MPAS cells."""
     cell_idx: cp.ndarray       # (nObs,) int32
-    tb_c08: cp.ndarray         # 6.2 um (~250-350 hPa, k=30..38)
-    tb_c09: cp.ndarray         # 6.9 um (~400-550 hPa, k=22..30)
-    tb_c10: cp.ndarray         # 7.3 um (~600-750 hPa, k=15..22)
+    tb_c08: cp.ndarray         # 6.2 um, sees air centred on 380 to 420 hPa
+    tb_c09: cp.ndarray         # 6.9 um, 460 to 500 hPa
+    tb_c10: cp.ndarray         # 7.3 um, 520 to 600 hPa
+    path: cp.ndarray           # (nz, nObs) m, wv_path
     bias_c08: float
     bias_c09: float
     bias_c10: float
     n_obs: int
 
 
-def load_goes_abi_clear_wv(
-    all_obs_root: Path,
-    geom: MpasGpuGeometry,
-    tree: cKDTree,
-    slot_idx: int,
-    bg_temp_nzc: cp.ndarray,
-    bg_qv_nzc: cp.ndarray,
-    bg_p_nzc: cp.ndarray,
-    stride: int = 5,
-) -> Optional[GoesAbiClearWvObs]:
-    abi_hits = [p for p in sorted(all_obs_root.glob("goes*_abi_*.npz")) if "verif" not in p.name.lower()] if all_obs_root.is_dir() else []
-    p = abi_hits[0] if abi_hits else (all_obs_root / "goes_abi.npz")
-    if not p.is_file():
-        return None
-    d = np.load(p, allow_pickle=True)
-    si = int(np.clip(slot_idx, 0, len(d["slots"]) - 1))
-    lat = d["lat"][::stride, ::stride].ravel().astype(np.float64)
-    lon = d["lon"][::stride, ::stride].ravel().astype(np.float64)
-    clr = (d["clear_sky_mask"][si, ::stride, ::stride].ravel() > 0) & (d["box_mask"][::stride, ::stride].ravel() > 0)
-    c08 = d["tb_C08"][si, ::stride, ::stride].ravel().astype(np.float32)
-    c09 = d["tb_C09"][si, ::stride, ::stride].ravel().astype(np.float32)
-    c10 = d["tb_C10"][si, ::stride, ::stride].ravel().astype(np.float32)
-    m = clr & np.isfinite(c08) & np.isfinite(c09) & np.isfinite(c10) & (c08 > 210.0) & (c10 > 220.0)
-    if not np.any(m):
-        return None
-    cos_ref = math.cos(math.radians(float(np.mean(geom.lat_deg))))
-    dists, idx = tree.query(np.column_stack([lat[m], lon[m] * cos_ref]), k=1)
-    bdy = geom.bdyWeight.get()
-    ok = (dists < 0.08) & (bdy[idx] > 0.15)
-    if not np.any(ok):
-        return None
-    ci = cp.asarray(idx[ok].astype(np.int32))
-    tb8 = cp.asarray(c08[m][ok]); tb9 = cp.asarray(c09[m][ok]); tb10 = cp.asarray(c10[m][ok])
-    # Calibrate static RT mean bias on background clear-sky mean (preserves exact horizontal WV gradients!)
-    qvs_bg = compute_qvs_gpu(bg_temp_nzc, bg_p_nzc)
-    rh_bg = cp.clip(bg_qv_nzc / qvs_bg, np.float32(0.02), np.float32(1.2))
-    m8 = cp.mean(bg_temp_nzc[30:38, ci] - np.float32(9.0) * cp.log(rh_bg[30:38, ci]), axis=0)
-    m9 = cp.mean(bg_temp_nzc[22:30, ci] - np.float32(10.5) * cp.log(rh_bg[22:30, ci]), axis=0)
-    m10 = cp.mean(bg_temp_nzc[15:22, ci] - np.float32(11.5) * cp.log(rh_bg[15:22, ci]), axis=0)
-    b8 = float(cp.mean(tb8 - m8).get())
-    b9 = float(cp.mean(tb9 - m9).get())
-    b10 = float(cp.mean(tb10 - m10).get())
-    return GoesAbiClearWvObs(
-        cell_idx=ci, tb_c08=tb8, tb_c09=tb9, tb_c10=tb10,
-        bias_c08=b8, bias_c09=b9, bias_c10=b10, n_obs=int(ci.size),
-    )
+def calibrate_abi(obs: "GoesAbiClearWvObs", temp: Any, qv: Any, pres: Any) -> np.ndarray:
+    """Observed minus background brightness temperature summed over the pixels, one number a channel (background fields
+    levels first); divided by the pixel count of every card it is the bias the operator takes out."""
+    ci = obs.cell_idx
+    t, q, p = temp[:, ci], qv[:, ci], pres[:, ci]
+    rho = p / (np.float32(RD) * t * (np.float32(1.0) + np.float32(RVORD) * q))
+    return np.array([float(cp.sum(getattr(obs, "tb_" + c).astype(cp.float64) - wv_brightness(c, t, q, rho, p, obs.path)[0]))
+                     for c in WV_CHANNELS])
+
+
+def mixed_phase_weights(temp: np.ndarray) -> np.ndarray:
+    """Weights over the levels (first axis; each column sums to 1) that average the air between -10 and -30 C, where
+    graupel charges a storm; the level nearest -20 C where no level lies between."""
+    w = ((temp >= 243.15) & (temp <= 263.15)).astype(np.float64)
+    none = np.flatnonzero(w.sum(axis=0) == 0)
+    w[np.argmin(np.abs(temp[:, none] - 253.15), axis=0), none] = 1.0
+    return (w / w.sum(axis=0)).astype(np.float32)
 
 
 @dataclass
@@ -577,40 +633,8 @@ class GoesGlmSlotObs:
     """GOES-East / GOES-West GLM lightning active cells (pulls graupel + updraft in mixed-phase layer -10..-30C)."""
     cell_idx: cp.ndarray       # (nObs,) int32
     fed: cp.ndarray            # (nObs,) float32 (>= 1)
+    level_w: cp.ndarray        # (nz, nObs) float32, mixed_phase_weights of the start file's air
     n_obs: int
-
-
-def load_goes_glm_slot(
-    all_obs_root: Path,
-    geom: MpasGpuGeometry,
-    tree: cKDTree,
-    t_center_ep: float,
-) -> Optional[GoesGlmSlotObs]:
-    glm_hits = [p for p in sorted(all_obs_root.glob("goes*_glm_*.npz")) if "verif" not in p.name.lower()] if all_obs_root.is_dir() else []
-    p = glm_hits[0] if glm_hits else (all_obs_root / "goes_glm.npz")
-    if not p.is_file():
-        return None
-    d = np.load(p, allow_pickle=True)
-    starts = d["bin_start_epoch"].astype(np.float64)
-    bi = int(np.argmin(np.abs((starts + 150.0) - t_center_ep)))
-    fed2d = d["fed_5min_10km"][bi]
-    yy, xx = np.where(fed2d > 0)
-    if len(yy) == 0:
-        return None
-    la = d["lat_centers"][yy].astype(np.float64)
-    lo = d["lon_centers"][xx].astype(np.float64)
-    fv = fed2d[yy, xx].astype(np.float32)
-    cos_ref = math.cos(math.radians(float(np.mean(geom.lat_deg))))
-    dists, idx = tree.query(np.column_stack([la, lo * cos_ref]), k=1)
-    bdy = geom.bdyWeight.get()
-    ok = (dists < 0.08) & (bdy[idx] > 0.15)
-    if not np.any(ok):
-        return None
-    return GoesGlmSlotObs(
-        cell_idx=cp.asarray(idx[ok].astype(np.int32)),
-        fed=cp.asarray(fv[ok]),
-        n_obs=int(np.sum(ok)),
-    )
 
 
 def eval_all7_extra_obs_and_cotangent(
@@ -712,29 +736,20 @@ def eval_all7_extra_obs_and_cotangent(
     # --- C. GOES-19 ABI Clear-Sky Water Vapor C08/C09/C10 ---
     if abi_wv is not None and abi_wv.n_obs > 0 and w_abi_wv > 0.0:
         ci = abi_wv.cell_idx
-        qvs = compute_qvs_gpu(temp, p)
         ap_tot = cp.zeros_like(temp)
-        rh = cp.clip(qv / qvs, np.float32(0.02), np.float32(1.2))
-        for k0, k1, a_c, bias_c, tb_obs in (
-            (30, 38, np.float32(9.0), np.float32(abi_wv.bias_c08), abi_wv.tb_c08),
-            (22, 30, np.float32(10.5), np.float32(abi_wv.bias_c09), abi_wv.tb_c09),
-            (15, 22, np.float32(11.5), np.float32(abi_wv.bias_c10), abi_wv.tb_c10),
-        ):
-            nk = float(k1 - k0)
-            rh_sub = rh[k0:k1, ci]
-            tb_mod = cp.mean(temp[k0:k1, ci] - a_c * cp.log(rh_sub), axis=0) + bias_c
-            j_c, g_c = huber_loss_and_grad(tb_mod, tb_obs, cp.full_like(tb_mod, np.float32(1.0 / 2.5)), cp.full_like(tb_mod, np.float32(w_abi_wv)), 3.0)
+        column = (slice(None), ci)
+        rho_d = (rho_zz * model.zz_d)[column]
+        for name in WV_CHANNELS:
+            tb_mod, back = wv_brightness(name, temp[column], qv[column], rho_d, p[column], abi_wv.path)
+            tb_mod = (tb_mod + getattr(abi_wv, "bias_" + name)).astype(cp.float32)
+            j_c, g_c = huber_loss_and_grad(tb_mod, getattr(abi_wv, "tb_" + name), cp.full_like(tb_mod, np.float32(1.0 / 2.5)), cp.full_like(tb_mod, np.float32(w_abi_wv)), 3.0)
             costs["Jo_abi_wv"] += j_c
-            g_k = (g_c / np.float32(nk))[None, :]
-            # The clipped humidity has no slope outside the admitted range.
-            ix = (slice(k0, k1), ci)
-            live = (rh_sub > np.float32(.02)) & (rh_sub < np.float32(1.2))
-            st, sp = _log_qvs_slopes(temp[ix], p[ix])
-            alog = g_k * a_c * live
-            # all levels k0..k1-1 in one plan: each (level, cell) sums its observations in a fixed order
+            g_t, g_q, g_r, g_p = (x.astype(cp.float32) for x in back(g_c))
+            # all levels in one plan: each (level, cell) sums its observations in a fixed order
             add_at_each(
-                (cp.arange(k1 - k0)[:, None], ci[None, :]),
-                (at_tot[k0:k1], g_k + alog * st), (ap_tot[k0:k1], alog * sp), (aqv_tot[k0:k1], -alog / qv[ix]),
+                (cp.arange(nz)[:, None], ci[None, :]),
+                (at_tot, g_t), (ap_tot, g_p), (aqv_tot, g_q),
+                (cot_pad["rho"][:, :nC], g_r * model.zz_d[column]),
             )
         need_t_back = True
 
@@ -748,12 +763,11 @@ def eval_all7_extra_obs_and_cotangent(
         rho_if = cp.maximum(np.float32(1e-5), rho_if)
         w_if = rw / rho_if
         w_mid = np.float32(0.5) * (w_if[:-1] + w_if[1:])
-        # Mixed-phase layer k=16..30 (~4-9 km): smooth target qg_mean >= 0.6 g/kg, w_mean >= 1.5 m/s scaled by log(1+FED)
-        k0, k1 = 16, 30
-        nk = float(k1 - k0)
+        # Mixed-phase layer, -10 to -30 C in the start file: smooth target qg_mean >= 0.6 g/kg, w_mean >= 1.5 m/s scaled by log(1+FED)
+        lw = glm_slot.level_w
         scale_f = cp.clip(cp.log1p(glm_slot.fed) / np.float32(2.5), np.float32(0.5), np.float32(1.8))
-        qg_mean = cp.mean(qg[k0:k1, ci], axis=0)
-        w_mean = cp.mean(w_mid[k0:k1, ci], axis=0)
+        qg_mean = cp.sum(qg[:, ci] * lw, axis=0)
+        w_mean = cp.sum(w_mid[:, ci] * lw, axis=0)
         qg_tgt = np.float32(0.0008) * scale_f
         w_tgt = np.float32(1.8) * scale_f
         # Asymmetric pull-up where model is under-active at observed lightning flash cell
@@ -763,12 +777,12 @@ def eval_all7_extra_obs_and_cotangent(
         jw, gw = huber_loss_and_grad(w_mean, w_tgt, cp.full_like(w_mean, np.float32(1.0 / 1.5)), wt_w, 3.0)
         costs["Jo_glm"] += jq + jw
         aw_if = cp.zeros((nz + 1, nC), dtype=cp.float32)
-        # all levels k0..k1-1 in one plan: each (level, cell) sums its observations in a fixed order
-        half = (np.float32(0.5) * gw / np.float32(nk))[None, :]
+        # all levels in one plan: each (level, cell) sums its observations in a fixed order
+        half = np.float32(0.5) * gw * lw
         add_at_each(
-            (cp.arange(k1 - k0)[:, None], ci[None, :]),
-            (cot_pad["scalars"][5, k0:k1, :nC], gq / np.float32(nk) * (sc[5, k0:k1][:, ci] >= 0)),
-            (aw_if[k0:k1], half), (aw_if[k0 + 1:k1 + 1], half),
+            (cp.arange(nz)[:, None], ci[None, :]),
+            (cot_pad["scalars"][5, :, :nC], gq * lw * (sc[5][:, ci] >= 0)),
+            (aw_if[:-1], half), (aw_if[1:], half),
         )
         cot_pad["rho_w"][:, :nC] += aw_if / rho_if
         _add_interface_density(model, cot_pad["rho"][:, :nC], rho_if, w_if, aw_if)

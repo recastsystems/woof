@@ -40,6 +40,7 @@ bg = NS(
     n0r=a * 8e6,
     n0g=a * 4e6,
     rhog=a * 400,
+    hail=a * 0.5,
     z_bg_3d=a * 22,
     exner_sfc=o,
     t2m=None,

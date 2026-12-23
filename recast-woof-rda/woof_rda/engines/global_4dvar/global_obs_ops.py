@@ -303,12 +303,25 @@ def huber_varqc(
     return cost, d_hx
 
 
+def geopotential_height(z_m: Any, lat_deg: Any) -> np.ndarray:
+    """Geopotential height (m) of a geometric height above mean sea level (WMO-No. 8, gravity and radius by latitude).
+
+    An occultation reports geometric height; the analyses the models start from, and so their levels, are in geopotential
+    height. At 20 km the two differ by 11 m at the poles and 116 m at the equator."""
+    s2 = np.sin(np.radians(np.asarray(lat_deg, dtype=np.float64))) ** 2
+    g = 9.780325 * (1.0 + 0.00193185 * s2) / np.sqrt(1.0 - 0.00669435 * s2)
+    r = 6378137.0 / (1.006803 - 0.006706 * s2)
+    z = np.asarray(z_m, dtype=np.float64)
+    return (g / 9.80665) * r * z / (r + z)
+
+
 def gpsro_refractivity_fwd(
     p_pa: Any,
     temp_k: Any,
     qv: Any,
     *,
     wet_weight: Optional[Any] = None,
+    mixing_ratio: bool = False,
 ) -> Tuple[Any, Dict[str, Any]]:
     """Exact GNSS-RO refractivity operator ``N(p, T, qv)`` and analytical partials.
 
@@ -316,6 +329,8 @@ def gpsro_refractivity_fwd(
       ``p_hPa = 0.01 * p_pa``
       ``e_hPa = p_hPa * qv_pos / (eps + (1 - eps) * qv_pos)``
       ``N = 77.6 * (p_hPa / T) + 3.73e5 * (w_wet * e_hPa / T^2)``
+
+    ``mixing_ratio``: ``qv`` is per kg of dry air (MPAS), so ``e_hPa = p_hPa * qv_pos / (eps + qv_pos)``.
 
     When ``wet_weight`` is supplied (static background-derived dry upper-air mask in
     ``[0, 1]``, e.g., ``0`` above 9 km or ``T_bg < 235 K``), both the wet refractivity
@@ -336,7 +351,7 @@ def gpsro_refractivity_fwd(
     qv_pos = xp.maximum(qv, xp.asarray(0.0, dtype=dtype))
     qv_mask = (qv > xp.asarray(0.0, dtype=dtype)).astype(dtype)
 
-    denom = eps + (1.0 - eps) * qv_pos
+    denom = eps + (qv_pos if mixing_ratio else (1.0 - eps) * qv_pos)
     e_hpa = p_hpa * qv_pos / denom
     if wet_weight is not None:
         w_wet = xp.asarray(wet_weight, dtype=dtype)
@@ -722,9 +737,9 @@ class _CompiledSurfaceOp:
 
 
 class _CompiledGpsroOp:
-    """Precomputed 3D GNSS-RO refractivity operator (interpolated in height z) with
+    """Precomputed 3D GNSS-RO refractivity operator (interpolated in height z, pressure in its logarithm) with
     smooth upper-air dry mask (``0`` above ``9 km`` or ``T_bg <= 235 K``) so upper-air
-    refractivity never injects spurious UTLS water vapor.
+    refractivity never injects spurious UTLS water vapor; there the vapour term is the background's.
     """
 
     def __init__(
@@ -739,8 +754,12 @@ class _CompiledGpsroOp:
         wet_z_hi_m: float = 9000.0,
         wet_T_lo_k: float = 235.0,
         wet_T_hi_k: float = 245.0,
+        specific_humidity: bool = False,
+        p_bg_2d: Optional[np.ndarray] = None,
+        qv_bg_2d: Optional[np.ndarray] = None,
     ):
         self.family = "global_gpsro"
+        self.mixing_ratio = not specific_humidity
         self.obs_val = np.asarray(obs.obs_N, dtype=np.float64)
         self.sigma = np.asarray(obs.sigma, dtype=np.float64)
         self.weight = float(obs.weight)
@@ -749,7 +768,9 @@ class _CompiledGpsroOp:
         if self.n_obs > 0:
             z_bg = np.asarray(z_mid_bg, dtype=np.float64)  # (nz, nC)
             prof_z = np.einsum("ok,zok->oz", self.h_w, z_bg[:, self.h_idx])
-            z_obs = np.asarray(obs.z_m, dtype=np.float64)
+            z_obs = geopotential_height(obs.z_m, obs.lat_deg)
+            # a report above the model's top level or below its lowest has no model value: it is left out
+            self.qc_mask = ((z_obs >= prof_z[:, 0]) & (z_obs <= prof_z[:, -1])).astype(np.float64)
             self.k_lo, self.k_hi, self.w_lo, self.w_hi = build_vertical_interp_weights(
                 prof_z, z_obs, descending=False
             )
@@ -770,27 +791,41 @@ class _CompiledGpsroOp:
             self.k_lo = self.k_hi = np.zeros(0, dtype=np.int64)
             self.w_lo = self.w_hi = np.zeros(0, dtype=np.float64)
             self.wet_weight = np.zeros(0, dtype=np.float64)
+            self.qc_mask = np.zeros(0, dtype=np.float64)
+        # Where the mask takes the vapour term away the report still holds it (1.5 % of N at 9 km in the tropics): the
+        # background's own share stands in, a constant.
+        self.wet_fixed = np.zeros(self.n_obs, dtype=np.float64)
+        if self.n_obs > 0 and T_bg_2d is not None and p_bg_2d is not None and qv_bg_2d is not None:
+            bg = self._interp_ptq({k: np.asarray(v, dtype=np.float64) for k, v in (("p", p_bg_2d), ("T", T_bg_2d), ("qv", qv_bg_2d))})
+            whole = gpsro_refractivity_fwd(*bg, mixing_ratio=self.mixing_ratio)[0]
+            self.wet_fixed = whole - gpsro_refractivity_fwd(*bg, wet_weight=self.wet_weight, mixing_ratio=self.mixing_ratio)[0]
 
     def _interp_ptq(self, phys: Mapping[str, Any]):
-        p_i = interp_3d_fwd(phys["p"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
+        xp = _xp(phys["p"])
+        lnp = xp.log(xp.maximum(phys["p"], xp.asarray(1.0, dtype=phys["p"].dtype)))
+        p_i = xp.exp(interp_3d_fwd(lnp, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi))
         T_i = interp_3d_fwd(phys["T"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
         q_i = interp_3d_fwd(phys["qv"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
         return p_i, T_i, q_i
 
     def forward_with_partials(self, phys: Mapping[str, Any]) -> Tuple[Any, Dict[str, Any]]:
         p_i, T_i, q_i = self._interp_ptq(phys)
-        return gpsro_refractivity_fwd(p_i, T_i, q_i, wet_weight=self.wet_weight)
+        n_val, partials = gpsro_refractivity_fwd(p_i, T_i, q_i, wet_weight=self.wet_weight, mixing_ratio=self.mixing_ratio)
+        # the slope to the logarithm of pressure, and the pressures it was taken at
+        partials["dN_dlnp"], partials["p"] = partials["dN_dp"] * p_i, phys["p"]
+        return n_val + _xp(n_val).asarray(self.wet_fixed, dtype=n_val.dtype), partials
 
     def tangent(self, dphys: Mapping[str, Any], partials: Mapping[str, Any]) -> Any:
-        dp_i = interp_3d_fwd(dphys["p"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
+        dlnp = dphys["p"] / partials["p"]
+        dp_i = interp_3d_fwd(dlnp, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
         dT_i = interp_3d_fwd(dphys["T"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
         dq_i = interp_3d_fwd(dphys["qv"], self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi)
-        return partials["dN_dp"] * dp_i + partials["dN_dT"] * dT_i + partials["dN_dqv"] * dq_i
+        return partials["dN_dlnp"] * dp_i + partials["dN_dT"] * dT_i + partials["dN_dqv"] * dq_i
 
     def adjoint(self, n_bar: Any, partials: Mapping[str, Any], shape_2d: Tuple[int, int]) -> Dict[str, Any]:
         pl = _plans(self)   # one order for the three fields: they share the stencil
         return {
-            "p": interp_3d_adj(n_bar * partials["dN_dp"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
+            "p": interp_3d_adj(n_bar * partials["dN_dlnp"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro") / partials["p"],
             "T": interp_3d_adj(n_bar * partials["dN_dT"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
             "qv": interp_3d_adj(n_bar * partials["dN_dqv"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
         }
@@ -808,7 +843,9 @@ class GlobalObsOperator:
         huber_delta: float = 3.0,
         k_nn: int = 3,
         gross_wind_ms: float = UPPER_WIND_GROSS_MS,
+        specific_humidity: bool = False,
     ):
+        """``specific_humidity``: the model's ``qv`` is per kg of moist air; MPAS carries it per kg of dry air."""
         self.step = int(slot.step)
         self.huber_delta = float(huber_delta)
         self.ops: Dict[str, Any] = {}
@@ -856,7 +893,8 @@ class GlobalObsOperator:
             )
         if slot.gpsro is not None and slot.gpsro.obs_N.size > 0:
             self.ops["global_gpsro"] = _CompiledGpsroOp(
-                mesh_xyz, z_mid, slot.gpsro, k_nn=k_nn, T_bg_2d=T_bg,
+                mesh_xyz, z_mid, slot.gpsro, k_nn=k_nn, T_bg_2d=T_bg, specific_humidity=specific_humidity,
+                p_bg_2d=p_bg, qv_bg_2d=qv_bg,
             )
 
     def eval_cost_and_cotangent(
@@ -886,9 +924,9 @@ class GlobalObsOperator:
                 y_obs = xp.asarray(op.obs_val, dtype=dtype)
                 sig = xp.asarray(op.sigma, dtype=dtype)
                 innov = hx - y_obs
-                c, d_hx = huber_varqc(innov, sig, delta=self.huber_delta, weight=op.weight)
+                mask = xp.asarray(op.qc_mask, dtype=dtype)
+                c, d_hx = huber_varqc(innov, sig, delta=self.huber_delta, weight=op.weight, valid_mask=mask)
                 adj_parts = op.adjoint(d_hx, partials, shape_2d)
-                mask = xp.ones((op.n_obs,), dtype=dtype)
             elif fname == "global_sfc":
                 hx = op.forward(phys, linear=False)
                 y_obs = xp.asarray(op.obs_val, dtype=dtype)

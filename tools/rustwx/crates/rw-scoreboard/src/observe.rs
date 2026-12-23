@@ -65,7 +65,7 @@ fn num(s: &str) -> Option<f64> {
 }
 fn screen(values: &mut BTreeMap<String, f64>) {
     values.retain(|name, v| match name.as_str() {
-        "temperature_2m" | "temperature_2m_raw" | "dewpoint_2m" => (233.15..=328.15).contains(v),
+        "temperature_2m" | "temperature_2m_raw" | "dewpoint_2m" => (183.15..=328.15).contains(v),
         "wind_speed_10m" => (0.0..=75.0).contains(v),
         "pressure_surface" => (30000.0..=110000.0).contains(v),
         _ => v.is_finite(),

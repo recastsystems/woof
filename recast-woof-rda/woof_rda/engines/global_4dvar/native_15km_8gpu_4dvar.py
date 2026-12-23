@@ -44,6 +44,7 @@ sys.path.insert(0, "<work_dir>")
 import numpy as np
 from scipy.spatial import cKDTree
 
+from woof_rda.engines import window_steps
 from woof_rda.engines.global_4dvar.balanced_hybrid_b import (
     OMEGA_EARTH,
     StaticBConfig,
@@ -732,6 +733,7 @@ def load_and_partition_train_obs_for_8gpu(
     calibrate_upper_errors: bool = True,
     cell_lat_lon_deg: Optional[Tuple[np.ndarray, np.ndarray]] = None,
     withheld: bool = False,
+    specific_humidity: bool = False,
 ) -> Tuple[List[Dict[int, GlobalObsSlot]], Dict[str, Any]]:
     """Load strictly TRAIN (``split_withheld == False``) global obs and partition cleanly
     so EVERY global obs is owned by EXACTLY ONE GPU rank!
@@ -742,8 +744,14 @@ def load_and_partition_train_obs_for_8gpu(
     ``cell_lat_lon_deg``: the cells' latitudes and longitudes in degrees, read in place of ``grid_nc`` (a grid that is
     not an MPAS mesh, e.g. a regular latitude-longitude grid). ``withheld=True`` loads the withheld split instead of
     the train split, with the same error model, for verification; it is never assimilated.
+    The reports hold specific humidity. MPAS carries the mixing ratio, so they are turned into it unless
+    ``specific_humidity=True`` (a model whose own moisture is specific humidity).
     """
     import netCDF4 as nc
+
+    def _report(d, col, sub):
+        v = np.asarray(d[col][sub], dtype=np.float64)
+        return v / (1.0 - v) if col in ("qv", "qv2m") and not specific_humidity else v
 
     t0 = time.perf_counter()
     n_ranks = len(layouts)
@@ -842,7 +850,7 @@ def load_and_partition_train_obs_for_8gpu(
                 ("u", "u", 2.2, -120.0, 120.0),
                 ("v", "v", 2.2, -120.0, 120.0),
             ):
-                v = np.asarray(d[col][sub], dtype=np.float64)
+                v = _report(d, col, sub)
                 p = np.asarray(d["p_pa"][sub], dtype=np.float64)
                 ok = np.isfinite(v) & np.isfinite(p) & (v >= lo) & (v <= hi) & (p >= 5000.0) & (p <= 105000.0)
                 if np.any(ok):
@@ -882,7 +890,7 @@ def load_and_partition_train_obs_for_8gpu(
             )
             ac_weight = 0.50 if calibrate_upper_errors else 2.0
             for col, vn, sig, lo, hi in ac_specs:
-                v = np.asarray(d[col][sub], dtype=np.float64)
+                v = _report(d, col, sub)
                 p = np.asarray(d["p_pa"][sub], dtype=np.float64)
                 ok = np.isfinite(v) & np.isfinite(p) & (v >= lo) & (v <= hi) & (p >= 10000.0) & (p <= 105000.0)
                 if np.any(ok):
@@ -922,7 +930,7 @@ def load_and_partition_train_obs_for_8gpu(
                 ("u10", "u", 2.5, -60.0, 60.0),
                 ("v10", "v", 2.5, -60.0, 60.0),
             ):
-                v = np.asarray(d[col][sub], dtype=np.float64)
+                v = _report(d, col, sub)
                 el = np.asarray(d["elev_m"][sub], dtype=np.float64)
                 ok = np.isfinite(v) & np.isfinite(el) & (v >= lo) & (v <= hi) & (el >= -200.0) & (el <= 5500.0)
                 if np.any(ok):
@@ -957,7 +965,7 @@ def load_and_partition_train_obs_for_8gpu(
                 continue
             lats, lons, ps, vns, vals, sigs = [], [], [], [], [], []
             for col, vn in (("u", "u"), ("v", "v")):
-                v = np.asarray(d[col][sub], dtype=np.float64)
+                v = _report(d, col, sub)
                 p = np.asarray(d["p_pa"][sub], dtype=np.float64)
                 ok = np.isfinite(v) & np.isfinite(p) & (np.abs(v) <= 120.0) & (p >= 10000.0) & (p <= 100000.0)
                 if np.any(ok):
@@ -2393,7 +2401,8 @@ def main() -> int:
     ap.add_argument("--out-name", default="analysis_15km_20261207_00z.nc")
     ap.add_argument("--start-time-iso", default="2026-12-07T00:00:00Z")
     ap.add_argument("--gpus", default="0,1,2,3,4,5,6,7")
-    ap.add_argument("--dt-s", type=float, default=90.0)
+    ap.add_argument("--dt-s", type=float, default=None,
+                    help="Model step in seconds (default 90, on a mesh that admits it)")
     ap.add_argument("--window-minutes", type=float, default=0.0, help="If >0, overrides --n-steps as round(window_minutes*60/dt_s)")
     ap.add_argument("--fgat-window-minutes", type=float, default=0.0, help="If > window_minutes, run exact nonlinear FGAT background over this full window (e.g. 180.0m) with inner n_steps AD!")
     ap.add_argument("--n-steps", type=int, default=10)
@@ -2453,6 +2462,7 @@ def main() -> int:
     n_ranks = len(gpu_ids)
     assert n_ranks >= 2, "Requires >= 2 GPUs"
 
+    args.dt_s = window_steps.global_step(args.dt_s, args.init_nc, acoustic_substeps=args.n_acoustic_sub_steps)
     n_steps = int(round(float(args.window_minutes) * 60.0 / float(args.dt_s))) if float(args.window_minutes) > 0.0 else int(args.n_steps)
     window_minutes = round(n_steps * float(args.dt_s) / 60.0, 2)
     fgat_n_steps = int(round(float(args.fgat_window_minutes) * 60.0 / float(args.dt_s))) if float(args.fgat_window_minutes) > 0.0 else 0

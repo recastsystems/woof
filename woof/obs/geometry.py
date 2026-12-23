@@ -112,8 +112,11 @@ def beam_geometry(slant_range_m, elevation_deg, radar_alt_m: float, *,
 
     cos_local = np.clip(radius * cos_el / slant_from_centre, -1.0, 1.0)
     local_elevation_deg = np.arccos(cos_local) / _DEG
-    # arccos is non-negative; a downward-pointing cut keeps its sign.
-    local_elevation_deg = np.where(elevation_deg < 0.0,
+    # arccos is non-negative.  The beam still goes down where the gate lies
+    # before the ray's lowest point, r < -R sin(el): a cut below the horizon
+    # (-0.1 to -0.35 deg at the mountain radars) passes that point within
+    # some 15 to 50 km and climbs from there on.
+    local_elevation_deg = np.where(slant_range_m + radius * sin_el < 0.0,
                                    -local_elevation_deg,
                                    local_elevation_deg)
     return height_msl, surface_arc, local_elevation_deg

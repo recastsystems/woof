@@ -500,7 +500,7 @@ def test_end_to_end_multislot_4dvar_lbfgs_and_cli_plans(capsys):
     _, g0 = _cost_and_grad(v0)
     dv = rng.normal(0.0, 1.0, size=xform.total_size)
     dv /= np.linalg.norm(dv)
-    eps = 1e-6
+    eps = 1e-4                      # at 1e-6 the round-off of the cost (11.6) alone is 2e-6 of the slope; 1e-3 to 1e-5 agree to 6e-8
     jp, _ = _cost_and_grad(v0 + eps * dv)
     jm, _ = _cost_and_grad(v0 - eps * dv)
     row = direction(float(np.dot(g0, dv)), jp, jm, eps)

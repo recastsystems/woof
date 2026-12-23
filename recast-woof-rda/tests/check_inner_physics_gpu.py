@@ -149,6 +149,7 @@ args = {
     "n0r_cnz": z * 8e6,
     "n0g_cnz": z * 4e6,
     "rhog_cnz": z * 400,
+    "hail_cnz": z * 0.5,
 }
 
 
@@ -329,7 +330,7 @@ def controls():
     m.state0_host["scalars"][7] = 1.0e4
     tr = InnerPhysicsControlTransform(m, geom, ControlConfig())
     args.update(
-        n0r_cnz=tr.base.n0r_cnz, n0g_cnz=tr.base.n0g_cnz, rhog_cnz=tr.base.rhog_cnz
+        n0r_cnz=tr.base.n0r_cnz, n0g_cnz=tr.base.n0g_cnz, rhog_cnz=tr.base.rhog_cnz, hail_cnz=tr.base.hail_cnz
     )
     coeffs = [0.3, -0.1, 0.4, 0.5, 0.04, 0.15, 0.2, 0.05, 0.1, 0.06, 0.1, 0.03, 0.4]
     assert len(tr.block_slices) == len(coeffs) == 13

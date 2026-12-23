@@ -26,7 +26,7 @@ from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from ..window_steps import validate_observation_steps
 from .inner_physics_control_and_obs import eval_all7_inner_physics_extra_obs
 from .obs_norm import resolve_obs_norm_scales
-from .step_limits import StepLayout, block_preconditioner, cap_step, clip_gradient
+from .step_limits import StepLayout, block_preconditioner, cap_step, clip_gradient, step_lengths
 from ..fdcheck import direction as fd_direction
 
 
@@ -175,6 +175,7 @@ def run_preconditioned_lbfgs_window(
                     z_slot=ob.get("z"), vr_slot=ob.get("vr"), rh_slot=ob.get("rh"),
                     asos_slot=ob.get("asos") if w_asos > 0.0 else None,
                     n0r_cnz=atm_base.n0r_cnz, n0g_cnz=atm_base.n0g_cnz, rhog_cnz=atm_base.rhog_cnz,
+                    hail_cnz=atm_base.hail_cnz,
                     w_z=eff_w_z, w_clear=wc, w_vr=eff_w_vr, w_rh=w_rh, w_asos=w_asos,
                     pos_z_mult=pos_z_mult, neg_z_mult=neg_z_mult,
                 )
@@ -192,11 +193,8 @@ def run_preconditioned_lbfgs_window(
                             _t2b, _q2b, _u10b, _v10b = sfc_bg_inner_ref[s_idx]
                         else:
                             _t2b, _q2b, _u10b, _v10b, _ = model.diagnose_surface_2m10m(st_pad)
-                        _ci = _sfc_ob.cell_idx
-                        _sfc_ob.bias_t = (_sfc_ob.bg_t_outer - _t2b[_ci]).astype(cp.float32)
-                        _sfc_ob.bias_qv = (_sfc_ob.bg_qv_outer - _q2b[_ci]).astype(cp.float32)
-                        _sfc_ob.bias_u = (_sfc_ob.bg_u_outer - _u10b[_ci]).astype(cp.float32)
-                        _sfc_ob.bias_v = (_sfc_ob.bg_v_outer - _v10b[_ci]).astype(cp.float32)
+                        from .all7_obs_operators_gpu import anchor_station_values
+                        anchor_station_values(_sfc_ob, _t2b, _q2b, _u10b, _v10b)
                     c_ext = eval_all7_inner_physics_extra_obs(
                         model, st_pad, cot,
                         upper_air=ob.get("upper"), dense_sfc=_sfc_ob,
@@ -391,7 +389,7 @@ def run_preconditioned_lbfgs_window(
 
         # FIX #2c: Stall recovery (retry preconditioned steepest descent once if secant fails!) + [-6,6] box clip
         for attempt in range(2):
-            alphas_try = (1.0, 0.5, 0.25, 0.125, 0.0625) if attempt == 0 else (0.5, 0.25, 0.125, 0.0625)
+            alphas_try = step_lengths(attempt, bool(s_hist))
             for alpha_try in alphas_try:
                 v_try = cp.clip(v + np.float32(alpha_try) * d, np.float32(-6.0), np.float32(6.0))
                 store_this = need_ad and (attempt == 0) and (alpha_try == 1.0)

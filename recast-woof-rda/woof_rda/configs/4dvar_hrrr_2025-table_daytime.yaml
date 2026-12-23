@@ -1,0 +1,233 @@
+# WOOF-RDA recipe, EXPERIMENTAL and not the default: 4dvar engine, HRRR background, spread and depth of the background
+# error as measured in 2025, for windows that end from 14 to 05 UTC (2026-12-22).
+#
+#   woof rda run --engine 4dvar --background hrrr --config 4dvar_hrrr_2025-table_daytime.yaml ...
+#
+# For windows that end from 06 to 13 UTC use 4dvar_hrrr_2025-table_morning.yaml:
+# then the ground says little about the air above it. Evening and night windows were not measured apart; they use this file.
+#
+# Where the numbers come from:
+#   HRRR's one-hour forecast minus soundings of 14 to 20 UTC, July to September 2025, nine stations in the south-east:
+#   size and depth of the error by height. No report of 2026 is in the size and the depth.
+#   How far the error reaches: HRRR's 1-hour minus 7-hour forecasts on five August days of 2026.
+#   They are summer numbers of the south-east.
+# What differs from the default recipe (4dvar_hrrr_2026-12-07.yaml), and why:
+#   true_spread      the named spreads act as written. In the default recipe the smoothing leaves about a tenth of them, and
+#                    the weights of the reports (95 for a station) make up for that. Here an airport's weight is 1.
+#   weights          the default's divided by 95, so radar, satellite and lightning stand to an airport as they do there
+#                    (reflectivity and radial wind at the upper end of the count normalization, 4.0; clear air at 0.93, its
+#                    value on 20 August 2026). The normalization itself is off. Radar wind profiles and soundings: 1.
+#   w_rh             the default's saturated air where the radar shows echo, kept. Without it the analysis dries the air inside
+#                    the storms, and storms that stay on radar fade within the hour (2 July, 5 August, 20 September 2025).
+#   stage 1 off      the 200 km part does its work; two passes gave far too much rain (up to 5.3 times radar's area).
+#   max_iters: 15    in place of 5 + 10.
+#   station_networks each network's difference from the airports near it, in the same window, is taken off its reports.
+#   sr, ss, sg       rain, snow and graupel, as the square root of the mixing ratio. The numbers are the default's, but here they
+#                    act 4.5 to 6 times as strongly. As they stand they are the size of
+#                    HRRR's error inside storms. Between two of its runs (15 times in August 2025, difference over the square
+#                    root of 2) it is .018 to .019 for rain, .013 to .015 for snow and .014 to .020 for graupel where either
+#                    run has more than 0.1 g/kg, nearly as much as the field itself. Half of rain's is gone at 7 km, so it
+#                    belongs to the storm part. Over all points it is 3 to 17 times smaller: outside storms the radar's
+#                    reports of no echo have to hold it.
+#   w: 0.5           measured the same way: 0.47 to 0.68 m/s where the air moves at 0.5 m/s or more
+# What it gave: with this file the analyses of 15 June, 19 May, 29 July and 29 November 2025 ran to their end; WOOF's CHANGELOG
+# (1.2.11) has what the last three gave. The numbers here are from the same recipe with the table of 2026, on four storm
+# days of 2025 that were not used to build it (15 June, 2 July and 5 August in Florida, 20 September in Oklahoma), beside the
+# default: placement of storms over 30 dBZ, mean of 1, 2 and 3 hours, .45 .52 .42 .50 (default .18 .52 .41 .46). It keeps the
+# storms that are on radar at the start better than the default, and makes them too strong: rain of the three hours 1.82, 1.50,
+# 1.04 and 0.85 times NOAA's gauge-corrected radar rain (default 0.61, 0.78, 1.06, 0.51), mean error on 12 km boxes 2.27 mm
+# (default 1.80).
+schema: "woof-rda-4dvar-config/1"
+recipe_version: "4dvar_hrrr_2025-table_daytime"
+system_name: "WOOF-RDA (Rapid Data Assimilation)"
+engine: "4dvar"
+background: "hrrr"
+lbc_source: "hrrr"
+engine_class: "InnerLoopModel"
+solver_class: "preconditioned_lbfgs"
+sku_profile: "1card_96gb"
+hardware_gates:
+  min_vram_gib: 80.0
+  recommended_vram_gib: 96.0
+  require_sm120_sm103_fp32: true
+  subprocess_isolation: true
+inner_window_differentiated_physics:
+  - "MPAS-A v8.4.1 nonhydrostatic RK3"
+  - "Smooth TEMPO v3.2.5 microphysics + lagged diabatic heating"
+  - "MYNN-aligned Implicit PBL + Monin-Obukhov Surface Layer"
+  - "Coupled 2-Layer RUC Skin/Soil LSM"
+  - "Cloud-Interactive SW/LW Radiation"
+inner_window_omitted_physics: []
+
+model:
+  class: "InnerLoopModel"
+  dt_s: 25.0
+  window_minutes: 15
+  n_steps: 36
+  n_acoustic_sub_steps: 4
+  slot_interval_minutes: 5
+  use_tempo: true
+  use_lagged_heating: true
+  enable_pbl: true
+  enable_lsm: true
+  enable_rad: true
+  smooth_switches: true
+  smooth_tempo_q_scale: 5.0e-6
+  precision: "f32"
+  grad_precision: "f32"
+  write_mode: "incremental"
+  update_surface_diagnostics: true
+  free_forecast_suite: "hrrrv5"
+  free_forecast_hours: 3.0
+  free_forecast_dt_s: 20
+  free_forecast_radiation_seconds: 180
+  free_forecast_history_every_minutes: 15
+  require_native_tempo_diag: true
+  post_hoc_hydrometeor_painting: false
+  warm_chain_checkpoint_continuation: true
+  hourly_synoptic_anchor_scale_km: 200.0
+  hourly_synoptic_anchor_weight: 0.25
+
+observations:
+  nexrad_3d_z: true
+  nexrad_clear_air: true
+  nexrad_3d_vr: true
+  nexrad_incloud_rh: true
+  vad_wind_profiles: true
+  vad_qc_flag_good: 0
+  goes_abi_clear_wv: true
+  goes_abi_stride: 5
+  goes_glm_lightning: true
+  dense_surface_monin_obukhov_coupled_tskin: true
+  include_raob: false
+  include_acars: false
+  include_mrms: false
+  sigma_z_echo: 3.2
+  sigma_z_clear: 2.6
+  sigma_vr: 2.0
+  sigma_t2m: 0.95
+  half_slot_sec: 150.0
+  dense_sfc_half_win_sec: 1200.0
+  station_networks: {correct: window}
+
+guardrails:
+  obs_count_normalization: false
+  n_ref_z_echo: 1400000
+  n_ref_z_clear: 40000
+  n_ref_vr: 1400000
+  norm_clamp_min: 0.05
+  norm_clamp_max: 4.0
+  max_clear_to_z_ratio: 0.75
+  min_iters_required: 3
+  min_cost_drop_pct: 15.0
+
+stage1_synoptic:
+  enabled: false
+  max_iters: 5
+  lbfgs_m: 6
+  max_step_rms: 0.45
+  init_step_scale: 0.07
+  synoptic_B_scale_km: 240.0
+  synoptic_B_dx_km: 25.0
+  w_syn_uv: 1.0
+  w_syn_tq: 0.75
+  sigma_syn_u: 4.5
+  sigma_syn_th: 1.4
+  sigma_syn_qv: 0.0015
+  sigma_tskin: 0.0
+  soil_couple: 0.0
+  ctrl_sigma:
+    u: 2.6
+    v: 2.6
+    w: 0.6
+    th: 1.0
+    qv: 0.0016
+    sr: 0.001
+    ss: 0.001
+    sg: 0.001
+  block_scale_rel: [0.85, 0.85, 0.40, 0.75, 0.80, 0.01, 0.01, 0.01, 1.00, 1.00, 0.70, 0.70, 0.00]
+  weights:
+    w_z: 0.0
+    w_clear: 0.0
+    w_vr: 0.80
+    w_rh: 0.0
+    w_vad: 2.5
+    w_upper_uv: 400.0
+    w_upper_tq: 0.0
+    w_dense_sfc: 0.0
+    w_abi_wv: 30.0
+    w_glm: 0.0
+  debiased_lbc: true
+  lbc_clip_u_ms: 6.0
+  lbc_clip_th_K: 2.5
+  lbc_clip_qv_kgkg: 0.002
+  lbc_time_decay: [1.0, 0.85, 0.70, 0.55]
+
+stage2_storm:
+  max_iters: 15
+  lbfgs_m: 6
+  max_step_rms: 0.45
+  init_step_scale: 0.07
+  w_syn_uv: 0.55
+  w_syn_tq: 0.45
+  sigma_syn_u: 2.8
+  sigma_syn_th: 1.05
+  sigma_syn_qv: 0.0011
+  sigma_tskin: 2.3
+  soil_couple: 0.55
+  sfc_grid_km: 18.0
+  sfc_corr_km: 55.0
+  ctrl_sigma:                       # the storm part, 3 to 10 km: with true_spread these are the spreads themselves
+    u: 1.0
+    v: 1.0
+    w: 0.5
+    th: 0.5
+    qv: 0.00063
+    sr: 0.02
+    ss: 0.017
+    sg: 0.02
+  block_scale_rel: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  weights:                          # an airport's report is 1; every report counts once, with its own error
+    w_z: 0.0295
+    pos_z_mult: 1.65
+    neg_z_mult: 0.8
+    w_clear: 0.3135
+    w_vr: 0.0674
+    w_rh: 0.0068
+    w_vad: 1.0
+    w_upper_uv: 1.0
+    w_upper_tq: 0.0
+    w_dense_sfc: 1.0
+    w_abi_wv: 0.0842
+    w_glm: 0.7368
+  true_spread:                      # [height above ground in m, value]: u v m/s, th K, qv kg/kg; the squares of the parts add up
+    parts:
+    - distance_km: 20
+      depth_m: &depth
+        u: &wind_depth [[0, 200], [150, 300], [500, 490], [1500, 590], [3000, 700], [12000, 1200]]
+        v: *wind_depth
+        th: [[0, 160], [150, 780], [500, 450], [1500, 480], [3000, 1360], [12000, 1200]]
+        qv: [[0, 200], [150, 1500], [500, 780], [1500, 870], [3000, 1370], [12000, 1200]]
+      u: &wind_20 [[0, 1.63], [150, 0.84], [500, 0.69], [1500, 0.6], [3100, 0.63], [5800, 0.65]]
+      v: *wind_20
+      th: [[0, 0.77], [150, 0.45], [500, 0.27], [1500, 0.25], [3100, 0.26], [5800, 0.18]]
+      qv: [[0, 0.001015], [150, 0.001034], [500, 0.001095], [1500, 0.001142], [3100, 0.000733], [5800, 0.000464]]
+    - distance_km: 60
+      depth_m: *depth
+      u: &wind_60 [[0, 0.75], [150, 1.34], [500, 1.11], [1500, 0.97], [3100, 0.91], [5800, 0.93]]
+      v: *wind_60
+      th: [[0, 0.66], [150, 0.53], [500, 0.31], [1500, 0.3], [3100, 0.33], [5800, 0.23]]
+      qv: [[0, 0.000558], [150, 0.000705], [500, 0.000746], [1500, 0.000778], [3100, 0.000564], [5800, 0.000357]]
+    - distance_km: 200
+      depth_m: *depth
+      u: &wind_200 [[0, 0.68], [150, 0.81], [500, 0.67], [1500, 0.58], [3100, 0.56], [5800, 0.57]]
+      v: *wind_200
+      th: [[0, 0.48], [150, 0.56], [500, 0.33], [1500, 0.32], [3100, 0.34], [5800, 0.24]]
+      qv: [[0, 0.000551], [150, 0.000401], [500, 0.000425], [1500, 0.000443], [3100, 0.000325], [5800, 0.000205]]
+
+verification:
+  thresholds_dbz: [20.0, 35.0, 45.0]
+  compute_equal_area_fbi1: true
+  leads_min: [0, 15, 30, 45, 60, 90, 120, 150, 180]
+  c2_leads_min: [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
+  strip_leads_min: [30, 60, 120, 180]

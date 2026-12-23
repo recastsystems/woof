@@ -1190,11 +1190,30 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
 
     #: Columns per launch of the Eulerian sedimentation reverse, one scratch record each (about 1 GiB at 59 levels).
     SEDI_CHUNK = 32768
+    #: The fewest columns per launch when the pool, at the limit the card budget sets, has no larger free block.
+    SEDI_CHUNK_LEAST = 2048
 
-    def _sedi_launch(self, kern, columns, head, tail, scratch) -> None:
-        """kern over the listed columns, SEDI_CHUNK at a time; the launches share the scratch, in order."""
-        for s in range(0, int(columns.size), self.SEDI_CHUNK):
-            part = columns[s:s + self.SEDI_CHUNK]
+    def _sedi_scratch(self, columns: int) -> tuple[Any, int]:
+        """(scratch, columns per launch) for up to SEDI_CHUNK of the columns. At the pool's limit the launches get
+        smaller until their records fit a free block: a column's result does not depend on the others of its launch.
+
+        THE BREAKAGE THIS PREVENTS: beside 3 GiB of free space in pieces the 945 MiB for all columns fitted none, and
+        taking new memory for them held the card 1.4 GiB past --max-vram-gib (22 Dec 2026)."""
+        m = min(self.SEDI_CHUNK, (int(columns) + 127) // 128 * 128)
+        pool = cp.get_default_memory_pool()
+        while pool.get_limit() > 0 and m > self.SEDI_CHUNK_LEAST:
+            size = self._sedi_record_bytes * m
+            try:
+                return cp.ndarray((size,), dtype=cp.uint8, memptr=pool.malloc(size)), m
+            except cp.cuda.memory.OutOfMemoryError:
+                m = max(self.SEDI_CHUNK_LEAST, (m // 2 + 127) // 128 * 128)
+        return cp.empty(self._sedi_record_bytes * m, dtype=cp.uint8), m
+
+    def _sedi_launch(self, kern, columns, head, tail, scratch, chunk: int | None = None) -> None:
+        """kern over the listed columns, chunk at a time; the launches share the scratch, in order."""
+        chunk = int(chunk or self.SEDI_CHUNK)
+        for s in range(0, int(columns.size), chunk):
+            part = columns[s:s + chunk]
             m = int(part.size)
             kern(((m + 127) // 128,), (128,), (*head, part, np.int32(m), *tail, scratch))
 
@@ -1355,15 +1374,15 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
         active_qc = cp.flatnonzero(rec["col_any_qc"]).astype(cp.int32)
         n_qc = int(active_qc.size)
         head = (self.blob_f32, c32, np.int32(nz), np.int32(n))
-        scratch = cp.empty(self._sedi_record_bytes * min(self.SEDI_CHUNK, ((n + 127) // 128) * 128), dtype=cp.uint8)
+        scratch, chunk = self._sedi_scratch(n)
         if n_qc > 0:
             self._sedi_launch(self._k_cloud_ad, active_qc, head, (
-                rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+                rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch, chunk)
         self._sedi_launch(self._k_ice_ad, cp.argsort(rec["col_sub_i"]).astype(cp.int32), head, (
-            rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+            rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch, chunk)
         self._sedi_launch(self._k_snow_ad, cp.argsort(rec["col_sub_s"]).astype(cp.int32), head, (
             rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["yb_buf"], rec["flags_buf"],
-            ybbar, sfcbar_raw, yabar, xbar), scratch)
+            ybbar, sfcbar_raw, yabar, xbar), scratch, chunk)
 
         self._k_rdry_ad(g_cell, (256,), (np.int32(nz), np.int32(n), rec["did_micro"], rec["col_any_qr"], ybbar, yabar))
         active_qr = cp.flatnonzero(rec["col_any_qr"]).astype(cp.int32)
@@ -1379,14 +1398,14 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             if int(ovf_dev.item()) != 0:
                 raise RuntimeError(f"Unexpected SL overflow in zero-tape adjoint: code={int(ovf_dev.item())}")
         else:
-            for c0 in range(0, n, self.SEDI_CHUNK):
-                m = min(self.SEDI_CHUNK, n - c0)
+            for c0 in range(0, n, chunk):
+                m = min(chunk, n - c0)
                 self._k_geul_ad(((m + 127) // 128,), (128,), (
                     *head, rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"],
                     ybbar, sfcbar_raw, yabar, xbar, np.int32(c0), np.int32(m), scratch))
             if n_qr > 0:
                 self._sedi_launch(self._k_reul_ad, active_qr, head, (
-                    rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+                    rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch, chunk)
         del scratch
 
         if self.stage_a_reverse == "adjoint":

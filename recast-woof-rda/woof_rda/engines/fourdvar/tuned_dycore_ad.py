@@ -6,12 +6,14 @@ Verified invariants for Blackwell sm_120 (RTX PRO 6000) / sm_103 (B300):
   - 0 atomicAdd sites in active gather kernels (100% bitwise deterministic)
   - 0 wengert_hits, 0 host_snap_spills (complete 77-kernel PRIMAL_READ_INDICES + frozen-FCT pruning)
 
-A/B Environment Toggles (all default ON = "1"):
+A/B Environment Toggles (default ON = "1", the fused acoustic column OFF):
   - WOOF_ZERO_ATOMIC_GATHER=1 : Use 36 pure-FP32 zero-atomic SOA gather kernels (all 11 former scatter
                                 kernels + 3 live-profiled bonus kernels: vertical_u_flux, tendency_w_to_omega,
                                 recover_edge_velocity + exact zero-primal FCT kernels).
   - WOOF_FUSED_ACOUSTIC_COL=1 : Peephole-fuse consecutive acoustic_column_{pre,sweep,post_w,post_rt}
-                                into 1 column-resident kernel (48 -> 12 launches/step, ~3.2x less HBM).
+                                into 1 column-resident kernel (48 -> 12 launches/step). Default "0": its gradient
+                                is not word for word that of the four kernels, and it cannot run in a step
+                                taped in windows, so with it on the analysis depends on the free card memory.
   - WOOF_DEAD_TAPE_PRUNE=1    : Complete 77-kernel PRIMAL_READ_INDICES + acoustic_ru sstep==1 frozenset()
                                 + frozen-FCT dead-tape & branch-output pruning + exact fct_finish identity.
 """
@@ -155,7 +157,7 @@ class LevelHoistedDycoreKernelSuite:
             _env_flag("WOOF_ZERO_ATOMIC_GATHER", True) if zero_atomic_gather is None else bool(zero_atomic_gather)
         )
         self.fused_acoustic_col = (
-            _env_flag("WOOF_FUSED_ACOUSTIC_COL", True) if fused_acoustic_col is None else bool(fused_acoustic_col)
+            _env_flag("WOOF_FUSED_ACOUSTIC_COL", False) if fused_acoustic_col is None else bool(fused_acoustic_col)
         )
         self.dead_tape_prune = (
             _env_flag("WOOF_DEAD_TAPE_PRUNE", True) if dead_tape_prune is None else bool(dead_tape_prune)
@@ -1971,9 +1973,9 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
 
             gdtype = getattr(self, "_grad_dtype", cp.float32)
 
-            # Peephole check for 4-kernel acoustic column fusion: [pre, sweep, post_w, post_rt]. The fused kernel
-            # (WOOF_FUSED_ACOUSTIC_COL, not word for word) where it ran before; else the exact one-launch reverse
-            # (WOOF_RDA_DYN_COL_CHAIN=0: the four launches).
+            # Peephole check for the 4-kernel acoustic column [pre, sweep, post_w, post_rt]: the exact one-launch reverse
+            # (WOOF_RDA_DYN_COL_CHAIN=0: the four launches, the same words). The fused kernel, which is not word for
+            # word the four, only where WOOF_FUSED_ACOUSTIC_COL=1 asks for it.
             can_group_col = (
                 self._tw is None          # a windowed run keeps its operations one for one
                 and self.use_fast_gather

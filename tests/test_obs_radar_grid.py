@@ -401,6 +401,42 @@ def test_grid_identity_moves_with_the_arrays_not_just_the_namelist():
         perturbed.require_identity(grid.identity_sha256())
 
 
+def test_the_cell_mean_counts_the_gates_below_threshold():
+    """One gate of 30 dBZ and three below threshold: 24 dBZ, not 30.
+
+    A second radar that saw nothing there does not thin the first one out.
+    """
+
+    from woof.obs.sweeps import Censor
+
+    grid = _grid(nx=5, ny=5, dx=100000.0, nz=4, top_m=8000.0)
+    params = SuperobParams(dealias=None)
+
+    def seen_by(site_id, values):
+        volume = _volume(grid, reflectivity=values, velocity=None,
+                         gate_size=250.0, first_gate=2125.0, site_id=site_id)
+        moment = volume.sweeps[0].moments["REF"]
+        codes = np.where(np.isfinite(moment.data), Censor.MEASURED,
+                         Censor.BELOW_THRESHOLD).astype(np.uint8)
+        volume.sweeps[0].moments["REF"] = Moment(
+            "REF", "dBZ", moment.data.shape[1], 2125.0, 250.0, moment.data,
+            censor=codes)
+        return superob_volume(volume, grid, params=params,
+                              clear_air_from_censor=True)
+
+    nothing = float("nan")
+    near = seen_by("KTLX", [30.0, nothing, nothing, nothing])
+    blind = seen_by("KFDR", [nothing] * 6)
+    for contributions in ([near], [near, blind]):
+        merged = merge_contributions(contributions, grid, params=params,
+                                     z_reduce="mean")
+        filled = merged.z_count > 0
+        assert int(filled.sum()) == 1
+        assert float(merged.z_mean[filled][0]) == pytest.approx(
+            10.0 * np.log10(10.0 ** 3 / 4.0), abs=1e-4)
+        assert float(merged.z_max[filled][0]) == pytest.approx(30.0, abs=1e-4)
+
+
 def test_reflectivity_reduces_to_linear_mean_and_in_cell_maximum():
     """Two gates of 20 and 40 dBZ in one cell: mean is 37, not 30."""
 

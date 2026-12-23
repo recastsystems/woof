@@ -128,9 +128,12 @@ fn product_named(name: &str) -> Option<&'static Product> {
 }
 
 /// The registered gross-error screen, in the units the seam pins.
-/// Transcribed from the battery spec: T2 in [-40, 55] C, dewpoint at or
-/// below temperature, wind speed in [0, 75] m/s.
-const TEMPERATURE_MIN_K: f64 = 233.15; // -40 C
+/// T2 in [-90, 55] C, dewpoint at or below temperature, wind speed in
+/// [0, 75] m/s. The floor is the lowest temperature on record (-89.2 C,
+/// Vostok): the -40 C it was before took real winter reports for garbage and,
+/// through the station rate below, whole stations with them (27 January 2024,
+/// 12 h: 21 of 105 Alaskan stations, Fairbanks among them).
+const TEMPERATURE_MIN_K: f64 = 183.15; // -90 C
 const TEMPERATURE_MAX_K: f64 = 328.15; // +55 C
 const WIND_MIN_MS: f64 = 0.0;
 const WIND_MAX_MS: f64 = 75.0;
@@ -2673,9 +2676,24 @@ mod tests {
         assert!((fahrenheit_to_kelvin(80.0) - 299.8166666666667).abs() < 1e-9);
         assert!((knots_to_ms(1.0) - 0.5144444444444445).abs() < 1e-12);
         assert!((knots_to_ms(0.0)).abs() < 1e-12);
-        // The screen's bounds are the spec's, expressed in seam units.
-        assert!((TEMPERATURE_MIN_K - fahrenheit_to_kelvin(-40.0)).abs() < 1e-9);
+        // The screen's bounds, expressed in seam units.
+        assert!((TEMPERATURE_MIN_K - fahrenheit_to_kelvin(-130.0)).abs() < 1e-9);
         assert!((TEMPERATURE_MAX_K - 328.15).abs() < 1e-9);
+    }
+
+    /// Real reports of 27 January 2024, 12Z: PAFS -46 F, PAHX
+    /// -38 F, PAGA -43.6 F. The coldest hours of a winter are weather.
+    #[test]
+    fn an_arctic_winter_report_is_inside_the_screen() {
+        for tmpf in [-46.0, -38.0, -43.6, -40.0, -57.0] {
+            let kelvin = fahrenheit_to_kelvin(tmpf);
+            assert!((TEMPERATURE_MIN_K..=TEMPERATURE_MAX_K).contains(&kelvin), "{tmpf} F was screened");
+        }
+        // What the screen is for: a value no thermometer ever read.
+        for tmpf in [-999.0, -140.0, 140.0, 999.0] {
+            let kelvin = fahrenheit_to_kelvin(tmpf);
+            assert!(!(TEMPERATURE_MIN_K..=TEMPERATURE_MAX_K).contains(&kelvin), "{tmpf} F passed");
+        }
     }
 
     fn one_minute_station() -> Station {

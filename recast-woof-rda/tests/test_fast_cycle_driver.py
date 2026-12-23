@@ -415,3 +415,36 @@ def test_dynamic_mrms_file_tracker():
     assert tr.mrms_files_analysis() == []
     assert tr.mrms_files_verif_panel() == ["/obs/mrms_3d_nc/mrms_3d_20261206T1900Z.nc"]
 
+
+def test_every_temperature_map_of_a_cycle_has_the_scale_of_all_its_hours(tmp_path):
+    import datetime as dt
+
+    import netCDF4 as nc
+    import numpy as np
+
+    from woof_rda.engines.fast.cycle_driver import temperature_scale_of_the_cycle
+
+    t0 = dt.datetime(2026, 1, 5, 18, tzinfo=dt.timezone.utc)
+    with nc.Dataset(tmp_path / "grid.nc", "w") as g:
+        g.createDimension("nCells", 3)
+        g.createVariable("latCell", "f8", ("nCells",))[:] = np.radians([30.0, 31.0, 50.0])
+        g.createVariable("lonCell", "f8", ("nCells",))[:] = np.radians([278.0, 279.0, 279.0])
+
+    def frame(folder, lead, fahrenheit):
+        folder.mkdir(exist_ok=True)
+        with nc.Dataset(folder / f"history.{t0 + dt.timedelta(minutes=lead):%Y-%m-%d_%H.%M.%S}.nc", "w") as g:
+            g.createDimension("Time", 1)
+            g.createDimension("nCells", 3)
+            g.createVariable("t2m", "f4", ("Time", "nCells"))[:] = [[(f - 32) / 1.8 + 273.15 for f in fahrenheit]]
+
+    def scale(*folders):
+        return temperature_scale_of_the_cycle(folders, tmp_path / "grid.nc", (-84.0, -80.0, 28.0, 33.0), t0, (0, 60, 120))
+
+    fc, ctrl = tmp_path / "fc", tmp_path / "ctrl"
+    assert scale(fc, ctrl) is None
+    frame(fc, 0, (71.0, 77.0, -40.0))                         # the cell outside the map does not count
+    assert scale(fc) == "2m_temperature=60:100:1"
+    frame(fc, 120, (28.0, 60.0, -40.0))                       # a later hour colder than the first
+    assert scale(fc, ctrl) == "2m_temperature=20:80:1"
+    frame(ctrl, 60, (30.0, 84.0, -40.0))
+    assert scale(fc, ctrl) == scale(ctrl, fc) == "2m_temperature=20:90:1"

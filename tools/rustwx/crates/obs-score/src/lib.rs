@@ -735,7 +735,7 @@ pub unsafe extern "C" fn gpuwm_obsscore_screen_reports(
         let values = unsafe { input(values, n)? };
         let present = unsafe { input(present, n)? };
         let result = unsafe { output(result, n)? };
-        let bounds = [(233.15, 328.15), (233.15, 328.15), (0.0, 75.0)];
+        let bounds = [(183.15, 328.15), (183.15, 328.15), (0.0, 75.0)];
         for ((v, p), r) in values
             .chunks_exact(3)
             .zip(present.chunks_exact(3))

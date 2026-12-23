@@ -40,7 +40,7 @@ def test_analysis_reads_the_build_obs_station_file(tmp_path):
     _station_file(tmp_path / "surface_obs_20261210_0430Z.nc4")
     pts, src = runner._buildobs_surface_points([tmp_path], T0)
     assert src == tmp_path / "surface_obs_20261210_0430Z.nc4"
-    assert set(pts) == set(runner.SURFACE_DENSE_KEYS)
+    assert set(pts) >= set(runner.SURFACE_DENSE_KEYS)
     assert len(pts["lat"]) == 3 and np.all(pts["split_withheld"] == 0)
     np.testing.assert_allclose(pts["T2m_k"], [280.0, 281.0, 282.0], rtol=0, atol=1e-4)
     np.testing.assert_allclose(pts["epoch"], T0.timestamp() - 300)
@@ -83,3 +83,35 @@ def test_the_radar_window_folder_build_obs_wrote_is_found(tmp_path):
     (win / "radar_z.nc4").write_bytes(b"")
     assert runner.resolve_radar_window_dir(tmp_path, T0, 15) == win           # build-obs's window folder
     assert runner.resolve_radar_window_dir(win, T0, 15) == win                # the window folder itself
+
+
+def test_station_humidity_reaches_the_analysis_as_the_models_mixing_ratio(tmp_path):
+    """The file holds vapour per kg of moist air, the model per kg of dry air. Compared as they were, a station at a
+    dew point of 24 C read 0.36 g/kg (0.3 K of dew point) too dry."""
+    from woof_rda.engines.fourdvar import runner
+    from woof_rda.obs.build_cycle_obs import station_row
+
+    td, alti = 297.15, 29.92
+    row = station_row("K000", 33.0, -84.0, 0.0, T0.timestamp() - 300, 303.0, td, 180.0, 5.0, alti)
+    p = alti * 3386.389
+    e = 611.2 * np.exp(17.67 * (td - 273.15) / (td - 29.65))
+    write_obs_group_nc4(
+        tmp_path / "surface_obs_20261210_0430Z.nc4",
+        {"latitude": (np.array([33.0], "f4"), ""), "longitude": (np.array([-84.0], "f4"), ""),
+         "dateTime": (np.array([int(row["t"])]), "seconds since 1970-01-01T00:00:00Z"),
+         "stationIdentification": (np.array(["K000"], dtype=object), "")},
+        {"specificHumidity": (np.array([row["q"]], "f4"), np.ones(1, "f4"), "kg kg-1")},
+    )
+    pts, _ = runner._buildobs_surface_points([tmp_path], T0)
+    np.testing.assert_allclose(pts["qv2m"], 0.622 * e / (p - e), rtol=1e-5)
+    assert 0.622 * e / (p - e) - row["q"] > 3.4e-4
+
+
+def test_a_high_station_with_no_altimeter_setting_is_not_taken_to_be_at_1000_hpa():
+    from woof_rda.obs.build_cycle_obs import station_row
+
+    td, elev = 283.15, 1600.0
+    e = 611.2 * np.exp(17.67 * (td - 273.15) / (td - 29.65))
+    q = station_row("KDEN", 39.8, -104.7, elev, 0.0, 300.0, td, 180.0, 5.0, float("nan"))["q"]
+    # 835 hPa in the standard atmosphere; 1000 hPa gave 7.6 g/kg where the air holds 9.2
+    assert abs(q - 0.622 * e / (83500.0 - 0.378 * e)) < 2e-5

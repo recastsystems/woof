@@ -198,33 +198,17 @@ fn the_isotherm_height_is_the_interpolated_crossing_and_nan_above_the_coldest_le
 /// temperature, and cirrus the model holds at -35 to -40 C drew 285 to
 /// 300 K.
 #[test]
-fn the_brightness_temperature_is_the_reference_cloud_top_and_the_column_maximum_is_the_mixing_ratio() {
+fn the_brightness_temperature_is_an_opaque_clouds_top_and_the_column_maximum_is_the_mixing_ratio() {
     let scratch = Scratch::new("rw-wrfbatch-column-planes", "opaque");
     let wrfout = fixture::write(scratch.path());
     let imported = import(&wrfout, &scratch.path().join("store"));
 
-    // WRF-Python's wrfcttcalc on the fixture's column, which carries
-    // 0.1 g kg-1 of cloud water on every level.  It integrates from one
-    // level below the top, over a layer bounded by the full levels halfway
-    // in pressure to its neighbours: 12,000 Pa, an optical depth of
-    // 0.145 m2 g-1 * 0.1 g kg-1 * 12,000 Pa / 9.81 m s-2 = 17.7.  Depth one
-    // is reached a seventeenth of the way down that layer, and the
-    // brightness temperature is the temperature at that pressure,
-    // interpolated in pressure between the two levels around it.
-    let pressure = fixture::pressure_pa;
-    let (top_level, below_top) = (fixture::NZ - 1, fixture::NZ - 2);
-    let layer_top_pa = 0.5 * (pressure(top_level) + pressure(below_top));
-    let layer_bottom_pa = 0.5 * (pressure(below_top) + pressure(below_top - 1));
-    let cloud_water_g_per_kg = 1_000.0 * f64::from(fixture::CLOUD_WATER_KG_PER_KG);
-    let depth = 0.145 * cloud_water_g_per_kg * (layer_bottom_pa - layer_top_pa) / REFERENCE_G;
-    assert!(depth > 1.0, "the fixture's top layer is no longer opaque: {depth}");
-    let cloud_top_pa = layer_top_pa + (layer_bottom_pa - layer_top_pa) / depth;
-    assert!(
-        (pressure(top_level)..=pressure(below_top)).contains(&cloud_top_pa),
-        "the cloud top moved out of the top two levels: {cloud_top_pa} Pa"
-    );
-    let fraction = (cloud_top_pa - pressure(top_level)) / (pressure(below_top) - pressure(top_level));
-    let expected = temperature_k(top_level) + fraction * (temperature_k(below_top) - temperature_k(top_level));
+    // The fixture's column carries 0.1 g kg-1 of cloud water on every level.  Its top layer, 12,000 Pa thick at the
+    // least, holds 122 g m-2: more than ten optical depths, so the satellite sees that layer and nothing under it, and
+    // the brightness temperature is the top level's own.
+    let water_path_g_m2 = 1_000.0 * f64::from(fixture::CLOUD_WATER_KG_PER_KG) * 12_000.0 / REFERENCE_G;
+    assert!(0.145 * water_path_g_m2 > 10.0, "the fixture's top layer is no longer opaque: {water_path_g_m2} g m-2");
+    let expected = temperature_k(fixture::NZ - 1);
     assert!(
         (expected - f64::from(fixture::SKIN_TEMPERATURE_K)).abs() > 5.0,
         "the expected cloud top {expected} K cannot be told from the skin"
@@ -232,7 +216,7 @@ fn the_brightness_temperature_is_the_reference_cloud_top_and_the_column_maximum_
     assert_every_cell_near(
         &read_plane(&imported.hour, "simulated_ir_brightness_temperature"),
         expected,
-        1.0e-3,
+        1.0e-2,
         "brightness temperature",
     );
     assert_every_cell_near(

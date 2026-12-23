@@ -835,6 +835,13 @@ class MultiScaleMpasB:
             acc += np.float32(w) * cur
         return acc.copy() if out is None else acc
 
+    def apply_sqrt_t(self, x: cp.ndarray) -> cp.ndarray:
+        """The transpose: the filter is self-adjoint."""
+        return self.apply_sqrt(x)
+
+    def like(self, scales: tuple[tuple[float, int, int], ...]) -> "MultiScaleMpasB":
+        return MultiScaleMpasB(self.geom, scales, self.alpha_h, self.beta_v)
+
 
 class MpasContinuityBalance:
     """Exact GPU Anelastic Continuity Coupling (div(du, dv) -> dw_bal) with exact adjoint."""

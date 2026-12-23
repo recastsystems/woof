@@ -161,6 +161,8 @@ def test_cli_doctor_json_passes_locked_configs():
     assert set(doc["configs"].keys()) == {
         "fast_2026-12-07.yaml",
         "4dvar_hrrr_2026-12-07.yaml",
+        "4dvar_hrrr_2025-table_morning.yaml",
+        "4dvar_hrrr_2025-table_daytime.yaml",
         "4dvar_rrfs_2026-12-07.yaml",
     }
 
@@ -369,3 +371,24 @@ def test_cli_build_obs_invalid_args_rc3_and_returns_int():
         rc = cli.main(["build-obs", "--t0", "2026-12-06T19:00:00Z", "--bounds=-92,-81,29,37", "--out-dir", "."])
     assert rc == 0 and isinstance(rc, int)
 
+
+def test_doctor_prints_the_budget_of_a_mesh_and_says_when_it_does_not_fit():
+    from woof_rda.doctor import format_doctor_report
+
+    base = dict(version="x", python="3", platform="p", configs_locked_ok=True, configs={}, dependencies={}, torch_extra={}, gpus=[], warnings=[])
+    mesh = dict(cells=35866, levels=59, need_gib=10.26, smallest_budget_gib=10.26, budget_gib=14.9, fits=True, refusal=None)
+    text = format_doctor_report(dict(base, sku_assessment={"selected_gpu": {"index": 0}, "fourdvar_mesh": mesh}))
+    assert "35,866 cells x 59 levels: smallest --max-vram-gib 10.3" in text and "fits: up to 14.9 GiB" in text
+    mesh.update(fits=False, refusal="20.52 GiB free; the mesh keeps 25.9 GiB")
+    assert "DOES NOT FIT: 20.52 GiB free" in format_doctor_report(dict(base, sku_assessment={"selected_gpu": {"index": 0}, "fourdvar_mesh": mesh}))
+
+
+def test_a_window_unstable_at_every_step_ends_with_six(monkeypatch, capsys):
+    from woof_rda import cli
+    from woof_rda.engines.window_steps import WindowUnstableError
+
+    def fail(rest):
+        raise WindowUnstableError("the 4D-Var window is unstable at every step tried (20, 15, 12 s)")
+
+    monkeypatch.setattr(cli, "_cmd_run", fail)
+    assert cli.main(["run"]) == 6 and "ERROR (rc=6)" in capsys.readouterr().err

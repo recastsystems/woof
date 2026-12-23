@@ -5,6 +5,8 @@ EXIT_OK = 0
 EXIT_REFUSED_INPUT = 3
 EXIT_MISSING_DATA = 4
 EXIT_INSUFFICIENT_VRAM = 5
+#: The analysis subprocess: the window was unstable at its step. The driver runs it again at a shorter one.
+EXIT_WINDOW_UNSTABLE = 6
 
 
 class RefusedInputError(ValueError):

@@ -239,6 +239,33 @@ fn executable_reports_zero_pair_coverage_without_scoring_unpaired_grids() {
     clean(&root);
 }
 #[test]
+fn a_dry_cell_scores_the_same_however_no_echo_is_written() {
+    let root = scratch();
+    let artifact = |values: Value| json!({"schema":"woof.scoreboard.artifact.v1","method_id":"scoreboard-v1","valid_time":"2026-10-01T01:00:00Z","init_time":"2026-10-01T00:00:00Z","domain":"d01","lead_minutes":60,"source_sha256":"same","support_hash":"same","stations":[],"points":[],"grids":[{"spec":{"south":0.0,"west":0.0,"dlat":0.01,"dlon":0.01,"nx":2,"ny":2,"dx_m":1000.0},"variable":"reflectivity","window_minutes":0,"values":values}]});
+    let mut paths = Vec::new();
+    // The model at -35 and at -12 dBZ, HRRR at -10, the radar at -35.
+    for (name, values) in [
+        ("forecast", json!([-35.0, -12.0, -35.0, 33.0])),
+        ("baseline", json!([-10.0, -10.0, -10.0, 33.0])),
+        ("obs", json!([-35.0, -35.0, -35.0, 30.0])),
+    ] {
+        let path = root.join(format!("{name}.json"));
+        fs::write(&path, serde_json::to_vec(&artifact(values)).unwrap()).unwrap();
+        paths.push(path);
+    }
+    let result = call(
+        &root,
+        "no-echo",
+        json!({"action":"score","forecast":paths[0],"baseline":paths[1],"observations":paths[2],"variable":"reflectivity"}),
+    );
+    let row = &result["summary"][0];
+    for arm in ["woof", "baseline"] {
+        assert_eq!(row[arm]["bias"], 0.75, "{arm}");
+        assert_eq!(row[arm]["rmse"], 1.5, "{arm}");
+    }
+    clean(&root);
+}
+#[test]
 fn executable_reads_wrf_and_scores_large_finite_errors() {
     let root = scratch();
     let input = root.join("wrfout");

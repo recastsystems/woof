@@ -1311,7 +1311,9 @@ const PROFILE_FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// v10: a frame with no cloud fraction stores its four cloud planes in [`rustwx_models::CLOUD_YES_NO_UNITS`], not
 /// "%" ([`cloud_cover_units`]); a store whose run manifest names an older writer may hold yes/no cloud stored as "%"
 /// ([`old_store_cloud_mask`]).
-const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v10_cloud_planes_say_yes_no";
+/// v11 (WOOF 1.2.11): the satellite picture sees snow, graupel, thin cloud and water vapour, so an import that stored the
+/// old plane is not reused. gpuwm 3.0.20 names its v11 otherwise: it changes the gust and the globe temperature too.
+const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v11_satellite_sees_snow";
 
 /// The first science version whose import stores yes/no cloud planes in their own units.
 pub const CLOUD_UNITS_SCIENCE_VERSION: u32 = 10;
@@ -6020,7 +6022,7 @@ fn writer_build() -> &'static str {
         env!("CARGO_PKG_NAME"),
         " ",
         env!("CARGO_PKG_VERSION"),
-        " wrf_science_v10_cloud_planes_say_yes_no"
+        " wrf_science_v11_satellite_sees_snow"
     )
 }
 
@@ -7551,7 +7553,7 @@ mod globe_open_products_tests {
         let old = "rw-wrfbatch 0.1.0 wrf_science_v9_refc_holds_parameterised_rain";
         let new = writer_build();
         assert_eq!(writer_science_version(old), Some(9));
-        assert_eq!(writer_science_version(new), Some(CLOUD_UNITS_SCIENCE_VERSION));
+        assert!(writer_science_version(new) >= Some(CLOUD_UNITS_SCIENCE_VERSION));
         assert_eq!(writer_science_version("rw-wrfbatch 0.1.0"), None);
         let mask = [0.0_f32, 100.0, f32::NAN, 0.0];
         assert!(old_store_cloud_mask(old, "%", &mask));

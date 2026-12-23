@@ -14,24 +14,73 @@ not refused.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
 
 from .errors import MissingDataError, RefusedInputError
 
-#: Resident card memory of a 4dvar analysis: BASE_GIB + GIB_PER_100K_CELLS per 100,000 cells at 59 levels (scaled by
-#: the level count). Measured on an RTX 5090 (32 GB) with the tape in host memory: see MEASURED below.
-BASE_GIB = 9.8
+#: Resident card memory of a 4dvar analysis: the kernel stack of the card (stack_gib), FIXED_GIB (the CUDA context,
+#: compiled kernels, and working arrays that do not grow with the mesh) and GIB_PER_100K_CELLS per 100,000 cells at 59
+#: levels (scaled by the level count): see MEASURED below.
+FIXED_GIB = 3.2
 GIB_PER_100K_CELLS = 9.5
+#: Bytes of the reverse's largest per-thread stack (TEMPO's rain sedimentation) at 59 levels. The driver reserves one for
+#: every thread the card can hold at once, so this part depends on the card and not on the mesh.
+STACK_FRAME_BYTES = 19952
+#: The threads taken for a card that does not say: 188 SMs, the largest of the RTX 50 and RTX PRO series.
+UNKNOWN_CARD_THREADS = 188 * 1536
 #: Card memory left outside the budget for the CUDA context, cuBLAS/cuFFT work space and allocator slack.
 CARD_MARGIN_GIB = 1.0
 #: The budget used when none is given, capped at the analysis's long-standing default.
 DEFAULT_BUDGET_CAP_GIB = 88.0
 REFERENCE_LEVELS = 59
-MEASURED = ("RTX 5090, 125,667 cells x 59 levels, 16 Dec 2026: at most 9.8 GiB outside CuPy's pool (5.9 since the "
-            "sedimentation reverse left the per-thread stack), 7 to 8 GiB live between reverse steps and 4.7 GiB for "
-            "one step's working arrays. The sum errs on the safe side; complete analyses ran at budgets of 28.2 and "
-            "29.4 GiB")
+MEASURED = ("RTX 5090, 125,667 cells x 59 levels, 16 Dec 2026: 7 to 8 GiB live between reverse steps and 4.7 GiB for "
+            "one step's working arrays (parts, not a whole run at the smallest budget). 22 Dec 2026, 35,879 cells: 4.9 GiB "
+            "of kernel stack and 0.7 more outside the pool; whole analyses held at most 11.54 GiB at a budget of 11.5, and "
+            "11.30 at 10.8, which is therefore too small")
+
+
+def stack_gib(card_threads: Optional[int] = None, n_levels: int = REFERENCE_LEVELS) -> float:
+    """Card memory (GiB) the driver reserves for the reverse's largest kernel on a card of so many threads."""
+    levels = max(1, int(n_levels)) / float(REFERENCE_LEVELS)
+    return STACK_FRAME_BYTES * levels * int(card_threads or UNKNOWN_CARD_THREADS) / 1024.0 ** 3
+
+
+def threads_of(cores: int, compute_cap: str) -> Optional[int]:
+    """The threads a card holds at once, from its core count and compute capability; None when they do not tell."""
+    try:
+        major, minor = (int(x) for x in str(compute_cap).split(".")[:2])
+    except ValueError:
+        return None
+    if int(cores) <= 0 or major < 7:
+        return None
+    # cores of one SM: 64 on Volta, Turing and the A100, 128 on every later card
+    per_sm = 64 if major == 7 or (major, minor) == (8, 0) else 128
+    return int(cores) // per_sm * (1024 if major == 7 else 1536)
+
+
+def card_threads(uuid: Optional[str], compute_cap: str) -> Optional[int]:
+    """threads_of the card with this uuid, asked of the driver's library (NVML): no CUDA context is made for it."""
+    if not uuid:
+        return None
+    import ctypes
+    import sys
+    try:
+        lib = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
+        if lib.nvmlInit_v2() != 0:
+            return None
+        try:
+            card, n = ctypes.c_void_p(), ctypes.c_uint(0)
+            if lib.nvmlDeviceGetHandleByUUID(str(uuid).encode(), ctypes.byref(card)) != 0:
+                return None
+            if lib.nvmlDeviceGetNumGpuCores(card, ctypes.byref(n)) != 0:
+                return None
+            return threads_of(int(n.value), compute_cap)
+        finally:
+            lib.nvmlShutdown()
+    except (OSError, AttributeError):
+        return None
 
 
 def card_share_budget_gib(card_total_gib: float, ranks_on_card: int = 1) -> float:
@@ -69,23 +118,24 @@ def mesh_size(mesh_receipt_path: Path | str) -> Tuple[int, int]:
     return int(rec["nCells"]), int(rec.get("nVertLevels", REFERENCE_LEVELS))
 
 
-def _coeffs(hardware_gates: Optional[Mapping[str, Any]]) -> Tuple[float, float]:
+def _coeffs(hardware_gates: Optional[Mapping[str, Any]], n_levels: int, threads: Optional[int]) -> Tuple[float, float]:
     hw = hardware_gates or {}
-    return (float(hw.get("vram_need_base_gib", BASE_GIB)),
+    return (float(hw.get("vram_need_base_gib", FIXED_GIB + stack_gib(threads, n_levels))),
             float(hw.get("vram_need_gib_per_100k_cells", GIB_PER_100K_CELLS)))
 
 
 def need_gib(n_cells: int, n_levels: int = REFERENCE_LEVELS,
-             hardware_gates: Optional[Mapping[str, Any]] = None) -> float:
-    """Card memory (GiB) the analysis of this mesh keeps on the card whatever its budget."""
-    base, per = _coeffs(hardware_gates)
+             hardware_gates: Optional[Mapping[str, Any]] = None, threads: Optional[int] = None) -> float:
+    """Card memory (GiB) the analysis of this mesh keeps on a card of so many threads, whatever its budget: the
+    smallest --max-vram-gib."""
+    base, per = _coeffs(hardware_gates, n_levels, threads)
     return base + per * (float(n_cells) / 1.0e5) * (max(1, int(n_levels)) / float(REFERENCE_LEVELS))
 
 
 def max_cells(free_gib: float, n_levels: int = REFERENCE_LEVELS,
-              hardware_gates: Optional[Mapping[str, Any]] = None) -> int:
+              hardware_gates: Optional[Mapping[str, Any]] = None, threads: Optional[int] = None) -> int:
     """The largest mesh (cells, at n_levels) whose resident need fits a card with free_gib free."""
-    base, per = _coeffs(hardware_gates)
+    base, per = _coeffs(hardware_gates, n_levels, threads)
     room = float(free_gib) - CARD_MARGIN_GIB - base
     if room <= 0.0 or per <= 0.0:
         return 0
@@ -94,9 +144,10 @@ def max_cells(free_gib: float, n_levels: int = REFERENCE_LEVELS,
 
 def admit(free_gib: float, n_cells: int, n_levels: int = REFERENCE_LEVELS, *,
           max_vram_gib: Optional[float] = None,
-          hardware_gates: Optional[Mapping[str, Any]] = None) -> Tuple[Optional[str], float, float]:
+          hardware_gates: Optional[Mapping[str, Any]] = None,
+          threads: Optional[int] = None) -> Tuple[Optional[str], float, float]:
     """Decide whether a card takes this mesh. Returns (refusal or None, budget GiB to use, need GiB)."""
-    need = need_gib(n_cells, n_levels, hardware_gates)
+    need = need_gib(n_cells, n_levels, hardware_gates, threads)
     usable = float(free_gib) - CARD_MARGIN_GIB
     shape = f"{int(n_cells):,} cells x {int(n_levels)} levels"
     if max_vram_gib is not None:
@@ -106,13 +157,13 @@ def admit(free_gib: float, n_cells: int, n_levels: int = REFERENCE_LEVELS, *,
                     f"{CARD_MARGIN_GIB:.0f} GiB for the CUDA context; the tape would never spill to host memory and the "
                     f"card would run out. Use at most {max(0.0, usable):.1f}", budget, need)
         if budget < need:
-            return (f"--max-vram-gib {budget:.1f} is below the {need:.1f} GiB the mesh ({shape}) keeps on the card "
+            return (f"--max-vram-gib {budget:.1f} is below the {math.ceil(need * 10) / 10:.1f} GiB the mesh ({shape}) keeps on this card "
                     f"(the tape can go to host memory; the model and solver state cannot)", budget, need)
         return None, budget, need
     budget = min(DEFAULT_BUDGET_CAP_GIB, usable)
     if budget < need:
         return (f"{float(free_gib):.2f} GiB free; the mesh ({shape}) keeps {need:.1f} GiB on the card, plus "
                 f"{CARD_MARGIN_GIB:.0f} GiB for the CUDA context (the tape can go to host memory; the model and solver "
-                f"state cannot). This card holds a mesh of at most {max_cells(free_gib, n_levels, hardware_gates):,} "
+                f"state cannot). This card holds a mesh of at most {max_cells(free_gib, n_levels, hardware_gates, threads):,} "
                 f"cells at {int(n_levels)} levels", budget, need)
     return None, budget, need

@@ -18,6 +18,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import traceback
 from multiprocessing.connection import wait as _wait_sentinels
@@ -147,6 +148,24 @@ def die_with_parent() -> None:
             os._exit(1)   # the driver died before the line above took effect
     except Exception:
         pass
+
+
+def end_with_parent() -> None:
+    """Called first in a worker process of a pool: a thread waits for the program that started the pool and ends the
+    worker with it, however that program ends (killed, stopped, crashed). A pool closes its workers only when its program
+    ends by itself; without this they stay for ever, one holding the queue and the rest waiting for it. Works with every
+    way Python starts a process, where :func:`die_with_parent` needs the parent to be the process that forked."""
+    import multiprocessing as mp
+
+    parent = mp.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        _wait_sentinels([parent.sentinel])
+        os._exit(1)
+
+    threading.Thread(target=watch, name="end-with-parent", daemon=True).start()
 
 
 def _first_failed(reports: Mapping[int, Mapping[str, Any]], exit_order: Sequence[int]) -> Optional[int]:

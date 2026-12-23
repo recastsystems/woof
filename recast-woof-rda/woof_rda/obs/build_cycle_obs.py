@@ -39,6 +39,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 
+from ..ranks import end_with_parent
 from .level2_decoder import DecodedRadarData, decode_nexrad_bytes, decode_nexrad_file
 from .nexrad_sites import NEXRAD_SITES, find_covering_radars_for_box
 from .radar_3d_obs_builder import (
@@ -46,6 +47,7 @@ from .radar_3d_obs_builder import (
     GridSpec3D,
     WindBackground3D,
     build_multi_radar_3d_obs,
+    ground_boxes,
     write_obs_group_nc4,
     write_radar_obs_bundle,
 )
@@ -68,7 +70,7 @@ CONUS_STATE_BOUNDS: Dict[str, Tuple[float, float, float, float]] = {
     "GA": (30.3, 35.1, -85.7, -80.7), "ID": (41.9, 49.1, -117.3, -111.0),
     "IL": (36.9, 42.6, -91.6, -87.4), "IN": (37.7, 41.8, -88.2, -84.7),
     "IA": (40.3, 43.6, -96.7, -90.1), "KS": (36.9, 40.1, -102.1, -94.5),
-    "KY": (36.4, 39.2, -89.6, -81.9), "LA": (28.9, 33.1, -94.1, -88.8),
+    "KY": (36.4, 39.2, -89.6, -81.9), "LA": (26.0, 33.1, -94.1, -88.2),
     "ME": (43.0, 47.5, -71.1, -66.9), "MD": (37.9, 39.8, -79.5, -75.0),
     "MA": (41.2, 42.9, -73.6, -69.9), "MI": (41.6, 48.3, -90.5, -82.3),
     "MN": (43.4, 49.4, -97.3, -89.4), "MS": (30.1, 35.1, -91.7, -88.0),
@@ -106,6 +108,7 @@ HOLDOUT_SALT = "woof-rda-holdout:"
 
 def _init_worker(wind_bg_npz: str) -> None:
     global _WORKER_WIND_BG
+    end_with_parent()
     _WORKER_WIND_BG = WindBackground3D.from_npz(Path(wind_bg_npz)) if wind_bg_npz else None
 
 
@@ -124,12 +127,28 @@ def select_states_for_bounds(west: float, east: float, south: float, north: floa
     return sorted(out)
 
 
+STATION_ARCHIVE = "https://mesonet.agron.iastate.edu/"
+STATION_SECOND = "https://aviationweather.gov/api/data/metar"
+STATION_CONNECT_S = 5.0
+STATION_TRIES = 3          # each group of states, with a growing wait between its tries
+STATION_ARCHIVE_STATES = 10  # the most the archive takes in one request; it answers 422 to more (seen 22 Dec 2026)
+STATION_TOTAL_S = 60.0     # the whole station step, every source and state together
+STATION_ARCHIVE_S = 32.0   # the archive's share of it, so the second source always has time left
+STATION_SECOND_DAYS = 14   # it keeps about the last 15 days: for an older time its empty answer says nothing
+STATION_SECOND_MAX_ROWS = 400  # the service cuts an answer here without saying so
+
+
 def make_session(pool_size: int = 32) -> requests.Session:
     s = requests.Session()
     retry = Retry(total=3, backoff_factor=0.3, status_forcelist=(429, 500, 502, 503, 504))
     ad = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=retry)
     s.mount("https://", ad)
     s.mount("http://", ad)
+    # A station archive that does not answer is left for the second source at once, not after four connection timeouts.
+    s.mount(STATION_ARCHIVE, HTTPAdapter(max_retries=Retry(total=3, connect=0, backoff_factor=0.3,
+                                                           status_forcelist=(429, 500, 502, 503, 504))))
+    s.mount(STATION_SECOND, HTTPAdapter(max_retries=Retry(total=2, connect=0, read=0, backoff_factor=0.5,
+                                                          status_forcelist=(429, 500, 502, 503, 504))))
     s.headers.update({"User-Agent": "woof-rda-obs-builder/1.0"})
     return s
 
@@ -183,6 +202,18 @@ def _no_hrrr_wind(why: str) -> None:
           "profile fitted to its own volume.", file=sys.stderr, flush=True)
 
 
+def _lambert_wind_turn(lon_deg: np.ndarray, lov_deg: float, latin1_deg: float, latin2_deg: float) -> np.ndarray:
+    """Angle in radians by which a Lambert grid's own north lies east of true north, at each longitude."""
+    a, b = math.radians(latin1_deg), math.radians(latin2_deg)
+    if abs(latin1_deg - latin2_deg) < 1e-6:
+        cone = math.sin(a)
+    else:
+        cone = math.log(math.cos(a) / math.cos(b)) / math.log(
+            math.tan(math.pi / 4 + b / 2) / math.tan(math.pi / 4 + a / 2)
+        )
+    return np.radians((np.asarray(lon_deg, dtype=np.float64) - lov_deg + 180.0) % 360.0 - 180.0) * cone
+
+
 def try_build_hrrr_wind_bg(
     sess: requests.Session,
     raw_dir: Path,
@@ -195,11 +226,19 @@ def try_build_hrrr_wind_bg(
     """Fetch 3D HRRR wind background via byte-range .idx pull for dealiasing.
 
     Returns None when there is none, and says why in one line: each radar is then unfolded against the wind
-    profile fitted to its own volume."""
+    profile fitted to its own volume.
+
+    HRRR's files hold the wind along the grid's own axes (uvRelativeToGrid 1), which lie up to 15 degrees off true
+    north at the coasts; the radar azimuths are from true north, so the wind is turned to true north here."""
     ref_hr = ref_dt.replace(minute=0, second=0, microsecond=0)
-    npz_cache = raw_dir / f"hrrr_{ref_hr:%Y%m%d_%HZ}_wind_bg_3d.npz"
+    npz_cache = raw_dir / f"hrrr_{ref_hr:%Y%m%d_%HZ}_wind_bg_3d_true_north.npz"
     if npz_cache.is_file():
-        return npz_cache
+        try:
+            WindBackground3D.from_npz(npz_cache)
+            return npz_cache
+        except Exception as exc:                 # cut short by a run that was stopped: it ended every later run in this folder
+            print(f"woof rda build-obs: {npz_cache} cannot be read ({type(exc).__name__}: {exc}); it is made again", file=sys.stderr, flush=True)
+            npz_cache.unlink()
     try:
         import eccodes
         from scipy.spatial import cKDTree
@@ -240,25 +279,31 @@ def try_build_hrrr_wind_bg(
                     ni = eccodes.codes_get(mid, "Ni")
                     nj = eccodes.codes_get(mid, "Nj")
                     vals = eccodes.codes_get_values(mid).reshape(nj, ni).astype(np.float32)
-                    lats = lons = None
+                    lats = lons = turn = None
                     if var == "UGRD" and mb == 850:
                         lats = eccodes.codes_get_array(mid, "latitudes").reshape(nj, ni).astype(np.float32)
                         lons = eccodes.codes_get_array(mid, "longitudes").reshape(nj, ni).astype(np.float32)
                         lons = np.where(lons > 180.0, lons - 360.0, lons)
+                        if eccodes.codes_get(mid, "uvRelativeToGrid"):
+                            if eccodes.codes_get(mid, "gridType") != "lambert":
+                                raise ValueError("winds along a grid that is not Lambert conformal")
+                            turn = _lambert_wind_turn(
+                                lons, *(eccodes.codes_get(mid, k) for k in ("LoVInDegrees", "Latin1InDegrees", "Latin2InDegrees"))
+                            ).astype(np.float32)
                     eccodes.codes_release(mid)
-                return var, mb, vals, lats, lons
+                return var, mb, vals, lats, lons, turn
 
             u_raw: Dict[int, np.ndarray] = {}
             v_raw: Dict[int, np.ndarray] = {}
-            hlat = hlon = None
+            hlat = hlon = hturn = None
             with cf.ThreadPoolExecutor(max_workers=12) as ex:
-                for var, mb, vals, la, lo in ex.map(fetch_msg, recs):
+                for var, mb, vals, la, lo, turn in ex.map(fetch_msg, recs):
                     if var == "UGRD":
                         u_raw[mb] = vals
                     else:
                         v_raw[mb] = vals
                     if la is not None:
-                        hlat, hlon = la, lo
+                        hlat, hlon, hturn = la, lo, turn
             if hlat is None or hlon is None:
                 continue
 
@@ -282,9 +327,14 @@ def try_build_hrrr_wind_bg(
             for kz, mb in enumerate(mbs):
                 u3[kz] = u_raw[mb][y0:y1, x0:x1][nny, nnx].reshape(len(reg_lats), len(reg_lons))
                 v3[kz] = v_raw[mb][y0:y1, x0:x1][nny, nnx].reshape(len(reg_lats), len(reg_lons))
+            if hturn is not None:
+                a3 = hturn[y0:y1, x0:x1][nny, nnx].reshape(len(reg_lats), len(reg_lons))
+                u3, v3 = u3 * np.cos(a3) + v3 * np.sin(a3), v3 * np.cos(a3) - u3 * np.sin(a3)
             bg = WindBackground3D(z_levels_m=z_m, lats=reg_lats, lons=reg_lons, u_grid=u3, v_grid=v3, source=f"HRRR_{dt_try:%Y%m%d_%HZ}_F000_3D")
             raw_dir.mkdir(parents=True, exist_ok=True)
-            bg.save_npz(npz_cache)
+            part = npz_cache.with_suffix(".part.npz")
+            bg.save_npz(part)
+            os.replace(part, npz_cache)
             return npz_cache
         except Exception as exc:
             why.append(f"{dt_try:%Y-%m-%d %HZ}: {type(exc).__name__}: {exc}")
@@ -295,15 +345,16 @@ def try_build_hrrr_wind_bg(
 
 def _process_one_volume_worker(
     args: Tuple[str, str, float, float, float, float, float, float, float, float]
-) -> Optional[Dict[str, Any]]:
+) -> Dict[str, Any]:
+    """The volume's reports, or ``not_read`` with the reason when the file is damaged."""
     site, path_str, south, north, west, east, dx_km, dz_m, t_start_utc, t_end_utc = args
     try:
         dec = decode_nexrad_file(path_str, moments=("REF", "VEL", "SW", "RHO"), fallback_icao=site, decompress_workers=1)
         if dec.n_radials_total == 0 or not dec.sweeps:
-            return None
+            return {"not_read": "it holds no radar beams" if os.path.getsize(path_str) else "it is empty"}
         return _decoded_to_vol_result(dec, south, north, west, east, dx_km, dz_m, t_start_utc, t_end_utc, _WORKER_WIND_BG)
-    except Exception:
-        return None
+    except Exception as exc:
+        return {"not_read": f"{type(exc).__name__}: {exc}"}
 
 
 def _decoded_to_vol_result(
@@ -338,6 +389,7 @@ def _decoded_to_vol_result(
         "n_radials": dec.n_radials_total,
         "z": res["z"],
         "vr": res["vr"],
+        "ground": res["ground"],
         "dealiasing": res["dealiasing"],
         "per_radar": res["multi_doppler"]["per_radar"].get(dec.icao, {}),
     }
@@ -357,7 +409,7 @@ def assemble_window_from_volume_results(
     vr_parts = {k: [] for k in (
         "latitude", "longitude", "height", "stationElevation", "beamAzimuthAngle",
         "beamTiltAngle", "sinTilt", "cosAzimuthCosTilt", "sinAzimuthCosTilt",
-        "dateTime", "stationIdentification", "radialVelocity", "error",
+        "dateTime", "stationIdentification", "radialVelocity", "error", "reflectivity",
     )}
     radar_meta: Dict[str, Dict[str, Any]] = {}
     per_radar: Dict[str, Dict[str, int]] = {}
@@ -368,8 +420,13 @@ def assemble_window_from_volume_results(
         "n_gates_vr_unfolded_bg": 0, "n_gates_vr_unfolded_spatial": 0,
     }
 
+    gnd_parts: List[Dict[str, np.ndarray]] = []
     for vr_item in vol_results:
         ic = vr_item["icao"]
+        gnd = vr_item.get("ground")
+        if gnd is not None:
+            use = (gnd["dateTime"] >= t_s) & (gnd["dateTime"] <= t_e)
+            gnd_parts.append({k: a[use] for k, a in gnd.items()})
         z_d, v_d = vr_item["z"], vr_item["vr"]
         zm = (z_d["dateTime"] >= t_s) & (z_d["dateTime"] <= t_e) if len(z_d["dateTime"]) else np.zeros(0, dtype=bool)
         vm = (v_d["dateTime"] >= t_s) & (v_d["dateTime"] <= t_e) if len(v_d["dateTime"]) else np.zeros(0, dtype=bool)
@@ -478,10 +535,13 @@ def assemble_window_from_volume_results(
         h_bot = rm["alt_m"] + s_m * math.tan(math.radians(min_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
         h_top = rm["alt_m"] + s_m * math.tan(math.radians(max_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
         for kz, z_agl in enumerate(ca_z_arr):
-            z_msl = float(z_agl) + rm["alt_m"]
+            z_msl = float(z_agl) + base_elev          # the height the report is written at, whichever radar sees it
             cover_cnt[kz] += (in_rng & (z_msl >= h_bot) & (z_msl <= h_top)).astype(np.int16)
 
     valid_ca = (cover_cnt >= 1) & (~echo_halo)
+    if gnd_parts:
+        ground_at = {k: np.concatenate([g[k] for g in gnd_parts]) for k in ("latitude", "longitude", "height", "dateTime")}
+        valid_ca &= ~ground_boxes(ground_at, grid, ca_dlat, ca_dlon, ca_z_arr, base_elev)
     kz_i, ky_i, kx_i = np.nonzero(valid_ca)
     n_ca = int(kz_i.size)
     ca_out = {
@@ -508,6 +568,95 @@ def assemble_window_from_volume_results(
     }
 
 
+def within(seconds: float, fn, *args):
+    """``fn(*args)`` given up after ``seconds`` whatever it is waiting for (a request's own timeouts bound each wait, not
+    the sum of its retries); the abandoned call is a daemon thread, so it does not hold the program at its end."""
+    box: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn(*args)
+        except BaseException as exc:
+            box["error"] = exc
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    th.join(max(0.0, seconds))
+    if th.is_alive():
+        raise TimeoutError(f"no answer within {seconds:.0f} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def station_row(sid: str, lat: float, lon: float, elev: float, ts: float, tk: float, tdk: float, drct: float,
+                sknt: float, alti: float) -> Optional[dict]:
+    """One station report in the units the observation file holds (temperatures K, wind from ``drct`` degrees at ``sknt``
+    knots, altimeter setting in inches of mercury), or None when it holds nothing usable."""
+    if math.isfinite(drct) and math.isfinite(sknt):
+        wspd = sknt * 0.514444
+        rad = math.radians(drct)
+        u, v = -wspd * math.sin(rad), -wspd * math.cos(rad)
+    else:
+        u = v = float("nan")
+    ps_pa = (alti * 3386.389) * ((1.0 - 2.25577e-5 * elev) ** 5.25588) if (math.isfinite(alti) and 27.0 < alti < 32.0) else float("nan")
+    q = float("nan")
+    if math.isfinite(tdk) and 200.0 < tdk < 320.0:
+        tc = tdk - 273.15
+        es = 611.2 * math.exp(17.67 * tc / (tc + 243.5))
+        # with no altimeter setting, the standard atmosphere's pressure at the station's height
+        pp = ps_pa if math.isfinite(ps_pa) and ps_pa > 50000.0 else 101325.0 * (1.0 - 2.25577e-5 * elev) ** 5.25588
+        q = max(1e-5, min(0.035, 0.622 * es / max(1000.0, pp - 0.378 * es)))
+    if not any(math.isfinite(x) for x in (tk, q, u, v, ps_pa)):
+        return None
+    return {"sid": sid, "lat": lat, "lon": lon, "elev": elev, "t": ts, "tk": tk, "q": q, "u": u, "v": v, "ps": ps_pa}
+
+
+def second_source_stations(sess: requests.Session, states: Sequence[str], t_q1: dt.datetime, t_q2: dt.datetime,
+                           rows: Dict[Tuple[str, int], dict], answered: set) -> None:
+    """The same METAR reports from the US aviation weather service, which keeps about the last 15 days, put in ``rows``
+    as each state's answer comes, and the state in ``answered`` once its answers are complete, reports or none. Asked by
+    state: over a wide box the service leaves stations out (94 of 278 over Georgia and Florida). An answer holds the newest reports up to the service's limit; the older ones are asked for after it."""
+    t_beg = t_q1.timestamp()
+    num = lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else float("nan")
+
+    def ask(st: str) -> None:
+        until = t_q2
+        for _ in range(12):
+            hours = max(1, math.ceil((until.timestamp() - t_beg) / 3600.0))
+            r = sess.get(f"{STATION_SECOND}?ids=@{st}&date={until:%Y%m%d_%H%M}&hours={hours}&format=json",
+                         timeout=(STATION_CONNECT_S, 30.0))
+            r.raise_for_status()
+            got = r.json() if r.status_code != 204 and r.text.strip() else []
+            oldest = until.timestamp()
+            for x in got:
+                try:
+                    ts = float(x["obsTime"])
+                    oldest = min(oldest, ts)
+                    one = station_row(str(x["icaoId"]), float(x["lat"]), float(x["lon"]),
+                                      num(x["elev"]) if math.isfinite(num(x.get("elev"))) else 100.0, ts,
+                                      num(x.get("temp")) + 273.15, num(x.get("dewp")) + 273.15, num(x.get("wdir")),
+                                      num(x.get("wspd")), num(x.get("altim")) / 33.86389)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if one is not None:
+                    rows[one["sid"], int(ts)] = {**one, "state": st}
+            if len(got) < STATION_SECOND_MAX_ROWS or oldest <= t_beg or oldest >= until.timestamp():
+                break
+            until = dt.datetime.fromtimestamp(oldest, dt.timezone.utc)
+        answered.add(st)
+
+    errors = []
+    with cf.ThreadPoolExecutor(max_workers=4) as ex:
+        for f in [ex.submit(ask, st) for st in states]:
+            try:
+                f.result()
+            except Exception as exc:
+                errors.append(exc)
+    if errors and not rows:
+        raise errors[0]
+
+
 def fetch_and_build_surface_obs(
     sess: requests.Session,
     out_dir: Path,
@@ -519,9 +668,10 @@ def fetch_and_build_surface_obs(
     east: float,
 ) -> Dict[str, Any]:
     """Fetch lower-48 IEM ASOS/METAR observations strictly for [T0-window-30m, T0] (no future obs after T0).
-    Uses a single polite multi-network HTTP request (avoiding IEM 16-thread rate-limiting that dropped 85% of stations)
-    with polite sequential per-state fallback if the combined query fails, and writes both minute-stamped
-    (surface_obs_YYYYMMDD_HHMMZ.nc4) and cycle-hour (surface_obs_YYYYMMDD_HHZ.nc4) files."""
+    Asks one request after the other, ten states in each (the most the archive takes; many at once are turned away and
+    once cost 85% of the stations), and state by state where such a request fails; writes both minute-stamped
+    (surface_obs_YYYYMMDD_HHMMZ.nc4) and cycle-hour (surface_obs_YYYYMMDD_HHZ.nc4) files.
+    What that archive does not answer comes from the US aviation weather service: single states, or all of them."""
     t0_wall = time.time()
     states = select_states_for_bounds(west, east, south, north)
     t_q1 = t0_dt - dt.timedelta(minutes=window_min + 30)
@@ -546,69 +696,125 @@ def fetch_and_build_surface_obs(
                 alti = float(row["alti"]) if row["alti"] not in ("M", "") else float("nan")
                 tk = (tmpf - 32.0) * 5.0 / 9.0 + 273.15 if math.isfinite(tmpf) else float("nan")
                 tdk = (dwpf - 32.0) * 5.0 / 9.0 + 273.15 if math.isfinite(dwpf) else float("nan")
-                if math.isfinite(drct) and math.isfinite(sknt):
-                    wspd = sknt * 0.514444
-                    rad = math.radians(drct)
-                    u, v = -wspd * math.sin(rad), -wspd * math.cos(rad)
-                else:
-                    u = v = float("nan")
-                ps_pa = (alti * 3386.389) * ((1.0 - 2.25577e-5 * elev) ** 5.25588) if (math.isfinite(alti) and 27.0 < alti < 32.0) else float("nan")
-                q = float("nan")
-                if math.isfinite(tdk) and 200.0 < tdk < 320.0:
-                    tc = tdk - 273.15
-                    es = 611.2 * math.exp(17.67 * tc / (tc + 243.5))
-                    pp = ps_pa if math.isfinite(ps_pa) and ps_pa > 50000.0 else 100000.0
-                    q = max(1e-5, min(0.035, 0.622 * es / max(1000.0, pp - 0.378 * es)))
-                if not any(math.isfinite(x) for x in (tk, q, u, v, ps_pa)):
-                    continue
-                rows.append({
-                    "sid": f"K{row['station']}" if len(row["station"]) == 3 else row["station"],
-                    "lat": lat, "lon": lon, "elev": elev, "t": ts,
-                    "tk": tk, "q": q, "u": u, "v": v, "ps": ps_pa,
-                })
+                one = station_row(f"K{row['station']}" if len(row["station"]) == 3 else row["station"],
+                                  lat, lon, elev, ts, tk, tdk, drct, sknt, alti)
+                if one is not None:
+                    rows.append(one)
             except Exception:
                 continue
         return rows
 
-    all_rows: List[dict] = []
-    fetch_mode = "single_multi_network"
-    if states:
-        net_params = "&".join(f"network={st}_ASOS" for st in states)
-        url_all = (
-            f"https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?"
-            f"{net_params}&data=tmpf&data=dwpf&data=drct&data=sknt&data=alti&data=mslp"
-            f"&year1={t_q1.year}&month1={t_q1.month}&day1={t_q1.day}&hour1={t_q1.hour}&minute1={t_q1.minute}"
-            f"&year2={t_q2.year}&month2={t_q2.month}&day2={t_q2.day}&hour2={t_q2.hour}&minute2={t_q2.minute}"
-            f"&tz=Etc%2FUTC&format=onlycomma&latlon=yes&elev=yes&missing=M"
-        )
-        ok_multi = False
-        for attempt in range(3):
+    query = (f"&data=tmpf&data=dwpf&data=drct&data=sknt&data=alti&data=mslp"
+             f"&year1={t_q1.year}&month1={t_q1.month}&day1={t_q1.day}&hour1={t_q1.hour}&minute1={t_q1.minute}"
+             f"&year2={t_q2.year}&month2={t_q2.month}&day2={t_q2.day}&hour2={t_q2.hour}&minute2={t_q2.minute}"
+             f"&tz=Etc%2FUTC&format=onlycomma&latlon=yes&elev=yes&missing=M")
+    got: Dict[str, Any] = {"rows": [], "mode": "single_multi_network" if len(states) <= STATION_ARCHIVE_STATES else "groups_of_networks",
+                           "open": list(states)}
+
+    def ask_archive(until: float) -> None:
+        """Ten states in a request, one request at a time; one by one only where the archive replied but refused the ten."""
+        def ask(names: List[str], read: float) -> None:
+            rows = _parse_csv(_ok(sess.get(
+                f"{STATION_ARCHIVE}cgi-bin/request/asos.py?{'&'.join(f'network={st}_ASOS' for st in names)}{query}",
+                timeout=(STATION_CONNECT_S, read))).text)
+            got["rows"] = got["rows"] + rows
+            got["open"] = [st for st in got["open"] if st not in names]
+
+        def pause(exc: Exception, attempt: int, short: float) -> None:
+            # a session that repeats a 429 by itself ends in a RetryError, which has the number in its text only
+            busy = getattr(getattr(exc, "response", None), "status_code", None) == 429 or "429" in str(exc)
+            time.sleep((2.0 if busy else short) * (attempt + 1))
+
+        # A group that fails is asked again after the others, its failures counted for itself alone.
+        still = got["open"]
+        groups = [still[i:i + STATION_ARCHIVE_STATES] for i in range(0, len(still), STATION_ARCHIVE_STATES)]
+        queue, answers = [(g, 0) for g in groups], []      # answers: groups the archive replied to, if only to refuse
+        while queue and time.time() < until:
+            group, attempt = queue.pop(0)
             try:
-                r = sess.get(url_all, timeout=45.0)
-                r.raise_for_status()
-                all_rows = _parse_csv(r.text)
-                ok_multi = True
-                break
-            except Exception:
-                time.sleep(0.5 * (attempt + 1))
-        if not ok_multi:
-            fetch_mode = "polite_sequential_fallback"
-            for st in states:
-                url_st = (
-                    f"https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?"
-                    f"network={st}_ASOS&data=tmpf&data=dwpf&data=drct&data=sknt&data=alti&data=mslp"
-                    f"&year1={t_q1.year}&month1={t_q1.month}&day1={t_q1.day}&hour1={t_q1.hour}&minute1={t_q1.minute}"
-                    f"&year2={t_q2.year}&month2={t_q2.month}&day2={t_q2.day}&hour2={t_q2.hour}&minute2={t_q2.minute}"
-                    f"&tz=Etc%2FUTC&format=onlycomma&latlon=yes&elev=yes&missing=M"
-                )
-                for attempt in range(3):
-                    try:
-                        r = sess.get(url_st, timeout=25.0)
-                        r.raise_for_status()
-                        all_rows.extend(_parse_csv(r.text))
-                        break
-                    except Exception:
-                        time.sleep(0.3 * (attempt + 1))
+                ask(group, 25.0)
+            except Exception as exc:
+                if not isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+                    answers.append(group)
+                if attempt + 1 < STATION_TRIES:
+                    pause(exc, attempt, 0.5)
+                    queue.append((group, attempt + 1))
+        single = [st for g in groups if g in answers for st in g if st in got["open"]]
+        if single:
+            got["mode"] = "polite_sequential_fallback"
+        for st in single:
+            for attempt in range(STATION_TRIES):
+                if time.time() >= until:
+                    return
+                try:
+                    ask([st], 15.0)
+                    break
+                except Exception as exc:
+                    pause(exc, attempt, 0.3)
+
+    def _ok(r):
+        r.raise_for_status()
+        return r
+
+    second: Dict[Tuple[str, int], dict] = {}
+    replied: set = set()                 # states the second source answered for, with reports or none
+    tried: List[str] = []
+    deadline = t0_wall + STATION_TOTAL_S
+    too_old = time.time() - t_q1.timestamp() > STATION_SECOND_DAYS * 86400.0
+    turn = 0
+    while states:
+        left = deadline - time.time()
+        share = left if too_old else min(STATION_ARCHIVE_S, max(1.0, left - 5.0))
+        tried = []
+        try:
+            within(share, ask_archive, time.time() + share)
+        except TimeoutError as exc:
+            tried.append(f"{STATION_ARCHIVE}: {exc}")
+        names = [st for st in (got["open"] or ([] if got["rows"] else states)) if st not in replied]
+        if names and not too_old:
+            try:
+                within(max(1.0, deadline - time.time()), second_source_stations, sess, names, t_q1, t_q2, second, replied)
+            except Exception as exc:
+                tried.append(f"{STATION_SECOND}: {type(exc).__name__}")
+        # with nothing at all from either, both are asked again after a pause for as long as the step may take
+        turn += 1
+        if got["rows"] or second or not set(got["open"]) - replied or deadline - time.time() < 2.0 * turn + 3.0:
+            break
+        time.sleep(2.0 * turn)
+
+    still = list(got["open"])           # read before the rows: an answer that comes now is counted once more, never lost
+    all_rows, fetch_mode, source, note = list(got["rows"]), got["mode"], "IEM_ASOS_METAR_PUBLIC", None
+    filled = [r for r in list(second.values())
+              if south <= r["lat"] <= north and west <= r["lon"] <= east and t_q1.timestamp() <= r["t"] <= t_end_epoch]
+    by_source = {STATION_ARCHIVE: len(all_rows), STATION_SECOND: len(filled)}
+    from_second = [st for st in states if st in {r["state"] for r in filled}]
+    without = [st for st in still if st not in replied]
+    empty = [st for st in states if st in replied and st not in from_second] if all_rows or filled or without else list(states)
+    if filled:
+        fetch_mode, source = ((f"{fetch_mode}+aviationweather_metar", "IEM_ASOS_METAR_PUBLIC+AVIATIONWEATHER_GOV_METAR") if all_rows
+                              else ("aviationweather_metar", "AVIATIONWEATHER_GOV_METAR"))
+    all_rows = all_rows + filled
+    lacks = ((f"; no answer for {', '.join(without)}" if without else "") + (f"; no report in {', '.join(empty)}" if empty else ""))
+    if all_rows:
+        outcome = "reports"
+        line = f"{len(all_rows)} station reports: {by_source[STATION_ARCHIVE]} from {STATION_ARCHIVE.split('/')[2]}" + (
+            f", {len(filled)} from {STATION_SECOND.split('/')[2]}" if filled or still else "") + lacks
+        if without:
+            note = f"No answer for the stations of {', '.join(without)}, from {STATION_ARCHIVE} or from {STATION_SECOND}: their reports are missing."
+    else:
+        fetch_mode, source = "none", "none"
+        if not without:
+            outcome, line = "no_reports_in_the_area", "surface reports: none, " + (
+                f"{STATION_ARCHIVE.split('/')[2]} did not answer and {STATION_SECOND.split('/')[2]} has no reports in this area" if still
+                else "no reports in this area")
+        else:
+            outcome = "no_answer"
+            line = ("surface reports: none, the archive did not answer and the second source keeps only the last 15 days" if too_old
+                    else "surface reports: none, both sources did not answer" if len(without) == len(states)
+                    else "surface reports: none" + lacks)
+        note = f"No station reports were available: {line}" + (f" ({'; '.join(tried)})" if tried else "") + ". This set has radar only."
+    if states:
+        print(f"woof rda: {line}", file=sys.stderr, flush=True)
 
     def is_holdout(sid: str) -> bool:
         h = hashlib.sha256(f"{HOLDOUT_SALT}{sid}".encode("utf-8")).hexdigest()
@@ -657,7 +863,7 @@ def fetch_and_build_surface_obs(
                 "windNorthward": (v, np.full(len(rows), 2.0, dtype=np.float32), "m s-1"),
                 "stationPressure": (ps, np.full(len(rows), 120.0, dtype=np.float32), "Pa"),
             },
-            {"source": "IEM_ASOS_METAR_PUBLIC", "cycle_t0_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), "fetch_mode": fetch_mode},
+            {"source": source, "cycle_t0_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), "fetch_mode": fetch_mode},
         )
 
     t_s = (t0_dt - dt.timedelta(minutes=window_min)).timestamp()
@@ -670,16 +876,31 @@ def fetch_and_build_surface_obs(
     ho_sub = [r for r in all_rows if r["sid"] in hold_sids]
     n_tr = write_subset(tr_sub, t_s, t_e, p_train_min)
     n_ho = write_subset(ho_sub, t_s, t_e, p_hold_min)
-    # Keep hour-named copy for backward compatibility
+    if not n_tr and not note:
+        note = (f"No station reports were available for the analysis: "
+                + ("the few in this area are held back for checking" if n_ho else "none lies in the window")
+                + ". This set has radar only.")
+        print(f"woof rda: {note}", file=sys.stderr, flush=True)
+    # Keep hour-named copy for backward compatibility. A set with no reports has no file, and an older one is not left
+    # in its place.
     import shutil as _sh
-    _sh.copy2(p_train_min, p_train_hr)
-    _sh.copy2(p_hold_min, p_hold_hr)
+    for n_sub, p_min, p_hr in ((n_tr, p_train_min, p_train_hr), (n_ho, p_hold_min, p_hold_hr)):
+        if n_sub:
+            _sh.copy2(p_min, p_hr)
+        else:
+            p_min.unlink(missing_ok=True)
+            p_hr.unlink(missing_ok=True)
     return {
         "states_queried": states,
         "fetch_mode": fetch_mode,
-        "train_path": str(p_train_min),
-        "train_hour_compat_path": str(p_train_hr),
-        "holdout_path": str(p_hold_min),
+        "outcome": outcome,
+        "reports_by_source": by_source,
+        "states": {"asked": list(states), "no_answer": without, "no_report": empty, "from_second_source": from_second},
+        "source": source,
+        "note": note,
+        "train_path": str(p_train_min) if n_tr else None,
+        "train_hour_compat_path": str(p_train_hr) if n_tr else None,
+        "holdout_path": str(p_hold_min) if n_ho else None,
         "n_train_obs": n_tr,
         "n_holdout_obs": n_ho,
         "n_unique_train_stations": len(train_sids),
@@ -717,7 +938,9 @@ def collect_live_cycle_obs(
     workers_http: int = 24,
     echo_screen: bool = False,
 ) -> Dict[str, Any]:
-    """Stream real-time WSR-88D Level-II chunks from s3://unidata-nexrad-level2-chunks/ + live surface obs,
+    """Each chunk is read alone, so the ground is taken out of the wind reports only: a surveillance chunk has no velocity.
+
+    Stream real-time WSR-88D Level-II chunks from s3://unidata-nexrad-level2-chunks/ + live surface obs,
     and build a ready-to-assimilate cycle obs directory with exact latency receipts."""
     t_wall0 = time.time()
     west, east, south, north = bounds_wesn
@@ -980,11 +1203,21 @@ def build_archive_cycle_obs(
         (s, str(p), south, north, west, east, dx_km, dz_m, t_beg_dt.timestamp(), t0_dt.timestamp())
         for s, p in sorted(downloaded)
     ]
-    vol_results: List[Dict[str, Any]] = []
     with cf.ProcessPoolExecutor(max_workers=n_cpu, initializer=_init_worker, initargs=(str(wind_bg_npz) if wind_bg_npz else "",)) as ex:
-        for res in ex.map(_process_one_volume_worker, jobs):
-            if res is not None:
-                vol_results.append(res)
+        results = dict(zip(jobs, ex.map(_process_one_volume_worker, jobs)))
+        # a damaged file may be left from an earlier run in this folder: fetched once more before it is given up
+        urls = {str(dest): url for _site, url, dest in to_dl}
+        for job in [j for j in jobs if "not_read" in results[j]]:
+            Path(job[1]).unlink(missing_ok=True)
+            if download_url(sess, urls[job[1]], Path(job[1]), 60.0) is not None:
+                results[job] = ex.submit(_process_one_volume_worker, job).result()
+    vol_results = [results[j] for j in jobs if "not_read" not in results[j]]
+    not_read = [{"file": Path(j[1]).name, "reason": results[j]["not_read"]} for j in jobs if "not_read" in results[j]]
+    not_read += [{"file": dest.name, "reason": "it could not be downloaded"} for _s, _u, dest in to_dl if dest not in {p for _t, p in downloaded}]
+    for row in not_read:
+        print(f"woof rda build-obs: radar file {row['file']} left out: {row['reason']}", file=sys.stderr, flush=True)
+    if not vol_results:
+        raise FileNotFoundError(f"none of the {len(to_dl)} radar files could be read; the first: {not_read[0]['file']}, {not_read[0]['reason']}")
 
     grid = GridSpec3D(south=south, north=north, west=west, east=east, dx_km=dx_km, dz_m=dz_m, z_min_m=500.0, z_max_m=15000.0, dt_sec=120)
     win_defs: List[Tuple[str, float, float]] = []
@@ -1023,6 +1256,7 @@ def build_archive_cycle_obs(
         "sites": sites,
         "n_volumes_downloaded": len(downloaded),
         "n_volumes_processed": len(vol_results),
+        "volumes_left_out": not_read,
         "wind_bg_npz": str(wind_bg_npz) if wind_bg_npz else None,
         "radar_windows": win_summaries,
         "surface_obs": sfc_info,
@@ -1045,7 +1279,7 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, required=True, help="Output observation directory")
     ap.add_argument("--window-min", type=int, default=60, help="Total assimilation lookback minutes (e.g. 60 cold, 15 warm)")
     ap.add_argument("--cadence-min", type=int, default=30, help="Radar sub-window cadence minutes (30 or 15)")
-    ap.add_argument("--live-chunks", action="store_true", help="Stream live Level-II chunks from s3://unidata-nexrad-level2-chunks/")
+    ap.add_argument("--live-chunks", action="store_true", help="Stream live Level-II chunks from s3://unidata-nexrad-level2-chunks/ (return from the ground is taken out of the wind reports only)")
     ap.add_argument("--chunk-duration-sec", type=float, default=20.0, help="Live chunk polling duration seconds")
     ap.add_argument("--max-radars", type=int, default=0, help="Maximum closest covering WSR-88D sites (0 = all covering sites)")
     ap.add_argument("--dx-km", type=float, default=3.0)

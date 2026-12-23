@@ -17,7 +17,9 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 
+from ...station_names import station_key
 from ..fdcheck import direction as fd_direction
+from ..surface_pressure import write_surface_pressure
 from ..window_steps import validate_observation_steps
 from .checkpoints import reverse_states
 from .mpas_4dvar_dyn_gpu import (
@@ -36,13 +38,23 @@ from .multi_radar_obs_gpu import (
     eval_mrms_3d_grid_and_cloud_rh,
     eval_radar_vr_slot,
     eval_radar_z_slot,
+    mixing_ratio,
+    station_on_model_ground,
 )
 from .tempo_refl_gpu import (
     Q_EPS_G,
     Q_EPS_R,
     Q_EPS_S,
+    carried_moment,
     consistent_tempo_moments_from_q,
+    ANALYSED_NUMBERS,
+    ANALYSED_NUMBERS_ATTRIBUTE,
+    file_volume_litres,
+    HAIL_FROM,
     extract_bg_n0_rhog,
+    forecast_hail_share,
+    graupel_beside_hail,
+    graupel_closure,
     q_to_s,
     s_to_q,
     tempo_refl_exact_2m,
@@ -123,6 +135,8 @@ class BackgroundStateGpu:
     n0r_np: np.ndarray
     n0g_np: np.ndarray
     rhog_np: np.ndarray
+    hail: cp.ndarray                                     # share of graupel over 0.5 g/kg that the forecast takes for hail
+    hail_np: np.ndarray
     z_bg_3d: cp.ndarray
     t2m: Optional[cp.ndarray] = None
     q2: Optional[cp.ndarray] = None
@@ -153,6 +167,9 @@ def load_bg_state_gpu(init_nc: Path, geom: MpasGpuGeometry) -> BackgroundStateGp
         qb_np = np.asarray(ds["volg"][0], dtype=np.float32) if "volg" in ds.variables else (
             np.asarray(ds["qvolg"][0], dtype=np.float32) if "qvolg" in ds.variables else None
         )
+        if qb_np is not None:
+            qb_np = qb_np * np.float32(file_volume_litres())
+        qc_np = np.maximum(0.0, np.asarray(ds["qc"][0], dtype=np.float32)) if "qc" in ds.variables else np.zeros_like(th_np)
         t2m_np = np.asarray(ds["t2m"][0], dtype=np.float32) if "t2m" in ds.variables else None
         q2_np = np.asarray(ds["q2"][0], dtype=np.float32) if "q2" in ds.variables else None
         u10_np = np.asarray(ds["u10"][0], dtype=np.float32) if "u10" in ds.variables else None
@@ -178,12 +195,23 @@ def load_bg_state_gpu(init_nc: Path, geom: MpasGpuGeometry) -> BackgroundStateGp
     dqv_dz[:, -1] = (qv_np[:, -1] - qv_np[:, -2]) / np.maximum(20.0, z_m[:, -1] - z_m[:, -2])
     dqv_dz = np.clip(dqv_dz, -6.0e-6, 2.0e-6).astype(np.float32)
 
-    n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr_np, nr_np, qg_np, ng_np, qb_np, rho_np)
+    # the forecast's own graupel keeps its values cell by cell, hail split off as the forecast does; what an analysis adds
+    # elsewhere gets the medians of it
+    if ng_np is not None and qb_np is not None:
+        state = (qg_np, ng_np, qb_np, rho_np, qr_np, qc_np, qv_np, temp_np, pres_np)
+        added, share_np = graupel_closure(*state), forecast_hail_share(*state)
+        beside = graupel_beside_hail(*state[:4], share_np)
+        hail_np = np.where(qg_np > HAIL_FROM, share_np, np.float32(added.hail))
+        n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr_np, nr_np, *beside, rho_np, added)
+    else:
+        hail_np = np.zeros_like(qg_np)
+        n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr_np, nr_np, qg_np, ng_np, qb_np, rho_np)
+    hail_g = cp.asarray(hail_np)
     qr_g, qs_g, qg_g = cp.asarray(qr_np), cp.asarray(qs_np), cp.asarray(qg_np)
     sr_g, ss_g, sg_g = q_to_s(qr_g, qs_g, qg_g)
     rho_g, temp_g = cp.asarray(rho_np), cp.asarray(temp_np)
     n0r_g, n0g_g, rhog_g = cp.asarray(n0r_np), cp.asarray(n0g_np), cp.asarray(rhog_np)
-    z_bg_3d, _, _, _ = tempo_refl_fwd_adj_s(sr_g, ss_g, sg_g, rho_g, temp_g, n0r_g, n0g_g, rhog_g, None, z_floor=1.0)
+    z_bg_3d, _, _, _ = tempo_refl_fwd_adj_s(sr_g, ss_g, sg_g, rho_g, temp_g, n0r_g, n0g_g, rhog_g, None, z_floor=1.0, hail_share=hail_g)
 
     return BackgroundStateGpu(
         u=cp.asarray(u_np), v=cp.asarray(v_np), w=cp.asarray(w_np),
@@ -193,7 +221,7 @@ def load_bg_state_gpu(init_nc: Path, geom: MpasGpuGeometry) -> BackgroundStateGp
         dth_dz=cp.asarray(dth_dz), dqv_dz=cp.asarray(dqv_dz),
         sr=sr_g, ss=ss_g, sg=sg_g,
         n0r=n0r_g, n0g=n0g_g, rhog=rhog_g,
-        n0r_np=n0r_np, n0g_np=n0g_np, rhog_np=rhog_np,
+        n0r_np=n0r_np, n0g_np=n0g_np, rhog_np=rhog_np, hail=hail_g, hail_np=hail_np,
         z_bg_3d=z_bg_3d,
         t2m=cp.asarray(t2m_np) if t2m_np is not None else None,
         q2=cp.asarray(q2_np) if q2_np is not None else None,
@@ -438,7 +466,7 @@ def solve_nl4dvar_window(
                 if zs is not None and cfg.w_nexrad_z > 0.0:
                     jo_z += eval_radar_z_slot(
                         zs, sr_s, ss_s, sg_s, bg.rho, bg.temp, bg.n0r, bg.n0g, bg.rhog,
-                        asr, ass, asg, huber_delta=cfg.huber_z,
+                        asr, ass, asg, huber_delta=cfg.huber_z, hail_share=bg.hail,
                     )
                 vrs = vr_slots[s_idx]
                 if vrs is not None and cfg.w_nexrad_vr > 0.0:
@@ -457,7 +485,7 @@ def solve_nl4dvar_window(
                         sigma_z_echo=cfg.sigma_z_echo, sigma_z_clear=cfg.sigma_z_clear,
                         w_mrms_z=cfg.w_mrms_z, w_mrms_comp=cfg.w_mrms_comp, w_cloud_rh=cfg.w_cloud_rh,
                         sigma_rh_cloud=cfg.sigma_rh_cloud, sigma_rh_clear=cfg.sigma_rh_clear,
-                        huber_delta=cfg.huber_z,
+                        huber_delta=cfg.huber_z, hail_share=bg.hail,
                     )
                     jo_mrms_z += lz
                     jo_rh += lrh
@@ -759,8 +787,14 @@ def write_nl4dvar_analysis_to_init(
         do["qg"][0] = qg_new.astype(do["qg"].dtype)
 
         nr_new, ng_new, qb_new = consistent_tempo_moments_from_q(
-            qr_new, qg_new, rho_new, bg.n0r_np, bg.n0g_np, bg.rhog_np
+            qr_new, qg_new, rho_new, bg.n0r_np, bg.n0g_np, bg.rhog_np, bg.hail_np
         )
+        own = lambda *names: next((np.asarray(db[n][0], dtype=np.float64) for n in names if n in db.variables), np.zeros_like(qr_b))
+        nr_new = carried_moment(qr_new, qr_b, own("nr", "qnrain"), nr_new)
+        ng_new = carried_moment(qg_new, qg_b, own("ng", "qngraupel"), ng_new)
+        # in the file's unit throughout: the forecast's own volume times 1000 and back moves its last digit, and a restart
+        # then takes an untouched column for a changed one
+        volume_new = carried_moment(qg_new, qg_b, own("volg", "qvolg", "qbg"), qb_new / file_volume_litres())
         for nrk in ("nr", "qnrain"):
             if nrk in do.variables:
                 do[nrk][0] = nr_new.astype(do[nrk].dtype)
@@ -769,16 +803,18 @@ def write_nl4dvar_analysis_to_init(
                 do[ngk][0] = ng_new.astype(do[ngk].dtype)
         for qbk in ("volg", "qvolg", "qbg"):
             if qbk in do.variables:
-                do[qbk][0] = qb_new.astype(do[qbk].dtype)
+                do[qbk][0] = volume_new.astype(do[qbk].dtype)
 
         # Also update refl10cm diagnostic cleanly using exact TEMPO 2M formula.
         p_new = (P0 * np.power(np.maximum(1e-6, RD * rho_new * thm_new / P0), GAMMA)).astype(np.float32)
         t_new = (th_new * np.power(np.maximum(100.0, p_new) / P0, RCP)).astype(np.float32)
+        litres_new = volume_new * file_volume_litres()
+        share_new = forecast_hail_share(qg_new, ng_new, litres_new, rho_new, qr_new, own("qc"), qv_new, t_new, p_new)
         z_diag = cp.asnumpy(tempo_refl_exact_2m(
             cp.asarray(qr_new.astype(np.float32)), cp.asarray(nr_new),
             cp.asarray(qs_new.astype(np.float32)), cp.asarray(qg_new.astype(np.float32)),
-            cp.asarray(ng_new), cp.asarray(qb_new),
-            cp.asarray(rho_new.astype(np.float32)), cp.asarray(t_new),
+            cp.asarray(ng_new), cp.asarray(litres_new.astype(np.float32)),
+            cp.asarray(rho_new.astype(np.float32)), cp.asarray(t_new), hail_share=cp.asarray(share_new),
         ))
         # Physical TEMPO cloud-water (qc) & cloud-ice (qi) consistency so initiated convective cores have riming/accretion fuel
         # and cleared false storms lose spurious cloud water.
@@ -791,11 +827,17 @@ def write_nl4dvar_analysis_to_init(
             is_clr = (z_diag < 5.0) & (z_bg_np >= 12.0)
             qc_n = np.where(is_clr, 0.0, qc_b)
             do["qc"][0] = (qc_b + (qc_n - qc_b) * bdy_c).astype(do["qc"].dtype)
+            if "nc" in do.variables:                 # the droplets go with their water
+                do["nc"][0] = (own("nc") * np.where(is_clr, 1.0 - bdy_c, 1.0)).astype(do["nc"].dtype)
         if "qi" in do.variables and "qi" in db.variables:
             qi_b = np.maximum(0.0, np.asarray(db["qi"][0], dtype=np.float64))
             is_clr = (z_diag < 5.0) & (z_bg_np >= 12.0)
             qi_n = np.where(is_clr, 0.0, qi_b)
             do["qi"][0] = (qi_b + (qi_n - qi_b) * bdy_c).astype(do["qi"].dtype)
+            if "ni" in do.variables:
+                do["ni"][0] = (own("ni") * np.where(is_clr, 1.0 - bdy_c, 1.0)).astype(do["ni"].dtype)
+        write_surface_pressure(do)
+        do.setncattr(ANALYSED_NUMBERS_ATTRIBUTE, " ".join(ANALYSED_NUMBERS))
         if "refl10cm" in do.variables:
             do["refl10cm"][0] = z_diag.astype(do["refl10cm"].dtype)
         if "refl10cm_max" in do.variables:
@@ -818,6 +860,19 @@ def write_nl4dvar_analysis_to_init(
         "z_diag_max_dbz": round(float(np.nanmax(z_diag)), 2),
         "z_diag_ge35_cells": int(np.sum(np.nanmax(z_diag, axis=1) >= 35.0)),
     }
+
+
+def nearest_report_of_each_station(station: np.ndarray, away_s: np.ndarray, usable: np.ndarray) -> np.ndarray:
+    """True for one report per station: of its usable ones, the nearest in time to the analysis.
+
+    Two reports of one station stand at one place with one bias.  Taken as independent they halve that station's error
+    variance; the analysis is valid at one time, so the nearest report is the one to compare with it.
+    """
+    keep = np.zeros(len(station), dtype=bool)
+    i = np.flatnonzero(usable)
+    i = i[np.argsort(np.asarray(away_s)[i], kind="stable")]
+    keep[i[np.unique(np.asarray(station)[i], return_index=True)[1]]] = True
+    return keep
 
 
 def apply_meso_asos_dual_3dvar(
@@ -851,8 +906,12 @@ def apply_meso_asos_dual_3dvar(
         lats = np.asarray(md["latitude"][:], dtype=np.float64)
         lons = np.asarray(md["longitude"][:], dtype=np.float64)
         ep = np.asarray(md["dateTime"][:], dtype=np.float64)
+        elev = np.asarray(md["stationElevation"][:], dtype=np.float64) if "stationElevation" in md.variables else np.full_like(lats, np.nan)
+        # a file without names: one place is one station
+        name = (np.array([station_key(x) for x in md["stationIdentification"][:]], dtype=str) if "stationIdentification" in md.variables
+                else np.array([f"{a:.3f} {b:.3f}" for a, b in zip(lats, lons)], dtype=str))
         t_obs = np.asarray(ov["airTemperature"][:], dtype=np.float64) if "airTemperature" in ov.variables else np.full_like(lats, np.nan)
-        q_obs = np.asarray(ov["specificHumidity"][:], dtype=np.float64) if "specificHumidity" in ov.variables else np.full_like(lats, np.nan)
+        q_obs = mixing_ratio(ov["specificHumidity"][:]) if "specificHumidity" in ov.variables else np.full_like(lats, np.nan)
         u_obs = np.asarray(ov["windEastward"][:], dtype=np.float64) if "windEastward" in ov.variables else np.full_like(lats, np.nan)
         v_obs = np.asarray(ov["windNorthward"][:], dtype=np.float64) if "windNorthward" in ov.variables else np.full_like(lats, np.nan)
 
@@ -861,11 +920,12 @@ def apply_meso_asos_dual_3dvar(
         return {"n_train_used": 0, "wall_sec": 0.0}
     cos_r = math.cos(math.radians(float(np.mean(geom.lat_deg))))
     dists, ci_all = tree.query(np.column_stack([lats[m], lons[m] * cos_r]), k=1)
-    ok_d = dists < 0.08
+    ok_d = (dists < 0.08) & station_on_model_ground(elev[m], geom, ci_all)
     if not np.any(ok_d):
         return {"n_train_used": 0, "wall_sec": 0.0}
     olat = lats[m][ok_d]; olon = lons[m][ok_d]; ci = ci_all[ok_d]
     to = t_obs[m][ok_d]; qo = q_obs[m][ok_d]; uo = u_obs[m][ok_d]; vo = v_obs[m][ok_d]
+    who = name[m][ok_d]; away = np.abs(ep[m][ok_d] - valid_epoch)
 
     bdy_c = geom.bdyWeight.get().astype(np.float64)
     glat = geom.lat_deg.astype(np.float64)
@@ -907,19 +967,19 @@ def apply_meso_asos_dual_3dvar(
         ex0 = np.power(np.maximum(100.0, p0_bg) / P0, RCP)
 
         # T2m innovation with 5 K gross-check QC
-        ok_t = (to > 220.0) & (to < 330.0)
+        ok_t = nearest_report_of_each_station(who, away, (to > 220.0) & (to < 330.0))
         inn_t = to[ok_t] - t2_bg[ci[ok_t]]
         qc_t = np.abs(inn_t) <= 6.0
         dT2 = _dual_3dvar_field(olat[ok_t][qc_t], olon[ok_t][qc_t], inn_t[qc_t], L_t_km, rb_t, 3.5)
 
         # Q2m innovation with 3 g/kg QC
-        ok_q = (qo > 1.0e-5) & (qo < 0.04)
+        ok_q = nearest_report_of_each_station(who, away, (qo > 1.0e-5) & (qo < 0.04))
         inn_q = qo[ok_q] - q2_bg[ci[ok_q]]
         qc_q = np.abs(inn_q) <= 0.0030
         dQ2 = _dual_3dvar_field(olat[ok_q][qc_q], olon[ok_q][qc_q], inn_q[qc_q], L_q_km, rb_q, 0.0020)
 
         # U10 / V10 innovation with 10 m/s QC
-        ok_w = (np.abs(uo) < 50.0) & (np.abs(vo) < 50.0)
+        ok_w = nearest_report_of_each_station(who, away, (np.abs(uo) < 50.0) & (np.abs(vo) < 50.0))
         inn_u = uo[ok_w] - u10_bg[ci[ok_w]]
         inn_v = vo[ok_w] - v10_bg[ci[ok_w]]
         qc_w = (np.abs(inn_u) <= 10.0) & (np.abs(inn_v) <= 10.0)
@@ -970,6 +1030,7 @@ def apply_meso_asos_dual_3dvar(
             vm = np.asarray(db["uReconstructMeridional"][0], dtype=np.float64); vm[:, :5] += dv_bl
             do["uReconstructZonal"][0] = uz.astype(do["uReconstructZonal"].dtype)
             do["uReconstructMeridional"][0] = vm.astype(do["uReconstructMeridional"].dtype)
+        write_surface_pressure(do)
         if stamp_mpas and "xtime" in do.variables:
             do["xtime"][0, :] = np.array(list(stamp_mpas.ljust(64)), dtype="S1")
 

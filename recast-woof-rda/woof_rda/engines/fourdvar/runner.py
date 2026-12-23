@@ -41,12 +41,16 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 import yaml
 
+from woof_rda.station_names import station_key
 from woof_rda.config import load_and_validate_config, sha256_file
-from woof_rda.engines.window_steps import regional_slot_steps
+from woof_rda.engines.window_steps import (
+    WindowUnstableError, at_step, forecast_step, plan_window_steps, regional_slot_steps, run_stepping_down,
+)
 from woof_rda import vram_need
 from woof_rda.doctor import query_nvidia_gpus
 from woof_rda.devices import card_id, find_card
-from woof_rda.errors import InsufficientVramError, MissingDataError, RefusedInputError
+from woof_rda.engines.fourdvar.whole_files import whole
+from woof_rda.errors import EXIT_WINDOW_UNSTABLE, InsufficientVramError, MissingDataError, RefusedInputError
 
 RVORD = 461.6 / 287.0
 RD = 287.0
@@ -469,7 +473,8 @@ def check_fourdvar_vram_upfront(
     if match is None:
         raise InsufficientVramError(f"INSUFFICIENT GPU VRAM: GPU {gpu_id} not detected via nvidia-smi")
     free_gib = float(match["free_gib"])
-    refusal, budget, need = vram_need.admit(free_gib, n_cells, n_levels, max_vram_gib=max_vram_gib, hardware_gates=hw)
+    refusal, budget, need = vram_need.admit(free_gib, n_cells, n_levels, max_vram_gib=max_vram_gib, hardware_gates=hw,
+                                             threads=vram_need.card_threads(match.get("uuid"), match.get("compute_cap")))
     if refusal is not None:
         raise InsufficientVramError(f"INSUFFICIENT GPU VRAM on GPU {gpu_id} for the 4dvar engine: {refusal}")
     floor = hw.get("min_vram_gib")
@@ -718,7 +723,7 @@ def _find_all(root: Optional[Path], patterns: Sequence[str]) -> List[Path]:
     if root is None or not root.is_dir():
         return []
     found = {p for pat in patterns for p in root.glob(pat) if "verif" not in p.name.lower()}
-    return sorted(found)
+    return whole(sorted(found))
 
 
 def _row_identity(cols: Mapping[str, np.ndarray]) -> np.ndarray:
@@ -739,11 +744,15 @@ def _row_identity(cols: Mapping[str, np.ndarray]) -> np.ndarray:
     return m.view(np.dtype((np.void, m.shape[1]))).ravel()
 
 
-def _merge_point_files(paths: Sequence[Path], keys: Sequence[str]) -> Optional[Dict[str, np.ndarray]]:
-    """The rows of every file of one point family, concatenated; a row repeated across files counts once."""
+def _merge_point_files(paths: Sequence[Path], keys: Sequence[str], optional: Mapping[str, Any] = {}) -> Optional[Dict[str, np.ndarray]]:
+    """The rows of every file of one point family, concatenated; a row repeated across files counts once.
+
+    ``optional`` columns come along where a file has them; where it has not, the rows hold the value given with the name.
+    """
     if not paths:
         return None
     cols: Dict[str, List[np.ndarray]] = {k: [] for k in keys}
+    extra: Dict[str, List[np.ndarray]] = {k: [] for k in optional}
     for p in paths:
         with np.load(p, allow_pickle=True) as d:
             missing = [k for k in keys if k not in d.files]
@@ -755,12 +764,16 @@ def _merge_point_files(paths: Sequence[Path], keys: Sequence[str]) -> Optional[D
                 if a.shape[:1] != (n,):
                     raise MissingDataError(f"observation file {p}: column {k} has {a.shape[:1]} rows, {keys[0]} has {n}")
                 cols[k].append(a)
+            for k, blank in optional.items():
+                extra[k].append(np.asarray(d[k]).astype(type(blank)) if k in d.files and len(d[k]) == n else np.full(n, blank))
     merged = {k: np.concatenate(v) for k, v in cols.items()}
+    more = {k: np.concatenate(v) for k, v in extra.items()}
     if len(paths) > 1 and len(merged[keys[0]]) > 0:
         _, first = np.unique(_row_identity(merged), return_index=True)
         keep = np.sort(first)
         merged = {k: v[keep] for k, v in merged.items()}
-    return merged
+        more = {k: v[keep] for k, v in more.items()}
+    return {**merged, **more}
 
 
 def resolve_radar_window_dir(obs_dir: Path, t0_dt: dt.datetime, window_minutes: int = 15) -> Path:
@@ -790,6 +803,7 @@ def _buildobs_surface_points(station_dirs: Sequence[Path], t0_dt: dt.datetime) -
     while its status counted the stations of the build-obs file as used.
     """
     from woof_rda.engines.fast.cycle_driver import resolve_surface_obs_path
+    from woof_rda.engines.fast.multi_radar_obs_gpu import mixing_ratio
 
     seen = []
     for d in station_dirs:
@@ -803,42 +817,55 @@ def _buildobs_surface_points(station_dirs: Sequence[Path], t0_dt: dt.datetime) -
             p = resolve_surface_obs_path(d, t0_dt, t0_dt - dt.timedelta(minutes=15))
         except MissingDataError:
             continue
-        with nc.Dataset(str(p), "r") as ds:
-            md = ds.groups["MetaData"]
-            ov = ds.groups["ObsValue"]
-            lat = np.asarray(md["latitude"][:], dtype=np.float64)
-            n = len(lat)
+        try:
+            with nc.Dataset(str(p), "r") as ds:
+                md = ds.groups["MetaData"]
+                ov = ds.groups["ObsValue"]
+                lat = np.asarray(md["latitude"][:], dtype=np.float64)
+                n = len(lat)
 
-            def _ov(name: str) -> np.ndarray:
-                if name not in ov.variables:
-                    return np.full(n, np.nan, dtype=np.float64)
-                return np.ma.filled(np.ma.asarray(ov[name][:], dtype=np.float64), np.nan)
+                def _ov(name: str) -> np.ndarray:
+                    if name not in ov.variables:
+                        return np.full(n, np.nan, dtype=np.float64)
+                    return np.ma.filled(np.ma.asarray(ov[name][:], dtype=np.float64), np.nan)
 
-            sid = md["stationIdentification"][:] if "stationIdentification" in md.variables else np.arange(n)
-            pts = {
-                "split_withheld": np.zeros(n, dtype=np.int8),
-                "epoch": np.asarray(md["dateTime"][:], dtype=np.float64),
-                "lat": lat,
-                "lon": np.asarray(md["longitude"][:], dtype=np.float64),
-                "T2m_k": _ov("airTemperature"),
-                "qv2m": _ov("specificHumidity"),
-                "u10": _ov("windEastward"),
-                "v10": _ov("windNorthward"),
-                "station": np.asarray([str(x) for x in np.asarray(sid).tolist()], dtype=object),
-            }
+                sid = md["stationIdentification"][:] if "stationIdentification" in md.variables else np.arange(n)
+                pts = {
+                    "split_withheld": np.zeros(n, dtype=np.int8),
+                    "epoch": np.asarray(md["dateTime"][:], dtype=np.float64),
+                    "lat": lat,
+                    "lon": np.asarray(md["longitude"][:], dtype=np.float64),
+                    "T2m_k": _ov("airTemperature"),
+                    "elev": np.asarray(md["stationElevation"][:], dtype=np.float64) if "stationElevation" in md.variables else np.full(n, np.nan),
+                    "qv2m": mixing_ratio(_ov("specificHumidity")),
+                    "u10": _ov("windEastward"),
+                    "v10": _ov("windNorthward"),
+                    "station": np.asarray([str(x) for x in np.asarray(sid).tolist()], dtype=object),
+                }
+        except (OSError, RuntimeError, KeyError, IndexError) as exc:       # cut short or empty: the radar goes on without it
+            print(f"woof rda: {p} cannot be read ({type(exc).__name__}: {exc}); the analysis goes on without its stations", file=sys.stderr, flush=True)
+            continue
         return pts, p
     return None, None
 
 
-def _station_omb_oma(sfc: Any, bg_nc: Path, an_nc: Path) -> Dict[str, Any]:
-    """Station minus background and station minus analysis at one slot's stations (T2m, q2m, u10, v10): count,
-    mean and root mean square over each variable's valid stations, read from the two files' surface fields."""
-    ci = np.asarray(sfc.cell_idx.get(), dtype=np.int64)
+def _station_omb_oma(slots: Sequence[Any], bg_nc: Path, an_nc: Path) -> Optional[Dict[str, Any]]:
+    """Station minus background and station minus analysis (T2m, q2m, u10, v10) over the reports of all the window's slots:
+    count, mean and root mean square over each variable's valid reports, against the two files' surface fields at T0.
+
+    All slots, because a report sits only in the slot nearest its time and airports report some minutes before the hour:
+    the last slot alone held 0 to 3 of the public file's stations in four cycles of 20 Aug 2026.
+    None without any report."""
+    live = [s for s in slots if s is not None and s.n_obs > 0]
+    if not live:
+        return None
+    cat = lambda name: np.concatenate([np.asarray(getattr(s, name).get()) for s in live])
+    ci = cat("cell_idx").astype(np.int64)
     obs = {
-        "T2m": (sfc.t_obs.get(), sfc.valid_t.get(), "t2m"),
-        "q2m": (sfc.qv_obs.get(), sfc.valid_qv.get(), "q2"),
-        "u10": (sfc.u_obs.get(), sfc.valid_uv.get(), "u10"),
-        "v10": (sfc.v_obs.get(), sfc.valid_uv.get(), "v10"),
+        "T2m": (cat("t_obs"), cat("valid_t"), "t2m"),
+        "q2m": (cat("qv_obs"), cat("valid_qv"), "q2"),
+        "u10": (cat("u_obs"), cat("valid_uv"), "u10"),
+        "v10": (cat("v_obs"), cat("valid_uv"), "v10"),
     }
     out: Dict[str, Any] = {}
     with nc.Dataset(str(bg_nc), "r") as fb, nc.Dataset(str(an_nc), "r") as fa:
@@ -861,6 +888,81 @@ def _station_omb_oma(sfc: Any, bg_nc: Path, an_nc: Path) -> Dict[str, Any]:
             }
     return out
 
+
+
+#: the station quantities, by the DenseSurfaceObs suffix and the history variable that holds the forecast's own value
+_STATION_FORECAST_FIELDS = (("t", "t2m"), ("qv", "q2"), ("u", "u10"), ("v", "v10"))
+
+
+def attach_forecast_station_values(
+    sfc_slots: Sequence[Any], h_beg: Path, h_end: Path, slot_mins: Sequence[float], win_min: float,
+) -> Dict[str, Any]:
+    """(1.2.11) Give each station slot the forecast's own t2m, q2, u10 and v10 at its stations.
+
+    The analysis file's 2 m and 10 m fields are the forecast's own fields plus the inner model's Monin-Obukhov
+    increment (InnerPhysicsCompiledHrrrv5Model.write_surface_soil_to_nc), but the station term compared each station
+    with the inner model's Monin-Obukhov value alone: the solvers add (forecast - inner background) per station only
+    from these values (all7_obs_operators_gpu.anchor_station_values), and nothing filled them.  Where the inner value
+    sat above the forecast's own, the stations read colder than it, the solver cooled the skin and the top soil, and
+    the file's 2 m temperature went colder than both the forecast and the stations.  The values come from the
+    window's two history files, in time between them.
+    THE BREAKAGE THIS PREVENTS: an analysis that fits the stations inside the solver and fits them worse than the
+    background in the file it writes (21 Dec 2026 04Z, a stable night: mean T2m O-B +0.38 K, O-A +1.18 K)."""
+    import cupy as cp
+
+    info: Dict[str, Any] = {"forecast_values_at_stations": False, "files": [str(h_beg), str(h_end)]}
+    fields: Dict[str, Dict[str, np.ndarray]] = {}
+    for role, path in (("beg", Path(h_beg)), ("end", Path(h_end))):
+        with nc.Dataset(str(path), "r") as ds:
+            missing = [var for _, var in _STATION_FORECAST_FIELDS if var not in ds.variables]
+            if missing:
+                # a window started from the init file has no 2 m fields: the term compares with the inner value
+                info["reason"] = f"{path.name} has no {', '.join(missing)}"
+                return info
+            fields[role] = {var: np.asarray(ds[var][0, :] if ds[var].ndim == 2 else ds[var][:], dtype=np.float64)
+                            for _, var in _STATION_FORECAST_FIELDS}
+    span = max(1.0e-6, float(win_min))
+    for slot, minute in zip(sfc_slots, slot_mins):
+        if slot is None or int(slot.n_obs) == 0:
+            continue
+        w = min(1.0, max(0.0, float(minute) / span))
+        ci = np.asarray(slot.cell_idx.get(), dtype=np.int64)
+        for key, var in _STATION_FORECAST_FIELDS:
+            val = (1.0 - w) * fields["beg"][var][ci] + w * fields["end"][var][ci]
+            setattr(slot, f"bg_{key}_outer", cp.asarray(val.astype(np.float32)))
+    info["forecast_values_at_stations"] = True
+    return info
+
+
+def station_notes(aux: Dict[str, Any]) -> List[str]:
+    """What a cycle's result says when its analysis used no surface station; nothing when it used some."""
+    info = aux.get("sfc_info") or {}
+    if int(info.get("stations_used") or 0) > 0:
+        return []
+    others = [name for name, there in (
+        ("radar wind profiles", int(aux.get("vad_levels") or 0) > 0),
+        ("aircraft profiles", int((aux.get("aircraft_profiles") or {}).get("levels") or 0) > 0),
+        ("lightning", any(s is not None for s in aux.get("glm_slots") or [])),
+    ) if there]
+    rows = int(info.get("rows_in_files") or 0)
+    why = f"None of the {rows} station reports could be used" if rows else "No station reports were available"
+    used = f"radar and {' and '.join(others)}, and no surface stations" if others else "radar only"
+    return [f"{why}: the analysis used {used}."]
+
+
+def forecast_minus_inner_at_stations(slots: Sequence[Any]) -> Optional[Dict[str, float]]:
+    """The solver's (forecast - inner background) at the valid reports of all slots, mean and rms per quantity."""
+    live = [s for s in slots if s is not None and s.n_obs > 0 and getattr(s, "bias_t", None) is not None]
+    if not live:
+        return None
+    cat = lambda name: np.concatenate([np.asarray(getattr(s, name).get()) for s in live])
+    out: Dict[str, float] = {}
+    for key, valid in (("t", "valid_t"), ("qv", "valid_qv"), ("u", "valid_uv"), ("v", "valid_uv")):
+        b = cat(f"bias_{key}").astype(np.float64)[cat(valid) > 0]
+        if b.size:
+            out[f"{key}_mean"] = float(b.mean())
+            out[f"{key}_rms"] = float(np.sqrt(np.mean(b * b)))
+    return out
 
 def _load_glm_grids(paths: Sequence[Path]) -> List[Dict[str, np.ndarray]]:
     """Every lightning file of a cycle, in either layout the fetchers write.
@@ -929,6 +1031,20 @@ def _max_per_cell(ci: np.ndarray, fv: np.ndarray) -> Tuple[np.ndarray, np.ndarra
     return u.astype(ci.dtype), mx.astype(np.float32)
 
 
+def _file_day(name: str) -> Optional[dt.date]:
+    """The day in a picture's file name: 20261209 or 2026-12-09, or with the day of the year, as NOAA counts it, 2026343 or
+    s2026343, either with a clock after it or none; None when there is none."""
+    m = re.search(r"(?<!\d)(20\d\d)(\d{3})(?:\d{4}|\d{6})?(?!\d)|(?<![a-z0-9])s(20\d\d)(\d{3})\d{7}(?!\d)", name)
+    year, day = (m[1] or m[3], int(m[2] or m[4])) if m else ("", 0)
+    if 1 <= day <= 366:
+        return dt.date(int(year), 1, 1) + dt.timedelta(days=day - 1)
+    m = re.search(r"(20\d\d)(-?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])", name)
+    try:
+        return dt.date(int(m[1]), int(m[3]), int(m[4])) if m else None
+    except ValueError:
+        return None
+
+
 def _goes_abi_closest(aux_obs_root: Optional[Path], t0_dt: dt.datetime) -> Optional[Tuple[Path, int]]:
     """(file, slot index) of the ABI slot closest to t0 over every ABI file, or None when none is within 20 min."""
     tgt_min = t0_dt.hour * 60 + t0_dt.minute
@@ -937,6 +1053,10 @@ def _goes_abi_closest(aux_obs_root: Optional[Path], t0_dt: dt.datetime) -> Optio
     for p in _find_all(aux_obs_root, ABI_PATTERNS):
         with np.load(p, allow_pickle=True) as d:
             slots = [str(s) for s in d["slots"]]
+        # The slots carry the clock only; the day is in the file's name. A file of another day has the same clock times.
+        day = _file_day(p.name)
+        ahead = 0 if day is None else (t0_dt.date() - day).days
+        last, passed_midnight = -1, False
         for i, sl in enumerate(slots):
             try:
                 hh, mm = sl.replace("Z", "").split(":")
@@ -944,11 +1064,37 @@ def _goes_abi_closest(aux_obs_root: Optional[Path], t0_dt: dt.datetime) -> Optio
                 diff = min(raw_diff, 1440 - raw_diff)
             except Exception:
                 continue
+            now = int(hh) * 60 + int(mm)
+            passed_midnight, last = passed_midnight or now < last, now
+            if abs(ahead) > 1 or (ahead == 1 and not passed_midnight and raw_diff < 720) or (ahead == -1 and raw_diff < 720):
+                continue
             if diff < best_diff:
                 best_diff, best = diff, (p, i)
     if best is None or best_diff > 20:
         return None
     return best
+
+
+def nearest_slot(epoch: np.ndarray, slot_eps: Sequence[float], reach_s: float) -> np.ndarray:
+    """The slot nearest each report's own time, or -1 where that is more than ``reach_s`` away or the time is missing."""
+    away = np.abs(np.asarray(epoch, dtype=np.float64)[:, None] - np.asarray(slot_eps, dtype=np.float64)[None, :])
+    k = np.argmin(away, axis=1)
+    return np.where(away[np.arange(len(k)), k] <= reach_s, k, -1)
+
+
+def share_between_reports(stations: Sequence[Sequence[Any]], valid: Sequence[np.ndarray]) -> List[np.ndarray]:
+    """Weights that make all reports of one station in the window count as one, for one quantity.
+
+    ``stations`` and ``valid`` hold one entry per slot: the reports' station names and 1 where the quantity can be used.
+    Each of a station's n usable reports gets 1/n, which is its error raised by the root of n: a sensor and its site are
+    as wrong at 17:05 as at 17:00, so n reports know no more than one.
+    """
+    keys = np.array([station_key(x) for names in stations for x in names], dtype=str)
+    ok = np.concatenate([np.asarray(v) for v in valid]) > 0 if len(valid) else np.zeros(0, dtype=bool)
+    _, back = np.unique(keys, return_inverse=True)
+    n = np.bincount(back[ok], minlength=int(back.max()) + 1 if back.size else 1)
+    w = np.where(ok, 1.0 / np.maximum(1, n[back]), 0.0).astype(np.float32) if back.size else np.zeros(0, dtype=np.float32)
+    return np.split(w, np.cumsum([len(v) for v in valid])[:-1]) if len(valid) else []
 
 
 def _load_optional_aux_obs(
@@ -962,13 +1108,14 @@ def _load_optional_aux_obs(
     w_vad_s1: float,
     w_vad_s2: float,
     station_dirs: Sequence[Path] = (),
+    start_nc: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Load optional VAD, dense surface (strictly split_withheld==0), and GOES GLM slots (zero MRMS/RAOB/ACARS).
 
     Surface stations come from surface_dense_*.npz in the aux folder; with none there, from the training file
     `woof rda build-obs` wrote in the first of station_dirs that has one (the held-out file is never read)."""
     import cupy as cp
-    from woof_rda.engines.fast.multi_radar_obs_gpu import build_obs_interp3d
+    from woof_rda.engines.fast.multi_radar_obs_gpu import build_obs_interp3d, station_on_model_ground
     from woof_rda.engines.fourdvar.all7_obs_operators_gpu import (
         DenseSurfaceObs,
         GoesGlmSlotObs,
@@ -980,76 +1127,97 @@ def _load_optional_aux_obs(
     cos_ref = max(0.2, math.cos(math.radians(center_lat)))
 
     # 1. VAD wind profiles (qc_flag == vad_qc_flag_good)
-    vad_s1 = vad_s2 = None
+    # Each profile goes to the slot nearest its own time. At the window's end alone, a profile 15 minutes old was compared
+    # with a wind that had changed by 0.8 to 1.8 m/s rms (3.7 in rain, 19 Dec 2026 19Z).
+    mids = [0.5 * (a + b) for a, b in zip(slot_eps[:-1], slot_eps[1:])]
+    spans = list(zip([-math.inf] + mids, mids + [math.inf]))
+    vad_s1: List[Any] = [None] * len(spans)
+    vad_s2: List[Any] = [None] * len(spans)
+    n_vad = 0
     d = _merge_point_files(_find_all(aux_obs_root, VAD_PATTERNS), VAD_KEYS)
     if d is not None:
         ep = d["epoch"].astype(np.float64)
         qc = d["qc_flag"].astype(np.int32)
         qc_good = int(o_cfg.get("vad_qc_flag_good", 0))
         m = (qc == qc_good) & (ep >= t_beg_ep - 900.0) & (ep <= t0_ep + 120.0) & np.isfinite(d["u"]) & np.isfinite(d["v"])
-        if np.any(m):
+        for i, (lo, hi) in enumerate(spans):
+            mi = m & (ep >= lo) & (ep < hi)
+            if not np.any(mi):
+                continue
             ip_v, val_v = build_obs_interp3d(
-                geom, tree_deg, d["lat"][m].astype(np.float64), d["lon"][m].astype(np.float64), d["z_msl"][m].astype(np.float64)
+                geom, tree_deg, d["lat"][mi].astype(np.float64), d["lon"][mi].astype(np.float64), d["z_msl"][mi].astype(np.float64)
             )
-            if ip_v.nObs > 0:
-                n = int(ip_v.nObs)
-                sig_uv = np.maximum(1.1, np.hypot(d["se_u"][m][val_v], d["se_v"][m][val_v])).astype(np.float32)
-
-                def _mk_vad(w_v: float) -> UpperAir3DObs:
-                    return UpperAir3DObs(
-                        interp=ip_v,
-                        u_obs=cp.asarray(d["u"][m][val_v].astype(np.float32)),
-                        v_obs=cp.asarray(d["v"][m][val_v].astype(np.float32)),
-                        t_obs=cp.full(n, 280.0, dtype=cp.float32),
-                        qv_obs=cp.full(n, 0.005, dtype=cp.float32),
-                        inv_sig_uv=cp.asarray((1.0 / sig_uv).astype(np.float32)),
-                        inv_sig_t=cp.ones(n, dtype=cp.float32),
-                        inv_sig_qv=cp.ones(n, dtype=cp.float32),
-                        w_uv=cp.full(n, w_v, dtype=cp.float32),
-                        w_t=cp.zeros(n, dtype=cp.float32),
-                        w_qv=cp.zeros(n, dtype=cp.float32),
-                        counts={"vad": n, "raob": 0, "acars": 0, "mapped_in_domain": n},
-                    )
-
-                vad_s1 = _mk_vad(w_vad_s1)
-                vad_s2 = _mk_vad(w_vad_s2)
+            if ip_v.nObs == 0:
+                continue
+            n = int(ip_v.nObs)
+            n_vad += n
+            sig_uv = np.maximum(1.1, np.hypot(d["se_u"][mi][val_v], d["se_v"][mi][val_v])).astype(np.float32)
+            u_o, v_o = d["u"][mi][val_v].astype(np.float32), d["v"][mi][val_v].astype(np.float32)
+            for slots, w_v in ((vad_s1, w_vad_s1), (vad_s2, w_vad_s2)):
+                slots[i] = UpperAir3DObs(
+                    interp=ip_v,
+                    u_obs=cp.asarray(u_o),
+                    v_obs=cp.asarray(v_o),
+                    t_obs=cp.full(n, 280.0, dtype=cp.float32),
+                    qv_obs=cp.full(n, 0.005, dtype=cp.float32),
+                    inv_sig_uv=cp.asarray((1.0 / sig_uv).astype(np.float32)),
+                    inv_sig_t=cp.ones(n, dtype=cp.float32),
+                    inv_sig_qv=cp.ones(n, dtype=cp.float32),
+                    w_uv=cp.full(n, w_v, dtype=cp.float32),
+                    w_t=cp.zeros(n, dtype=cp.float32),
+                    w_qv=cp.zeros(n, dtype=cp.float32),
+                    counts={"vad": n, "raob": 0, "acars": 0, "mapped_in_domain": n},
+                )
 
     # 1b. Aircraft ascent/descent profiles: the acars_*.npz an aux folder holds (only when a user put one there:
     # `woof rda sharp-acars` writes one), each level within the analysis window; recipe key aircraft_profiles: false
     # leaves them out
-    ac_up = None
+    ac_up: List[Any] = [None] * len(spans)
     ac_info: Dict[str, Any] = {"enabled": bool(o_cfg.get("aircraft_profiles", True)), "levels": 0, "files": []}
-    ac_files = sorted(Path(aux_obs_root).glob("acars_*.npz")) if (
+    ac_files = whole(sorted(Path(aux_obs_root).glob("acars_*.npz"))) if (
         ac_info["enabled"] and aux_obs_root is not None and Path(aux_obs_root).is_dir()) else []
     if ac_files:
         from woof_rda.engines.fourdvar.all7_obs_operators_gpu import load_upper_air_3d_obs
 
-        ac_up = load_upper_air_3d_obs(
+        ac_up = [load_upper_air_3d_obs(
             Path(aux_obs_root), geom, tree_deg, t_beg_ep, t0_ep, logp_model_cnz=None, include_raob=False,
-            include_acars=True, include_vad=False, w_acars=float(o_cfg.get("w_aircraft_profiles", 1.0)),
-        )
+            include_acars=True, include_vad=False, w_acars=float(o_cfg.get("w_aircraft_profiles", 1.0)), acars_between=span,
+        ) for span in spans]
         ac_info["files"] = [str(ac_files[0])]
-        ac_info["levels"] = int(ac_up.interp.nObs) if ac_up is not None else 0
+        ac_info["levels"] = sum(int(a.interp.nObs) for a in ac_up if a is not None)
     vad_on = bool(o_cfg.get("vad_wind_profiles", True))
-    upper_s1 = _merge_upper_air(vad_s1 if vad_on else None, ac_up, geom)
-    upper_s2 = _merge_upper_air(vad_s2 if vad_on else None, ac_up, geom)
+    upper_s1 = [_merge_upper_air(v if vad_on else None, a, geom) for v, a in zip(vad_s1, ac_up)]
+    upper_s2 = [_merge_upper_air(v if vad_on else None, a, geom) for v, a in zip(vad_s2, ac_up)]
 
     # 2. Dense surface training stations (strictly split_withheld == 0)
+    from woof_rda.engines.fourdvar.station_networks import network_name
+
     sfc_slots: List[Optional[DenseSurfaceObs]] = []
     sfc_files = _find_all(aux_obs_root, SURFACE_DENSE_PATTERNS)
-    sfc_d = _merge_point_files(sfc_files, SURFACE_DENSE_KEYS)
+    sfc_d = _merge_point_files(sfc_files, SURFACE_DENSE_KEYS, optional={"source_net": "", "elev_m": float("nan")})
+    if sfc_d is not None:
+        sfc_d["elev"] = sfc_d.pop("elev_m")      # these files too: a station far above or below the model's ground is left out
     sfc_source = [str(p) for p in sfc_files]
     if sfc_d is None:
         sfc_d, p_bo = _buildobs_surface_points(list(station_dirs), t0_dt)
         sfc_source = [str(p_bo)] if p_bo is not None else []
     sfc_used: set = set()
+    sfc_off_ground: set = set()   # more than 100 m from the model's ground: not used
+    # Each report enters the cost once, in the slot nearest its own time and at most half_sfc from it, and all reports of
+    # one station share the weight of one (share_between_reports).  THE BREAKAGE THIS PREVENTS: until 1.2.11 every slot
+    # took every report within half_sfc of it, each time with its full weight.  A station of the public build-obs file
+    # then counted 5.7 times, and on 20 Aug 2026 18Z a station of the other networks 14 times and an airport 8 times: its
+    # error stood in the cost at about a quarter of what the recipe asks for (1 / sqrt(14)).
     half_sfc = float(o_cfg.get("dense_sfc_half_win_sec", 1200.0))
+    sfc_at = nearest_slot(sfc_d["epoch"], slot_eps, half_sfc) if sfc_d is not None else None
+    sfc_names: List[Any] = []
+    sfc_valid: Dict[str, List[np.ndarray]] = {"valid_t": [], "valid_qv": [], "valid_uv": []}
     bdy = geom.bdyWeight.get()
-    for ep in slot_eps:
+    for i_slot in range(len(slot_eps)):
         if sfc_d is None:
             sfc_slots.append(None)
             continue
-        m = (sfc_d["split_withheld"] == 0) & (np.abs(sfc_d["epoch"].astype(np.float64) - ep) <= half_sfc)
+        m = (sfc_d["split_withheld"] == 0) & (sfc_at == i_slot)
         if not np.any(m):
             sfc_slots.append(None)
             continue
@@ -1057,6 +1225,10 @@ def _load_optional_aux_obs(
             np.column_stack([sfc_d["lat"][m].astype(np.float64), sfc_d["lon"][m].astype(np.float64) * cos_ref]), k=1
         )
         ok = (dists < 0.08) & (bdy[idx] > 0.15)
+        if "elev" in sfc_d:
+            level = station_on_model_ground(sfc_d["elev"][m], geom, idx)
+            sfc_off_ground.update(str(x) for x in np.asarray(sfc_d["station"][m][ok & ~level]).tolist())
+            ok &= level
         if not np.any(ok):
             sfc_slots.append(None)
             continue
@@ -1080,13 +1252,26 @@ def _load_optional_aux_obs(
                 valid_uv=cp.asarray(vuv),
                 n_obs=int(len(ci)),
                 n_train_stations=int(len(np.unique(sfc_d["station"][m][ok]))),
+                station=np.asarray(sfc_d["station"][m][ok]).astype(str),
+                network=np.array([network_name(x) for x in (sfc_d["source_net"][m][ok] if "source_net" in sfc_d else [""] * len(ci))], dtype=str),
             )
         )
         sfc_used.update(str(x) for x in np.asarray(sfc_d["station"][m][ok]).tolist())
+        sfc_names.append(np.asarray(sfc_d["station"][m][ok]).tolist())
+        for name, v in (("valid_t", vt), ("valid_qv", vq), ("valid_uv", vuv)):
+            sfc_valid[name].append(v)
+    for name, valid in sfc_valid.items():
+        for slot, w in zip([s for s in sfc_slots if s is not None], share_between_reports(sfc_names, valid)):
+            setattr(slot, name, cp.asarray(w))
 
     # 3. GOES GLM lightning slots
     glm_slots: List[Optional[GoesGlmSlotObs]] = []
     glm_grids = _load_glm_grids(_find_all(aux_obs_root, GLM_PATTERNS))
+    if glm_grids:
+        from woof_rda.engines.fast.multi_radar_obs_gpu import start_air
+        from woof_rda.engines.fourdvar.all7_obs_operators_gpu import mixed_phase_weights
+
+        air_t = start_air(start_nc)[0]
     for ep in slot_eps:
         pts = _glm_slot_points(glm_grids, ep)
         if pts is None:
@@ -1101,16 +1286,20 @@ def _load_optional_aux_obs(
         ci, fv_ok = idx[ok].astype(np.int32), fv[ok]
         if len(glm_grids) > 1:
             ci, fv_ok = _max_per_cell(ci, fv_ok)
-        glm_slots.append(GoesGlmSlotObs(cell_idx=cp.asarray(ci), fed=cp.asarray(fv_ok), n_obs=int(len(ci))))
+        glm_slots.append(GoesGlmSlotObs(cell_idx=cp.asarray(ci), fed=cp.asarray(fv_ok), n_obs=int(len(ci)),
+                                        level_w=cp.asarray(mixed_phase_weights(air_t[ci].T))))
 
     sfc_info = {
         "source_files": sfc_source,
         "rows_in_files": int(len(sfc_d["lat"])) if sfc_d is not None else 0,
         "stations_used": int(len(sfc_used)),
+        "stations_off_the_model_ground": int(len(sfc_off_ground)),
         "stations_per_slot": [int(s.n_train_stations) if s is not None else 0 for s in sfc_slots],
         "obs_per_slot": [int(s.n_obs) if s is not None else 0 for s in sfc_slots],
+        "station_weights": {k: round(float(sum(float(np.sum(w)) for w in share_between_reports(sfc_names, v))), 3)
+                            for k, v in sfc_valid.items()},        # one for each station that gave the quantity
     }
-    return {"vad_s1": vad_s1, "vad_s2": vad_s2, "upper_s1": upper_s1, "upper_s2": upper_s2, "sfc_slots": sfc_slots,
+    return {"vad_s1": vad_s1, "vad_s2": vad_s2, "vad_levels": n_vad, "upper_s1": upper_s1, "upper_s2": upper_s2, "sfc_slots": sfc_slots,
             "glm_slots": glm_slots, "center_lat": center_lat, "sfc_info": sfc_info, "aircraft_profiles": ac_info}
 
 
@@ -1143,8 +1332,7 @@ def _load_goes_abi_closest(
     stride: int = 5,
 ) -> Any:
     import cupy as cp
-    from woof_rda.engines.fourdvar.all7_obs_operators_gpu import GoesAbiClearWvObs
-    from woof_rda.engines.fourdvar.obs_and_b_gpu import compute_qvs_gpu
+    from woof_rda.engines.fourdvar.all7_obs_operators_gpu import GoesAbiClearWvObs, calibrate_abi, goes_longitude, wv_path
 
     hit = _goes_abi_closest(aux_obs_root, t0_dt)
     if hit is None:
@@ -1170,23 +1358,12 @@ def _load_goes_abi_closest(
     tb8 = cp.asarray(c08[m][ok])
     tb9 = cp.asarray(c09[m][ok])
     tb10 = cp.asarray(c10[m][ok])
-    if int(bg_temp_nzc.shape[0]) < 38:
-        raise RefusedInputError(f"GOES ABI WV operator requires >= 38 vertical levels, got nz={bg_temp_nzc.shape[0]}")
-    qvs_bg = compute_qvs_gpu(bg_temp_nzc, bg_p_nzc)
-    rh_bg = cp.clip(bg_qv_nzc / qvs_bg, np.float32(0.02), np.float32(1.2))
-    m8 = cp.mean(bg_temp_nzc[30:38, ci] - np.float32(9.0) * cp.log(rh_bg[30:38, ci]), axis=0)
-    m9 = cp.mean(bg_temp_nzc[22:30, ci] - np.float32(10.5) * cp.log(rh_bg[22:30, ci]), axis=0)
-    m10 = cp.mean(bg_temp_nzc[15:22, ci] - np.float32(11.5) * cp.log(rh_bg[15:22, ci]), axis=0)
-    return GoesAbiClearWvObs(
-        cell_idx=ci,
-        tb_c08=tb8,
-        tb_c09=tb9,
-        tb_c10=tb10,
-        bias_c08=float(cp.mean(tb8 - m8).get()),
-        bias_c09=float(cp.mean(tb9 - m9).get()),
-        bias_c10=float(cp.mean(tb10 - m10).get()),
-        n_obs=int(ci.size),
+    abi = GoesAbiClearWvObs(
+        cell_idx=ci, tb_c08=tb8, tb_c09=tb9, tb_c10=tb10, n_obs=int(ci.size), bias_c08=0.0, bias_c09=0.0, bias_c10=0.0,
+        path=cp.asarray(wv_path(geom, idx[ok], goes_longitude(p.name, float(np.mean(geom.lon_deg))))),
     )
+    abi.bias_c08, abi.bias_c09, abi.bias_c10 = (calibrate_abi(abi, bg_temp_nzc, bg_qv_nzc, bg_p_nzc) / abi.n_obs).tolist()
+    return abi
 
 
 def run_phase_da(
@@ -1212,7 +1389,7 @@ def run_phase_da(
     from woof_rda.engines.fourdvar.compiled_hrrrv5_model import GAMMA as _G, P0 as _P0, RCP as _RCP, RD as _RD
     from woof_rda.engines.fourdvar.inner_physics_control_and_obs import InnerPhysicsControlTransform
     from woof_rda.engines.fourdvar.analysis_writer import write_analysis, write_corrected_boundaries
-    from woof_rda.engines.fourdvar.obs_and_b_gpu import ControlConfig, build_nexrad_cloud_rh_slot
+    from woof_rda.engines.fourdvar.obs_and_b_gpu import ControlConfig, build_nexrad_cloud_rh_slot, lifting_level_agl
     from woof_rda.engines.fourdvar.obs_norm import compute_obs_count_norm_factors
     from woof_rda.engines.fourdvar.inner_loop_model import InnerLoopModel
     from woof_rda.engines.fourdvar.lbfgs_solver import run_preconditioned_lbfgs_window
@@ -1226,10 +1403,11 @@ def run_phase_da(
     s1_cfg = cfg["stage1_synoptic"]
     s2_cfg = cfg["stage2_storm"]
 
-    dt_s = float(m_cfg["dt_s"])
+    step_plan = plan_window_steps(m_cfg, routing["init_nc"])
+    dt_s = step_plan.steps[0]
     n_steps = int(round(float(m_cfg["window_minutes"]) * 60.0 / dt_s))
     n_sub = int(m_cfg["n_acoustic_sub_steps"])
-    write_mode = str(m_cfg.get("write_mode", "direct"))
+    write_mode = str(m_cfg.get("write_mode", "incremental"))
     update_surface_diags = bool(m_cfg.get("update_surface_diagnostics", True))
     use_mo_surface = bool(o_cfg.get("dense_surface_monin_obukhov_coupled_tskin", True))
 
@@ -1260,13 +1438,15 @@ def run_phase_da(
         sigma_z_echo=float(o_cfg["sigma_z_echo"]),
         sigma_z_clear=float(o_cfg["sigma_z_clear"]),
         sigma_vr=float(o_cfg["sigma_vr"]),
+        start_nc=routing["init_nc"],
     )
     if not bool(o_cfg.get("nexrad_3d_z", True)):
         z_slots = [None] * len(slot_mins)
     if not bool(o_cfg.get("nexrad_3d_vr", True)):
         vr_slots = [None] * len(slot_mins)
+    cloud_base = lifting_level_agl(routing["init_nc"])
     rh_slots = [
-        build_nexrad_cloud_rh_slot(z_slots[i], geom, z_thresh_dbz=25.0) if (bool(o_cfg.get("nexrad_incloud_rh", True)) and z_slots[i] is not None) else None
+        build_nexrad_cloud_rh_slot(z_slots[i], geom, z_thresh_dbz=25.0, cloud_base_agl=cloud_base) if (bool(o_cfg.get("nexrad_incloud_rh", True)) and z_slots[i] is not None) else None
         for i in range(len(slot_mins))
     ]
     use_obs_norm = bool(g_cfg.get("obs_count_normalization", True))
@@ -1290,7 +1470,13 @@ def run_phase_da(
         float(s1_cfg["weights"]["w_vad"]),
         float(s2_cfg["weights"]["w_vad"]),
         station_dirs=[d for d in (aux_obs_root, Path(obs_win_dir), Path(obs_win_dir).parent) if d is not None],
+        start_nc=routing["init_nc"],
     )
+    aux["sfc_info"]["operator"] = attach_forecast_station_values(aux["sfc_slots"], h_beg, h_end, slot_mins, win_min)
+    from woof_rda.engines.fourdvar.station_networks import station_network_settings, treat_station_networks
+    aux["sfc_info"]["networks"] = treat_station_networks(
+        aux["sfc_slots"], geom, station_network_settings(o_cfg), t0_epoch=t0_dt.timestamp(),
+        table_files=_find_all(aux_obs_root, ("station_offsets_*.csv",)))
     stage_times["obs_load_s"] = round(time.perf_counter() - t_obs0, 2)
 
     t_b0 = time.perf_counter()
@@ -1313,6 +1499,11 @@ def run_phase_da(
         bdy_target_ncs=[(0.0, h_beg), (float(m_cfg["window_minutes"]) * 60.0, h_end)],
         use_pinned_snaps=True,
     )
+    from woof_rda.engines.fast.tempo_refl_gpu import graupel_closure_of_file
+
+    model.graupel_closure = graupel_closure_of_file(h_beg)
+    print("[obs] graupel over 0.5 g/kg in the reflectivity operator: intercept %.2g m^-4, density %.0f kg/m3, %.0f %% of it hail"
+          % (model.graupel_closure.n0, model.graupel_closure.density, 100.0 * model.graupel_closure.hail), flush=True)
     stage_times["model_build_s"] = round(time.perf_counter() - t_b0, 2)
 
     def _bg_thermo(bg_pad: Mapping[str, cp.ndarray]) -> Tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
@@ -1332,6 +1523,9 @@ def run_phase_da(
     du_syn_edge_np = dth_syn_np = dqv_syn_np = None
 
     # Stage 1: synoptic-scale 4D-Var (skipped in warm-start cycles unless enabled)
+    from woof_rda.engines.fourdvar.true_spread import true_spread_pair
+
+    parts1, parts2 = true_spread_pair(s1_cfg, s2_cfg)
     run_s1 = bool(s1_cfg.get("enabled", True)) and (not warm_start)
     if run_s1:
         ts1 = time.perf_counter()
@@ -1346,11 +1540,13 @@ def run_phase_da(
             sigma_ss=cs1["ss"],
             sigma_sg=cs1["sg"],
             jb_weight=float(s1_cfg.get("jb_weight", 1.0)),
+            true_spread=parts1 is not None,
         )
         xform1 = InnerPhysicsControlTransform(
             model,
             geom,
             cfg1,
+            large_parts=parts1,
             sigma_tskin=0.0,
             soil_couple=0.0,
             w_syn_uv=float(s1_cfg["w_syn_uv"]),
@@ -1368,14 +1564,16 @@ def run_phase_da(
             if bool(o_cfg.get("goes_abi_clear_wv", True))
             else None
         )
+        # a recipe may let the wide first stage hear the stations (weights.w_dense_sfc; 0 in the shipped ones)
+        sfc_in_s1 = float(s1_cfg["weights"].get("w_dense_sfc", 0.0)) > 0.0
         obs_s1 = {
             slot_steps[i]: {
                 "z": None,
                 "vr": vr_slots[i],
                 "rh": None,
                 "glm": None,
-                "sfc": None,
-                "upper": aux["upper_s1"] if m == win_min else None,
+                "sfc": aux["sfc_slots"][i] if sfc_in_s1 else None,
+                "upper": aux["upper_s1"][i],
                 "abi": abi_obs if m == win_min else None,
             }
             for i, m in enumerate(slot_mins)
@@ -1394,7 +1592,8 @@ def run_phase_da(
             w_rh=0.0,
             w_upper_uv=float(w1["w_upper_uv"]),
             w_upper_tq=0.0,
-            w_dense_sfc=0.0,
+            w_dense_sfc=float(w1.get("w_dense_sfc", 0.0)),
+            **({"sigma_t2m": float(o_cfg["sigma_t2m"])} if sfc_in_s1 else {}),
             use_mo_surface=use_mo_surface,
             w_abi_wv=float(w1["w_abi_wv"]),
             w_glm=0.0,
@@ -1408,10 +1607,12 @@ def run_phase_da(
         x0_syn_pad, _ = xform1.forward(v_s1)
         atm1 = xform1.atm_xform
         vs_syn = [v_s1[atm1.n_base + j * atm1.syn_field_size : atm1.n_base + (j + 1) * atm1.syn_field_size] for j in range(4)]
-        du_syn_g = atm1.syn_B.fwd(vs_syn[0]).T * np.float32(atm1.w_syn_uv * atm1.sigma_syn[0])
-        dv_syn_g = atm1.syn_B.fwd(vs_syn[1]).T * np.float32(atm1.w_syn_uv * atm1.sigma_syn[1])
-        dth_syn_g = atm1.syn_B.fwd(vs_syn[2]).T * np.float32(atm1.w_syn_tq * atm1.sigma_syn[2])
-        dqv_syn_g = atm1.syn_B.fwd(vs_syn[3]).T * np.float32(atm1.w_syn_tq * atm1.sigma_syn[3])
+        du_syn_g = atm1.large_increment(vs_syn[0], 0)
+        dv_syn_g = atm1.large_increment(vs_syn[1], 1)
+        dth_syn_g = atm1.large_increment(vs_syn[2], 2)
+        dqv_syn_g = atm1.large_increment(vs_syn[3], 3)
+        if atm1.large is not None:
+            dqv_syn_g = dqv_syn_g * atm1.base.qv_shape   # the boundary files get the vapour change the analysis gets
         dth_syn_np = cp.asnumpy(dth_syn_g)
         dqv_syn_np = cp.asnumpy(dqv_syn_g)
         du_syn_edge_np = cp.asnumpy(
@@ -1444,11 +1645,13 @@ def run_phase_da(
         sigma_ss=cs2["ss"],
         sigma_sg=cs2["sg"],
         jb_weight=float(s2_cfg.get("jb_weight", 1.0)),
+        true_spread=parts2 is not None,
     )
     xform2 = InnerPhysicsControlTransform(
         model,
         geom,
         cfg2,
+        large_parts=parts2,
         sigma_tskin=float(s2_cfg["sigma_tskin"]) if use_mo_surface else 0.0,
         soil_couple=float(s2_cfg["soil_couple"]) if use_mo_surface else 0.0,
         sfc_grid_km=float(s2_cfg["sfc_grid_km"]),
@@ -1476,7 +1679,7 @@ def run_phase_da(
             "rh": rh_slots[i],
             "glm": aux["glm_slots"][i] if bool(o_cfg.get("goes_glm_lightning", True)) else None,
             "sfc": aux["sfc_slots"][i],
-            "upper": aux["upper_s2"] if m == win_min else None,
+            "upper": aux["upper_s2"][i],
             "abi": abi_obs if m == win_min else None,
         }
         for i, m in enumerate(slot_mins)
@@ -1532,10 +1735,11 @@ def run_phase_da(
     stage_times["write_analysis_s"] = round(time.perf_counter() - t_wr0, 2)
     surface_stations = dict(aux["sfc_info"])
     aircraft_profiles = dict(aux.get("aircraft_profiles", {}))
-    sfc_t0 = aux["sfc_slots"][-1] if aux["sfc_slots"] else None
-    surface_stations["t0_against_background_and_analysis"] = (
-        _station_omb_oma(sfc_t0, Path(h_end), out_an) if sfc_t0 is not None and sfc_t0.n_obs > 0 else None
-    )
+    surface_stations["t0_against_background_and_analysis"] = _station_omb_oma(aux["sfc_slots"], Path(h_end), out_an)
+    surface_stations["operator"]["t0_forecast_minus_inner"] = forecast_minus_inner_at_stations(aux["sfc_slots"])
+    notes = station_notes(aux)
+    for line in notes:
+        print(f"[4dvar] note: {line}", flush=True)
 
     diff_phys = list(model.inner_window_differentiated_physics)
     omit_phys = list(model.inner_window_omitted_physics)
@@ -1559,6 +1763,7 @@ def run_phase_da(
         "gpu_id": int(gpu_id),
         "warm_start": bool(warm_start),
         "dt_s": dt_s,
+        "mesh_dt_limit_s": round(step_plan.limit_s, 3),
         "n_steps": n_steps,
         "n_acoustic_sub_steps": n_sub,
         "smooth_switches": bool(m_cfg["smooth_switches"]),
@@ -1581,7 +1786,9 @@ def run_phase_da(
         "incremental_writeback_stats": wb_stats,
         "mrms_files_opened": _mrms_tracker.mrms_files_analysis(),
         "surface_stations": surface_stations,
+        "notes": notes,
         "aircraft_profiles": aircraft_profiles,
+        "true_spread": {"stage1_synoptic": parts1, "stage2_storm": parts2},
         "out_an_nc": str(out_an),
         "lbc_dir": str(fc_lbc_dir),
     }
@@ -1689,9 +1896,12 @@ def _run_full_cycle_locked(
     t_total0: float,
 ) -> Dict[str, Any]:
     m_cfg = cfg["model"]
+    step_plan = plan_window_steps(m_cfg, routing["init_nc"])
+    if step_plan.steps[0] < step_plan.wanted_s:
+        print(f"[woof-rda] the analysis window runs at a {step_plan.steps[0]:g} s step: the mesh admits "
+              f"{step_plan.limit_s:.1f} s and the recipe asks {step_plan.wanted_s:g} s", flush=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     resolved_yaml_path = out_dir / "resolved_recipe.yaml"
-    resolved_yaml_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
 
     anchor_info: Dict[str, Any] = {"applied": False}
     bg_end_for_da = routing["bg_end_nc"]
@@ -1743,8 +1953,17 @@ def _run_full_cycle_locked(
     if warm_start:
         cmd_da.append("--warm-start")
 
-    r_da = subprocess.run(cmd_da, env={**os.environ, "PYTHONUNBUFFERED": "1"})
-    da_vram = smi_da.stop()
+    def _analyse(step_s: float) -> subprocess.CompletedProcess:
+        resolved_yaml_path.write_text(yaml.safe_dump(at_step(cfg, step_s), sort_keys=False), encoding="utf-8")
+        r = subprocess.run(cmd_da, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        if r.returncode == EXIT_WINDOW_UNSTABLE:
+            raise WindowUnstableError("the analysis model left its valid range; the values are in the log above")
+        return r
+
+    try:
+        r_da, unstable_steps = run_stepping_down(step_plan.steps, _analyse)
+    finally:
+        da_vram = smi_da.stop()
     if r_da.returncode == 3:
         raise RefusedInputError("WOOF-RDA 4dvar analysis subprocess refused input (rc=3)")
     if r_da.returncode == 4:
@@ -1785,7 +2004,7 @@ def _run_full_cycle_locked(
             start_time_mpas=fc_start_time_mpas,
             hours=fc_hours,
             out_dir=fc_dir,
-            dt_s=int(m_cfg["free_forecast_dt_s"]),
+            dt_s=forecast_step(m_cfg, step_plan.limit_s),
             radiation_seconds=int(m_cfg["free_forecast_radiation_seconds"]),
             history_every_min=int(m_cfg["free_forecast_history_every_minutes"]),
             case_label=f"{routing['label_prefix']}_{t0_dt.strftime('%H%MZ')}",
@@ -1818,6 +2037,9 @@ def _run_full_cycle_locked(
         "warm_chain_restart_from": str(routing["restart_from"]) if routing["restart_from"] else None,
         "window_minutes": float(m_cfg["window_minutes"]),
         "dt_s": da_rec["dt_s"],
+        "recipe_dt_s": step_plan.wanted_s,
+        "mesh_dt_limit_s": round(step_plan.limit_s, 3),
+        "unstable_steps_s": unstable_steps,
         "n_steps": da_rec["n_steps"],
         "n_acoustic_sub_steps": da_rec["n_acoustic_sub_steps"],
         "smooth_switches": da_rec["smooth_switches"],
@@ -1838,6 +2060,7 @@ def _run_full_cycle_locked(
         "ptx_verification": da_rec["ptx_verification"],
         "gpu_id": int(gpu_id),
         "da_process_exited_before_forecast": True,
+        "peak_vram_counts": "all memory in use on the card, other programs' included",
         "peak_vram_da_gib": da_vram.get("overall_peak_gib"),
         "peak_vram_forecast_gib": fc_vram.get("overall_peak_gib"),
         "peak_vram_overall_gib": max(
@@ -1852,6 +2075,7 @@ def _run_full_cycle_locked(
         "incremental_writeback_stats": da_rec["incremental_writeback_stats"],
         "radar_window_dir": str(obs_win_dir),
         "surface_stations": da_rec.get("surface_stations"),
+        "notes": da_rec.get("notes") or [],
         "aircraft_profiles": da_rec.get("aircraft_profiles"),
         "out_an_nc": da_rec["out_an_nc"],
         "forecast_dir": str(fc_dir) if not skip_forecast else None,
@@ -1944,3 +2168,6 @@ if __name__ == "__main__":
     except (RefusedInputError, MissingDataError, InsufficientVramError) as exc:
         print(f"REFUSED (rc={exc.exit_code}): {exc}", file=sys.stderr, flush=True)
         sys.exit(exc.exit_code)
+    except FloatingPointError as exc:
+        print(f"UNSTABLE (rc={EXIT_WINDOW_UNSTABLE}): {exc}", file=sys.stderr, flush=True)
+        sys.exit(EXIT_WINDOW_UNSTABLE)

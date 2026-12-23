@@ -66,3 +66,51 @@ def test_a_missing_decoder_is_said_in_one_line(tmp_path, capsys, monkeypatch):
     assert obs.try_build_hrrr_wind_bg(_Session(200), tmp_path, T0, *BOX) is None
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and "no eccodes here" in err and "own volume" in err
+
+
+def _lambert_xy(lat, lon, lov=-97.5, lat0=38.5):
+    """Lambert conformal, tangent at 38.5 N, on a sphere of radius 1: HRRR's grid."""
+    n = np.sin(np.radians(lat0))
+    f = np.cos(np.radians(lat0)) * np.tan(np.pi / 4 + np.radians(lat0) / 2) ** n / n
+    r = f / np.tan(np.pi / 4 + np.radians(lat) / 2) ** n
+    a = n * np.radians(lon - lov)
+    return r * np.sin(a), -r * np.cos(a)
+
+
+def test_the_hrrr_wind_is_turned_to_true_north(tmp_path, monkeypatch):
+    """HRRR holds the wind along its own grid. 19 Dec 2026, 18:42Z, Norfolk's radar: 819 of 4,563 superobs unfolded to a
+    wrong fold (median 23.4 m/s off) against the unturned wind, and the mean departure went from -0.56 to -4.06 m/s."""
+    import sys
+    import types
+
+    lat, lon = np.meshgrid(np.arange(33.0, 40.0, 0.25), np.arange(-80.0, -72.0, 0.25), indexing="ij")
+    ue, ve = np.full(lat.shape, 30.0), np.full(lat.shape, 25.0)                 # the true wind
+    h = 1e-4
+    x0, y0 = _lambert_xy(lat, lon)
+    xe, ye = _lambert_xy(lat, lon + h)
+    xn, yn = _lambert_xy(lat + h, lon)
+    east, north = (np.hypot(xe - x0, ye - y0), np.hypot(xn - x0, yn - y0))
+    ug = ue * (xe - x0) / east + ve * (xn - x0) / north                         # along the grid's own axes
+    vg = ue * (ye - y0) / east + ve * (yn - y0) / north
+    fields = {"U": ug, "V": vg}
+    keys = dict(uvRelativeToGrid=1, gridType="lambert", LoVInDegrees=262.5, Latin1InDegrees=38.5, Latin2InDegrees=38.5,
+                Ni=lat.shape[1], Nj=lat.shape[0])
+    fake = types.SimpleNamespace(
+        codes_new_from_message=lambda b: b.decode(), codes_get=lambda m, k: keys[k], codes_release=lambda m: None,
+        codes_get_values=lambda m: fields[m[0]].ravel().copy(),
+        codes_get_array=lambda m, k: (lat if k == "latitudes" else lon + 360.0).ravel(),
+    )
+    monkeypatch.setitem(sys.modules, "eccodes", fake)
+    rows = [(v, mb) for mb in obs.HRRR_WIND_LEVELS_MB for v in ("UGRD", "VGRD")]
+    idx = "\n".join(f"{i + 1}:{i}:d:{v}:{mb} mb:anl:" for i, (v, mb) in enumerate(rows))
+
+    class Session:
+        def get(self, url, headers=None, **_):
+            at = 0 if headers is None else int(headers["Range"][6:].split("-")[0])
+            return types.SimpleNamespace(status_code=200, text=idx, content=rows[at][0].encode())
+
+    path = obs.try_build_hrrr_wind_bg(Session(), tmp_path, T0, 35.0, 38.0, -78.0, -74.0)
+    got = np.load(path)
+    # nearest HRRR point on a 0.1 degree grid: the turn between neighbours stays under 0.1 degree here
+    np.testing.assert_allclose(got["u"], 30.0, atol=0.1)
+    np.testing.assert_allclose(got["v"], 25.0, atol=0.1)

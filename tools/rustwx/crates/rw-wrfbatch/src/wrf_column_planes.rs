@@ -31,27 +31,27 @@ use crate::wrf_process::{WrfHourFields, WrfProcessOptions, WrfProductGroup, push
 const G: f64 = 9.81;
 /// Kelvin at 0 C.
 const T_FREEZE_K: f64 = 273.15;
-/// Mass absorption coefficients for the simulated infrared brightness
-/// temperature, in m2 per GRAM of condensate, applied to a mixing ratio
-/// in g kg-1 and a layer mass in kg m-2: cloud liquid and cloud ice, as
-/// `wrfcttcalc` states them (`ABSCOEF` and `ABSCOEFI` in WRF-Python's
-/// `wrf_constants.f90`).  Applied to a ratio in kg kg-1 they give an
-/// optical depth a thousand times too small, and thin cirrus drew the
-/// ground's temperature.
-const IR_ABSORPTION_LIQUID_M2_PER_G: f64 = 0.145;
-const IR_ABSORPTION_ICE_M2_PER_G: f64 = 0.272;
-/// Grams per kilogram, to put a stored kg kg-1 ratio in the units the
-/// coefficients above are per.
-const GRAMS_PER_KILOGRAM: f64 = 1000.0;
-/// The optical depth, integrated from the model top, at which the column
-/// is opaque and its temperature there is the brightness temperature.
-const IR_OPAQUE_OPTICAL_DEPTH: f64 = 1.0;
-/// `wrfcttcalc`'s surface-pressure extrapolation: the dry-air gas
-/// constant (J kg-1 K-1), the US standard atmosphere lapse rate (K m-1)
-/// and the ratio of the gas constants of dry air and water vapour.
-const IR_RD: f64 = 287.0;
-const IR_STANDARD_LAPSE_RATE_K_PER_M: f64 = 0.0065;
-const IR_EPS: f64 = 0.622;
+/// Window (10.3 um) absorption, m2 per GRAM of condensate: cloud water, cloud ice, snow, graupel and rain.  Water is
+/// `wrfcttcalc`'s and the GRIB2 file's; ice and snow were set against GOES-16 band 13 over the derecho of 15 July 2024
+/// (four hours, 420 x 340 cells at 3 km), inside the range large crystals give (about 1.5 over ice density times
+/// effective diameter).
+const IR_LIQUID_M2_PER_G: f64 = 0.145;
+const IR_ICE_M2_PER_G: f64 = 0.10;
+const IR_SNOW_M2_PER_G: f64 = 0.05;
+const IR_GRAUPEL_M2_PER_G: f64 = 0.02;
+const IR_RAIN_M2_PER_G: f64 = 0.01;
+/// The water vapour continuum at 968 cm-1 (Roberts, Selby and Biberman, Appl. Opt. 15 (1976) 2085): m2 kg-1 per
+/// atmosphere of vapour pressure at 296 K, and its exponential temperature constant, K.
+const IR_CONTINUUM_M2_PER_KG_ATM: f64 = 0.697;
+const IR_CONTINUUM_K: f64 = 1800.0;
+/// Radiation constants for one wavelength: hc / (k lambda), K, at 10.33 um.
+const IR_PLANCK_K: f64 = 1.438_776_9e-2 / 10.33e-6;
+/// Land and water emit about this share of a black body's radiance in the window.
+const IR_SURFACE_EMISSIVITY: f64 = 0.98;
+/// A geostationary satellite's distance from the earth's centre, earth radii, and the least cosine of its viewing
+/// angle this map uses, so a polar domain still draws.
+const IR_SATELLITE_RADII: f64 = 6.6107;
+const IR_LEAST_VIEW_COSINE: f64 = 0.35;
 
 /// One catalog row this module writes: the store name a product resolves,
 /// the filter key `--only` and `--skip` match beside it, and the row's
@@ -500,115 +500,119 @@ pub(crate) fn supercooled_water_path(
     out
 }
 
-/// A simulated infrared brightness temperature, K: the cloud-top
-/// temperature of `wrfcttcalc` (WRF-Python's `fortran/wrf_fctt.f90`, the
-/// NCL `wrf_ctt` routine, both carried over from RIP), computed the way
-/// that routine computes it:
+/// What the infrared picture reads, `[nz, cells]` bottom to top, mixing ratios in kg kg-1.  An absent species is
+/// `None` and counts as none.
+pub(crate) struct InfraredInputs<'a> {
+    pub nz: usize,
+    pub cells: usize,
+    pub pressure_pa: &'a [f64],
+    pub temperature_k: &'a [f64],
+    pub water_vapour: &'a [f64],
+    pub cloud_water: &'a [f64],
+    pub cloud_ice: Option<&'a [f64]>,
+    pub snow: Option<&'a [f64]>,
+    /// Graupel and hail, whichever the file carries.
+    pub graupel: Vec<&'a [f64]>,
+    pub rain: Option<&'a [f64]>,
+    /// The boundary-layer scheme's own cloud: the water inside it, and the share of the cell it covers.
+    pub subgrid: Option<(&'a [f64], &'a [f64])>,
+    pub surface_pa: Option<&'a [f64]>,
+    pub model_top_pa: f64,
+    /// Ground or sea skin temperature, K; the lowest level's air where the file has none.
+    pub skin_k: Option<&'a [f64]>,
+    pub latitude_deg: &'a [f32],
+}
+
+/// Radiance and temperature in the window channel, in units of the leading Planck constant.
+fn window_radiance(temperature_k: f64) -> f64 {
+    1.0 / ((IR_PLANCK_K / temperature_k).exp() - 1.0)
+}
+
+fn window_temperature(radiance: f64) -> f64 {
+    IR_PLANCK_K / (1.0 / radiance + 1.0).ln()
+}
+
+/// The infrared window brightness temperature a geostationary satellite on the domain's meridian would read, K.
 ///
-/// * Each mass level's layer is bounded by the full levels halfway in
-///   pressure to its neighbours.  The lowest layer reaches down to a
-///   surface pressure extrapolated from the lowest level along the US
-///   standard atmosphere lapse rate at that level's virtual temperature.
-/// * A layer's optical depth is `(0.145 qc + 0.272 qi) dp / g`: the
-///   coefficients in m2 g-1, the mixing ratios in g kg-1, `dp` the
-///   layer's thickness in total pressure, Pa.  It is summed from the top
-///   down, starting one level below the model top, because the
-///   reference's loop does not integrate the top level.
-/// * A file without cloud ice counts cloud water colder than 0 C at the
-///   ice coefficient, the reference's split for a warm-rain scheme.
-/// * Where the sum reaches one, the pressure there is interpolated
-///   linearly in depth across the crossing layer and kept inside the
-///   model's own pressure range, and the brightness temperature is the
-///   temperature at that pressure, interpolated linearly in pressure
-///   between the two mass levels that bracket it.
-/// * A column that never reaches one takes the lowest level's pressure,
-///   so it reads the lowest model level's temperature: the reference's
-///   default fill, which its documentation calls the surface temperature.
+/// Every layer absorbs by its cloud water, ice, snow, graupel, rain and vapour, lets the rest through and emits at its
+/// own temperature; the ground emits below them all.  Thin cloud therefore cools the picture in part and thick cloud
+/// hides what is under it.  The boundary-layer scheme's own cloud counts where the grid's is absent, as the radiation
+/// scheme counts it (water above 269 K, ice below 254 K, a mix between), its layers overlapping as much as they can.
 ///
-/// One divergence, with no effect on any value: the surface pressure is
-/// extrapolated over the height of the lowest level above the terrain,
-/// as RIP defines it.  `wrfcttcalc` reads `ght(i,j,nz)` there, which on
-/// WRF-Python's bottom-up arrays is the model top (RIP's arrays run top
-/// down), and extrapolates to several times the real surface pressure.
-/// The value cannot tell the two apart: in the lowest layer the crossing
-/// pressure is the layer's top plus `(1 - depth above) g / extinction`
-/// whatever surface bounds the layer, and the result is clamped to the
-/// lowest level's pressure, which is also what a column that does not
-/// cross reads.  The test module's transcription keeps the reference's
-/// reading, and the two agree on a column whose only condensate is in
-/// that layer.
-///
-/// Inputs are `[nz, cells]` bottom to top with mixing ratios in kg kg-1;
-/// `terrain_m` is `[cells]`.  With fewer than two levels there is no
-/// layer to integrate, and every cell is NaN, where the reference writes
-/// its missing value.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn simulated_infrared_brightness_temperature(
-    cloud_water: &[f64],
-    cloud_ice: Option<&[f64]>,
-    water_vapour: &[f64],
-    pressure_pa: &[f64],
-    temperature_k: &[f64],
-    height_msl_m: &[f64],
-    terrain_m: &[f64],
-    nz: usize,
-    cells: usize,
-) -> Vec<f32> {
+/// WHAT BREAKAGE THIS PREVENTS (20 Dec 2026): the map took the temperature where cloud water and ice reached one
+/// optical depth, and the ground's anywhere else.  It left out snow, graupel and the boundary-layer cloud, so a solid
+/// overcast drew as clear sky and an anvil drew at half its size.
+pub(crate) fn simulated_infrared_brightness_temperature(inputs: &InfraredInputs<'_>) -> Vec<f32> {
+    let (nz, cells) = (inputs.nz, inputs.cells);
     let mut out = vec![f32::NAN; cells];
     if nz < 2 {
         return out;
     }
-    out.par_iter_mut().enumerate().for_each(|(cell, slot)| {
-        let at = |field: &[f64], k: usize| field[k * cells + cell];
-        let pressure = |k: usize| at(pressure_pa, k);
-        let temperature = |k: usize| at(temperature_k, k);
-
-        let vapour = at(water_vapour, 0);
-        let virtual_k = temperature(0) * (IR_EPS + vapour) / (IR_EPS * (1.0 + vapour));
-        let height_agl_m = at(height_msl_m, 0) - terrain_m[cell];
-        let surface_pa = pressure(0)
-            * (virtual_k / (virtual_k + IR_STANDARD_LAPSE_RATE_K_PER_M * height_agl_m))
-                .powf(-G / (IR_RD * IR_STANDARD_LAPSE_RATE_K_PER_M));
-
-        let mut depth = 0.0f64;
-        let mut cloud_top_pa = pressure(0);
-        for k in (0..nz - 1).rev() {
-            let top_pa = 0.5 * (pressure(k + 1) + pressure(k));
-            let bottom_pa = if k == 0 {
-                surface_pa
-            } else {
-                0.5 * (pressure(k) + pressure(k - 1))
-            };
-            let thickness_pa = bottom_pa - top_pa;
-            let liquid_g_per_kg = GRAMS_PER_KILOGRAM * at(cloud_water, k);
-            let extinction = match cloud_ice {
-                Some(ice) => {
-                    IR_ABSORPTION_LIQUID_M2_PER_G * liquid_g_per_kg
-                        + IR_ABSORPTION_ICE_M2_PER_G * GRAMS_PER_KILOGRAM * at(ice, k)
+    out.par_iter_mut().enumerate().for_each_init(
+        || vec![(0.0f64, 0.0f64, 0.0f64, 0.0f64); nz],
+        |layers, (cell, slot)| {
+            let at = |field: &[f64], k: usize| field[k * cells + cell];
+            let species = |field: Option<&[f64]>, k: usize| field.map_or(0.0, |f| at(f, k).max(0.0));
+            let (sin, cos) = f64::from(inputs.latitude_deg[cell]).to_radians().sin_cos();
+            let (along, across) = (IR_SATELLITE_RADII * cos - 1.0, IR_SATELLITE_RADII * sin);
+            let slant = 1.0 / (along / along.hypot(across)).max(IR_LEAST_VIEW_COSINE);
+            // Per layer: transmission outside the boundary-layer cloud, that cloud's depth and cover, emission.
+            let mut cover = 0.0f64;
+            for k in 0..nz {
+                let (p, t) = (at(inputs.pressure_pa, k), at(inputs.temperature_k, k));
+                let below = match (k, inputs.surface_pa) {
+                    (0, Some(surface)) => surface[cell],
+                    (0, None) => p + 0.5 * (p - at(inputs.pressure_pa, 1)),
+                    _ => 0.5 * (p + at(inputs.pressure_pa, k - 1)),
+                };
+                let above = if k + 1 == nz { inputs.model_top_pa.min(p) } else { 0.5 * (p + at(inputs.pressure_pa, k + 1)) };
+                let mass = (below - above).max(0.0) / G * slant;
+                let vapour = at(inputs.water_vapour, k).max(0.0);
+                let (water, ice) = (at(inputs.cloud_water, k).max(0.0), species(inputs.cloud_ice, k));
+                let graupel: f64 = inputs.graupel.iter().map(|f| at(f, k).max(0.0)).sum();
+                let condensate = IR_LIQUID_M2_PER_G * water
+                    + IR_ICE_M2_PER_G * ice
+                    + IR_SNOW_M2_PER_G * species(inputs.snow, k)
+                    + IR_GRAUPEL_M2_PER_G * graupel
+                    + IR_RAIN_M2_PER_G * species(inputs.rain, k);
+                let vapour_atm = vapour * p / (0.622 + vapour) / 101_325.0;
+                let continuum = IR_CONTINUUM_M2_PER_KG_ATM * vapour_atm * (IR_CONTINUUM_K * (1.0 / t - 1.0 / 296.0)).exp() * vapour;
+                let mut part = (0.0, 0.0);
+                if let Some((cloud, share)) = inputs.subgrid {
+                    let (cloud, share) = (at(cloud, k).max(0.0), at(share, k).clamp(0.0, 1.0));
+                    if water + ice < 1.0e-6 && cloud > 0.0 && share > 0.0 {
+                        let liquid = ((t - 254.0) / 15.0).clamp(0.0, 1.0);
+                        part = (1000.0 * cloud * mass * (IR_LIQUID_M2_PER_G * liquid + IR_ICE_M2_PER_G * (1.0 - liquid)), share);
+                        cover = cover.max(share);
+                    }
                 }
-                None if temperature(k) < T_FREEZE_K => IR_ABSORPTION_ICE_M2_PER_G * liquid_g_per_kg,
-                None => IR_ABSORPTION_LIQUID_M2_PER_G * liquid_g_per_kg,
+                layers[k] = ((-(1000.0 * condensate + continuum) * mass).exp(), part.0, part.1, window_radiance(t));
+            }
+            let ground = window_radiance(inputs.skin_k.map_or(at(inputs.temperature_k, 0), |skin| skin[cell]));
+            // The radiance leaving the top of a column whose cells hold the boundary-layer cloud, or do not.
+            let leaving = |cloudy: bool| {
+                let (mut up, mut through, mut down) = (0.0f64, 1.0f64, 0.0f64);
+                for &(clear, depth, share, emission) in layers.iter().rev() {
+                    let passes = if cloudy && share > 0.0 {
+                        let within = share / cover;
+                        clear * (1.0 - within + within * (-depth).exp())
+                    } else {
+                        clear
+                    };
+                    let emitted = (1.0 - passes) * emission;
+                    up += through * emitted;
+                    through *= passes;
+                    down = down * passes + emitted;
+                }
+                up + through * (IR_SURFACE_EMISSIVITY * ground + (1.0 - IR_SURFACE_EMISSIVITY) * down)
             };
-            let depth_above = depth;
-            depth += extinction * thickness_pa / G;
-            if depth >= IR_OPAQUE_OPTICAL_DEPTH {
-                let fraction = (IR_OPAQUE_OPTICAL_DEPTH - depth_above) / (depth - depth_above);
-                cloud_top_pa = (top_pa + fraction * thickness_pa)
-                    .max(pressure(nz - 1))
-                    .min(pressure(0));
-                break;
+            let mut radiance = leaving(false);
+            if cover > 0.0 {
+                radiance = (1.0 - cover) * radiance + cover * leaving(true);
             }
-        }
-
-        for k in (0..nz - 1).rev() {
-            let (upper_pa, lower_pa) = (pressure(k + 1), pressure(k));
-            if cloud_top_pa >= upper_pa && cloud_top_pa <= lower_pa {
-                let fraction = (cloud_top_pa - upper_pa) / (lower_pa - upper_pa);
-                *slot = (temperature(k + 1) + fraction * (temperature(k) - temperature(k + 1))) as f32;
-                break;
-            }
-        }
-    });
+            *slot = window_temperature(radiance) as f32;
+        },
+    );
     out
 }
 
@@ -779,9 +783,6 @@ pub(crate) fn push_column_planes(
                     ));
                     continue;
                 };
-                // Without cloud ice the reference splits cloud water by
-                // temperature, so a warm-rain scheme still draws.
-                let cloud_ice = read_volume("QICE");
                 let pressure_pa = match file.full_pressure(timeidx) {
                     Ok(values) if values.len() == nz * cells => values,
                     _ => {
@@ -792,17 +793,38 @@ pub(crate) fn push_column_planes(
                         continue;
                     }
                 };
-                simulated_infrared_brightness_temperature(
-                    &cloud_water,
-                    cloud_ice.as_ref().map(|ice| ice.as_slice()),
-                    &water_vapour,
-                    &pressure_pa,
-                    &columns.temperature_k,
-                    &columns.height_msl_m,
-                    &columns.terrain_m,
+                let surface = |name: &'static str| {
+                    file.has_var(name)
+                        .then(|| file.read_var(name, timeidx).ok())
+                        .flatten()
+                        .filter(|values| values.len() == cells)
+                };
+                let (ice, snow, rain) = (read_volume("QICE"), read_volume("QSNOW"), read_volume("QRAIN"));
+                let graupel: Vec<_> = ["QGRAUP", "QHAIL"].iter().filter_map(|name| read_volume(name)).collect();
+                let (subgrid_cloud, subgrid_cover) = (read_volume("QC_BL"), read_volume("CLDFRA_BL"));
+                let (surface_pa, skin_k) = (surface("PSFC"), surface("TSK"));
+                let model_top_pa = if file.has_var("P_TOP") {
+                    file.read_var("P_TOP", timeidx).ok().and_then(|v| v.first().copied())
+                } else {
+                    None
+                };
+                simulated_infrared_brightness_temperature(&InfraredInputs {
                     nz,
                     cells,
-                )
+                    pressure_pa: &pressure_pa,
+                    temperature_k: &columns.temperature_k,
+                    water_vapour: &water_vapour,
+                    cloud_water: &cloud_water,
+                    cloud_ice: ice.as_ref().map(|q| q.as_slice()),
+                    snow: snow.as_ref().map(|q| q.as_slice()),
+                    graupel: graupel.iter().map(|q| q.as_slice()).collect(),
+                    rain: rain.as_ref().map(|q| q.as_slice()),
+                    subgrid: subgrid_cloud.as_ref().zip(subgrid_cover.as_ref()).map(|(q, c)| (q.as_slice(), c.as_slice())),
+                    surface_pa: surface_pa.as_deref(),
+                    model_top_pa: model_top_pa.unwrap_or(0.0),
+                    skin_k: skin_k.as_deref(),
+                    latitude_deg: &grid.lat_deg,
+                })
             }
         };
         progress(format!("Computing {}", plane.store_name));
@@ -916,342 +938,102 @@ mod tests {
         assert!((from_levels[1] - 80_500.0 * 0.03 / G).abs() < 1e-6);
     }
 
-    /// `wrfcttcalc` from WRF-Python's `fortran/wrf_fctt.f90` (develop at
-    /// 44bbe878, read 2026-09-29), transcribed line for line for one
-    /// column, with its constants from `wrf_constants.f90`.  Fortran's
-    /// 1-based `k` is kept; the arrays run bottom to top, as WRF-Python
-    /// passes them; pressure is in hPa and the mixing ratios in g kg-1,
-    /// as `get_ctt` converts them before the call; `ght(i,j,nz)` is read
-    /// where the reference reads it; the fill and the threshold are the
-    /// defaults (`fill_nocloud = 0`, `opt_thresh = 1`).  Degrees C, or
-    /// `None` where the reference writes its missing value or nothing.
-    #[allow(clippy::too_many_arguments)]
-    fn reference_wrfcttcalc(
-        prs_hpa: &[f64],
-        tk_k: &[f64],
-        qci_g_per_kg: &[f64],
-        qcw_g_per_kg: &[f64],
-        qvp_g_per_kg: &[f64],
-        ght_m: &[f64],
-        ter: f64,
-        haveqci: bool,
-    ) -> Option<f64> {
-        const EPS: f64 = 0.622;
-        const USSALR: f64 = 0.0065;
-        const RD: f64 = 287.0;
-        const G: f64 = 9.81;
-        const ABSCOEFI: f64 = 0.272;
-        const ABSCOEF: f64 = 0.145;
-        const CELKEL: f64 = 273.15;
-        let opt_thresh = 1.0;
-        let nz = prs_hpa.len();
-        let prs = |k: usize| prs_hpa[k - 1];
-        let tk = |k: usize| tk_k[k - 1];
-        let qci = |k: usize| qci_g_per_kg[k - 1];
-        let qcw = |k: usize| qcw_g_per_kg[k - 1];
-        let qvp = |k: usize| qvp_g_per_kg[k - 1];
-        let ght = |k: usize| ght_m[k - 1];
-        let mut pf = vec![0.0f64; nz + 1];
-
-        let ratmix = 0.001 * qvp(1);
-        let arg1 = EPS + ratmix;
-        let arg2 = EPS * (1.0 + ratmix);
-        let vt = tk(1) * arg1 / arg2;
-        let agl_hgt = ght(nz) - ter;
-        let arg1 = -G / (RD * USSALR);
-        pf[nz] = prs(1) * (vt / (vt + USSALR * agl_hgt)).powf(arg1);
-
-        for k in 1..=nz - 1 {
-            let ripk = nz - k + 1;
-            pf[k] = 0.5 * (prs(ripk) + prs(ripk - 1));
-        }
-
-        let mut opdepthd = 0.0f64;
-        let mut prsctt = -1.0f64;
-        for k in 2..=nz {
-            let opdepthu = opdepthd;
-            let ripk = nz - k + 1;
-            let dp = if k != 1 {
-                100.0 * (pf[k] - pf[k - 1])
-            } else {
-                200.0 * (pf[1] - prs(nz))
-            };
-            if !haveqci {
-                if tk(ripk) < CELKEL {
-                    opdepthd = opdepthu + ABSCOEFI * qcw(ripk) * dp / G;
-                } else {
-                    opdepthd = opdepthu + ABSCOEF * qcw(ripk) * dp / G;
-                }
-            } else {
-                opdepthd += (ABSCOEF * qcw(ripk) + ABSCOEFI * qci(ripk)) * dp / G;
-            }
-            if opdepthd < opt_thresh && k < nz {
-                continue;
-            } else if opdepthd < opt_thresh && k == nz {
-                prsctt = prs(1);
-                break;
-            } else {
-                let fac = (1.0 - opdepthu) / (opdepthd - opdepthu);
-                prsctt = pf[k - 1] + fac * (pf[k] - pf[k - 1]);
-                prsctt = prs(1).min(prs(nz).max(prsctt));
-                break;
-            }
-        }
-
-        if prsctt > -1.0 {
-            for k in 2..=nz {
-                let ripk = nz - k + 1;
-                let p1 = prs(ripk + 1);
-                let p2 = prs(ripk);
-                if prsctt >= p1 && prsctt <= p2 {
-                    let fac = (prsctt - p1) / (p2 - p1);
-                    let arg1 = fac * (tk(ripk) - tk(ripk + 1)) - CELKEL;
-                    return Some(tk(ripk + 1) + arg1);
-                }
-            }
-            None
-        } else {
-            None
-        }
-    }
-
-    /// A stand-in sounding, bottom to top: pressure (hPa), temperature
-    /// (K), height above sea level (m) and water vapour (kg kg-1), over
-    /// terrain at [`STAND_IN_TERRAIN_M`].
-    const STAND_IN_PRESSURE_HPA: [f64; 12] =
+    /// A summer sounding, bottom to top: hPa, K and kg kg-1.
+    const IR_PRESSURE_HPA: [f64; 12] =
         [1000.0, 975.0, 925.0, 850.0, 750.0, 650.0, 550.0, 450.0, 350.0, 275.0, 200.0, 150.0];
-    const STAND_IN_TEMPERATURE_K: [f64; 12] =
+    const IR_TEMPERATURE_K: [f64; 12] =
         [293.0, 291.5, 288.0, 283.0, 276.0, 268.0, 259.0, 248.0, 234.0, 224.0, 217.0, 215.0];
-    const STAND_IN_HEIGHT_MSL_M: [f64; 12] = [
-        190.0, 400.0, 830.0, 1500.0, 2500.0, 3600.0, 4900.0, 6400.0, 8200.0, 9900.0, 12000.0, 13700.0,
-    ];
-    const STAND_IN_VAPOUR: [f64; 12] = [
-        0.012, 0.011, 0.009, 0.007, 0.005, 0.003, 0.0015, 0.0006, 0.0002, 5.0e-5, 2.0e-5, 1.0e-5,
-    ];
-    const STAND_IN_TERRAIN_M: f64 = 150.0;
+    const IR_VAPOUR: [f64; 12] =
+        [0.012, 0.011, 0.009, 0.007, 0.005, 0.003, 0.0015, 0.0006, 0.0002, 5.0e-5, 2.0e-5, 1.0e-5];
 
-    /// One stand-in column's condensate, kg kg-1, on the levels named.
-    struct StandIn {
-        what: &'static str,
-        cloud_water: &'static [(usize, f64)],
-        cloud_ice: &'static [(usize, f64)],
+    /// The picture over that sounding at 42 N with 295 K ground, each species given as `(level, kg kg-1)`.
+    #[derive(Default)]
+    struct Sky {
+        water: Vec<(usize, f64)>,
+        ice: Vec<(usize, f64)>,
+        snow: Vec<(usize, f64)>,
+        subgrid: Vec<(usize, f64, f64)>,
     }
 
-    const STAND_INS: &[StandIn] = &[
-        StandIn {
-            what: "clear",
-            cloud_water: &[],
-            cloud_ice: &[],
-        },
-        StandIn {
-            what: "thin cirrus, 0.01 g kg-1 of ice at 350 and 275 hPa",
-            cloud_water: &[],
-            cloud_ice: &[(8, 1.0e-5), (9, 1.0e-5)],
-        },
-        StandIn {
-            what: "stratocumulus, 0.3 g kg-1 of water at 925 and 850 hPa",
-            cloud_water: &[(2, 3.0e-4), (3, 3.0e-4)],
-            cloud_ice: &[],
-        },
-        StandIn {
-            what: "a deep storm under an anvil",
-            cloud_water: &[(3, 1.0e-3), (4, 1.0e-3), (5, 1.0e-3), (6, 5.0e-4), (7, 2.0e-4)],
-            cloud_ice: &[(7, 1.0e-4), (8, 1.0e-4), (9, 1.0e-4), (10, 1.0e-4)],
-        },
-        StandIn {
-            what: "fog on the lowest level only, opaque inside its own layer",
-            cloud_water: &[(0, 2.0e-4)],
-            cloud_ice: &[],
-        },
-        StandIn {
-            what: "haze on the lowest level only, too thin for its own layer",
-            cloud_water: &[(0, 5.0e-6)],
-            cloud_ice: &[],
-        },
-        StandIn {
-            what: "ice on the top level only, which the reference does not integrate",
-            cloud_water: &[],
-            cloud_ice: &[(11, 1.0e-3)],
-        },
-        StandIn {
-            what: "supercooled water at 550 hPa",
-            cloud_water: &[(6, 2.0e-5)],
-            cloud_ice: &[],
-        },
-    ];
-
-    /// Every stand-in as one `[nz, cells]` field set, a cell per column,
-    /// each column's temperatures offset by a tenth of a kelvin per cell so
-    /// a column read from its neighbour shows.
-    struct StandInFields {
-        nz: usize,
-        cells: usize,
-        pressure_pa: Vec<f64>,
-        temperature_k: Vec<f64>,
-        height_msl_m: Vec<f64>,
-        vapour: Vec<f64>,
-        cloud_water: Vec<f64>,
-        cloud_ice: Vec<f64>,
-        terrain_m: Vec<f64>,
-    }
-
-    fn stand_in_fields() -> StandInFields {
-        let nz = STAND_IN_PRESSURE_HPA.len();
-        let cells = STAND_INS.len();
-        let mut fields = StandInFields {
-            nz,
-            cells,
-            pressure_pa: vec![0.0; nz * cells],
-            temperature_k: vec![0.0; nz * cells],
-            height_msl_m: vec![0.0; nz * cells],
-            vapour: vec![0.0; nz * cells],
-            cloud_water: vec![0.0; nz * cells],
-            cloud_ice: vec![0.0; nz * cells],
-            terrain_m: vec![STAND_IN_TERRAIN_M; cells],
+    fn picture(sky: &Sky) -> f64 {
+        let nz = IR_PRESSURE_HPA.len();
+        let fill = |rows: &[(usize, f64)]| {
+            let mut out = vec![0.0; nz];
+            rows.iter().for_each(|&(k, q)| out[k] = q);
+            out
         };
-        for (cell, stand_in) in STAND_INS.iter().enumerate() {
-            for k in 0..nz {
-                let index = k * cells + cell;
-                fields.pressure_pa[index] = STAND_IN_PRESSURE_HPA[k] * 100.0;
-                fields.temperature_k[index] = STAND_IN_TEMPERATURE_K[k] + 0.1 * cell as f64;
-                fields.height_msl_m[index] = STAND_IN_HEIGHT_MSL_M[k];
-                fields.vapour[index] = STAND_IN_VAPOUR[k];
-            }
-            for &(k, q) in stand_in.cloud_water {
-                fields.cloud_water[k * cells + cell] = q;
-            }
-            for &(k, q) in stand_in.cloud_ice {
-                fields.cloud_ice[k * cells + cell] = q;
-            }
-        }
-        fields
-    }
-
-    /// The reference's answer for one cell of `fields`, K.
-    fn reference_kelvin(fields: &StandInFields, cell: usize, haveqci: bool) -> f64 {
-        let level = |field: &[f64], scale: f64| -> Vec<f64> {
-            (0..fields.nz)
-                .map(|k| field[k * fields.cells + cell] * scale)
-                .collect()
-        };
-        let celsius = reference_wrfcttcalc(
-            &level(&fields.pressure_pa, 0.01),
-            &level(&fields.temperature_k, 1.0),
-            &level(&fields.cloud_ice, 1000.0),
-            &level(&fields.cloud_water, 1000.0),
-            &level(&fields.vapour, 1000.0),
-            &level(&fields.height_msl_m, 1.0),
-            fields.terrain_m[cell],
-            haveqci,
+        let pressure: Vec<f64> = IR_PRESSURE_HPA.iter().map(|p| p * 100.0).collect();
+        let (water, ice, snow) = (fill(&sky.water), fill(&sky.ice), fill(&sky.snow));
+        let cloud = fill(&sky.subgrid.iter().map(|&(k, q, _)| (k, q)).collect::<Vec<_>>());
+        let share = fill(&sky.subgrid.iter().map(|&(k, _, c)| (k, c)).collect::<Vec<_>>());
+        f64::from(
+            simulated_infrared_brightness_temperature(&InfraredInputs {
+                nz,
+                cells: 1,
+                pressure_pa: &pressure,
+                temperature_k: &IR_TEMPERATURE_K,
+                water_vapour: &IR_VAPOUR,
+                cloud_water: &water,
+                cloud_ice: Some(&ice),
+                snow: Some(&snow),
+                graupel: Vec::new(),
+                rain: None,
+                subgrid: Some((&cloud, &share)),
+                surface_pa: Some(&[101_000.0]),
+                model_top_pa: 5_000.0,
+                skin_k: Some(&[295.0]),
+                latitude_deg: &[42.0],
+            })[0],
         )
-        .expect("the reference brackets every stand-in's cloud top");
-        celsius + T_FREEZE_K
     }
 
+    /// Clear ground reads a little under its own temperature; a snow overcast reads its top, where the map drew the
+    /// ground (finding 439: 99.8 % of a France case's thick high cloud); a thin veil reads between the two (225).
     #[test]
-    fn the_brightness_temperature_is_the_reference_cloud_top_temperature_on_stand_in_columns() {
-        let fields = stand_in_fields();
-        let ours = simulated_infrared_brightness_temperature(
-            &fields.cloud_water,
-            Some(fields.cloud_ice.as_slice()),
-            &fields.vapour,
-            &fields.pressure_pa,
-            &fields.temperature_k,
-            &fields.height_msl_m,
-            &fields.terrain_m,
-            fields.nz,
-            fields.cells,
-        );
-        for (cell, stand_in) in STAND_INS.iter().enumerate() {
-            let expected = reference_kelvin(&fields, cell, true);
-            let got = f64::from(ours[cell]);
-            assert!(
-                (got - expected).abs() < 1.0e-4,
-                "{}: {got} K, the reference {expected} K",
-                stand_in.what
-            );
-        }
-
-        // The units: 0.01 g kg-1 of ice over a 75 hPa layer is an optical
-        // depth of 0.272 * 0.01 * 7500 / 9.81 = 2.1, so thin cirrus is
-        // opaque and reads its own temperature, about 224 K.  Taken per
-        // kilogram, the same ice is 0.002 deep and the column read the
-        // lowest level, 293 K.
-        let cirrus = f64::from(ours[1]);
-        assert!((220.0..228.0).contains(&cirrus), "thin cirrus reads {cirrus} K");
-        // A clear column, and a column whose only condensate is too thin
-        // or on the top level, reads the lowest model level.
-        for cell in [0, 5, 6] {
-            let lowest = fields.temperature_k[cell];
-            assert!(
-                (f64::from(ours[cell]) - lowest).abs() < 1.0e-4,
-                "{}: {} K, the lowest level {lowest} K",
-                STAND_INS[cell].what,
-                ours[cell]
-            );
-        }
+    fn the_satellite_picture_sees_snow_and_thin_cloud() {
+        let clear = picture(&Sky::default());
+        assert!((286.0..294.5).contains(&clear), "clear sky reads {clear} K");
+        let overcast = picture(&Sky { snow: vec![(7, 3.0e-4), (8, 3.0e-4), (9, 2.0e-4)], ..Sky::default() });
+        assert!(overcast < 240.0, "a snow overcast topping at 224 K reads {overcast} K");
+        let veil = picture(&Sky { ice: vec![(9, 6.0e-6)], ..Sky::default() });
+        assert!(veil < clear - 5.0 && veil > overcast + 15.0, "a thin veil reads {veil} K");
+        let thicker = picture(&Sky { ice: vec![(9, 2.0e-5)], ..Sky::default() });
+        assert!(thicker < veil - 5.0, "more ice is colder: {thicker} K under {veil} K");
+        let low = picture(&Sky { water: vec![(3, 3.0e-4)], ..Sky::default() });
+        assert!((low - 283.0).abs() < 2.0, "stratocumulus at 283 K reads {low} K");
     }
 
+    /// The boundary-layer scheme's cloud covers the share of the cell it says, once, however many layers hold it.
     #[test]
-    fn a_file_without_cloud_ice_counts_supercooled_water_at_the_ice_coefficient() {
-        let fields = stand_in_fields();
-        let without_ice = simulated_infrared_brightness_temperature(
-            &fields.cloud_water,
-            None,
-            &fields.vapour,
-            &fields.pressure_pa,
-            &fields.temperature_k,
-            &fields.height_msl_m,
-            &fields.terrain_m,
-            fields.nz,
-            fields.cells,
-        );
-        let with_ice = simulated_infrared_brightness_temperature(
-            &fields.cloud_water,
-            Some(fields.cloud_ice.as_slice()),
-            &fields.vapour,
-            &fields.pressure_pa,
-            &fields.temperature_k,
-            &fields.height_msl_m,
-            &fields.terrain_m,
-            fields.nz,
-            fields.cells,
-        );
-        for (cell, stand_in) in STAND_INS.iter().enumerate() {
-            let expected = reference_kelvin(&fields, cell, false);
-            let got = f64::from(without_ice[cell]);
-            assert!(
-                (got - expected).abs() < 1.0e-4,
-                "{} without cloud ice: {got} K, the reference {expected} K",
-                stand_in.what
-            );
-        }
-        // The supercooled layer is deeper at the ice coefficient, so its
-        // top reads colder than it does in a file whose ice field says it
-        // is water.
-        let supercooled = STAND_INS.len() - 1;
-        assert!(
-            without_ice[supercooled] + 0.5 < with_ice[supercooled],
-            "{} K without cloud ice, {} K with it",
-            without_ice[supercooled],
-            with_ice[supercooled]
-        );
+    fn the_satellite_picture_sees_the_boundary_layer_cloud() {
+        let clear = picture(&Sky::default());
+        let full = picture(&Sky { subgrid: vec![(4, 3.0e-4, 1.0)], ..Sky::default() });
+        assert!((full - 276.0).abs() < 2.0, "a full deck at 276 K reads {full} K");
+        let half = picture(&Sky { subgrid: vec![(4, 3.0e-4, 0.5)], ..Sky::default() });
+        assert!(half > full + 3.0 && half < clear - 3.0, "half a deck reads {half} K");
+        let two = picture(&Sky { subgrid: vec![(3, 3.0e-4, 0.5), (4, 3.0e-4, 0.5)], ..Sky::default() });
+        assert!((two - half).abs() < 1.0, "a second layer under the same half reads {two} K, not {half} K");
     }
 
     #[test]
     fn a_column_with_one_level_has_no_layer_and_is_nan() {
-        let one = column(&[1.0e-3]);
-        let out = simulated_infrared_brightness_temperature(
-            &one,
-            Some(one.as_slice()),
-            &column(&[0.01]),
-            &column(&[100_000.0]),
-            &column(&[290.0]),
-            &column(&[200.0]),
-            &[150.0],
-            1,
-            1,
-        );
+        let out = simulated_infrared_brightness_temperature(&InfraredInputs {
+            nz: 1,
+            cells: 1,
+            pressure_pa: &[100_000.0],
+            temperature_k: &[290.0],
+            water_vapour: &[0.01],
+            cloud_water: &[1.0e-3],
+            cloud_ice: None,
+            snow: None,
+            graupel: Vec::new(),
+            rain: None,
+            subgrid: None,
+            surface_pa: None,
+            model_top_pa: 5_000.0,
+            skin_k: None,
+            latitude_deg: &[42.0],
+        });
         assert!(out[0].is_nan(), "{}", out[0]);
     }
 

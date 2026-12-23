@@ -345,3 +345,29 @@ def test_real_packs_agree(monkeypatch):
         reference, rust = both(monkeypatch, lambda: superob_volume(
             volume, grid, params=params, clear_air_from_censor=True))
         assert_contribution(reference, rust)
+
+
+def test_a_cut_below_the_horizon_agrees_and_points_up(monkeypatch):
+    """The upward part of the beam at a cut of -0.2 deg, both routes."""
+
+    from dataclasses import replace  # noqa: PLC0415
+
+    grid = _grid()
+    volume = _volume(grid, j=40, i=45)
+    low = replace(volume.sweeps[1], elevation_angle_deg=-0.2,
+                  elevation_deg=np.full_like(
+                      volume.sweeps[1].elevation_deg, -0.2))
+    volume = replace(volume, sweeps=(low,),
+                     site=replace(volume.site, alt_m=2400.0))
+    params = PARAMS["masking"]()
+    reference, rust = both(monkeypatch, lambda: merge_contributions(
+        [superob_volume(volume, grid, params=params)], grid, params=params))
+    assert_observations(reference, rust)
+    seen = rust.vr_count > 0
+    j, i = np.indices(rust.vr_count.shape)[-2:]
+    distance = np.hypot(j - 40, i - 45) * grid.dx_m
+    far = seen & (distance > 60.0e3)
+    assert int(far.sum()) > 100
+    # -0.2 deg plus the angle at the centre of the 4/3 earth.
+    expected = np.sin(np.radians(-0.2) + distance[far] / (4.0 / 3.0 * 6.371e6))
+    np.testing.assert_allclose(rust.vr_beam_up[far], expected, atol=4e-4)

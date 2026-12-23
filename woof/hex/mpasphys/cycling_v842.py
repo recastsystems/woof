@@ -160,6 +160,24 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def analysed_numbers(path):
+    """The particle numbers and graupel volume an analysis file says it brings with its masses (the global attribute
+    ``analysed_numbers``, which both WOOF-RDA engines write); none for a JEDI analysis.
+
+    THE BREAKAGE THIS FIXES (22 Dec 2026): a restart on a WOOF-RDA analysis took its rain and graupel and kept the old
+    numbers. Graupel the analysis had added then began with none, which TEMPO reads as the densest hail, and added rain
+    began with the drops of whatever had rained there before.
+    """
+    import netCDF4
+    with netCDF4.Dataset(str(path)) as opened:
+        named = str(getattr(opened, 'analysed_numbers', '')).split()
+        missing = [name for name in named if name not in opened.variables]
+    unknown = [name for name in named if name not in contract.RRFS_EXTRA_SCALARS]
+    if unknown or missing:
+        raise ValueError(f'analysis {path} names numbers it does not hold or this engine does not carry: {unknown + missing}')
+    return tuple(named)
+
+
 def recouple_analysis(arguments, layout, inputs, *, work_dir, background=None, correct=False):
     """Replace analysed species while retaining every unanalysed LES carrier.
 
@@ -180,7 +198,8 @@ def recouple_analysis(arguments, layout, inputs, *, work_dir, background=None, c
     if not layout.configs.get('config_do_restart'):
         raise ValueError('native --da-analysis requires a native restart or moving carrier')
     mesh, grid, profiles, old_state, reference, old_saved, names = inputs
-    analysed = tuple(name for name in names if name in contract.DEFAULT_SCALAR_NAMES)
+    numbers = analysed_numbers(analysis)
+    analysed = tuple(name for name in names if name in contract.DEFAULT_SCALAR_NAMES or name in numbers)
     if not analysed or analysed[0] != 'qv':
         raise ValueError('native JEDI cycling requires the selected suite water-vapour carrier')
     state, saved, receipt = contract.recouple_da_cycling(Path(analysis),
@@ -194,7 +213,8 @@ def recouple_analysis(arguments, layout, inputs, *, work_dir, background=None, c
         # runtime_v842's loaders form the run's base state (cold_start), as atm_init_coupled_diagnostics does.
         reference_formed=True)
     # JEDI analyses the water species, not TKE/number concentrations held by
-    # the native suite. Copy those words from this member's carried state.
+    # the native suite. Copy those words from this member's carried state,
+    # except the numbers the analysis itself says it brings.
     scalars = np.array(old_state.scalars, copy=True, order='C')
     for index, name in enumerate(analysed):
         scalars[names.index(name)] = state.scalars[index]

@@ -36,7 +36,9 @@
 //!   filter and the receipt says so.
 //!
 //! **Reduction** is per model cell over every gate of every radar:
-//! `mean` is the mean of linear Z over echo gates, back to dBZ; `max` is the
+//! `mean` is the mean of linear Z, back to dBZ, over the echo gates and the
+//! below-threshold gates (which count as no reflectivity) of each radar that
+//! has echo in the cell; `max` is the
 //! largest echo dBZ.  An echo gate is a finite measured reflectivity that
 //! survived QC (there is no dBZ floor).  A cell with at least one
 //! below-threshold gate and no echo gate is "observed, no echo".
@@ -730,7 +732,9 @@ impl Domain {
                 let wrow = (k * w.nj + jl) * w.ni;
                 for il in 0..w.ni {
                     let (d, s) = (row + il, wrow + il);
-                    self.linear_sum[d] += w.linear_sum[s];
+                    let echo = w.echo_count[s];
+                    let share = echo as f64 / (echo + w.clear_count[s]).max(1) as f64;
+                    self.linear_sum[d] += w.linear_sum[s] * share;
                     self.echo_count[d] += w.echo_count[s];
                     if w.max_dbz[s] > self.max_dbz[d] {
                         self.max_dbz[d] = w.max_dbz[s];
@@ -1251,7 +1255,8 @@ usage: rw_nexrad grid-ref --grid GRID.json --volumes V1,V2,... --out PREFIX [OPT
   --volume-list FILE      one volume path per line (added to --volumes)
   --out PREFIX            output prefix: PREFIX.json is the receipt
   --out-data FILE         the float32 field (default PREFIX.ref.f32)
-  --reduce mean|max       mean of linear Z (default) or max dBZ per cell
+  --reduce mean|max       mean of linear Z over the cell's gates, those below
+                          threshold included (default), or max dBZ per cell
   --max-range-km KM       slant-range ceiling (default 250)
   --max-elevation-deg DEG drop sweeps above this elevation (default 20)
   --threads N             worker threads (default: available cores, at most 64)
@@ -1637,14 +1642,16 @@ mod tests {
         assert_eq!(census[0], 1);
         let echo: Vec<f32> = mean.iter().copied().filter(|v| *v > -90.0).collect();
         assert_eq!(echo.len(), 1);
-        assert!((echo[0] - 10.0).abs() < 1e-5, "{echo:?}");
+        // 10 dBZ and the gate below threshold beside it: half the power.
+        assert!((echo[0] as f64 - 10.0 * 5f64.log10()).abs() < 1e-5, "{echo:?}");
         assert!(max.iter().any(|v| *v == 10.0));
         // A clear gate in a cell that also holds echo does not make it clear:
         // here they are in different cells or the same one; either way the
         // census accounts every cell once.
         assert_eq!(census.iter().sum::<u64>() as usize, mean.len());
 
-        // Two echoes in one cell: mean is the mean of linear Z.
+        // Two echoes and five gates below threshold in one cell: the mean of
+        // linear Z is over the seven.
         let mut w = Window::new(1, (0, 0, 0, 0));
         w.linear_sum[0] = 10f64.powf(1.0) + 10f64.powf(3.0);
         w.echo_count[0] = 2;
@@ -1653,8 +1660,13 @@ mod tests {
         let mut d = Domain::new(1, 1, 1);
         d.add(&w);
         let (m, c) = d.reduce(Reduce::Mean);
-        assert!((m[0] as f64 - 10.0 * (505.0f64).log10()).abs() < 1e-5);
+        assert!((m[0] as f64 - 10.0 * (1010.0f64 / 7.0).log10()).abs() < 1e-5);
         assert_eq!(c, [1, 0, 0], "echo wins over clear in the same cell");
+        // A second radar that saw nothing there does not thin the first out.
+        let mut blind = Window::new(1, (0, 0, 0, 0));
+        blind.clear_count[0] = 50;
+        d.add(&blind);
+        assert_eq!(d.reduce(Reduce::Mean).0[0], m[0]);
         let (x, _) = d.reduce(Reduce::Max);
         assert_eq!(x[0], 30.0);
         let mut clear = Window::new(1, (0, 0, 0, 0));

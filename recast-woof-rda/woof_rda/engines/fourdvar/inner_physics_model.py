@@ -2480,6 +2480,9 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 for vn in dh.variables:
                     if vn in di.variables and dh[vn].shape == di[vn].shape and "Time" in dh[vn].dimensions:
                         di[vn][:] = dh[vn][:]
+                for vn in ("ng", "qngraupel", "volg", "qvolg"):
+                    if vn in di.variables and vn not in dh.variables:
+                        di[vn][:] = 0.0                      # not the older start file's: the writer fills it
 
         write_trajectory_endpoint_to_init_nc(self, ep_inc, tmp_t, Path(out_nc), valid_time_mpas)
         tmp_t.unlink(missing_ok=True)

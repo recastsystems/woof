@@ -68,8 +68,12 @@ five FP32 sensitivities stayed bitwise identical.
   upwind switch, moisture floor, tie or limiter kink the selected branch
   can differ from a two-sided difference. A missing or reversed flux
   sensitivity can move an increment to the wrong cell.
-* The two regional `4dvar` recipes use 36 steps of 25 s and observations
-  every five minutes. Since 1.2.5 both size the device memory they keep
+* The two regional `4dvar` recipes ask 36 steps of 25 s and observations
+  every five minutes. The window runs at 25 s where the engine admits that
+  on the mesh, else at the longest whole second below the limit that
+  divides five minutes (45 steps of 20 s where the smallest edge is
+  2371 m), and again at a shorter step, with one line in the log, when the
+  model leaves its valid range. Since 1.2.5 both size the device memory they keep
   from the mesh (`woof_rda.vram_need`) and send the tape to host memory
   beyond `--max-vram-gib`; before, both required 80 GiB free at entry and
   declined a device with 31.35 GiB free. Measured for a complete analysis
@@ -314,8 +318,8 @@ on that missing gradient follows from the observation count. Fast
 accepts multiple reports at the same step. Supply one entry in each
 radar list per time, using `None` for an absent field. The regional
 drivers refuse two separate slots rounded to the same step before
-either slot can overwrite the other. The 25 s recipe still uses steps
-0, 12, 24 and 36. Run `python -m pytest tests/test_window_slots.py`.
+either slot can overwrite the other. At 25 s the slots are
+steps 0, 12, 24 and 36, at 20 s steps 0, 15, 30 and 45. Run `python -m pytest tests/test_window_slots.py`.
 
 ## Two radar weights make the cost discontinuous
 

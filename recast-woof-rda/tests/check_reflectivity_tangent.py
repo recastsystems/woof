@@ -2,8 +2,8 @@
 
 Run with the path of tempo_refl_gpu.py. Compile its CUDA arithmetic for
 the host and compare the analytic gradient with derivatives propagated
-through the forward expressions. The intercept and graupel density are
-fixed background fields. This does not emulate GPU math library rounding.
+through the forward expressions. The intercept, the graupel density and the
+hail's share are fixed background fields. This does not emulate GPU math library rounding.
 """
 
 import ast
@@ -25,7 +25,8 @@ int main(){
     long double lhs=0,rhs=0,res[9]={},base=0;
     for (int c=0;c<nc;c++) for(int k=0;k<nz;k++){
         const double s=(c%511)/511.;
-        const double vars[5]={.014+.002*s,.009+.004*s,.005+.003*s,
+        // Graupel under, inside and over the band in which hail sets in.
+        const double vars[5]={.014+.002*s,.009+.004*s,(c/511)%5?.005+.003*s:.012+.045*s,
                               1.17-.017*k,(k%3==0?277:k%3==1?251:209)+2*s};
         // Cases away from switches, including both particle size limits,
         // density and mixing ratio floors and frozen snow temperature.
@@ -34,6 +35,7 @@ int main(){
         Scalar n0g=branch==1?.5:branch==2?1.e12:2.e6;
         Scalar rhog=440.;
         Scalar seed=.1+s;
+        Scalar hail=branch==0?.5:0.;
         double z0=0,t=0;
         for(int h=-1;h<9;h++){
             double e=h<0?0:std::pow(10.,-.5*h);
@@ -45,7 +47,7 @@ int main(){
                 x[i]=init(b+e*dir,dir);
             }
             tempo_refl_fwd_grad_s_f32(1,x,x+1,x+2,x+3,x+4,&n0r,&n0g,&rhog,
-                                   1,&seed,&z,a,a+1,a+2,a+3,a+4);
+                                   1,&seed,&z,a,a+1,a+2,a+3,a+4,&hail);
             if(h<0){
                 z0=value(z); t=tangent(z);
                 base+=z0*z0;
@@ -67,14 +69,14 @@ int main(){
 """
 
 
-def check(path, native):
+def check(path, native, mass_moment):
     src = next(
         ast.literal_eval(a.value)
         for a in ast.parse(path.read_text()).body
         if isinstance(a, ast.Assign)
         and getattr(a.targets[0], "id", "") == "_TEMPO_REFL_CUDA"
     )
-    src = src.split("// Diagnostic kernel")[0]
+    src = f"#define TEMPO_SNOW_MASS_MOMENT {mass_moment}\n" + src.split("// Diagnostic kernel")[0]
     if native:
         prolog = """
 #define NATIVE
@@ -124,6 +126,7 @@ double tangent(D x){return x.t;}
                 json.dumps(
                     dict(
                         shape=arr.shape,
+                        snow_mass_moment=mass_moment,
                         device="cpu",
                         dtype="float32",
                         sha256=[
@@ -143,6 +146,7 @@ double tangent(D x){return x.t;}
             json.dumps(
                 dict(
                     shape=[94592, 59],
+                    snow_mass_moment=mass_moment,
                     device="cpu",
                     dtype="float64",
                     lhs=lhs,
@@ -161,4 +165,5 @@ double tangent(D x){return x.t;}
 
 if __name__ == "__main__":
     for native in (True, False):
-        check(Path(sys.argv[1]), native)
+        for mass_moment in (1, 0):
+            check(Path(sys.argv[1]), native, mass_moment)

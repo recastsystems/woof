@@ -75,6 +75,7 @@ def reduce_cost(rank, n, ob, **kwargs):
         n0r_cnz=None,
         n0g_cnz=None,
         rhog_cnz=None,
+        hail_cnz=None,
     )
     try:
         solve(model, xf, {0: ob}, 1, comm=comm, **kwargs)

@@ -12,10 +12,14 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.10"
+python3 -m venv ~/woof-env                 # an environment of its own
+. ~/woof-env/bin/activate
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.11"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
+
+WOOF carries its own engines and pins their kernel packages, so `gpuwm` and `gpuwm-hex` go into another environment.
 
 It runs on WOOF's own hex engine (`woof.hex`, inside `recast-woof` at the same version) and draws its
 maps with WOOF's Rust renderer (`rw_mpas_convert`, `rw_wrfbatch`), found on WOOF's own program ladder
@@ -173,6 +177,8 @@ What it does:
 | 3 | refused input: bad arguments, a box outside the contiguous United States or with no radar in reach, a time mismatch, a changed built-in recipe, a hex engine without the kernels the engine needs, a cycle already running in the same place |
 | 4 | missing input: mesh receipt, start or boundary files, observations, WOOF's Rust programs |
 | 5 | not enough free card memory |
+| 6 | the 4D-Var window was unstable at every step tried (`ERROR (rc=6): ...`) |
+| 1 | any other error (`ERROR (rc=1): ...`) |
 
 ## Limits
 
@@ -183,13 +189,20 @@ What it does:
   (`--aux-obs-dir`); no command here builds those yet.
 - The `4dvar` engine has run from the published 1.2.4 wheel on 96 GB cards, on one card and with the analysis
   split over eight, and from the 1.2.7 wheels on one card and split over one and two. Its gradient repeats
-  bit for bit from run to run, except with `WOOF_ZERO_ATOMIC_GATHER=0` (not the default). On smaller cards it
-  stops at its memory check (exit 5).
+  bit for bit from run to run, except with `WOOF_ZERO_ATOMIC_GATHER=0` (not the default). It also
+  runs on smaller cards, down to the budgets listed below; a mesh too large for the card stops at the memory check (exit 5).
 - `build-obs` holds back a fixed 20% of the surface stations, chosen by a hash of the station id, to
   check the analysis against; the stations held back in this release differ from those of earlier
   unreleased runs.
 - Built-in recipes are SHA-256 locked (`woof_rda/configs/CONFIG_SHA256SUMS.json`); `--config PATH` takes
   a recipe of your own.
+- `--config measured-spread` is an experimental recipe, never chosen on its own. It has two files and takes one by the UTC hour of
+  `--start`: `4dvar_hrrr_2025-table_morning.yaml` from 06 to 13 UTC, `4dvar_hrrr_2025-table_daytime.yaml` from 14 to 05 UTC; either
+  can be named itself. Each file says where its numbers come from and what the
+  days run with it showed. They are for HRRR starts at 3 km
+  and their table comes from summer in the south-east. Tested on eight storm days of 2025, none in the West: on five, storms were
+  placed better in the mean than with the default and the rain was too much (1.43 times the observed); on the three others it was
+  closer to the radar once and about even twice, with 0.63 to 0.98 of the observed rain.
 - The global_4dvar driver ran from the 1.2.7 wheels on the 60 km globe (163,842 cells, 59 levels; the GFS
   analysis of 31 Mar 2023 12Z, GDAS observations of 12:00 to 13:00Z) as two ranks on one 96 GB card: a
   60-minute window, nine iterations, the cost down 18 % in 147 and 148 s of iterations; ADJOINT.md gives its
@@ -210,6 +223,26 @@ What it does:
   in both runs; with the 1.2.7 observations, 44 GiB and the wind check off it gave 1.2.7's analysis word for word.
   The 15 km globe at the default (60 GiB) with the same observations ran nine iterations, -14.32 %, card peaks 63.4
   to 64.7 GiB, 701.3 GiB of host memory (CHANGELOG 1.2.8).
+- **Card memory of the regional `4dvar`.** `--max-vram-gib` bounds what the process takes of the card, other programs not
+  counted. A budget that is too small is refused before the card is touched, and the refusal names the smallest one.
+  It depends on the mesh and on the card, because the driver reserves the reverse's kernel stack for every thread the
+  card can hold. Smallest `--max-vram-gib` (GiB) at 59 levels, and the largest mesh with nothing else on the card
+  (about 0.7 GiB taken by the system):
+
+  | Card | 36,000 cells | 60,000 | 90,000 | 126,000 | largest mesh, cells |
+  |---|---|---|---|---|---|
+  | RTX 5070 Ti, 16 GB | 8.7 | 10.9 | 13.8 | 17.2 | 94,000 |
+  | RTX 5080, 16 GB | 9.1 | 11.3 | 14.2 | 17.6 | 90,000 |
+  | RTX 4090, 24 GB | 10.3 | 12.6 | 15.5 | 18.9 | 161,000 |
+  | RTX 5090, 32 GB | 11.5 | 13.8 | 16.7 | 20.1 | 234,000 |
+  | RTX PRO 6000 Blackwell, 96 GB | 12.0 | 14.3 | 17.2 | 20.6 | 888,000 |
+
+  The figures are worked out. Measured: 35,879 cells on an RTX 5090 (20 Aug 2026, 17:15Z, a two-stage analysis), where
+  the process held at most 11,818 MiB at a budget of 11.5 GiB (42 MiB over) and 13,616 MiB at 13.3 (3 under), with the
+  same analysis bit for bit. Other cards and larger meshes have not been run at their smallest budget.
+  `woof rda doctor --engine 4dvar --mesh-receipt FILE` gives the figure for a mesh on the card at hand. Leave 1 GiB free
+  on top of the budget. The bound does not hold for two ranks on one card, nor in a container
+  where the driver does not say how much of the card's memory is the run's own.
 - The tape that leaves the card goes to pinned host memory; both engines stop by name
   (`InsufficientHostMemoryError`) before the host, or the process's memory cgroup, would have less than 4 GiB
   left. `WOOF_RDA_TAPE_SPILL_DIR=DIR`, or the global driver's `--tape-spill-dir DIR`, puts it in files under DIR
@@ -234,7 +267,7 @@ What it does:
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.10"
+pip install "recast-woof-rda[gpu,dev]==1.2.11"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

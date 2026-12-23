@@ -2115,7 +2115,15 @@ def _merge_arrays_reference(contributions, grid, params, z_reduce, shape):
     z_max = np.full(shape, -np.inf, dtype=np.float64)
     for contribution in contributions:
         slot = _slot(contribution)
-        z_linear[slot] += contribution.z_linear_sum
+        # A cell's reflectivity is the mean over every gate the radar put in
+        # it.  A gate below threshold holds next to nothing and lowers the
+        # mean; leaving it out read a cell with one echo gate in ten as
+        # full, 3 to 7 dB too high.  Each radar's sum is scaled by its own
+        # share of echo gates, so a distant radar that saw nothing does not
+        # thin out what a near one measured.
+        echo = contribution.z_count
+        share = echo / np.maximum(echo + contribution.z0_count, 1)
+        z_linear[slot] += contribution.z_linear_sum * share
         z_count[slot] += contribution.z_count
         z0_count[slot] += contribution.z0_count
         z_sum_dbz[slot] += contribution.z_sum_dbz

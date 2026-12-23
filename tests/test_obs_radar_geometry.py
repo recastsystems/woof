@@ -227,3 +227,24 @@ def test_refraction_factor_is_the_standard_four_thirds():
     refracted, _, _ = beam_geometry(150.0e3, 0.5, 0.0)
     straight, _, _ = beam_geometry(150.0e3, 0.5, 0.0, refraction_factor=1.0)
     assert float(refracted) < float(straight)
+
+
+def test_a_cut_below_the_horizon_climbs_after_its_lowest_point():
+    """KMAX runs -0.2 deg and KMSX down to -0.35 deg.
+
+    The local elevation is the antenna elevation plus the angle at the
+    centre of the effective earth, whatever its sign: at 230 km the -0.2
+    degree cut climbs at 1.35 degrees.  It was reported as -1.35.
+    """
+
+    ranges = np.array([2.0e3, 10.0e3, 50.0e3, 100.0e3, 230.0e3])
+    for elevation in (-0.35, -0.2, -0.1, 0.0, 0.5):
+        _, arc, local = beam_geometry(ranges, elevation, 2300.0)
+        expected = elevation + arc / effective_earth_radius_m() / _DEG
+        np.testing.assert_allclose(local, expected, atol=2e-5)
+    _, _, up = beam_unit_vector(0.0, float(local_at_range(-0.2, 230.0e3)))
+    assert float(up) == pytest.approx(np.sin(np.radians(1.351)), abs=1e-4)
+
+
+def local_at_range(elevation_deg, range_m):
+    return beam_geometry(range_m, elevation_deg, 2300.0)[2]

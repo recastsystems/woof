@@ -62,7 +62,8 @@ class _SingleLineArgumentParser(argparse.ArgumentParser):
 
 def _parse_iso_utc(s: str) -> dt.datetime:
     try:
-        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+        t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc)      # without a zone it is UTC, as --help says
     except Exception as exc:
         raise RefusedInputError(f"INVALID UTC TIME '{s}': {exc}") from exc
 
@@ -102,7 +103,8 @@ def _cmd_run(argv: Sequence[str]) -> int:
     ap.add_argument("--engine", choices=("4dvar", "fast"), required=True)
     ap.add_argument("--background", choices=("rrfs", "hrrr"), default=None,
                     help="start and boundary source (4dvar: rrfs by default, or hrrr; fast: hrrr only)")
-    ap.add_argument("--config", type=str, default=None, help="Config YAML path or builtin config filename")
+    ap.add_argument("--config", type=str, default=None, help="Config YAML path, builtin config filename, or measured-spread (experimental: its "
+                                                                 "morning or daytime file by the UTC hour of --start)")
     ap.add_argument("--expected-config-sha256", type=str, default=None)
     ap.add_argument("--mesh-receipt", type=Path, default=None)
     ap.add_argument("--obs-dir", type=Path, default=None)
@@ -119,7 +121,9 @@ def _cmd_run(argv: Sequence[str]) -> int:
     ap.add_argument("--bounds", type=str, default=None, help="Domain bounds W,E,S,N")
     ap.add_argument("--gpu", type=int, default=0, help="GPU index (4dvar engine)")
     ap.add_argument("--gpus", type=str, default=None, help="Comma-separated GPU list (fast engine)")
-    ap.add_argument("--max-vram-gib", type=float, default=None)
+    ap.add_argument("--max-vram-gib", type=float, default=None,
+                    help="GPU memory budget in GiB. The 4dvar engine refuses one too small for the mesh and "
+                         "card and names the smallest; it does not hold for two ranks on one card (README, Limits)")
     ap.add_argument("--profile", type=str, default="3km")
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--skip-forecast", action="store_true")
@@ -140,7 +144,8 @@ def _cmd_run(argv: Sequence[str]) -> int:
     elif args.background is None:
         args.background = "rrfs"
 
-    cfg_path = resolve_config_path(args.engine, background=args.background, config_arg=args.config)
+    cfg_path = resolve_config_path(args.engine, background=args.background, config_arg=args.config,
+                                   start=_parse_iso_utc(args.start) if args.start else None)
     cfg, cfg_path, _ = load_and_validate_config(
         args.engine,
         background=args.background,
@@ -361,12 +366,12 @@ def _fourdvar_publish(out_dir: Path, mesh_receipt: Path, obs_dir: Path, t0_dt: d
     (out_dir / "public" / "manifest.json").write_text(text, encoding="utf-8")
     done = {"cycle_id": cycle_id, "status": "done", "forecast_ready_utc": ready,
             "cycle_wall_s": receipt.get("total_wall_s"), "degraded": bool(receipt.get("degraded", False)),
-            "maps": len(rendered["products"])}
+            "maps": len(rendered["products"]), "notes": list(receipt.get("notes") or [])}
     (out_dir / "done.json").write_text(json.dumps(done, indent=2) + "\n", encoding="utf-8")
     fd.write_status_files(out_dir, cycle_id, t0_dt, "complete", receipt.get("stage_wall_times_s", {}),
                           _fourdvar_obs_counts(obs_dir, t0_dt, receipt), "National hourly analysis", done=True,
                           public_label=label, forecast_ready_utc=ready,
-                          measured_cycle_s=receipt.get("total_wall_s"))
+                          measured_cycle_s=receipt.get("total_wall_s"), notes=receipt.get("notes"))
 
 
 def _fourdvar_failed(out_dir: Path, t0_dt: dt.datetime, reason: str) -> None:
@@ -485,8 +490,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 130
     except Exception as exc:
         reason = " ".join(str(exc).split())[:600] or "no message"
-        print(f"ERROR (rc=1): {type(exc).__name__}: {reason}", file=sys.stderr, flush=True)
-        return 1
+        code = int(getattr(exc, "exit_code", 1))          # 6: the 4D-Var window was unstable at every step
+        print(f"ERROR (rc={code}): {type(exc).__name__}: {reason}", file=sys.stderr, flush=True)
+        return code
 
 
 if __name__ == "__main__":

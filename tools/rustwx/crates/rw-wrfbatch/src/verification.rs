@@ -53,7 +53,9 @@ fn default_radar_source() -> String { "mrms".into() }
 fn default_station_quantities() -> Vec<StationQuantity> {
     STATION_QUANTITIES.iter().map(|(quantity, label, units)| StationQuantity {
         quantity: (*quantity).into(), label: (*label).into(), units: (*units).into(),
-        minimum: if *quantity == "wind_speed_10m" { 0.0 } else { 233.15 },
+        // The station decoder's own floor (rw_asos): -90 C, below the lowest temperature on record.
+        // At -40 C a cold winter night was scored without its cold stations.
+        minimum: if *quantity == "wind_speed_10m" { 0.0 } else { 183.15 },
         maximum: if *quantity == "wind_speed_10m" { 75.0 } else { 328.15 },
         exact_time: false,
     }).collect()
@@ -152,21 +154,34 @@ pub struct GridArmScore {
 pub struct GridErrorScore {
     pub quantity: String,
     pub units: String,
+    /// Values below this were raised to it, observed and forecast alike.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub floor: Option<f64>,
     pub arms: Vec<GridArmScore>,
 }
+
+/// The value under which a reflectivity is no echo, for its errors in dBZ.
+/// "No echo" is not a number: the MRMS pack writes -35 dBZ, this model's
+/// lowest value is -35 and HRRR's is -10, and a radar cannot see the weak
+/// cloud a model holds. Without a common floor a perfect dry HRRR cell is
+/// 25 dB wrong, and the bias of any forecast is mostly the fill value. At
+/// 0 dBZ (some 0.04 mm/h) nothing that reaches the ground is left out.
+pub const REFLECTIVITY_FLOOR_DBZ: f64 = 0.0;
 
 /// Continuous errors stay meaningful on an observed dry grid. The same
 /// finite coverage serves every arm, including when FSS has no events.
 pub fn paired_grid_errors(quantity:&str,units:&str,observed:&[f64],valid:&[bool],forecasts:&[(String,Vec<f64>)]) -> Result<GridErrorScore,String> {
     if observed.len()!=valid.len() || forecasts.iter().any(|(_,v)|v.len()!=observed.len()) {return Err("continuous observation score shapes differ".into());}
     let paired=(0..observed.len()).filter(|&i|valid[i] && observed[i].is_finite() && forecasts.iter().all(|(_,v)|v[i].is_finite())).collect::<Vec<_>>();
+    let floor=(quantity=="composite_reflectivity").then_some(REFLECTIVITY_FLOOR_DBZ);
+    let above=|v:f64| floor.map_or(v,|f|v.max(f));
     let arms=forecasts.iter().map(|(label,values)| {
         let mut s=GridArmScore{label:label.clone(),count:paired.len(),sum_error:0.0,sum_squared_error:0.0,sum_absolute_error:0.0};
-        for &i in &paired {let e=values[i]-observed[i];s.sum_error+=e;s.sum_squared_error+=e*e;s.sum_absolute_error+=e.abs();}
+        for &i in &paired {let e=above(values[i])-above(observed[i]);s.sum_error+=e;s.sum_squared_error+=e*e;s.sum_absolute_error+=e.abs();}
         if !s.sum_error.is_finite() || !s.sum_squared_error.is_finite() || !s.sum_absolute_error.is_finite() {return Err("continuous observation residuals overflow float64".into());}
         Ok(s)
     }).collect::<Result<Vec<_>,String>>()?;
-    Ok(GridErrorScore{quantity:quantity.into(),units:units.into(),arms})
+    Ok(GridErrorScore{quantity:quantity.into(),units:units.into(),floor,arms})
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct RadarScore {
@@ -620,6 +635,30 @@ mod tests {
         assert_eq!(score.arms[0].sum_squared_error,10.);assert_eq!(score.arms[1].sum_squared_error,4.);
     }
     use super::*;
+    #[test]
+    fn a_reflectivity_error_does_not_depend_on_how_no_echo_is_written() {
+        // Radar: two cells without echo (-35 in the pack) and one of 30 dBZ.
+        let observed = [-35.0, -35.0, 30.0];
+        let arms = vec![
+            ("WOOF".to_string(), vec![-35.0, -12.0, 33.0]),
+            ("HRRR".to_string(), vec![-10.0, -10.0, 33.0]),
+        ];
+        let score = paired_grid_errors("composite_reflectivity", "dBZ", &observed, &[true; 3], &arms).unwrap();
+        assert_eq!(score.floor, Some(0.0));
+        for arm in &score.arms {
+            assert_eq!((arm.count, arm.sum_error, arm.sum_squared_error, arm.sum_absolute_error), (3, 3.0, 9.0, 3.0), "{}", arm.label);
+        }
+        // Rain keeps its plain difference.
+        assert!(paired_grid_errors("precipitation_1h", "mm", &[0.0], &[true], &[("A".into(), vec![1.0])]).unwrap().floor.is_none());
+    }
+    #[test]
+    fn the_default_screen_keeps_an_arctic_winter_night() {
+        // PAFS, 27 January 2024, 12Z: -46 F.
+        let cold = (-46.0 - 32.0) / 1.8 + 273.15;
+        for q in default_station_quantities().iter().filter(|q| q.units == "K") {
+            assert!(q.minimum <= cold && cold <= q.maximum, "{} {}", q.quantity, q.minimum);
+        }
+    }
     #[test]
     fn naive_packaged_times_are_utc_with_either_separator() {
         let expected = parse_time("2026-10-04T12:00:00Z").unwrap();

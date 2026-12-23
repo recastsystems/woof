@@ -218,7 +218,11 @@ pub fn merge(request: &MergeRequest, arrays: &Arrays) -> Result<Value> {
                 for il in 0..c.ni {
                     let src = k * window_plane + jl * c.ni + il;
                     let dst = (c.j0 + jl) * nx + (c.i0 + il);
-                    lin[dst] += c.z_linear_sum[src];
+                    // The mean is over every gate this radar put in the
+                    // cell, those below threshold included.
+                    let echo = c.z_count[src];
+                    let share = echo as f64 / (echo + c.z0_count[src]).max(1) as f64;
+                    lin[dst] += c.z_linear_sum[src] * share;
                     count[dst] = count[dst].wrapping_add(c.z_count[src] as i32);
                     count0[dst] = count0[dst].wrapping_add(c.z0_count[src] as i32);
                     sum[dst] += c.z_sum_dbz[src];

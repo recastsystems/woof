@@ -498,7 +498,8 @@ def write_radar_grid(path: str | Path, observations: GriddedObservations,
             _obs_var(dataset, "z_max", plane, observations.z_max, "dBZ",
                      "in-cell maximum reflectivity")
             _obs_var(dataset, "z_mean", plane, observations.z_mean, "dBZ",
-                     "in-cell mean reflectivity, averaged in linear Z")
+                     "in-cell mean reflectivity, averaged in linear Z "
+                     "over the gates with echo and those below threshold")
             _count_var(dataset, "z_count", plane, observations.z_count,
                        "contributing reflectivity gates")
 

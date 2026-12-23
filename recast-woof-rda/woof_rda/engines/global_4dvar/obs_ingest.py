@@ -1395,17 +1395,24 @@ def classify_region(lat: np.ndarray, lon: np.ndarray) -> dict[str, int]:
     return counts
 
 
+#: Columns of NDBC's latest_obs.txt, as its own first line names them.
+NDBC_COLUMNS = "STN LAT LON YYYY MM DD hh mm WDIR WSPD GST WVHT DPD APD MWD PRES PTDY ATMP WTMP DEWP VIS TIDE".split()
+
+
 def parse_ndbc_latest(path: Path, tmin: float, tmax: float) -> list[dict[str, Any]]:
     """Parse free NDBC global buoy/ship latest_obs.txt into surface records."""
     recs = []
     if not path.is_file():
         return recs
+    at = {name: i for i, name in enumerate(NDBC_COLUMNS)}
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
+            if line.startswith("#STN"):
+                at = {name: i for i, name in enumerate(line.lstrip("#").split())}
             if not line.strip() or line.startswith("#"):
                 continue
             parts = line.split()
-            if len(parts) < 18:
+            if len(parts) < len(at):
                 continue
             try:
                 stn = "NDBC_" + parts[0]
@@ -1415,15 +1422,15 @@ def parse_ndbc_latest(path: Path, tmin: float, tmax: float) -> list[dict[str, An
                 ep = datetime(yr, mo, dy, hr, mn, tzinfo=timezone.utc).timestamp()
                 if ep < tmin or ep > tmax:
                     continue
-                wdir = np.nan if parts[8] == "MM" else float(parts[8])
-                wspd = np.nan if parts[9] == "MM" else float(parts[9])
-                pres = np.nan if parts[14] == "MM" else float(parts[14]) * 100.0
+                wdir = np.nan if parts[at["WDIR"]] == "MM" else float(parts[at["WDIR"]])
+                wspd = np.nan if parts[at["WSPD"]] == "MM" else float(parts[at["WSPD"]])
+                pres = np.nan if parts[at["PRES"]] == "MM" else float(parts[at["PRES"]]) * 100.0
                 if np.isfinite(pres) and not (48000.0 <= pres <= 108500.0):
                     pres = np.nan
-                atmp = np.nan if parts[16] == "MM" else float(parts[16]) + 273.15
+                atmp = np.nan if parts[at["ATMP"]] == "MM" else float(parts[at["ATMP"]]) + 273.15
                 if np.isfinite(atmp) and not (180.0 <= atmp <= 335.0):
                     atmp = np.nan
-                dewp = np.nan if (len(parts) <= 18 or parts[18] == "MM") else float(parts[18]) + 273.15
+                dewp = np.nan if parts[at["DEWP"]] == "MM" else float(parts[at["DEWP"]]) + 273.15
                 u10 = v10 = np.nan
                 if np.isfinite(wdir) and np.isfinite(wspd) and 0.0 <= wspd <= 90.0:
                     rad = math.radians(wdir)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, Mapping, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 import cupy as cp
 import numpy as np
@@ -19,6 +19,7 @@ from .global_vr_support import (
     spans_dateline_or_high_lat,
 )
 from .obs_and_b_gpu import ControlConfig, ControlToMpasTransform
+from .true_spread import LargeParts, column_heights, refuse_global_mesh
 
 
 class SynopticPlusConvControlTransform:
@@ -40,12 +41,21 @@ class SynopticPlusConvControlTransform:
         mesh_topology: str = "auto",
         dx_storm_cutoff_km: float = 6.5,
         dx_storm_width_km: float = 1.2,
+        large_parts: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> None:
+        if (large_parts is not None) != bool(cfg.true_spread):
+            raise ValueError("true_spread is one choice for the storm part and the larger parts")
         self.base = ControlToMpasTransform(model, geom, cfg)
         topo_info = detect_mesh_topology(geom, requested_mode=mesh_topology)
         self.mesh_topology = topo_info.topology
         use_spherical = (self.mesh_topology == "global_vr") or spans_dateline_or_high_lat(geom.lat_deg, geom.lon_deg)
-        if use_spherical:
+        self.large = None
+        if large_parts is not None:
+            if use_spherical:
+                refuse_global_mesh()
+            self.large = LargeParts(lambda dx, corr: SynopticCoarseB(geom, dx_km=dx, corr_km=corr), large_parts, column_heights(geom.z_agl_np))
+            self.syn_B = self.large
+        elif use_spherical:
             self.syn_B = SphericalSynopticCoarseB(geom, dx_km=25.0, corr_km=240.0, use_cupy=True)
         else:
             self.syn_B = SynopticCoarseB(geom, dx_km=25.0)
@@ -74,6 +84,16 @@ class SynopticPlusConvControlTransform:
         )
         self.block_scale_rel = (1.0, 1.0, 0.80, 0.80, 0.90, 0.55, 0.55, 0.55, 0.65, 0.65, 0.50, 0.50)
 
+    def _large_sigma(self, j: int) -> np.float32:
+        return np.float32((self.w_syn_uv if j < 2 else self.w_syn_tq) * self.sigma_syn[j])
+
+    def large_increment(self, v: cp.ndarray, j: int) -> cp.ndarray:
+        """(nz, nCells) increment of the larger parts in field j: 0 u, 1 v, 2 theta, 3 vapour."""
+        return self.large.fwd(v, j).T if self.large is not None else self.syn_B.fwd(v).T * self._large_sigma(j)
+
+    def large_increment_adj(self, x: cp.ndarray, j: int) -> cp.ndarray:
+        return self.large.adj(x, j) if self.large is not None else self.syn_B.adj(x) * self._large_sigma(j)
+
     def forward(self, v_flat: cp.ndarray) -> Tuple[Dict[str, cp.ndarray], Dict[str, Any]]:
         b = self.base
         c = self.cfg
@@ -84,18 +104,18 @@ class SynopticPlusConvControlTransform:
         ]
 
         # Storm/mesoscale (tapered by dx_cell in global_vr) + true L=240 km synoptic increments (full global!)
-        du_syn = self.syn_B.fwd(vs_syn[0]).T * np.float32(self.w_syn_uv * self.sigma_syn[0])
-        dv_syn = self.syn_B.fwd(vs_syn[1]).T * np.float32(self.w_syn_uv * self.sigma_syn[1])
-        dth_syn = self.syn_B.fwd(vs_syn[2]).T * np.float32(self.w_syn_tq * self.sigma_syn[2])
-        dqv_syn = self.syn_B.fwd(vs_syn[3]).T * np.float32(self.w_syn_tq * self.sigma_syn[3])
+        du_syn = self.large_increment(vs_syn[0], 0)
+        dv_syn = self.large_increment(vs_syn[1], 1)
+        dth_syn = self.large_increment(vs_syn[2], 2)
+        dqv_syn = self.large_increment(vs_syn[3], 3)
 
         st_mask = b.int_mask_nzc if self.storm_taper_nzc is None else (b.int_mask_nzc * self.storm_taper_nzc)
         du = (b.B_dyn.apply_sqrt(vs_base[0]).T * np.float32(c.sigma_u) * st_mask + du_syn * b.int_mask_nzc)
         dv = (b.B_dyn.apply_sqrt(vs_base[1]).T * np.float32(c.sigma_v) * st_mask + dv_syn * b.int_mask_nzc)
         dw = b.B_dyn.apply_sqrt(vs_base[2]).T * np.float32(c.sigma_w) * st_mask
         dth = (b.B_dyn.apply_sqrt(vs_base[3]).T * np.float32(c.sigma_th) * st_mask + dth_syn * b.int_mask_nzc)
-        dqv = (b.B_dyn.apply_sqrt(vs_base[4]).T * np.float32(c.sigma_qv) * st_mask + dqv_syn * b.int_mask_nzc)
-        dsr = b.B_hyd.apply_sqrt(vs_base[5]).T * np.float32(c.sigma_sr) * st_mask
+        dqv = (b.B_dyn.apply_sqrt(vs_base[4]).T * np.float32(c.sigma_qv) * st_mask + dqv_syn * b.int_mask_nzc) * b.qv_shape
+        dsr = b.B_hyd.apply_sqrt(vs_base[5]).T * np.float32(c.sigma_sr) * st_mask * b.qr_shape
         dss = b.B_hyd.apply_sqrt(vs_base[6]).T * np.float32(c.sigma_ss) * st_mask
         dsg = b.B_hyd.apply_sqrt(vs_base[7]).T * np.float32(c.sigma_sg) * st_mask
 
@@ -173,7 +193,7 @@ class SynopticPlusConvControlTransform:
         adj_rt = xbar_pad["rho_theta"][:, :nC]
         th_new = cache["th_new"]; qv_new = cache["qv_new"]
         adj_dth = adj_rt * b.rho_zz0 * (np.float32(1.0) + np.float32(RVORD) * qv_new)
-        adj_dqv = (xbar_pad["scalars"][0, :, :nC] + adj_rt * b.rho_zz0 * th_new * np.float32(RVORD)) * cache["qv_mask"]
+        adj_dqv = (xbar_pad["scalars"][0, :, :nC] + adj_rt * b.rho_zz0 * th_new * np.float32(RVORD)) * cache["qv_mask"] * b.qv_shape
 
         adj_qr = xbar_pad["scalars"][2, :, :nC] + xbar_pad["scalars"][7, :, :nC] * cache["dnr_dqr"]
         adj_qs = xbar_pad["scalars"][4, :, :nC]
@@ -196,20 +216,20 @@ class SynopticPlusConvControlTransform:
         aqv_st_cnz = aqv_syn_cnz if self.storm_taper_nzc is None else cp.ascontiguousarray((adj_dqv * st_mask).T)
 
         g_base = [
-            b.B_dyn.apply_sqrt(au_st_cnz) * np.float32(c.sigma_u),
-            b.B_dyn.apply_sqrt(av_st_cnz) * np.float32(c.sigma_v),
-            b.B_dyn.apply_sqrt(aw_st_cnz) * np.float32(c.sigma_w),
-            b.B_dyn.apply_sqrt(ath_st_cnz) * np.float32(c.sigma_th),
-            b.B_dyn.apply_sqrt(aqv_st_cnz) * np.float32(c.sigma_qv),
-            b.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dsr * st_mask).T)) * np.float32(c.sigma_sr),
-            b.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dss * st_mask).T)) * np.float32(c.sigma_ss),
-            b.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dsg * st_mask).T)) * np.float32(c.sigma_sg),
+            b.B_dyn.apply_sqrt_t(au_st_cnz) * np.float32(c.sigma_u),
+            b.B_dyn.apply_sqrt_t(av_st_cnz) * np.float32(c.sigma_v),
+            b.B_dyn.apply_sqrt_t(aw_st_cnz) * np.float32(c.sigma_w),
+            b.B_dyn.apply_sqrt_t(ath_st_cnz) * np.float32(c.sigma_th),
+            b.B_dyn.apply_sqrt_t(aqv_st_cnz) * np.float32(c.sigma_qv),
+            b.B_hyd.apply_sqrt_t(cp.ascontiguousarray((adj_dsr * st_mask * b.qr_shape).T)) * np.float32(c.sigma_sr),
+            b.B_hyd.apply_sqrt_t(cp.ascontiguousarray((adj_dss * st_mask).T)) * np.float32(c.sigma_ss),
+            b.B_hyd.apply_sqrt_t(cp.ascontiguousarray((adj_dsg * st_mask).T)) * np.float32(c.sigma_sg),
         ]
         g_syn = [
-            self.syn_B.adj(au_syn_cnz) * np.float32(self.w_syn_uv * self.sigma_syn[0]),
-            self.syn_B.adj(av_syn_cnz) * np.float32(self.w_syn_uv * self.sigma_syn[1]),
-            self.syn_B.adj(ath_syn_cnz) * np.float32(self.w_syn_tq * self.sigma_syn[2]),
-            self.syn_B.adj(aqv_syn_cnz) * np.float32(self.w_syn_tq * self.sigma_syn[3]),
+            self.large_increment_adj(au_syn_cnz, 0),
+            self.large_increment_adj(av_syn_cnz, 1),
+            self.large_increment_adj(ath_syn_cnz, 2),
+            self.large_increment_adj(aqv_syn_cnz, 3),
         ]
         return cp.concatenate([g.ravel() for g in g_base] + [g.ravel() for g in g_syn]).astype(cp.float32)
 

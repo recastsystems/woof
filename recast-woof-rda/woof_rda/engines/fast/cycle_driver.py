@@ -571,6 +571,41 @@ def resolve_surface_obs_path(obs_dir: Path, t0_dt: dt.datetime, window_start_dt:
     )
 
 
+def stations_or_none(obs_dir: Path, t0_dt: dt.datetime, window_start_dt: dt.datetime) -> Optional[Path]:
+    """The cycle's station file, or None when the observation build's receipt says that no source gave a station report:
+    the cycle then goes on with radar and its result says so.  A station file missing for any other reason still stops
+    the cycle by name.  A station file that cannot be read (empty, cut short) is named and left out."""
+    try:
+        path = resolve_surface_obs_path(obs_dir, t0_dt, window_start_dt)
+        try:
+            with _NC_LOCK, nc.Dataset(str(path), "r") as ds:
+                for group in ("MetaData", "ObsValue"):
+                    for var in ds.groups[group].variables.values():
+                        var[:]
+        except (OSError, RuntimeError, KeyError) as exc:
+            print(f"woof rda: {path} cannot be read ({type(exc).__name__}: {exc}); the analysis goes on without its stations", file=sys.stderr, flush=True)
+            return None
+        return path
+    except MissingDataError:
+        for name in ("obs_build_receipt.json", "live_ingest_receipt.json"):
+            try:
+                note = json.loads((obs_dir / name).read_text(encoding="utf-8"))["surface_obs"].get("note")
+            except (OSError, ValueError, KeyError, AttributeError):
+                continue
+            if note:
+                return None
+        raise
+
+
+def no_station_notes(obs_counts: Dict[str, int], station_file: Optional[Path]) -> List[str]:
+    """What the cycle's result says when its analysis used no surface station; nothing when it used some."""
+    if int(obs_counts.get("asos") or 0) > 0:
+        return []
+    why = "No station reports were available" if station_file is None else "None of the station reports could be used"
+    wind = int(obs_counts.get("radar_wind_profile_obs") or 0) > 0
+    return [f"{why}: the analysis used {'radar and radar wind profiles, and no surface stations' if wind else 'radar only'}."]
+
+
 def count_radar_wind_profile_obs(vr_nc_path: Path) -> Tuple[int, int]:
     """Count real radar radial-wind profile observations: unique (site, 500m-height-bin, 2min-slot) levels
     and active radar sites directly from radar_vr.nc4 (never hardcoded site count)."""
@@ -953,6 +988,40 @@ def _stamp_lead_minutes_header(png_path: Path, valid_txt: str) -> None:
         im.save(str(png_path))
 
 
+def temperature_scale_of_the_cycle(
+    fc_dirs: Sequence[Path], mesh_grid_nc: Path, wesn: Tuple[float, float, float, float], t0_dt: dt.datetime, leads: Sequence[int],
+) -> Optional[str]:
+    """The 2 m temperature scale of every map of the cycle, as the renderer takes it: from the coldest to the warmest
+    value of all lead times of the forecasts given, inside the map, out to whole 10 F and at least 40 F wide.
+
+    THE BREAKAGE THIS PREVENTS: each lead time is drawn by a program of its own, which chose its own scale: the first
+    maps of a run ran from -60 to 120 F and the later ones from 45 to 120 F, so one temperature changed its colour."""
+    with _NC_LOCK, nc.Dataset(str(mesh_grid_nc), "r") as g:
+        lat = np.degrees(np.asarray(g["latCell"][:], dtype=np.float64))
+        lon = (np.degrees(np.asarray(g["lonCell"][:], dtype=np.float64)) + 180.0) % 360.0 - 180.0
+    west, east, south, north = wesn
+    inside = (lat >= south) & (lat <= north) & ((lon - west) % 360.0 <= (east - west) % 360.0)
+    low, high = math.inf, -math.inf
+    for d in fc_dirs:
+        for lead in leads:
+            f = Path(d) / f"history.{t0_dt + dt.timedelta(minutes=int(lead)):%Y-%m-%d_%H.%M.%S}.nc"
+            if not f.is_file():
+                continue
+            with _NC_LOCK, nc.Dataset(str(f), "r") as ds:
+                if "t2m" not in ds.variables:
+                    continue
+                v = np.ma.filled(np.ma.asarray(ds["t2m"][0], dtype=np.float64), np.nan)[inside]
+            v = v[np.isfinite(v)]
+            if v.size:
+                low, high = min(low, float(v.min())), max(high, float(v.max()))
+    if low > high:
+        return None
+    lo, hi = (10 * f((k - 273.15) * 0.18 + 3.2) for f, k in ((math.floor, low), (math.ceil, high)))
+    while hi - lo < 40:
+        hi, lo = (hi + 10, lo) if (hi - lo) % 20 else (hi, lo - 10)
+    return f"2m_temperature={lo}:{hi}:1"
+
+
 def render_site_products_parallel(
     fc_dir: Path,
     mesh_grid_nc: Path,
@@ -965,6 +1034,7 @@ def render_site_products_parallel(
     public_label: str = DEFAULT_PUBLIC_BRAND,
     out_subdir: str = "forecast",
     render_observed_sheets: bool = True,
+    also_drawn: Sequence[Path] = (),
 ) -> Dict[str, Any]:
     """Render site-compliant Native Rust rw_mpas_convert + rw_wrfbatch PNGs under _NC_LOCK (zero forbidden words)."""
     check_site_word_guard(public_label, "render public_label")
@@ -987,6 +1057,10 @@ def render_site_products_parallel(
     shutil.rmtree(tmp_root, ignore_errors=True)
     tmp_root.mkdir(parents=True, exist_ok=True)
     env = render_env()
+    if not env.get("RUSTWX_SCALES"):                   # a scale the user set stays
+        scale = temperature_scale_of_the_cycle((fc_dir, *also_drawn), mesh_grid_nc, (w_s, e_s, s_s, n_s), t0_dt, site_leads)
+        if scale:
+            env["RUSTWX_SCALES"] = scale
 
     def render_one_lead(lead: int) -> Tuple[int, List[Dict[str, Any]], Optional[str]]:
         vt = t0_dt + dt.timedelta(minutes=lead)
@@ -1170,6 +1244,7 @@ def write_status_files(
     forecast_ready_utc: Optional[str] = None,
     measured_cycle_s: Optional[float] = None,
     failure_reason: Optional[str] = None,
+    notes: Optional[Sequence[str]] = None,
 ) -> None:
     """Write site-compliant status.json (checked by extended word guard) + owner/status_internal.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1202,6 +1277,8 @@ def write_status_files(
     }
     if failure_reason is not None:
         status_public["failure_reason"] = sanitize_public_failure_reason(failure_reason)
+    if notes:
+        status_public["notes"] = list(notes)
     pub_txt = json.dumps(status_public, indent=2) + "\n"
     check_site_word_guard(pub_txt, "status.json")
     (out_dir / "status.json").write_text(pub_txt, encoding="utf-8")
@@ -1517,7 +1594,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             wdir = obs_dir / wname
             assert_file_exists(wdir / "radar_z.nc4", f"obs.{wname}.radar_z")
             assert_file_exists(wdir / "radar_vr.nc4", f"obs.{wname}.radar_vr")
-        resolve_surface_obs_path(obs_dir, t0_dt, t_start_window)
+        stations_or_none(obs_dir, t0_dt, t_start_window)
 
     # 3f. Parse GPUs & enforce upfront VRAM gate (exit code 5 on failure)
     try:
@@ -1639,8 +1716,9 @@ def run_cycle(args: argparse.Namespace) -> int:
         radar_ingest_s = record_stage("radar_ingest", t_ing, {"live_bandwidth_mb": live_bandwidth_mb})
 
         assert obs_dir is not None
-        asos_train_p = resolve_surface_obs_path(obs_dir, t0_dt, t_start_window)
-        _FILE_TRACKER.record(asos_train_p, "analysis")
+        asos_train_p = stations_or_none(obs_dir, t0_dt, t_start_window)
+        if asos_train_p is not None:
+            _FILE_TRACKER.record(asos_train_p, "analysis")
 
         # 6. Stage 2: Prep GPU Geometry + Start Parallel Control on GPU 2 (if 2 cards)
         t_prep = time.time()
@@ -1728,6 +1806,7 @@ def run_cycle(args: argparse.Namespace) -> int:
                 sigma_vr=float(sa_cfg["sigma_vr"]),
                 w_z=float(sb_cfg["w_nexrad_z"]),
                 w_vr=float(sa_cfg["w_nexrad_vr"]),
+                start_nc=cur_init,
             )
             nexrad_grid_end = load_nexrad_3d_as_mrms_grid(wdir, geom, tree, te.timestamp(), lookback_sec=lookback_s)
             obs_counts["radar_z"] += sum((s.interp.nObs if s else 0) for s in z_slots)
@@ -1849,6 +1928,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             sigma_vr=float(p2a_cfg["sigma_vr"]),
             w_z=float(p2a_cfg["w_nexrad_z"]),
             w_vr=float(p2a_cfg["w_nexrad_vr"]),
+            start_nc=cur_init,
         )
         p2a_scales_dyn = tuple(tuple(x) for x in p2a_cfg["scales_dyn"])
         p2a_scales_hyd = tuple(tuple(x) for x in p2a_cfg["scales_hyd"])
@@ -1886,6 +1966,9 @@ def run_cycle(args: argparse.Namespace) -> int:
             stamp_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"),
         )
         obs_counts["asos"] = int(diag_2c.get("n_train_T", 0) + diag_2c.get("n_train_W", 0))
+        notes = no_station_notes(obs_counts, asos_train_p)
+        for line in notes:
+            print(f"[fast] note: {line}", flush=True)
 
         p2b_scales_dyn = tuple(tuple(x) for x in p2b_cfg["scales_dyn"])
         p2b_scales_hyd = tuple(tuple(x) for x in p2b_cfg["scales_hyd"])
@@ -2004,6 +2087,7 @@ def run_cycle(args: argparse.Namespace) -> int:
                 site_leads, site_products, obs_dir,
                 public_label=public_label, out_subdir="forecast",
                 render_observed_sheets=bool(cfg["site_output"].get("observed_radar_sheet", True)),
+                also_drawn=(ctrl_fc_dir,),
             )
 
         # Control forecast maps (rendered if control ran and --no-control-maps not set, else explicitly null)
@@ -2014,6 +2098,7 @@ def run_cycle(args: argparse.Namespace) -> int:
                 site_leads, site_products, None,
                 public_label=f"{public_label} Baseline", out_subdir="control",
                 render_observed_sheets=False,
+                also_drawn=(da_fc_dir,),
             )
             control_maps_entries = ctrl_render_info["products"]
 
@@ -2097,7 +2182,8 @@ def run_cycle(args: argparse.Namespace) -> int:
             "mrms_files_opened_verif_panel": mrms_opened_verif,
             "Jo_mrms_z_all_stages": 0.0,
             "obs_counts": obs_counts,
-            "surface_obs_path": str(asos_train_p),
+            "surface_obs_path": str(asos_train_p) if asos_train_p is not None else None,
+            "notes": notes,
             "cycles": cycle_diags,
             "polish": {"stage2a": diag_2a, "stage2c_asos": diag_2c, "stage2b": diag_2b, "insertion_2b": ins_2b},
             "config_sha256": provenance["yaml_sha256"],
@@ -2142,6 +2228,7 @@ def run_cycle(args: argparse.Namespace) -> int:
             "last_radar_volume_in_to_f120_out_s": last_radar_to_f120_s,
             "driver_sha256": provenance["driver_sha256"],
             "yaml_sha256": provenance["yaml_sha256"],
+            "notes": notes,
         }
         (cycle_dir / "done.json").write_text(json.dumps(done_doc, indent=2) + "\n", encoding="utf-8")
         pruned_old_cycles = prune_old_warm_states(out_dir, int(args.keep_warm_states))
@@ -2149,10 +2236,11 @@ def run_cycle(args: argparse.Namespace) -> int:
         write_status_files(
             out_dir, cycle_id, t0_dt, "complete", stage_timings, obs_counts,
             start_source_desc, done=True, public_label=public_label,
-            forecast_ready_utc=forecast_ready_iso, measured_cycle_s=total_wall_s,
+            forecast_ready_utc=forecast_ready_iso, measured_cycle_s=total_wall_s, notes=notes,
         )
 
         timing_receipt = {
+            "notes": notes,
             "schema": "woof-rda-fast-cycle-receipt/1",
             "pruned_old_warm_cycles": pruned_old_cycles,
             "config_id": cfg["config_id"],

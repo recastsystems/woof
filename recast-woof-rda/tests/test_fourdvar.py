@@ -71,6 +71,7 @@ def _make_numpy_cupy_shim():
     fake_cp.sum = lambda a, *args, **kw: _wrap(np.sum(np.asarray(a), *args, **kw))
     fake_cp.dot = lambda a, b: _wrap(np.dot(np.asarray(a), np.asarray(b)))
     fake_cp.percentile = lambda a, q: _wrap(np.percentile(np.asarray(a), q))
+    fake_cp.partition = lambda a, k: _wrap(np.partition(np.asarray(a), k))
     fake_cp.linalg = types.SimpleNamespace(norm=lambda a: _wrap(np.linalg.norm(np.asarray(a))))
     fake_cp.cuda = types.SimpleNamespace(
         Stream=types.SimpleNamespace(null=types.SimpleNamespace(synchronize=lambda: None)),
@@ -157,7 +158,7 @@ def test_lbfgs_solver_obs_norm_scale_lookup_and_pdiag_persistence():
         block_slices = [(0, n0), (n0, n0 + n1)]
         block_scale_rel = (1.0, 1.0)
         cfg = types.SimpleNamespace(jb_weight=0.0)
-        base = types.SimpleNamespace(n0r_cnz=None, n0g_cnz=None, rhog_cnz=None)
+        base = types.SimpleNamespace(n0r_cnz=None, n0g_cnz=None, rhog_cnz=None, hail_cnz=None)
 
         def forward(self, v_vec):
             return {"v": v_vec.copy()}, {}
@@ -339,7 +340,7 @@ def test_fourdvar_plus0m_u10_v10_diagnostic_writer_and_zero_shock(tmp_path):
 
 
 # 4. RRFS vs HRRR init routing + xtime refusal + missing data refusal
-def _make_dummy_mesh_receipt(tmp_path: Path, xtime_str: str = "2026-12-06_18:45:00"):
+def _make_dummy_mesh_receipt(tmp_path: Path, xtime_str: str = "2026-12-06_18:45:00", smallest_edge_m: float = 3160.0):
     grid = tmp_path / "g.nc"; grid.write_bytes(b"g")
     stat = tmp_path / "s.nc"; stat.write_bytes(b"s")
     lbc = tmp_path / "lbc"; lbc.mkdir(); (lbc / "lbc.2026-12-06_18.00.00.nc").write_bytes(b"l")
@@ -352,6 +353,8 @@ def _make_dummy_mesh_receipt(tmp_path: Path, xtime_str: str = "2026-12-06_18:45:
             ds.createDimension("StrLen", 64)
             v = ds.createVariable("xtime", "S1", ("Time", "StrLen"))
             v[0, :] = np.array(list(xt.ljust(64)), dtype="S1")
+            ds.createDimension("nEdges", 2)
+            ds.createVariable("dcEdge", "f8", ("nEdges",))[:] = [smallest_edge_m, 12000.0]
     rec = tmp_path / "mesh_receipt.json"
     rec.write_text(json.dumps({
         "mesh_row": "q3.test", "grid_nc": str(grid), "static_nc": str(stat),
@@ -488,6 +491,62 @@ def test_fourdvar_subprocess_isolation_and_warm_chain_dispatch(tmp_path):
     assert receipt["warm_chain_restart_from"] == str(ckpt)
 
 
+def _cycle_at_steps(tmp_path, smallest_edge_m, unstable_at):
+    """One cycle with a stand-in analysis that is unstable at the steps in unstable_at. Returns the receipt, the steps
+    the analysis was run at and the step of the forecast."""
+    import yaml
+    rec, bg_beg, bg_end = _make_dummy_mesh_receipt(tmp_path, smallest_edge_m=smallest_edge_m)
+    obs_dir = tmp_path / "obs"; obs_dir.mkdir()
+    out_dir = tmp_path / "run_out"
+    ran, forecast = [], []
+
+    def analysis(cmd, **kw):
+        step = yaml.safe_load(Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8"))["model"]["dt_s"]
+        ran.append(step)
+        if step in unstable_at:
+            return types.SimpleNamespace(returncode=6)
+        (out_dir / "da_receipt.json").write_text(json.dumps({
+            "dt_s": step, "n_steps": round(900 / step), "n_acoustic_sub_steps": 4, "smooth_switches": True,
+            "write_mode": "direct", "update_surface_diagnostics": True, "inner_window_differentiated_physics": [],
+            "inner_window_omitted_physics": [], "inner_vs_forecast_physics_note": "", "ptx_verification": {},
+            "wengert_hits": 0, "host_snap_spills": 0,
+            "stage_times_s": {"obs_load_s": 1.0, "stage1_synoptic_s": 1.0, "stage2_storm_s": 1.0},
+            "stage1_summary": None, "stage2_summary": {"degraded": False}, "incremental_writeback_stats": {},
+            "out_an_nc": str(out_dir / "an_1900.nc"), "lbc_dir": str(tmp_path / "lbc"),
+        }), encoding="utf-8")
+        return types.SimpleNamespace(returncode=0)
+
+    class _NoopMon:
+        def __init__(self, *a, **kw): pass
+        def start(self, *a, **kw): pass
+        def stop(self): return {"overall_peak_gib": 1.0}
+
+    with mock.patch.object(R, "check_fourdvar_vram_upfront", return_value=29.0), \
+         mock.patch.object(R, "NvidiaSmiPeakMonitor", _NoopMon), \
+         mock.patch.object(R.subprocess, "run", side_effect=analysis), \
+         mock.patch.object(R, "run_gpuwm_hex_forecast", side_effect=lambda **kw: forecast.append(kw["dt_s"]) or 1.0):
+        receipt = R.run_full_cycle(
+            background="hrrr", config_path=None, mesh_receipt_path=rec, obs_win_dir=obs_dir,
+            t0_dt=dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc), gpu_id=0, out_dir=out_dir,
+            bg_beg_nc=bg_beg, bg_end_nc=bg_end,
+        )
+    return receipt, ran, forecast
+
+
+# 21 Dec 2026: a mesh with a 22.0 s limit ran its window at the recipe's 25 s, blew up and lost the analysis
+def test_the_cycle_runs_at_a_step_the_mesh_admits(tmp_path):
+    receipt, ran, forecast = _cycle_at_steps(tmp_path, 2370.89, unstable_at=())
+    assert ran == [20.0] and forecast == [20]
+    assert receipt["dt_s"] == 20.0 and receipt["recipe_dt_s"] == 25.0
+    assert receipt["mesh_dt_limit_s"] == pytest.approx(22.0, abs=0.01) and receipt["unstable_steps_s"] == []
+
+
+def test_an_unstable_window_costs_a_rerun_not_the_analysis(tmp_path, capsys):
+    receipt, ran, _ = _cycle_at_steps(tmp_path, 3160.0, unstable_at=(25.0,))
+    assert ran == [25.0, 20.0] and receipt["dt_s"] == 20.0 and receipt["unstable_steps_s"] == [25.0]
+    assert "unstable at a 25 s step; running it again at 20 s" in capsys.readouterr().out
+
+
 def _sized_receipt(tmp_path, n_cells, n_levels=59):
     p = tmp_path / f"mesh_receipt_{n_cells}.json"
     p.write_text(json.dumps({"schema": "woof-rda-mesh-receipt/1", "nCells": n_cells, "nVertLevels": n_levels}),
@@ -549,12 +608,29 @@ def test_fourdvar_vram_gate_refuses_a_budget_larger_than_the_card_rc5(tmp_path):
 
 def test_fourdvar_vram_need_scales_with_cells_and_levels():
     from woof_rda import vram_need as VN
-    assert VN.need_gib(200_000) > VN.need_gib(100_000) > VN.need_gib(0) == VN.BASE_GIB
-    assert VN.need_gib(100_000, 118) - VN.BASE_GIB == pytest.approx(2.0 * (VN.need_gib(100_000, 59) - VN.BASE_GIB))
+    assert VN.need_gib(200_000) > VN.need_gib(100_000) > VN.need_gib(0) == VN.FIXED_GIB + VN.stack_gib()
+    assert VN.need_gib(100_000, 118) - VN.FIXED_GIB == pytest.approx(2.0 * (VN.need_gib(100_000, 59) - VN.FIXED_GIB))
     n = VN.max_cells(31.36)
     assert VN.need_gib(n) <= 31.36 - VN.CARD_MARGIN_GIB + 1e-6 < VN.need_gib(n + 1000)
     hw = {"vram_need_base_gib": 1.0, "vram_need_gib_per_100k_cells": 2.0}
     assert VN.need_gib(100_000, 59, hw) == pytest.approx(3.0)
+
+
+def test_fourdvar_vram_need_takes_the_kernel_stack_from_the_card():
+    import math
+    # the driver reserves the reverse's stack for every thread of the card: 4.9 GiB on 170 SMs, 2.0 on 70
+    from woof_rda import vram_need as VN
+    big, small = VN.threads_of(21760, "12.0"), VN.threads_of(8960, "12.0")
+    assert (big, small) == (170 * 1536, 70 * 1536)
+    assert VN.threads_of(6912, "8.0") == 108 * 1536 and VN.threads_of(4352, "7.5") == 68 * 1024
+    assert VN.threads_of(0, "12.0") is None and VN.threads_of(100, "?") is None and VN.threads_of(2560, "6.1") is None
+    assert VN.need_gib(40_000, threads=big) - VN.need_gib(40_000, threads=small) == pytest.approx(
+        100 * 1536 * VN.STACK_FRAME_BYTES / 1024 ** 3)
+    assert VN.need_gib(40_000) >= VN.need_gib(40_000, threads=big)      # a card that does not say is taken as the largest
+    need = VN.need_gib(40_000, threads=small)
+    refusal = VN.admit(15.5, 40_000, max_vram_gib=need - 0.2, threads=small)[0]
+    assert f"{math.ceil(need * 10) / 10:.1f} GiB" in refusal and VN.admit(15.5, 40_000, max_vram_gib=need + 0.01, threads=small)[0] is None
+    assert VN.card_threads(None, "12.0") is None
 
 
 def test_run_full_cycle_hands_the_gate_budget_to_the_analysis(tmp_path):
@@ -700,6 +776,9 @@ def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
     fake_cp.log = lambda a: wrap(np.log(np.asarray(a)))
     fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
     fake_all7.GoesAbiClearWvObs = lambda **kw: types.SimpleNamespace(**kw)
+    fake_all7.goes_longitude = lambda name, lon: -75.2
+    fake_all7.wv_path = lambda geom, cells, lon: np.ones((40, len(cells)), dtype=np.float32)
+    fake_all7.calibrate_abi = lambda obs, t, q, p: np.zeros(3)
     fake_ob = types.ModuleType("woof_rda.engines.fourdvar.obs_and_b_gpu")
     fake_ob.compute_qvs_gpu = lambda t, p: wrap(np.full_like(np.asarray(t), 0.01))
 
@@ -708,7 +787,7 @@ def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
             n = len(pts)
             return np.zeros(n), np.zeros(n, dtype=np.int32)
 
-    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)))
+    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)), lon_deg=np.full(4, -90.0))
     with mock.patch.dict(
         sys.modules,
         {
@@ -739,9 +818,13 @@ def _aux_modules():
     fake_cp, wrap = _make_numpy_cupy_shim()
     fake_mr = types.ModuleType("woof_rda.engines.fast.multi_radar_obs_gpu")
     fake_mr.build_obs_interp3d = lambda geom, tree, lat, lon, z: (types.SimpleNamespace(nObs=len(lat)), np.arange(len(lat)))
+    fake_mr.station_on_model_ground = lambda elev, geom, cells: np.ones(len(cells), dtype=bool)
+    fake_mr.mixing_ratio = lambda q: q / (1.0 - q)
+    fake_mr.start_air = lambda start_nc: (np.full((200, 3), 253.15), None)
     fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
     for name in ("DenseSurfaceObs", "GoesGlmSlotObs", "UpperAir3DObs"):
         setattr(fake_all7, name, lambda **kw: types.SimpleNamespace(**kw))
+    fake_all7.mixed_phase_weights = lambda temp: np.full(temp.shape, 1.0 / 3.0, dtype=np.float32)
     mods = {"cupy": fake_cp, "woof_rda.engines.fast.multi_radar_obs_gpu": fake_mr,
             "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7}
     return mods, wrap
@@ -785,7 +868,44 @@ def test_aux_obs_reads_every_vad_file(tmp_path):
                  u=np.full(n, 5.0), v=np.full(n, 1.0), lat=lat0 + 0.1 * np.arange(n), lon=np.full(n, -81.0),
                  z_msl=np.full(n, 500.0), se_u=np.full(n, 1.5), se_v=np.full(n, 1.5))
     aux = _load_aux(tmp_path)
-    assert aux["vad_s1"].counts["vad"] == 5 and aux["vad_s2"].counts["vad"] == 5
+    assert aux["upper_s1"][0].counts["vad"] == 5 and aux["upper_s2"][0].counts["vad"] == 5
+
+
+def test_a_wind_profile_is_compared_at_its_own_time(tmp_path):
+    """15 minutes change the wind by 0.8 to 1.8 m/s rms between 0.5 and 12 km (3.7 in rain on 19 Dec 2026)."""
+    ep = _T0.timestamp()
+    minutes = np.array([-22.0, -15.0, -9.0, -6.0, -2.0, 1.0])
+    np.savez(tmp_path / "vad_winds_20261210_04Z.npz", epoch=ep + 60.0 * minutes, qc_flag=np.zeros(6, dtype=np.int8),
+             u=minutes, v=np.zeros(6), lat=30.1 + 0.1 * np.arange(6), lon=np.full(6, -81.0),
+             z_msl=np.full(6, 500.0), se_u=np.full(6, 1.5), se_v=np.full(6, 1.5))
+    mods, wrap = _aux_modules()
+    geom = types.SimpleNamespace(lat_deg=np.full(4, 30.5), bdyWeight=wrap(np.ones(200, dtype=np.float32)))
+    with mock.patch.dict(sys.modules, mods):
+        aux = R._load_optional_aux_obs(tmp_path, geom, _LatTree(), ep - 900.0, _T0, [ep - 900.0, ep - 600.0, ep - 300.0, ep],
+                                       {"dense_sfc_half_win_sec": 1200.0, "vad_qc_flag_good": 0}, 1.0, 1.0)
+    for stage in ("upper_s1", "upper_s2"):
+        assert [np.asarray(s.u_obs).tolist() for s in aux[stage]] == [[-22.0, -15.0], [-9.0], [-6.0], [-2.0, 1.0]]
+
+
+def test_the_satellite_picture_is_of_the_right_day(tmp_path):
+    for day in ("20261209", "20261210"):
+        np.savez(tmp_path / f"goes19_abi_{day}.npz", slots=np.array(["04:15Z", "04:30Z"]))
+    np.savez(tmp_path / "goes19_abi_case.npz", slots=np.array(["04:10Z"]))          # no date in the name: by the clock
+    assert R._goes_abi_closest(tmp_path, _T0) == (tmp_path / "goes19_abi_20261210.npz", 1)
+    midnight = dt.datetime(2026, 12, 10, 0, 5, tzinfo=dt.timezone.utc)
+    np.savez(tmp_path / "goes19_abi_20261209.npz", slots=np.array(["00:05Z", "23:55Z"]))
+    assert R._goes_abi_closest(tmp_path, midnight) == (tmp_path / "goes19_abi_20261209.npz", 1)
+    np.savez(tmp_path / "goes19_abi_20261209.npz", slots=np.array(["00:30Z", "23:30Z", "00:30Z"]))     # past midnight
+    assert R._goes_abi_closest(tmp_path, midnight + dt.timedelta(minutes=25)) == (tmp_path / "goes19_abi_20261209.npz", 2)
+
+
+def test_the_day_in_a_picture_file_name():
+    assert R._file_day("goes19_abi_20261210.npz") == R._file_day("goes19_abi_202612100430.npz") == dt.date(2026, 12, 10)
+    assert R._file_day("goes19_abi_s20263540430.npz") == dt.date(2026, 12, 20)      # NOAA's own names count the day of the year
+    assert R._file_day("goes19_abi_s20261010430.npz") == dt.date(2026, 4, 11)       # and not 10 October
+    for name in ("20263531800", "s2026353", "2026353", "s2026353_1800", "2026-12-19_1800", "s202612191800", "s20263531800205", "2026353180020"):
+        assert R._file_day(f"goes19_abi_{name}.npz") == dt.date(2026, 12, 19), name
+    assert R._file_day("goes19_abi_case.npz") is None and R._file_day("goes19_abi_20263540.npz") is None
 
 
 def _save_glm(p, fed_by_lat):
@@ -831,6 +951,9 @@ def test_goes_abi_closest_slot_over_every_file(tmp_path):
     fake_cp.log = lambda a: wrap(np.log(np.asarray(a)))
     fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
     fake_all7.GoesAbiClearWvObs = lambda **kw: types.SimpleNamespace(**kw)
+    fake_all7.goes_longitude = lambda name, lon: -75.2
+    fake_all7.wv_path = lambda geom, cells, lon: np.ones((40, len(cells)), dtype=np.float32)
+    fake_all7.calibrate_abi = lambda obs, t, q, p: np.zeros(3)
     fake_ob = types.ModuleType("woof_rda.engines.fourdvar.obs_and_b_gpu")
     fake_ob.compute_qvs_gpu = lambda t, p: wrap(np.full_like(np.asarray(t), 0.01))
 
@@ -838,7 +961,7 @@ def test_goes_abi_closest_slot_over_every_file(tmp_path):
         def query(self, pts, k=1):
             return np.zeros(len(pts)), np.zeros(len(pts), dtype=np.int32)
 
-    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)))
+    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)), lon_deg=np.full(4, -90.0))
     with mock.patch.dict(sys.modules, {"cupy": fake_cp, "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7,
                                        "woof_rda.engines.fourdvar.obs_and_b_gpu": fake_ob}):
         obs = R._load_goes_abi_closest(

@@ -54,6 +54,11 @@ NOTES: dict[str, str] = {
         "gate.  The gate runs before the chain downloads anything, and "
         "on a box whose card it cannot see it declines to refuse rather "
         "than blocking a run that would have worked."),
+    "woof rda": (
+        "The WOOF-RDA door, there when WOOF-RDA is installed "
+        "(`pip install \"recast-woof[rda,gpu]\"`).  Every word after `rda` "
+        "goes to WOOF-RDA's own parser, so its commands and their options "
+        "are listed by `woof rda --help` and `woof rda run --help`."),
     "woof multi-run": (
         "`--preflight {estimate,alloc,off}` is the only override of the "
         "plan's own preflight mode."),
@@ -273,12 +278,28 @@ def console_scripts() -> dict[str, str]:
 def doors() -> dict[str, argparse.ArgumentParser]:
     """Every documented command door, name -> parser."""
 
+    from woof import components
     from woof.cli import build_parser
 
     # The root parser is a door too: `woof --help-all` is an option of
     # `woof` itself, and a walk that began at the root's children left
     # the one page promising every option without it.
-    root = build_parser()
+    #
+    # (1.2.11) The optional component doors (`woof rda`) are read as if
+    # their packages were installed.  The front door registers them only
+    # when the package is there, so the page built from its parser named
+    # `woof rda` on a machine with WOOF-RDA and not on one without: the
+    # page could agree with the parsers on only one of the two, and the
+    # page shipped without the WOOF-RDA door.  The door is a forwarding
+    # entry with no options of its own, and registering it imports
+    # nothing from the package.
+    optional = {row[0] for row in components.OPTIONAL_COMPONENTS.values()}
+    installed = components._installed
+    components._installed = lambda package: package in optional or installed(package)
+    try:
+        root = build_parser()
+    finally:
+        components._installed = installed
     out: dict[str, argparse.ArgumentParser] = {"woof": root}
 
     def walk(parser: argparse.ArgumentParser, prefix: str) -> None:

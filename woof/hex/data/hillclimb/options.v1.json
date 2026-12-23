@@ -9,8 +9,8 @@
   "with_gradient": 24
  },
  "engine": {
-  "woof": "1.2.10",
-  "woof hex": "1.2.10"
+  "woof": "1.2.11",
+  "woof hex": "1.2.11"
  },
  "generated_by": "PYTHONPATH=src python tools/build_hillclimb_options.py",
  "options": {
@@ -2132,7 +2132,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.10: use --row's example plans",
+   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.11: use --row's example plans",
    "gradient": {
     "available": false
    },
@@ -81536,7 +81536,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.10: use --row's example plans",
+   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.11: use --row's example plans",
    "gradient": {
     "available": false
    },
@@ -93699,7 +93699,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.10: use --row's example plans",
+   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.11: use --row's example plans",
    "gradient": {
     "available": false
    },
@@ -100318,7 +100318,7 @@
    },
    "customer": false,
    "default": null,
-   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.10: use --row's example plans",
+   "description": "record a plan package from this init first (needs the recorder); not supported in WOOF 1.2.11: use --row's example plans",
    "gradient": {
     "available": false
    },
