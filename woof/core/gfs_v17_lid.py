@@ -204,3 +204,10 @@ class LidClosedRadiation:
             else:
                 out[k] = v
         return out
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def refuse_on_fast_float(numerics: str | None = None) -> None:
+    """Refuses nothing: the added layers run on every radiation route since 3.1."""

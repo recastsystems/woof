@@ -1707,3 +1707,24 @@ def run_prepared_ensemble(inputs, *, runner, request, output_directory,
         stochastic_provider=stochastic_provider, source_execution=source_execution,
         **(session_options or {})).run_prepared(
         runner, inputs, **options)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def pool_holds_gust(request, render_products=None):
+    """True for a run that keeps its members' pools: every ensemble makes its members' gust since 3.1."""
+    return bool(getattr(request, "member_pool", False))
+
+
+def products_experimental(render_products=None):
+    """True when the products carry the ``experimental`` keyword (``--products all,experimental``).
+
+    The one switch for 3.0.15's experimental maps: the renderer's experimental rows (rustwx-products
+    plot_design::EXPERIMENTAL_ROWS) and the ensemble's winter types (batch_products.EXPERIMENTAL_THRESHOLDS).
+    """
+    from woof.rustwx import EXPERIMENTAL_KEYWORD, product_spec_terms
+    if isinstance(render_products, (list, tuple)):
+        render_products = ",".join(str(value) for value in render_products)
+    return any(term.strip().casefold() == EXPERIMENTAL_KEYWORD
+               for term in product_spec_terms(str(render_products or "")))

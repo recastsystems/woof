@@ -253,3 +253,7 @@ def _stage_corrected(root: Path, folder: Path) -> Path:
     if not ready():
         raise TableAssetError(f"{folder} does not hold the verified corrected table set")
     return folder
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof import fetch_guard  # noqa: E402,F401

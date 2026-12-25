@@ -15,16 +15,16 @@ by NCAR or UCAR.
 
 ## Packages, commands and versions
 
-| Model | In `recast-woof` 1.2.12 | Its own package | Command | Python import |
+| Model | In `recast-woof` 1.2.13 | Its own package | Command | Python import |
 | --- | --- | --- | --- | --- |
 | WOOF-ArWen | yes, carries gpuwm 3.1.0 | [`gpuwm`](https://pypi.org/project/gpuwm/) | `woof` in `recast-woof`; `gpuwm` in its own package | `woof`; `gpuwm` |
 | WOOF-HEX-A | yes, carries gpuwm-hex 0.8.0 | [`gpuwm-hex`](https://pypi.org/project/gpuwm-hex/) | `woof hex` in `recast-woof`; `gpuwm-hex` in its own package | `woof.hex`; `hexcore` |
 
 The names are what people read. The package, command and import names do not
 change with them, so scripts, installs and saved configurations keep working.
-The engines keep their own version numbers: WOOF 1.2.12 is the version of
-`recast-woof` and `recast-woof-data`, and it lists the engine versions it
-carries.
+The engines keep their own version numbers: WOOF 1.2.13 is the version of
+`recast-woof` and `recast-woof-rda`, and it lists the engine versions it
+carries. Its physics tables, `recast-woof-data`, are those of 1.2.12.
 
 On the WOOF site's API the two models keep their values:
 

@@ -445,7 +445,7 @@ class InitialAnalysis:
 
 @contextmanager
 def decode_initial_analysis(request, *, output_parent, grids, valid_time,
-                            workers=None, decoders=None, snow_choices=None):
+                            workers=None, decoders=None, snow_choices=None, gfs_snow_convention=None):
     """Decode exactly one valid time and retain its portable authorities."""
     from woof.mapped_authoring import author_input_manifest
     from woof.mapped_composition import decode_composed_source, mapped_composition_receipt
@@ -483,6 +483,9 @@ def decode_initial_analysis(request, *, output_parent, grids, valid_time,
             snapshots = bundle.regular_snapshots()
             if hasattr(snapshots, "for_grids"):
                 snapshots = snapshots.for_grids(grids)
+            if gfs_snow_convention is not None and snow_choices is None:  # 3.0.19's word for the same choice
+                from woof.ingest.snow_placement import SnowChoices
+                snow_choices = SnowChoices(water=gfs_snow_convention)
             if hasattr(snapshots, "with_snow_choices"):
                 snapshots = snapshots.with_snow_choices(snow_choices)
             times = getattr(snapshots, "valid_times", None)

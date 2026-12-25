@@ -1380,3 +1380,7 @@ def index(args, command):
                 or (not value["entries"] and latest > args.after_sequence)):
             raise ValueError("Node timeline pagination does not account for its latest committed time")
     return {"artifact_index": _bounded(value)}
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+MAX_FRAME = 512 * 1024 * 1024

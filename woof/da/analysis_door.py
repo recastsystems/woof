@@ -1453,3 +1453,15 @@ class AnalysisInitialization:
 __all__ = ["AnalysisDoorRefusal", "AnalysisInitialization", "add_analysis_arguments", "hypsometric_opt_of",
            "load_plan", "plan_from_exchange", "read_split", "refuse_unrouted", "request_from_args", "resolve",
            "split_increment", "state_increments"]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+NAMED_GAP_MODES = {
+    "split": ("--iau-mode split adds a fraction after each model step, and the domain-tree "
+              "executor this door runs on has no after-step hook, so the fractions would never be "
+              "added (named gap G12, closes when the tree "
+              "executor carries an after-step hook with a resume-exact receipt)"),
+    "4d": ("--iau-mode 4d forces one increment per analysis slot over a window centred on the "
+           "analysis time; a v1 bundle carries one increment and the run would have to start "
+           "half a window before the valid time (named gap G11; closes with slot records in increment.nc and a start at t - W/2)"),
+}

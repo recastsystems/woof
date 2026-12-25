@@ -461,3 +461,11 @@ def wrf_vert_interp_gpu(field, surface_value, source_pressure,
 __all__ = ["WRF_VERT_INTERP_LEVEL_TIERS", "interpolate_logp_gpu",
            "wrf_vert_interp_gpu", "wrf_vert_interp_level_tier",
            "wrf_vertical_route"]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+GROUND_FLOOR_CPU_REFUSAL = (
+    "vinterp_ground_floor = true is built on the CUDA vertical operator "
+    "only: the CPU preprocessing bridge (and the CPU route a column deeper "
+    "than the top CUDA tier takes) carries real.exe's stencil alone.  Run "
+    "the preparation on a card, or set vinterp_ground_floor = false.")

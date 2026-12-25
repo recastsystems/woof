@@ -238,3 +238,7 @@ def plan_suite(suite, *, registries=None, base=None, **options):
                 slot['windows'].append(dict(block_hour=block['cycle_hour'],start_s=spot[0],end_s=spot[2],card_ids=list(spot[1])))
     p["admitted"]=not p["refusals"]; p["exit_code"]=0 if p["admitted"] else 2
     return p
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof.nwpsuite.registry import ROOT  # noqa: E402,F401

@@ -689,6 +689,10 @@ def _register_run_parser(sub):
     add_edge_hold_argument(run)
     add_edge_advection_argument(run)
     add_lake_state_arguments(run, prefix="WRF and met_em inputs: ")
+    run.add_argument("--qv-relaxation-mass", choices=("standard", "step_start"),
+                     help="WRF inputs only. Experimental step_start relaxes vapor "
+                          "with step-start dry mass. A 209 km rain band persisted "
+                          "in a 3 km test. Default is standard.")
     run.add_argument("--thompson-version", choices=("wrf_461", "wrf_44"), default=None,
                      help="WRF inputs: override the classic Thompson generation selected from producer TITLE")
     run.add_argument("--urban-ucm-generation", choices=("wrf_471","wrf_480"), default=None,
@@ -1412,6 +1416,8 @@ def _dispatch_argv(argv: list[str] | None = None) -> int:
             # the lake analysis would still be requested.
             parser.error("--lake-state is for --wrfinput or --met-em; set lake_state_source "
                          "(and lake_state_path) in CONFIG")
+        if args.qv_relaxation_mass is not None and args.wrfinput is None:
+            parser.error("--qv-relaxation-mass requires --wrfinput. Set qv_relaxation_mass in CONFIG.")
         if args.thompson_version is not None and (args.config is not None or args.met_em is not None):
             parser.error("--thompson-version is for WRF folders; set thompson_version in CONFIG")
         if getattr(args, "checkpoint_at", None) is not None and args.wrfinput is None:
@@ -2225,6 +2231,8 @@ def _dispatch_with_outputs(args) -> int:
                                **{key: getattr(args, key) for key in ("lake_state", "lake_state_path", "edge_hold", "edge_advect_minutes")
                                   if getattr(args, key, None) is not None},
                                **({} if getattr(args,"thompson_version",None) is None else {"thompson_version":args.thompson_version}),
+                               **({} if args.qv_relaxation_mass is None else {
+                                   "scheme_selectors": {"qv_relaxation_mass": args.qv_relaxation_mass}}),
                                **({} if args.wrfinput is None else {"urban_ucm_generation":args.urban_ucm_generation,"urban_controls":urban_controls}),
                                allow_shared_gpu=args.allow_shared_gpu,
                                **{key: getattr(args, key) for key in ("tiles", "tiles_vram_gib")

@@ -1,7 +1,9 @@
 # Vapor relaxation on a specified domain
 
 `qv_relaxation_mass = "step_start"` in `[shared]` enables an experimental
-change to the first Runge–Kutta stage. The default is `"standard"`.
+change to the first Runge–Kutta stage. The default is `"standard"`. For WRF
+inputs, `woof run --wrfinput INPUT --outdir OUTPUT --qv-relaxation-mass step_start`
+selects the same.
 
 The specified domain holds one vapor tendency for the whole step. With fast
 numerics the acoustic update can change dry mass before vapor transport starts.

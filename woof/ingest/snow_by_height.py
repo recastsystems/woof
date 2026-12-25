@@ -207,3 +207,7 @@ def ground_by_height(*, point_value, point_snow, point_height, point_land, weigh
 def _ramp(value, between):
     low, high = between
     return np.clip((value - low) / (high - low), 0.0, 1.0)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+HEIGHT_APART_M = (100.0, 300.0)

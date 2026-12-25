@@ -18,6 +18,7 @@ def commands():
     ("downscale", "--child-config", None, "rain_mix6_off"),
     ("run", "--edge-advect-minutes", None, "166 km"),
     ("go", "--edge-advect-minutes", None, "166 km"),
+    ("run", "--qv-relaxation-mass", None, "209 km"),
 ])
 def test_one_help_entry_with_trial_scope(commands, command, flag, default, scope):
     parser = commands[command]
@@ -36,13 +37,7 @@ def test_downscale_capability_phrases_survive_the_combined_help(commands):
     assert "perimeter strip written by the parent" in text
 
 
-def test_the_run_command_offers_no_switch_that_changes_nothing(commands):
-    """--qv-relaxation-mass left the rain band it was offered for as it was."""
-    text = commands["run"].format_help()
-    assert "qv-relaxation-mass" not in text
-
-
-def test_the_edge_advection_option_reaches_the_forecast(monkeypatch):
+def test_wrf_boundary_options_reach_the_forecast_together(monkeypatch):
     from woof import cli, wrfinput_forecast
 
     # The front door's device check is not what these tests read; without
@@ -55,8 +50,10 @@ def test_the_edge_advection_option_reaches_the_forecast(monkeypatch):
                         lambda *args, **kw: calls.append(kw) or 0)
     base = ["run", "--wrfinput", "inputs", "--outdir", "out"]
     assert cli.main(base) == 0
-    assert cli.main([*base, "--edge-advect-minutes", "15"]) == 0
-    default, selected = calls
+    assert cli.main([*base, "--edge-advect-minutes", "15",
+                     "--qv-relaxation-mass", "step_start"]) == 0
+    default, both = calls
     assert not default.get("scheme_selectors")
     assert default.get("edge_advect_minutes") is None
-    assert selected["edge_advect_minutes"] == 15
+    assert both["edge_advect_minutes"] == 15
+    assert both["scheme_selectors"] == {"qv_relaxation_mass": "step_start"}

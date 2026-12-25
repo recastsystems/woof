@@ -45,7 +45,7 @@ def prepare(directory):
     else:
         from woof.core.global_ideal_init import initialize
         import numpy as np
-        # Drawn on the host: cupy's generator needs cuRAND, which the GPU extras leave out.
+        # Drawn on the host, so that no card library is needed.
         random=cp.asarray(np.random.default_rng().random((cfg.nz,cfg.ny,cfg.nx),dtype=np.float32))
         raw=initialize(cfg.nx,cfg.ny,cfg.nz,ztop=cfg.ztop,hybrid_opt=cfg.hybrid_opt,
                        etac=cfg.etac,random_samples=random)

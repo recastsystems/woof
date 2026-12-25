@@ -2698,9 +2698,9 @@ class ResolvedToolchainPin:
     """The NVRTC build one GPU extra of this package installs.
 
     WHAT SETS THE COMPILE PLATFORM.  A CuPy wheel carries no compiler
-    headers, so the ``gpu-cu13`` / ``gpu-cu12`` extras name
-    ``cuda-toolkit[...]==1N.*`` beside ``cupy-cuda1Nx`` (through CuPy's
-    ``[ctk]`` extra until 3.0.19), and each cuda-toolkit release pins
+    headers, so the ``gpu-cu13`` / ``gpu-cu12`` extras bring
+    ``cuda-toolkit[...]==1N.*`` through ``cupy-cuda1Nx``'s own
+    ``[ctk]`` extra, and each cuda-toolkit release pins
     ``nvidia-cuda-nvrtc`` to ONE exact build.  That build -- not the box,
     not the driver, not the card -- is the NVRTC half of the compile
     platform every fresh install compiles on, and it changes the day a
@@ -2716,8 +2716,8 @@ class ResolvedToolchainPin:
     So the resolution is DECLARED here, dated, and gated twice:
 
     * ``tests/test_kernel_frame_recordings.py`` (no network) asserts that
-      ``requirement`` is byte-for-byte the pyproject extra's first two
-      entries (CuPy and the toolkit, one space between), and
+      ``requirement`` is byte-for-byte the pyproject extra's first
+      entry (CuPy with its toolkit), and
       that every ``current`` pin with ``noahmp_architectures`` has a
       :class:`ComposedUnitFrameRecording` at ``(arch, nvrtc_build)`` for
       each architecture -- so an edit to the extra, or a re-pin here
@@ -2838,7 +2838,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # composed row), read the same day on an RTX 5090 and an RTX 5070 Ti.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x>=14.0 cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==13.*',
+        requirement='cupy-cuda13x[ctk]>=14.0',
         cuda_toolkit='13.4.2',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.4.92',
@@ -2852,7 +2852,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # 2026-09-16 runs this compiler and is priced from the 13.4.59 rows.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x>=14.0 cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==13.*',
+        requirement='cupy-cuda13x[ctk]>=14.0',
         cuda_toolkit='13.4.1.0',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.4.59',
@@ -2866,7 +2866,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # this compiler and is priced from the 13.3.33 rows.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x>=14.0 cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==13.*',
+        requirement='cupy-cuda13x[ctk]>=14.0',
         cuda_toolkit='13.3.1',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.3.33',
@@ -2892,7 +2892,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # environment, then a row and this tuple, makes it exact.
     ResolvedToolchainPin(
         extra='gpu-cu12',
-        requirement='cupy-cuda12x>=14.0 cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==12.*',
+        requirement='cupy-cuda12x[ctk]>=14.0',
         cuda_toolkit='12.9.2.0',
         nvrtc_distribution='nvidia-cuda-nvrtc-cu12',
         nvrtc_build='12.9.86',

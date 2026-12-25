@@ -230,7 +230,7 @@ class MpasTripolarRemap:
                     "M_o2a_T": self._M_o2a_T_cpu}
             if key == "cupy":
                 # The rows as arrays for this module's own product: CuPy's sparse class opens cuSPARSE when it is
-                # made, and the GPU extras leave that library out.
+                # made, and nothing else here needs that library.
                 mats = {k: SimpleNamespace(shape=m.shape, indptr=xp.asarray(m.indptr, dtype=xp.int32),
                                            indices=xp.asarray(m.indices, dtype=xp.int32),
                                            data=xp.asarray(m.data, dtype=xp.float64)) for k, m in mats.items()}
@@ -1141,3 +1141,10 @@ __all__ = [
     "OceanCouplerConfig",
     "extract_gfs_v17_fluxes",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def refuse_resume(payload) -> None:
+    """Refuses nothing: a coupled run resumes from its checkpoint since 3.1."""

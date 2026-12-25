@@ -2283,3 +2283,47 @@ def build_static_for_domain(grid, catalog, domain_id: int, *, cfg=None,
         timing_report["seconds"] = 0.0
         timing_report["cached"] = True
     return fields
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def unstaged_recipe_line(source_id: str, missing, geog_root) -> str:
+    """The one line a run prints when it builds without the recipe."""
+    held = set(missing) & set(_held_out_geog_dirs())
+    return (f"static source {source_id}: its own datasets "
+            f"{', '.join(missing)} are not in {geog_root}, so the statics "
+            "build on the default ones"
+            + (" (their licence is not stated, so only their names fetch them)"
+               if held else "")
+            + f"; woof fetch-geog --datasets {','.join(missing)} "
+            f"--root {geog_root} adds them")
+
+
+def without_held_datasets(source, tokens: str | None, geog_root
+                          ) -> tuple[str | None, tuple[str, ...]]:
+    """The recipe a static source's table chose, less the datasets whose
+    licence is held out of the default geography and that ``geog_root``
+    lacks; and those datasets.
+
+    ``geog_root=None`` asks for a download plan, which never stages them.
+    The breakage it prevents (3.0.16 cut, 2026-12-15): an HRRR start off
+    HRRR's own grid asked for the BNU soil pair, whose licence no one
+    states, so a default run depended on data woof may not ship.  A tree
+    that holds them is read as before.  Datasets the user names
+    (``[static] geog_data_res``) are never set aside.
+    """
+    if tokens is None or source.geog_data_res:
+        return tokens, ()
+    held = _held_out_geog_dirs()
+    kept, missing = [], set()
+    for token in tokens.split("+"):
+        lacking = {directory for directory
+                   in _GEOG_TOKEN_DIRECTORIES[token.strip().lower()].values()
+                   if directory in held and (
+                       geog_root is None
+                       or not (Path(geog_root) / directory / "index").is_file())}
+        missing |= lacking
+        if not lacking:
+            kept.append(token)
+    return "+".join(kept) or None, tuple(sorted(missing))

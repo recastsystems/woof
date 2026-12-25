@@ -398,12 +398,16 @@ def host_gust(rows):
     return np.where(missing | inside, np.nan, gust).astype(np.float32)
 
 
-def reference(frame):
+def reference(frame=None, wspd=None, pblh=None, wspd10=None, *, height_agl=None):
     """NumPy transcription of rw-post's ``group_e::column::gust`` for tests, from a history frame's rows.
+
+    With 3.0.19's arguments, ``(height_agl, wspd, pblh, wspd10)``, it computes 3.0.19's rule (:func:`frame_columns`).
 
     The buoyancy integral is summed over the layers for each level, as the Rust code writes it, so the kernel's
     running-sum form is checked against another arithmetic.
     """
+    if wspd is not None:
+        return _reference_3_0_19(frame if height_agl is None else height_agl, wspd, pblh, wspd10)
     f = {name: None if value is None else np.asarray(value, np.float64) for name, value in frame.items()}
     eps = RD / RV
     stag = f["PH"] + (f["PHB"] if f["PHB"].ndim == 3 else f["PHB"][:, None, None])
@@ -453,3 +457,39 @@ def reference(frame):
         out[c] = _lower({name: None if value is None else value[c] for name, value in f.items() if name not in
                          ("U", "V", "PH", "PHB", "T", "QVAPOR", "QKE", "TKE_PBL")}, gust, s, pbl)
     return out.astype(np.float32)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def frame_columns(u, v, ph, phb, hgt, u10, v10):
+    """wrf-core's height_agl, wspd and wspd10 (float64) from a history frame's rows, for :func:`reference`."""
+    u, v, ph, phb = (np.asarray(a, np.float64) for a in (u, v, ph, phb))
+    stag = ph + (phb if phb.ndim == 3 else phb[:, None, None])
+    height_agl = (0.5 * (stag[:-1] + stag[1:])) / HEIGHT_GRAVITY - np.asarray(hgt, np.float64)
+    ua, va = 0.5 * (u[..., :-1] + u[..., 1:]), 0.5 * (v[:, :-1] + v[:, 1:])
+    wspd = np.sqrt(ua * ua + va * va)
+    u10, v10 = np.asarray(u10, np.float64), np.asarray(v10, np.float64)
+    return height_agl, wspd, np.sqrt(u10 * u10 + v10 * v10)
+
+
+def _reference_3_0_19(height_agl, wspd, pblh, wspd10):
+    """NumPy transcription of ``rustwx_calc::surface::gust_10m`` for tests: [nz][cells] float64 columns."""
+    height_agl, wspd = np.asarray(height_agl, np.float64), np.asarray(wspd, np.float64)
+    pblh, wspd10 = np.asarray(pblh, np.float64).ravel(), np.asarray(wspd10, np.float64).ravel()
+    nz = height_agl.shape[0]
+    height_agl, wspd = height_agl.reshape(nz, -1), wspd.reshape(nz, -1)
+    values = np.full(pblh.size, np.nan, np.float32)
+    for i in range(pblh.size):
+        zpbl, wind10 = pblh[i], wspd10[i]
+        if not (np.isfinite(zpbl) and np.isfinite(wind10)):
+            continue
+        k = 0
+        while k + 1 < nz and height_agl[k, i] < zpbl:
+            k += 1
+        top = wspd[k, i]
+        if not np.isfinite(top):
+            continue
+        damp = 1.0 - min(max(zpbl, 0.0) / 2000.0, 0.5)
+        values[i] = np.float32(max(wind10 + (top - wind10) * damp, wind10))
+    return values

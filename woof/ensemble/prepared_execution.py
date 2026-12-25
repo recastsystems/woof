@@ -840,3 +840,7 @@ __all__ = ["CONTRACT", "InitializedCardEvidence", "InitializedCardBootstrap", "P
            "plan_initialized_member_execution", "execute_initialized_member_execution",
            "AutomaticPreparedResult", "make_automatic_prepared_executor",
            "member_device_ids_for_request", "ordinary_member_execution_inputs"]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof.ensemble.seeds import member_seed  # noqa: E402,F401

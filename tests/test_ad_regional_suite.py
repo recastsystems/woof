@@ -131,7 +131,7 @@ def test_a_window_that_calls_radiation_and_then_holds_it_runs_like_any_other():
     assert suite.held_radiation_steps([True, False, False, True, False]) == [1, 2, 4]
     for ok in ([True], [False] * 6, [True] * 6, [False, False, True], []):
         assert suite.held_radiation_steps(ok) == []
-    assert not hasattr(suite, "refuse_held_radiation") and not hasattr(suite, "note_held_radiation")
+    assert suite.refuse_held_radiation([True, False]) is None  # 3.0.19's name; it refuses nothing now
     with pytest.raises(ValueError, match="removed in 3.1"):
         session.Adjoint(None, None, held_radiation="refuse", precision="f64")
 

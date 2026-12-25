@@ -50,12 +50,12 @@ def test_every_default_the_pages_name_is_the_code_s():
 
 
 def test_the_command_runs_a_held_radiation_window_as_adjoint_does():
-    # since 3.0.20 neither refuses such a window: Adjoint takes held_radiation="allow" only (for older scripts)
-    # and the command has no switch for it
+    # since 3.0.20 neither refuses such a window: Adjoint takes held_radiation="allow" only, and the command's switch
+    # is there for older scripts
     from woof.ad import cli
     from woof.ad.regional.session import Adjoint
     p = argparse.ArgumentParser(prog="woof")
     cli.register_cli(p.add_subparsers(dest="command"))
     subs = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices
-    assert not any(a.dest == "held_radiation" for a in subs["sensitivity"]._actions)
+    assert [a.default for a in subs["sensitivity"]._actions if a.dest == "held_radiation"] == ["allow"]
     assert inspect.signature(Adjoint.__init__).parameters["held_radiation"].default == "allow"

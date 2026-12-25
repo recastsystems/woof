@@ -298,7 +298,7 @@ What it does:
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.12"
+pip install "recast-woof-rda[gpu,dev]==1.2.13"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

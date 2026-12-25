@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recast-woof"
-version = "1.2.12"
+version = "1.2.13"
 description = "Recast WOOF: WOOF-ArWen (WRF-ARW on NVIDIA GPUs, for regions you draw) and WOOF-HEX-A (MPAS-Atmosphere v8.4.2, NOAA's hrrrv5 configuration and, experimental, GFS v17 physics on hexagonal meshes, regional and global), with native preprocessing and maps"
 readme = "README.md"
 license = "Apache-2.0"
@@ -31,7 +31,7 @@ dependencies = ["numpy>=2.0", "netCDF4>=1.6", "matplotlib>=3.8",
                 "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.12",
                 "gpuwm-kernels==3.1.0", "gpuwm-kernels-startup==3.1.0",
                 # (1.2.12) the native programs, and WOOF-RDA with them (recast-woof-rda/)
-                "recast-woof-rda==1.2.12",
+                "recast-woof-rda==1.2.13",
                 # (1.1.6) hex 0.4.12's global door decodes the MPAS mesh archives with the rapidgzip
                 # command (woof.hex.global_door); gpuwm-hex declares it, this list did not, so a fresh
                 # `woof hex global` refused at its mesh stage ("rapidgzip is missing")
@@ -54,15 +54,15 @@ Repository = "https://github.com/recastsystems/woof"
 Changelog = "https://github.com/recastsystems/woof/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-# One CuPy/CUDA major per environment. The parts of NVIDIA's toolkit a run loads are named one by one, as both engines do
-# (gpuwm 3.1, hex 0.8): CuPy's own [ctk] adds cuSPARSE, cuSOLVER and cuRAND, which no forecast loads. CuPy 14.3 and newer:
-# the prebuilt `woof hex` kernel packs serve it.  On Linux NCCL comes with them: a hex run over several cards moves its halos
-# from card to card.
-gpu-cu12 = ["cupy-cuda12x>=14.0", "cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==12.*", "recast-woof[nccl-cu12]"]
+# One CuPy/CUDA major per environment. CuPy's own [ctk] brings the whole set of NVIDIA libraries CuPy opens, cuRAND, cuSOLVER
+# and cuSPARSE with them, for a forecast and for code of your own in the same environment. CuPy 14.3 and newer: the prebuilt
+# `woof hex` kernel packs serve it.  On Linux NCCL comes with them: a hex run over several cards moves its halos from card to
+# card.
+gpu-cu12 = ["cupy-cuda12x[ctk]>=14.0", "recast-woof[nccl-cu12]"]
 # NVRTC and nvJitLink stay below 13.5, which has no prebuilt kernel pack of the regional engine; without the nvJitLink line a
 # fresh install mixed nvJitLink 13.5 with NVRTC 13.4 and the batch kernels refused ("no installed nvJitLink matches NVRTC")
-gpu-cu13 = ["cupy-cuda13x>=14.0", "cuda-toolkit[cublas,cudart,cufft,nvjitlink,nvrtc]==13.*", "nvidia-cuda-nvrtc>=13.0,<13.5",
-            "nvidia-nvjitlink>=13.0,<13.5", "recast-woof[nccl-cu13]"]
+gpu-cu13 = ["cupy-cuda13x[ctk]>=14.0", "nvidia-cuda-nvrtc>=13.0,<13.5", "nvidia-nvjitlink>=13.0,<13.5",
+            "recast-woof[nccl-cu13]"]
 gpu = ["recast-woof[gpu-cu12]"]
 # The wrf-rust Python bindings, for the renderer's Python-side helpers.
 render = ["wrf-rust>=0.2.39,<0.3"]
@@ -105,7 +105,7 @@ weathernext2-cu12 = ["recast-woof[regional-torch-cu12]", "transformers>=5.26"]
 # (1.2.12) recast-woof-rda is a dependency of every install, because it holds the native programs; the extra
 # stays so that `pip install "recast-woof[rda]"` goes on working.  WOOF-RDA itself (`woof rda`) is experimental
 # and runs only when it is called.
-rda = ["recast-woof-rda==1.2.12"]
+rda = ["recast-woof-rda==1.2.13"]
 # (1.2.0) gpuwm-hex 0.7.0's NCCL extras, for the multi-card and multi-host hex forecast (opt-in)
 nccl-cu12 = ['nvidia-nccl-cu12>=2.27; sys_platform == "linux"']
 nccl-cu13 = ['nvidia-nccl-cu13>=2.27; sys_platform == "linux"']
@@ -142,6 +142,7 @@ woof = [
     "knobs/native_wrf461.json",
     "ocean/*.md",
     "*.json",
+    "physics_registry_history.json.xz",     # as the source archive carries it (woof.packed_data)
     "authorities/**/*",
     "data/**/*",
     # The prebuilt Rust bridges, present only in a platform wheel (setup.py).

@@ -16,7 +16,7 @@ WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.12
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.13
 carries gpuwm 3.1.0 and gpuwm-hex 0.8.0. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
@@ -299,17 +299,17 @@ unless named, and no skill is claimed for them; the User Manual's chapter 11
 
 ## Documentation
 
-- [FAMILY.md](https://github.com/recastsystems/woof/blob/v1.2.12/FAMILY.md): the two models, their packages, commands and
+- [FAMILY.md](https://github.com/recastsystems/woof/blob/v1.2.13/FAMILY.md): the two models, their packages, commands and
   versions, which installs can share an environment, and the separate
   projects.
 - `docs/public/`: the CLI manual, physics, hardware guidance and data sources.
-  The [WRF comparison](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/README-EVIDENCE.md#wrf-comparison) names
+  The [WRF comparison](https://github.com/recastsystems/woof/blob/v1.2.13/docs/public/README-EVIDENCE.md#wrf-comparison) names
   the grids, physics and fields of WOOF-ArWen's exact-mode cases, and the
-  [code verification record](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/VERIFICATION.md) keeps the earlier
+  [code verification record](https://github.com/recastsystems/woof/blob/v1.2.13/docs/public/VERIFICATION.md) keeps the earlier
   WRF v4.6.1 comparisons with their configuration and coverage limits.
-- [Stage contract](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/PIPELINE-STAGES.md) for running preprocessing,
+- [Stage contract](https://github.com/recastsystems/woof/blob/v1.2.13/docs/public/PIPELINE-STAGES.md) for running preprocessing,
   the simulation and rendering stage by stage, outside `woof go`.
-- [Smoke, dust and air quality](https://github.com/recastsystems/woof/blob/v1.2.12/docs/public/SMOKE-AND-AIR-QUALITY.md): wildfire
+- [Smoke, dust and air quality](https://github.com/recastsystems/woof/blob/v1.2.13/docs/public/SMOKE-AND-AIR-QUALITY.md): wildfire
   smoke, dust, sea salt, carbon and CAMS air-quality species are an opt-in
   product, off unless a configuration names `chem_sets`.
 - `components/hex/`: WOOF-HEX-A's manual, tests and tools;
@@ -364,4 +364,4 @@ beside the new `WOOF_*` spelling.
 ## Licence
 
 Apache License 2.0. Third-party code, tables and datasets keep their own
-terms; see [NOTICE](https://github.com/recastsystems/woof/blob/v1.2.12/NOTICE) and [licenses/](https://github.com/recastsystems/woof/tree/v1.2.12/licenses/).
+terms; see [NOTICE](https://github.com/recastsystems/woof/blob/v1.2.13/NOTICE) and [licenses/](https://github.com/recastsystems/woof/tree/v1.2.13/licenses/).

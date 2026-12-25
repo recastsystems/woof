@@ -2832,15 +2832,18 @@ def _min_hosting_scale(ratios: tuple[int, ...], *,
         "with larger --chain ratios")
 
 
-def root_time_step_s(root_dx_m: float = ROOT_DX_M) -> Fraction:
+def root_time_step_s(root_dx_m: float = ROOT_DX_M, _spacing: float | None = None, *,
+                     ref_lat: float | None = None) -> Fraction:
     """The exact root clock at this spacing (:data:`SECONDS_PER_KM`).
+
+    3.0.19 took the latitude first, ``(ref_lat, root_dx_m)``, which is still read; the step is the same at every one.
 
     Returns a :class:`~fractions.Fraction`: an arbitrary ``--root-dx``
     can land on a fraction of a second (4.5 km -> 22.5 s), which the
     WRF rational clock keys represent exactly.
     """
 
-    return SECONDS_PER_KM * Fraction(float(root_dx_m)) / 1000
+    return SECONDS_PER_KM * Fraction(float(root_dx_m if _spacing is None else _spacing)) / 1000
 
 
 def nest_history_interval_at(nest_history_interval_s, nest_index: int,
@@ -2871,7 +2874,7 @@ def nest_history_interval_at(nest_history_interval_s, nest_index: int,
     return float(value)
 
 
-def derived_time_step_s(root_dx_m: float, *,
+def derived_time_step_s(root_dx_m: float, _spacing: float | None = None, *, ref_lat: float | None = None,
                         run_seconds: float, ratios: tuple[int, ...],
                         history_interval_s: float | None = None,
                         nest_history_interval_s: float | None = None,
@@ -2886,7 +2889,7 @@ def derived_time_step_s(root_dx_m: float, *,
     rational timestep carried by WRF's integer clock keys.
     Explicit authored clocks never enter this authoring helper.
     """
-    recommended = root_time_step_s(root_dx_m)
+    recommended = root_time_step_s(root_dx_m, _spacing)  # 3.0.19 took (ref_lat, root_dx_m)
     if recommended <= 0:
         raise ValueError("the derived root time step must be positive")
     root_history = (DEFAULT_ROOT_HISTORY_INTERVAL_S if history_interval_s is None
@@ -9872,3 +9875,12 @@ __all__ = [
     "FIT_HEADROOM_MIN_BYTES", "card_assumed_free_gib",
     "fit_headroom_bytes", "sizing_budget_bytes",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+TROPICAL_ROOT_TIME_STEP_S = 30
+
+
+def seconds_per_km(ref_lat: float) -> Fraction:
+    """:data:`SECONDS_PER_KM`, the same at every latitude since 3.1."""
+    return SECONDS_PER_KM

@@ -44,14 +44,15 @@ def test_held_radiation_windows_are_judged_and_run_like_any_other():
     from woof.ad.cli import register_cli
     from woof.ad.regional import gates
     assert "held_radiation" not in inspect.signature(gates._scoped_out).parameters
-    assert not hasattr(gates, "HELD_RADIATION_SCOPE")
+    # The words stay as a name for programs that import them; no gate reads them.
+    assert inspect.getsource(gates).count("HELD_RADIATION_SCOPE") == 1
     assert gates._scoped_out(6, "smooth", SimpleNamespace(diff_6th_opt=2)) is None
     p = argparse.ArgumentParser()
     register_cli(p.add_subparsers())
     args = p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp"])
-    assert not hasattr(args, "held_radiation")
-    with pytest.raises(SystemExit):
-        p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp", "--held-radiation", "refuse"])
+    assert args.held_radiation == "allow"
+    args = p.parse_args(["sensitivity", "storm32", "--steps", "2", "--measure", "thp", "--held-radiation", "refuse"])
+    assert args.func(args) == 2       # said at once, before a case is read
 
 
 def _nested_folder(monkeypatch, tmp_path, feedback):

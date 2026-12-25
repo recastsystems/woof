@@ -197,6 +197,7 @@ NATIVE_NAMES = frozenset({
 #: them.  THE BREAKAGE: WOOF_HEX_HISTORY_DIRECT_QUEUE_MIB=8 never reached the driver, which kept its 1024 MiB pool
 #: (components/hex/tests/test_history_direct.py: a 92 MiB peak against the 8 MiB asked for).  apply() copies each
 #: WOOF_HEX_ setting onto the name the helper reads; an old GPUWM_HEX_ spelling reaches the Python side as before.
+#: The last five are read by ``woof hex hillclimb`` itself.
 HEX_NATIVE_NAMES = frozenset({
     'GPUWM_HEX_HISTORY_DIRECT_EXTEND_MIB',
     'GPUWM_HEX_HISTORY_DIRECT_MIN_KIB',
@@ -205,6 +206,11 @@ HEX_NATIVE_NAMES = frozenset({
     'GPUWM_HEX_HISTORY_DIRECT_WRITES',
     'GPUWM_HEX_POOL_DIRECT_READS',
     'GPUWM_HEX_POOL_FIELD_THREADS',
+    'GPUWM_HEX_HILLCLIMB_RDA_PYTHON',
+    'GPUWM_HEX_HILLCLIMB_RDA_PYTHONPATH',
+    'GPUWM_HEX_HILLCLIMB_TRAIN_POOL',
+    'GPUWM_HEX_WOOF_RDA',
+    'GPUWM_HEX_WOOF_RDA_PYTHON',
 })
 
 _OLD, _NEW = "GPUWM_", "WOOF_"

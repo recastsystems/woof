@@ -67,6 +67,31 @@ def test_the_build_step_packs_exactly_the_listed_members(monkeypatch, tmp_path):
     assert bystander.is_file() and not packed_data.packed(bystander).exists()
 
 
+def test_the_source_archive_packs_them_too_and_leaves_the_tree_alone(monkeypatch, tmp_path):
+    """The release tree holds hard links to the checkout's files: a packed copy must not touch the file behind the link."""
+    import os
+    setup = _setup_module(monkeypatch)
+    tree, base = tmp_path / "tree", tmp_path / "base"
+
+    def linked(self, base_dir, files):
+        for relative in files:
+            (Path(base_dir) / relative).parent.mkdir(parents=True, exist_ok=True)
+            os.link(tree / relative, Path(base_dir) / relative)
+
+    for relative in packed_data.WHEEL_XZ_DATA:
+        (tree / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tree / relative).write_bytes(relative.encode() * 300)
+    monkeypatch.setattr(setup._Sdist, "make_release_tree", linked)
+    monkeypatch.setattr(setup, "_build_provenance", lambda version: {})
+    monkeypatch.setattr(setup, "is_release_excluded", lambda path: False)
+    build = setup._SourceDistribution.__new__(setup._SourceDistribution)
+    build.distribution = type("D", (), {"get_version": staticmethod(lambda: "0")})()
+    build.make_release_tree(str(base), list(packed_data.WHEEL_XZ_DATA))
+    for relative in packed_data.WHEEL_XZ_DATA:
+        assert (tree / relative).read_bytes() == relative.encode() * 300
+        assert not (base / relative).exists() and packed_data.read_bytes(base / relative) == relative.encode() * 300
+
+
 def test_a_reader_prefers_the_plain_file_and_falls_back_to_xz(tmp_path):
     plain = tmp_path / "compiler-recipes.json"
     with pytest.raises(FileNotFoundError):

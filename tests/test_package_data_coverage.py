@@ -730,7 +730,9 @@ def test_the_renderer_asset_tree_is_delivered_by_a_declared_mechanism(
 #: (tests/test_native_package.py reads that package's own declaration).
 #: (WOOF) woof.hex: the hex helpers, staged by the assembly's stage_hex_helpers.py for an ops wheel; a PyPI wheel
 #: fetches them on first use.
-_STAGED_AT_RELEASE: set[tuple[str, str]] = {("woof.hex", "libexec/*")}
+#: (WOOF) the registry history as the source archive carries it: setup.py packs it there (woof.packed_data reads both forms).
+_STAGED_AT_RELEASE: set[tuple[str, str]] = {
+    ("woof.hex", "libexec/*"), ("woof", "physics_registry_history.json.xz")}
 
 
 def test_no_package_data_pattern_is_dead(monkeypatch: pytest.MonkeyPatch) -> None:

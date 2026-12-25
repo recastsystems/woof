@@ -607,3 +607,13 @@ def announce_borrowed_snow(records) -> None:
              f"snow: the source's files carry no snow water; snow water{also} come from {files} "
              f"({record.get('source_id')})" if also else
              f"snow: the source's files carry no snow water; it comes from {files} ({record.get('source_id')})")
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def snow_convention_from_config(path, data) -> str:
+    """The config's ``gfs_snow_convention``, for a route that takes every source and names none."""
+
+    from woof.case_data import gfs_preparation_policy_from_config
+    return gfs_preparation_policy_from_config(path, data)["gfs_snow_convention"]

@@ -554,3 +554,7 @@ __all__ = [
     "splice_table_shares",
     "worker_count",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof import fetch_guard  # noqa: E402,F401

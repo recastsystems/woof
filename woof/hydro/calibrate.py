@@ -466,7 +466,7 @@ def _regularized_solve(cp, a, noise, right):
     """``(a.T @ a + noise I)^-1 right`` through the M x M system of the members (the Woodbury identity).
 
     With M members and D observations, M is tens and D hundreds to thousands, so the small system is the cheap one, and
-    the host solves it: cupy's own solve needs cuSOLVER, 338 MB no forecast loads, which the GPU extras leave out."""
+    the host solves it, so that no card library is needed."""
     import numpy as np
     small = cp.asnumpy(a @ a.T) + float(noise) * np.eye(a.shape[0])
     return (right - a.T @ cp.asarray(np.linalg.solve(small, cp.asnumpy(a @ right)))) / float(noise)

@@ -13,7 +13,7 @@ def _map_factors(grid):
 class RuntimeRanks(ExitStack):
     """Own rank workers and their admission for the lifetime of a run."""
 
-    def __init__(self, exp, outdir):
+    def __init__(self, exp, outdir, restart=None):  # restart: read by nothing since 3.1
         super().__init__()
         from woof.core.devices import DevicesRefused, validate_tree_devices
         from woof.experiment import dormant_domain_ids

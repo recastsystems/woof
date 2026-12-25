@@ -173,7 +173,7 @@ def seasonal_fit(cp, dates, features, training):
     # Fixed annual mean plus three harmonics, fitted only to independent years.
     phase = cp.asarray([(date-datetime(date.year,1,1)).days/365.2425*2*math.pi for date in dates])
     design = cp.stack([cp.ones(len(dates))]+[fn(k*phase) for k in range(1,4) for fn in (cp.cos,cp.sin)],axis=1)
-    # The seven-term fit on the host: cupy's least squares needs cuSOLVER, 338 MB the GPU extras leave out.
+    # The seven-term fit on the host: cupy's least squares needs cuSOLVER, 338 MB no forecast loads.
     train = np.asarray(training)
     coefficients = np.linalg.lstsq(cp.asnumpy(design)[train], cp.asnumpy(features)[train], rcond=None)[0]
     return design @ cp.asarray(coefficients)
@@ -231,7 +231,7 @@ def prepare_mjo(args):
             scale = cp.stack([cp.sqrt(cp.mean(filtered[train, k*spatial:(k+1)*spatial]**2)) for k in range(len(d['fields']))])
             normalized = filtered / cp.repeat(scale,spatial)
             covariance = normalized[train].T @ normalized[train] / int(train.sum())
-            # At most 216 x 216, so on the host (cupy's eigh needs cuSOLVER, which the GPU extras leave out).
+            # At most 216 x 216, so on the host (cupy's eigh needs cuSOLVER, which no forecast loads).
             eigenvalues, eigenvectors = (cp.asarray(part) for part in np.linalg.eigh(cp.asnumpy(covariance)))
             eofs = eigenvectors[:,-4:][:,::-1].T.copy()
             # Deterministic signs only; no claim of operational phase equivalence.

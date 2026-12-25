@@ -10873,3 +10873,19 @@ def declared_key_rows() -> dict[str, dict[str, dict]]:
     }
     return {table: {name: row.to_json() for name, row in rows.items()}
             for table, rows in tables.items()}
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+RUC_OPTION_IDENTITY_EVIDENCE: dict[str, tuple[object, str]] = {
+    "flag_sm_adj": (0, "no consumer; share/module_soil_pre.F:2063 reads this "
+                       "inside init_soil_ruc, i.e. in real.exe, to adjust a "
+                       "Noah-derived RUC soil state.  woof has no RUC soil "
+                       "ingest for it to adjust, so the knob is pinned at 0 "
+                       "to keep it that way rather than accepted and "
+                       "ignored"),
+}
+
+
+def soil_ingest_precondition(cfg) -> str | None:
+    """None: every land scheme starts from every source (Pleim-Xiu since 3.1)."""
+    return None

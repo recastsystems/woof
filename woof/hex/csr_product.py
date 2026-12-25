@@ -1,7 +1,7 @@
 """A sparse matrix times a dense array on the card, compiled here instead of taken from cuSPARSE.
 
 THE BREAKAGE THIS PREVENTS (0.7.13): ``cupyx.scipy.sparse`` multiplies with NVIDIA's cuSPARSE, 366 MB of every install
-that only a moving coupled ocean and a moving wave spectrum ever loaded.  With this the GPU extras leave it out
+that only a moving coupled ocean and a moving wave spectrum ever loaded.  With this no run needs it
 (pyproject.toml, ``gpu-cu12`` and ``gpu-cu13``) and those two options still need nothing extra.
 """
 from __future__ import annotations

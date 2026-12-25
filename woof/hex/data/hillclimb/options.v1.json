@@ -9,8 +9,8 @@
   "with_gradient": 24
  },
  "engine": {
-  "woof": "1.2.12",
-  "woof hex": "1.2.12"
+  "woof": "1.2.13",
+  "woof hex": "1.2.13"
  },
  "generated_by": "PYTHONPATH=src python tools/build_hillclimb_options.py",
  "options": {

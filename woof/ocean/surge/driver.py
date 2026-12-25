@@ -342,3 +342,14 @@ def finish(config: Path, out: Path, *, render: bool = True) -> dict:
                   wall_seconds=meta["wall_seconds"]+native["native_wall_seconds"]+ended-started)
     (out / "receipt.json").write_text(json.dumps(native, indent=2) + "\n")
     return native
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+import ctypes as C  # noqa: E402
+
+
+class Parameters(C.Structure):
+    _fields_ = [(n, C.c_int) for n in ("nx", "ny", "fx", "fy", "nt", "ng", "boundary_mask")] + [
+        (n, C.c_double) for n in ("west", "south", "dlon", "dlat", "fwest", "fsouth", "fdlon", "fdlat",
+                                 "duration", "max_dt", "output_interval")] + [
+        (n, C.c_float) for n in ("dry", "manning", "cfl", "reference_pressure", "initial_level")]

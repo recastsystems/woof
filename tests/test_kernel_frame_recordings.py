@@ -375,7 +375,7 @@ def test_every_gpu_extra_has_one_current_resolved_toolchain_pin():
     """The declaration in the tree IS the extra, byte for byte.
 
     The breakage this prevents: someone widens or re-pins
-    ``cupy-cuda13x`` or its toolkit in pyproject and the declared resolution -- the
+    ``cupy-cuda13x[ctk]`` in pyproject and the declared resolution -- the
     NVRTC build every Noah-MP admission claim rests on -- silently
     describes a requirement the package no longer ships.  One current pin
     per GPU extra, its requirement equal to the extra's single entry, and
@@ -389,14 +389,14 @@ def test_every_gpu_extra_has_one_current_resolved_toolchain_pin():
     assert sorted(pin.extra for pin in current) == sorted(extras), (
         "exactly one current pin per gpu-cu* extra")
     for pin in current:
-        # CuPy and the toolkit are the extra's first two entries; what follows may only narrow the NVRTC it resolves
+        # The CuPy requirement is the extra's first entry; what follows may only narrow the NVRTC it resolves
         # (gpu-cu13 keeps NVRTC below 13.5, 2.9.13), and the narrowed range must still admit the pinned build.
-        assert " ".join(extras[pin.extra][:2]) == pin.requirement, (
+        assert extras[pin.extra][:1] == [pin.requirement], (
             f"pyproject's {pin.extra} is {extras[pin.extra]}; the declared "
             f"resolution is of {pin.requirement!r}.  Re-resolve with "
             "`python tools/measure_noahmp_frames.py resolve` and re-declare")
         from packaging.requirements import Requirement
-        for extra_line in extras[pin.extra][2:]:
+        for extra_line in extras[pin.extra][1:]:
             constraint = Requirement(extra_line)
             if constraint.name == "recast-woof" and constraint.extras <= {"nccl-cu12", "nccl-cu13"}:
                 continue        # (WOOF) the several-card library, no part of the compiler
@@ -405,7 +405,7 @@ def test_every_gpu_extra_has_one_current_resolved_toolchain_pin():
                 f"{pin.extra}'s {extra_line} excludes the pinned NVRTC {pin.nvrtc_build}; re-resolve and re-declare")
     for pin in kfr.RESOLVED_TOOLCHAIN_PINS:
         assert isinstance(pin, kfr.ResolvedToolchainPin)
-        assert pin.requirement == " ".join(extras[pin.extra][:2]), pin
+        assert pin.requirement in extras.get(pin.extra, ()), pin
         assert re.fullmatch(r"\d+\.\d+\.\d+", pin.nvrtc_build), pin.nvrtc_build
         assert re.fullmatch(r"\d+(\.\d+)+", pin.cuda_toolkit), pin.cuda_toolkit
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", pin.resolved), pin.resolved

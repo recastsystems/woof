@@ -1844,3 +1844,14 @@ __all__ = [
     "ruc_soil_depths",
     "surface_moisture",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def has_soil_ingest(scheme) -> bool:
+    """Whether :func:`preprocess_land_surface_soil` can start ``scheme``."""
+    if int(scheme) in (0, SLABSCHEME, RUCLSMSCHEME, PXLSMSCHEME, *_NOAH_GEOMETRY_SCHEMES):
+        return True
+    from woof.physics_registry import column_surface_contract
+    return (column_surface_contract(scheme) or {}).get("soil_ingest") is not None

@@ -10561,3 +10561,7 @@ __all__ = ["CumulusResult", "DECLARED_CONSTANT_GLW_WM2",
            "resolve_physics_dispatch", "resolve_physics_slot",
            "run_mpas_column_batch",  # noqa: F822 -- module __getattr__
            "validate_ysu_tendencies"]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof.config import RUC_OPTION_IDENTITY  # noqa: E402,F401

@@ -13,13 +13,12 @@ name: publish
 # No API token or secret is read. The runner proves its identity to PyPI by
 # OIDC (id-token: write).
 #
-# One wheel for every system: the native programs come with recast-woof-rda
-# (publish-rda.yml). The source archive is over PyPI's limit for one file and
-# is on the release page only.
+# One wheel for every system, and the source archive: the native programs come
+# with recast-woof-rda (publish-rda.yml).
 # This upload waits until recast-woof-data, recast-woof-rda and the kernel
 # packages of the exact versions the wheel asks for are on PyPI.
 #
-# The job does not rebuild. It downloads the exact wheel bytes that
+# The job does not rebuild. It downloads the exact wheel and sdist bytes that
 # are attached to the release, checks them against the release's SHA256SUMS,
 # and uploads those bytes, so PyPI carries the files that were proven.
 
@@ -61,6 +60,7 @@ jobs:
           mkdir -p dist
           files=(
             "recast_woof-${VERSION}-py3-none-any.whl"
+            "recast_woof-${VERSION}.tar.gz"
           )
           for f in "${files[@]}"; do
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir dist

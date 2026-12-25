@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The NVIDIA libraries the GPU extras bring are the ones woof's own code calls.
+"""The GPU extras bring every NVIDIA library CuPy opens, and woof's own code runs without three of them.
 
-THE BREAKAGE THIS PREVENTS: 3.0.19's extras brought cuSPARSE, cuSOLVER and cuRAND through CuPy's ``[ctk]``, 773 MB of a
-2.4 GB install, for a random start, a calibration step and an adjoint check.  Those three compute without them now, and
-a new call of ``cupy.random``, ``cupy.linalg.solve`` or a sparse product would stop every such install at an import
-error in the middle of a run."""
+THE BREAKAGE THIS PREVENTS: a user's own code in the same environment calls ``cupy.random``, ``cupy.linalg.eigh`` or a
+sparse product and stops at an import error.  A CuPy installed without its toolkit (docs/install.md) still runs every
+forecast, so woof itself calls none of the three."""
 from __future__ import annotations
 
 import re
@@ -34,18 +33,33 @@ def _code(path):
     return re.sub(r"``[^`]*``|#.*", "", path.read_text(encoding="utf-8"))
 
 
-def test_no_module_calls_a_library_the_gpu_extras_leave_out():
+def test_no_module_of_woof_needs_curand_cusolver_or_cusparse():
     found = {(library, path.relative_to(ROOT).as_posix()) for path in sorted((ROOT / "woof").rglob("*.py"))
              for library, call in CALLS.items() if "cupy" in (text := _code(path)) and re.search(call, text)}
-    assert found - ALLOWED == set(), "compute it without the library, or put the library into both GPU extras"
+    assert found - ALLOWED == set(), "compute it without the library: an install with a plain CuPy wheel lacks it"
 
 
 @pytest.mark.parametrize("major", [12, 13])
-def test_the_gpu_extras_bring_what_gpuwm_loads_and_no_more(major):
-    lines = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"][f"gpu-cu{major}"]
-    toolkit = next(Requirement(line) for line in lines if line.startswith("cuda-toolkit"))
-    assert toolkit.extras == {"cublas", "cudart", "cufft", "nvjitlink", "nvrtc"}
-    assert not any("[ctk]" in line for line in lines)
+def test_the_gpu_extras_bring_every_library_cupy_opens(major):
+    """CuPy's own ``[ctk]`` names them, for the CuPy that is installed: cuBLAS, cudart, cuFFT, cuRAND, cuSOLVER, cuSPARSE,
+    nvJitLink and NVRTC (CuPy 14.0 to 14.3).  Every extra of WOOF that names this CUDA major goes through this one."""
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    cupy = [Requirement(line) for line in extras[f"gpu-cu{major}"] if line.startswith("cupy")]
+    assert [(r.name, r.extras, str(r.specifier)) for r in cupy] == [(f"cupy-cuda{major}x", {"ctk"}, ">=14.0")]
+    assert any(f"[gpu-cu{major}" in line for line in extras[f"all-cu{major}"])
+
+
+@pytest.mark.parametrize("major", [12, 13])
+def test_the_installed_cupy_names_every_part(major):
+    """Read from the metadata of the CuPy in this environment, when it is the one of this CUDA major."""
+    from importlib import metadata
+    try:
+        needs = metadata.requires(f"cupy-cuda{major}x") or []
+    except metadata.PackageNotFoundError:
+        pytest.skip(f"cupy-cuda{major}x is not installed here")
+    toolkit = [r for r in map(Requirement, needs) if r.name == "cuda-toolkit" and r.marker.evaluate({"extra": "ctk"})]
+    assert set().union(*(r.extras for r in toolkit)) >= {
+        "cublas", "cudart", "cufft", "curand", "cusolver", "cusparse", "nvrtc"}      # nvJitLink comes with cuSPARSE
 
 
 def test_the_calibration_step_solves_the_same_system_without_cusolver():

@@ -47,8 +47,8 @@ wheels, and an upgrade removes those files. For a machine without network access
 collect the wheels on a machine with the same system and Python version, then install from the folder:
 
 ```bash
-python -m pip download --only-binary :all: -d wheels 'recast-woof[gpu-cu13]==1.2.12'
-python -m pip install --no-index --find-links wheels 'recast-woof[gpu-cu13]==1.2.12'
+python -m pip download --only-binary :all: -d wheels 'recast-woof[gpu-cu13]==1.2.13'
+python -m pip install --no-index --find-links wheels 'recast-woof[gpu-cu13]==1.2.13'
 ```
 
 The version belongs in both commands. Without it pip answers a requirement it

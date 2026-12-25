@@ -3112,23 +3112,16 @@ def test_the_gpu_extras_carry_the_cuda_toolkit_cupy_cannot_run_without():
         "Failed to find CUDA headers".  Nothing on the GPU works.
       * `pip install 'cupy-cuda13x[ctk]'` -> 1867 MiB venv; all three ok.
 
-    So the extra a reader is told to install brings the toolkit with it: the
-    parts woof uses, named one by one since 3.0.20 (CuPy's `[ctk]` also
-    brings cuSPARSE, cuSOLVER and cuRAND, 773 MB nothing in woof loads;
-    tests/test_gpu_libraries.py).
+    So the extra a reader is told to install brings the toolkit with it,
+    through CuPy's own `[ctk]` (tests/test_gpu_libraries.py names the parts).
     """
-    from packaging.requirements import Requirement
     extras = _extras()
     for major in (12, 13):
         resolved = _resolve_extra(extras, f"gpu-cu{major}")
         wheel = [dep for dep in resolved if dep.startswith("cupy")]
-        assert wheel == [f"cupy-cuda{major}x>=14.0"], resolved
-        toolkit = [Requirement(dep) for dep in resolved if dep.startswith("cuda-toolkit")]
-        assert len(toolkit) == 1 and str(toolkit[0].specifier) == f"=={major}.*", resolved
-        assert {"cudart", "nvrtc", "cublas"} <= toolkit[0].extras, (
-            f"[gpu-cu{major}] asks for {toolkit[0]}; without the runtime headers, "
-            "the compiler and cuBLAS a driver-only box installs a CuPy "
-            "that cannot compile a kernel or load cuBLAS")
+        assert wheel == [f"cupy-cuda{major}x[ctk]>=14.0"], (
+            f"[gpu-cu{major}] asks for {wheel}; without [ctk] a driver-only box "
+            "installs a CuPy that cannot compile a kernel or load cuBLAS")
         # The one-liner inherits it, since that is the line the
         # quickstart actually prints.
         assert set(resolved) <= set(_resolve_extra(extras, f"all-cu{major}"))

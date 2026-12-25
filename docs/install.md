@@ -31,9 +31,9 @@ Pip installs four matching companions: `recast-woof-data` (physics tables), `gpu
 `gpuwm-kernels-startup` (prebuilt kernels) and `recast-woof-rda` (the native programs, and WOOF-RDA), with CuPy and
 NVIDIA's CUDA libraries, which are the largest part of the download.
 
-Measured on 24 Dec 2026 for WOOF 1.2.12 with Python 3.12 on Linux: `recast-woof[all-cu13]`
-downloads 1.55 GB in 53 files and takes 3.0 GB installed (the whole environment);
-`recast-woof[all-cu12]` downloads 2.0 GB and takes 3.7 GB. The land data under a forecast's domains and
+Measured on 25 Dec 2026 for WOOF 1.2.13 with Python 3.12 on Linux: `recast-woof[all-cu13]`
+downloads 2.1 GB in 63 files and takes 3.9 GB installed (the whole environment);
+`recast-woof[all-cu12]` downloads 2.8 GB and takes 5.2 GB. The land data under a forecast's domains and
 the physics tables it reads come on top.
 
 `woof doctor` opens with `READY` or with the one command that is still missing. The
@@ -288,8 +288,8 @@ the one that matches:
 
 | Your box | Extra | Wheel |
 |---|---|---|
-| CUDA 12.x | `[gpu-cu12]`, or `[all-cu12]` with the renderer | `cupy-cuda12x` |
-| CUDA 13, no 12.x runtime libraries | `[gpu-cu13]`, or `[all-cu13]` | `cupy-cuda13x` |
+| CUDA 12.x | `[gpu-cu12]`, or `[all-cu12]` with the renderer | `cupy-cuda12x[ctk]` |
+| CUDA 13, no 12.x runtime libraries | `[gpu-cu13]`, or `[all-cu13]` | `cupy-cuda13x[ctk]` |
 
 **What comes with it.** A CuPy wheel carries NVRTC -- the
 compiler -- and no CUDA headers, while CuPy's own kernels include the
@@ -304,17 +304,10 @@ CUDA 13 node, 2026-08-17:
 | `pip install cupy-cuda13x` | 274 MiB | all three fail on missing headers |
 | `pip install 'cupy-cuda13x[ctk]'` | 1867 MiB | all three ok |
 
-So the GPU extras bring the parts of NVIDIA's `cuda-toolkit` package that
-woof uses: the runtime and its headers, NVRTC, nvJitLink, cuBLAS and
-cuFFT. cuSPARSE, cuSOLVER and cuRAND (773 MB to download on CUDA 12) are
-left out, because nothing in woof needs them. Your own CuPy code may: a
-sparse product, `cupy.linalg.solve`, `cupy.random`. Add them with
-
-```bash
-pip install "cuda-toolkit[cusparse,cusolver,curand]"
-```
-
-which takes the build that matches the toolkit already installed.
+So the GPU extras ask for `[ctk]`, CuPy's own extra for a matching toolkit
+delivered as wheels: the runtime and its headers, NVRTC, nvJitLink, cuBLAS,
+cuFFT, cuRAND, cuSOLVER and cuSPARSE. Your own CuPy code in the same
+environment has all of them: `cupy.random`, `cupy.linalg`, sparse products.
 
 If this box already has a matching CUDA toolkit, install the two pieces
 separately and skip NVIDIA's packages:
@@ -553,8 +546,8 @@ observation battery and the demo gallery's basemaps.
 
 | Extra | Adds | Needed for |
 |---|---|---|
-| `recast-woof[gpu-cu12]` | `cupy-cuda12x`, `cuda-toolkit` 12 | running the model on a CUDA 12.x box. The toolkit packages (runtime headers, NVRTC, nvJitLink, cuBLAS, cuFFT) let a box that has only a driver compile a kernel and load cuBLAS |
-| `recast-woof[gpu-cu13]` | `cupy-cuda13x`, `cuda-toolkit` 13 | running the model on a CUDA-13-only box |
+| `recast-woof[gpu-cu12]` | `cupy-cuda12x[ctk]` | running the model on a CUDA 12.x box. The `[ctk]` half is a matching CUDA toolkit as wheels: with it a box that has only a driver compiles kernels and loads every library CuPy opens |
+| `recast-woof[gpu-cu13]` | `cupy-cuda13x[ctk]` | running the model on a CUDA-13-only box |
 | `recast-woof[gpu]` | alias of `gpu-cu12` | kept so existing install lines keep working |
 | `recast-woof[render]` | `wrf-rust>=0.2.39` | `woof render`'s matplotlib engine, `woof enprod`, and derived quantities. The default rust engine needs none of it. The floor is 0.2.39 because that is the oldest release with wheels for every supported interpreter (cp310-cp314); no environment marker, nothing skipped |
 | `recast-woof[dev]` | `pytest`, `pyyaml`, `setuptools` | running the test battery (setuptools because the wheel-gate tests run `setup.py` with the battery's interpreter) |

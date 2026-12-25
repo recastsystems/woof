@@ -369,3 +369,11 @@ __all__ = [
     "default_physics_profile",
     "detected_vram_gib", "is_interactive", "printable_command",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+DEFAULT_PHYSICS_PROFILE_BY_SOURCE = {
+    "gfs": "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+    "hrrr": "thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1",  # hrrr_route_inputs.ROUTE_DEFAULT_PHYSICS_PROFILE
+    "era5": "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+}

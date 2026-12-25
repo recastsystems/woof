@@ -315,3 +315,15 @@ def option_value(cfg, option):
         except (ImportError, ValueError, AttributeError, TypeError):
             pass
     return getattr(cfg, option, None)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+HELD_RADIATION = ("refuse", "allow")
+
+
+def note_held_radiation(called) -> None:
+    """Says nothing: a window that holds its heating runs like any other (docs/adjoint.md, 'Held radiation')."""
+
+
+def refuse_held_radiation(called) -> None:
+    """Refuses nothing: a window that holds its heating runs like any other (docs/adjoint.md, 'Held radiation')."""

@@ -14,7 +14,7 @@ that evidence.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import csv
 import hashlib
@@ -8579,6 +8579,7 @@ def mapped_frames_to_regular_snapshots(
     full_snapshot_factory=None,
     snow: MappedSnow = MappedSnow(),
     cloud: str = "source",
+    snow_water_factor: float | None = None,
 ) -> tuple[Era5Snapshot, ...]:
     """Translate canonical frames to the existing regular-source join ABI.
 
@@ -8618,6 +8619,8 @@ def mapped_frames_to_regular_snapshots(
     the mapped plan review calls on the same question.
     """
 
+    if snow_water_factor is not None:  # 3.0.19's word for MappedSnow.water_factor
+        snow = replace(snow, water_factor=float(snow_water_factor))
     frames = tuple(frames)
     if not frames:
         raise ValueError("at least one mapped frame is required")

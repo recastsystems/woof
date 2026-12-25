@@ -537,3 +537,22 @@ def validate_experiment(exp) -> None:
                          f"it runs (docs/arwen-plus.md); unset {ENV} to run it as configured")
     _settle_parts(exp)
     say_domains(exp)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+SUITE = {
+    "mp_physics": ((28, 900), "microphysics: Thompson aerosol-aware (28) or TEMPO (900)"),
+    "bl_pbl_physics": ((5,), "boundary layer: MYNN (5)"),
+    "bl_mynn_version": (("gsd_41",), "the MYNN of the HRRR recipes, GSD 4.1"),
+    "sf_sfclay_physics": ((5,), "surface layer: MYNN (5)"),
+    "sf_surface_physics": ((3,), "land: RUC (3)"),
+    "cu_physics": ((0,), "no cumulus scheme"),
+    "diff_opt": ((2,), "mixing on model surfaces, full form (2)"),
+    "km_opt": ((4,), "two-dimensional Smagorinsky (4)"),
+    "h_sca_adv_order": ((5,), "fifth-order horizontal advection"),
+    "h_mom_adv_order": ((5,), "fifth-order horizontal advection"),
+    "use_theta_m": ((0, False), "dry potential temperature"),
+    "chem_sets": (("",), "no chemistry or smoke"),
+    "bl_mynn_mixscalars": ((0,), "MYNN mixes no number concentrations itself"),
+    "bl_mynn_tkeadvect": ((False, 0), "MYNN turbulence energy is not advected"),
+}

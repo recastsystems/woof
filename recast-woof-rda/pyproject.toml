@@ -33,7 +33,7 @@ requires-python = ">=3.11"
 # (tests/test_distribution.py holds the two together, and the pin below with them).
 dynamic = ["version"]
 dependencies = [
-    "recast-woof==1.2.12",
+    "recast-woof==1.2.13",
     "numpy>=2.0",
     "scipy>=1.11",
     "netCDF4>=1.6",

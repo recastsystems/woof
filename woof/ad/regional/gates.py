@@ -1627,3 +1627,9 @@ def clean_table(g3c: dict) -> list[str]:
     lines.append(f"  G3 one step: {count['pass']} pass, {count['fail']} fail, {count['not judged']} not judged "
                  f"(not judged is not a pass: too few clean columns, or no three resolved sizes over a decade)")
     return lines
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+HELD_RADIATION_SCOPE = ("radiation called and its heating held across later steps of the window: the adjoint "
+                        "refuses such a window by default (docs/adjoint.md, 'Held radiation'); measured here "
+                        "with held_radiation='allow', scoped out by name")

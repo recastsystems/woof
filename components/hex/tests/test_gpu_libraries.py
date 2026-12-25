@@ -1,8 +1,8 @@
-"""The NVIDIA libraries the GPU extras bring are the ones hex's own code calls, and the sparse product hex does itself.
+"""hex's own code runs without cuRAND, cuSOLVER and cuSPARSE, and does its sparse product itself.
 
-THE BREAKAGE THIS PREVENTS (0.7.13): the extras brought cuSPARSE, cuSOLVER and cuRAND through CuPy's ``[ctk]``, 773 MB of
-a 2.4 GB install, for a moving ocean, a moving wave spectrum and a seasonal reference.  A new call of ``cupy.random``,
-``cupy.linalg.solve`` or a CuPy sparse matrix would stop every install in the middle of a run, on a missing library.
+THE BREAKAGE THIS PREVENTS: on a CuPy installed without its toolkit a call of ``cupy.random``, ``cupy.linalg.solve`` or a
+CuPy sparse matrix stops a run in the middle, on a missing library.  The GPU extras bring all of them through CuPy's ``[ctk]``
+(tests/test_gpu_libraries.py).
 """
 import re
 import tomllib
@@ -24,19 +24,18 @@ def _code(path):
     return re.sub(r"``[^`]*``|#.*", "", path.read_text(encoding="utf-8"))
 
 
-def test_no_module_calls_a_library_the_gpu_extras_leave_out():
+def test_no_module_of_hex_needs_curand_cusolver_or_cusparse():
     found = {(library, path.relative_to(ROOT).as_posix()) for path in sorted((ROOT / "../../woof/hex").rglob("*.py"))
              for library, call in CALLS.items() if "cupy" in (text := _code(path)) and re.search(call, text)}
-    assert found == set(), "compute it without the library, or put the library into both GPU extras"
+    assert found == set(), "compute it without the library: an install with a plain CuPy wheel lacks it"
 
 
 @pytest.mark.parametrize("major", [12, 13])
-def test_the_gpu_extras_name_the_parts_they_bring(major):
+def test_the_gpu_extras_bring_the_toolkit_through_cupy(major):
     lines = tomllib.loads((ROOT.parents[1] / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"][
         f"gpu-cu{major}"]
-    toolkit = next(Requirement(line) for line in lines if line.startswith("cuda-toolkit"))
-    assert toolkit.extras == {"cublas", "cudart", "cufft", "nvjitlink", "nvrtc"} and str(toolkit.specifier) == f"=={major}.*"
-    assert not any("[ctk]" in line for line in lines)
+    cupy = Requirement(next(line for line in lines if line.startswith("cupy")))
+    assert cupy.name == f"cupy-cuda{major}x" and cupy.extras == {"ctk"} and not any(line.startswith("cuda-toolkit") for line in lines)
 
 
 def test_the_host_keeps_scipys_own_product():

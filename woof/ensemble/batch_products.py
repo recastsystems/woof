@@ -1988,3 +1988,32 @@ def _stamp_order_numbers(rows, member_order=None):
             return places()
         numbers.append(int(found.group(1)) + 1)
     return numbers if len(set(numbers)) == len(numbers) else places()
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+EXPERIMENTAL_THRESHOLDS = {
+    # Snow, sleet and rain by type (ensemble/precip_type.py; 23 Nov 2026: an ensemble showed freezing rain and no
+    # snow or sleet). Snow depths are mm of snow at 1, 2, 4, 6, 8 and 12 in, the advisory and warning
+    # amounts forecasters brief (the hex route's snow fields use 1, 4, 8 and 12 in: rustwx-calc EXCEEDANCE_MM);
+    # liquid amounts at 0.1, 0.25, 0.5 and 1 in; sleet (liquid) from a trace (0.01 in) to 0.5 in, the ice-accretion
+    # ladder's 0.1/0.25/0.5 in; a type's chance is its members' share at the valid time (flag 0/1, >= 0.5).
+    "snow_10to1_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_kuchera_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_nbm_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_liquid_total": ("mm", (2.54, 6.35, 12.7, 25.4)),
+    "ice_pellets_total": ("mm", (0.254, 2.54, 6.35, 12.7)),
+    "rain_liquid_total": ("mm", (2.54, 12.7, 25.4)),
+    "ptype_snow": ("1", (0.5,)),
+    "ptype_ice_pellets": ("1", (0.5,)),
+    "ptype_freezing_rain": ("1", (0.5,)),
+    "ptype_rain": ("1", (0.5,)),
+    # The land model's own snowfall (RUC SNOWFALLAC) on the snow ladder, and standing snow depth at 1, 6 and 12 in.
+    "snow_model_total": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_depth": ("mm", (25.4, 152.4, 304.8)),
+    # The single run's 24 h snowfalls and snow depth change (ens-ptype check r3, defect 6), on the same ladders.
+    "snow_10to1_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_kuchera_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_nbm_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_model_24h": ("mm", (25.4, 50.8, 101.6, 152.4, 203.2, 304.8)),
+    "snow_depth_change": ("mm", (25.4, 152.4, 304.8)),
+}

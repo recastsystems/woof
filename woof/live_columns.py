@@ -764,3 +764,23 @@ class MemberColumns:
                     "capture_seconds": round(self._capture_seconds, 3), "failed": list(self._failed),
                     "retried": list(self._retried), "missing": missing_line(self._failed),
                     "unavailable": self._unavailable, "series": list(self._series)}
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+class ColumnStoreIncomplete(RuntimeError):
+    """A run whose column store has hours without a sounding after each was written twice. Its message is the
+    summary's ``missing`` line."""
+
+
+def require_complete(summary: dict | None) -> None:
+    """Raise :class:`ColumnStoreIncomplete` with the summary's ``missing`` line when the store lacks an hour.
+
+    THE BREAKAGE THIS PREVENTS (a live hex cycle, 2026-11-23: 17 of 164 whole-globe column writes aborted on a
+    worker stack overflow): a store write that failed was a warning and the run ended successfully, so a busy cycle
+    could end with hours that had no soundings and nothing said so. A run that asked for no store
+    (``WOOF_COLUMNS=off``) has no summary and passes."""
+    line = (summary or {}).get("missing")
+    if line:
+        raise ColumnStoreIncomplete(line)

@@ -480,5 +480,9 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# --- Names of 3.0.19, kept for programs that import them ---
+NO_HELP = "_(the parser declares no help text for this option)_"
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

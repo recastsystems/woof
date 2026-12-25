@@ -235,6 +235,9 @@ class _SourceDistribution(_Sdist):
         (Path(base_dir) / "gpuwm-build-provenance.json").write_text(
             json.dumps(_build_provenance(self.distribution.get_version()),
                        sort_keys=True) + "\n", encoding="utf-8")
+        # As in the wheels: PyPI takes no file of 100,000,000 bytes or more. The tree keeps its plain files (a release tree
+        # holds links to them, and only the link is replaced).
+        pack_wheel_xz_data(Path(base_dir))
 
 
 #: Module-name globs, per package, that are development material and never
@@ -329,8 +332,8 @@ def pack_wheel_xz_data(build_lib: Path) -> list[tuple[str, int, int]]:
     The breakage this prevents (WOOF 1.1.6): the platform wheel built at
     105,480,112 bytes against PyPI's 100,000,000-byte per-file limit.  These
     four members deflate to 13.9 MB in a wheel and to 3.6 MB as xz; their
-    readers (woof.packed_data) take either form, so only the wheel changes:
-    the tree, the sdist and an editable install keep the plain files.
+    readers (woof.packed_data) take either form.  The source archive carries
+    them packed too; the tree and an editable install keep the plain files.
     Returns (path, plain bytes, xz bytes) per member re-encoded.
     """
 

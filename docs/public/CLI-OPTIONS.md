@@ -1564,11 +1564,15 @@ Takes no options of its own.
 | option | what it does |
 |---|---|
 | `--cycle YYYY-MM-DDTHH` | another start than the demo's own |
+| `--data-dir` | accepted and not read: river data lies in woof's own data folder |
+| `--device` | the card to run on, by its CUDA number |
 | `--dry-run` | show the plan; download and run nothing |
 | `--hours` | another length than the demo's own |
 | `--outdir` | parent folder; every run gets its own |
 | `--prepare-only` | build the river network and stop before the forecast |
+| `--seconds` | as --hours, rounded up to whole hours |
 | `--source` | another forecast source than the demo's own |
+| `--strict-numerics` | run in strict numerics; fast is the default |
 | `--vram-gib` | size the forecast for a card of this memory |
 
 ## `woof hydro fabric`
@@ -3043,6 +3047,7 @@ The WOOF-RDA door, there when WOOF-RDA is installed (`pip install "recast-woof[r
 | `--prep-timeout SECONDS` | optional preparation heartbeat timeout; default is no timeout until integration begins |
 | `--preprocess-backend {cuda,cpu,auto}` | CONFIG: where the root domain's preparation runs, overriding [case_data] preprocess_backend (default: that key, else auto, which prepares on the CPU when the card reads busy or cannot hold it); pin it so two runs you compare start from the same preparation. Nests prepare on the card either way |
 | `--products` | WRF inputs: comma-separated map products, or none; 'experimental' (EXPERIMENTAL, opt-in, e.g. 'all,experimental') adds the new winter maps and the ensemble's winter types |
+| `--qv-relaxation-mass {standard,step_start}` | WRF inputs only. Experimental step_start relaxes vapor with step-start dry mass. A 209 km rain band persisted in a 3 km test. Default is standard. |
 | `--recipe {wofs,time-lagged,multi-model,surface-state,member-roster}` | take each ensemble member from a real source trajectory: time-lagged runs earlier cycles of the config's own source over the same window, multi-model runs the trajectories --trajectories lists, surface-state runs seeded soil moisture scales and SST offsets from [ensemble.perturbation], member-roster runs named land and fixed surface arms from [ensemble.member_variants] |
 | `--restart RST` | resume from a gpuwmrst restart file written by an earlier run of the SAME config (only the forecast length / output and restart cadence and each domain's history window, history_begin_s / history_end_s, may differ); restart writing itself is the restart_interval_s config key |
 | `--restart-from WRFRST` | continue a WRF run from its restart file (wrfrst_d01_<time>, any suffix): the state, physics and clock are the file's, and the namelist.input and wrfbdy_d01 beside it (or in --wrfinput DIR) supply the settings and the lateral forcing. With --run-seconds, the window after the restart instant |
@@ -3120,6 +3125,7 @@ The WOOF-RDA door, there when WOOF-RDA is installed (`pip install "recast-woof[r
 | `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
 | `--filter6 SCALE` | multiply the 6th-order filter's coefficient by SCALE (>= 1) |
 | `--held SWITCH[,SWITCH]` | hold these switches in the derivative (pbl_top, cloud_top_mixing, limiters, microphysics, radiation; docs/adjoint.md 'Held switches'), or exact for none (the default) |
+| `--held-radiation {allow,refuse}` | for scripts written before gpuwm 3.1: every window runs (allow); refuse stops and says so |
 | `--lowpass GAMMA` | after each step, a spectral low-pass exp(-GAMMA (k/k_nyquist)^4) on the cotangents (periodic domains) |
 | `--maps DIR` | draw maps into DIR (a real domain): for each of 1 K warmer, 1 g/kg moister and 1 m/s more wind along the rows and the columns in the lowest 3 km over a 27 km square, the change of the measure; and the measured quantity at the window's end; with sensitivity.nc beside them |
 | `--measure NAME[:ranges]` | what J averages at the window's end: rain (on the ground during the window, mm), t2, q2, u10, v10, wind10, gust, refl (largest radar reflectivity of the column, dBZ), with NAME:j0-j1,i0-i1 for a box of rows and columns; or a prognostic field (thp, qv, u ...), with FIELD:k0-k1,j0-j1,i0-i1 (inclusive index ranges) |

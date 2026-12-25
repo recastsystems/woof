@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.13
+
+`recast-woof[gpu-cu12]` and `[gpu-cu13]` install CuPy with its whole CUDA toolkit, so your own CuPy code (`cupy.random`, `cupy.linalg`,
+sparse products) runs beside the forecasts (docs/install.md). `woof run --qv-relaxation-mass`, `woof sensitivity --held-radiation` and
+`python -m woof.hydro_demo` are included. Forecasts and analyses are the same as in 1.2.12.
+
 ## 1.2.12
 
 WOOF 1.2.12 repairs WOOF-RDA and moves to newer engines, gpuwm 3.1.0 (1.2.11 carried 3.0.18) and gpuwm-hex 0.8.0 (1.2.11 carried

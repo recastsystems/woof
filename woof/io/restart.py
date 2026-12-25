@@ -10551,3 +10551,25 @@ __all__ = [
     "tree_restart_members",
     "write_tree_restart",
 ]
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+DT_RESTART_NOTICE = (
+    "Why the time step is pinned: on a fixed step, the resumed run counts "
+    "the steps already taken as (time since start) / (step).  That count "
+    "is what the physics schedule runs on (radiation, cumulus and the "
+    "other every-N-steps calls), so with a different step it would be a "
+    "number of steps that were never taken.  The checkpoint's state was "
+    "also made by the old step's acoustic substeps and boundary timing.  "
+    "No continued run with a changed step has been checked for stability "
+    "and correctness, so it is refused.  What to do instead: (1) keep the "
+    "checkpoint's step and change only what a restart may change (run "
+    "length, history and checkpoint cadence, history fields, history "
+    "windows, output-only diagnostics); (2) start a new run from the "
+    "beginning with the new step; (3) for a nest, run it alone from its "
+    "parent's saved history or checkpoint with the step you want "
+    "(woof downscale, docs/public/DOWNSCALE.md); (4) if a run should be "
+    "free to change its step, choose the adaptive clock "
+    "(use_adaptive_time_step = true) when the run starts: its checkpoints "
+    "store the real step count and resume at whatever step they reached "
+    "(docs/public/RESTARTS.md).")

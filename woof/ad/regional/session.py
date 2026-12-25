@@ -876,5 +876,5 @@ def held_jvp_handlers(held: tuple[str, ...]) -> dict:
     return out
 
 
-
-
+# --- Names of 3.0.19, kept for programs that import them ---
+from woof.ad.regional.suite import HELD_RADIATION, note_held_radiation, refuse_held_radiation  # noqa: E402,F401

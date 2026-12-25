@@ -29,15 +29,16 @@ def test_relaxation_mass_is_explicit_and_binds_only_when_selected():
         _validate_dynamics_coefficients(replace(cfg, qv_relaxation_mass="typo"))
 
 
-def test_the_wrf_input_door_takes_the_key_by_name():
-    """The run command has no switch of its own for this key."""
+def test_the_wrf_input_door_takes_the_key_by_name(monkeypatch, tmp_path):
+    """And the run command's own switch hands it over as the same selector."""
     from woof import cli, wrfinput_forecast
 
     assert wrfinput_forecast.parse_scheme_selectors(
         ["qv_relaxation_mass=step_start"]) == {"qv_relaxation_mass": "step_start"}
-    with pytest.raises(SystemExit):
-        cli.main(["run", "--wrfinput", "inputs", "--outdir", "output",
-                  "--qv-relaxation-mass", "step_start"])
+    seen = {}
+    monkeypatch.setattr(wrfinput_forecast, "run_wrf_forecast", lambda *a, **k: seen.update(k) or 0)
+    cli.main(["run", "--wrfinput", str(tmp_path), "--outdir", str(tmp_path / "out"), "--qv-relaxation-mass", "step_start"])
+    assert seen["scheme_selectors"] == {"qv_relaxation_mass": "step_start"}
 
 
 @requires_gpu

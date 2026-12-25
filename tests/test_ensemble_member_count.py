@@ -12,7 +12,7 @@ from woof.ensemble.engine import run_ensemble
 def test_a_thousand_member_overlay_loads(tmp_path):
     cfg = load_ensemble_config(_write_overlay(tmp_path, n_members=1000))
     assert cfg.n_members == 1000
-    assert not hasattr(config_module, "MAX_MEMBERS")
+    assert cfg.n_members > config_module.MAX_MEMBERS  # an earlier version's number, kept as a name: it bounds nothing
 
 
 def test_the_run_says_its_count_and_projects_time_and_disk(tmp_path):

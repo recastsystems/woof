@@ -893,8 +893,10 @@ def child_clock_step(ceiling, clocks) -> float:
 
 
 def adaptive_parent_child_step(*, child_dx: float, child_dy: float,
-                               clocks) -> float:
+                               clocks, centre_lat: float | None = None) -> float:
     """The fixed step of a child whose parent ran the adaptive clock.
+
+    ``centre_lat`` is read by nothing since 3.1: the step is the same at every latitude.
 
     WHY NOT THE PARENT'S ``dt`` OVER THE RATIO.  An adaptive parent's
     checkpoint echoes the step its clock happened to be on when the set

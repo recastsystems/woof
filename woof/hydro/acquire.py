@@ -587,3 +587,10 @@ def bind_recipe(recipe, tokens):
                 value = value.replace("{" + key + "}", str(item))
         return value
     return visit(recipe)
+
+
+# --- Names of 3.0.19, kept for programs that import them ---
+
+
+def repo_root():
+    return Path(__file__).resolve().parents[2]

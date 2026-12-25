@@ -381,6 +381,14 @@ class StaticSourceSetting:
         return static_source_row(self.id)
 
     @property
+    def recipe_yields(self) -> bool:
+        """The table chose the recipe's datasets, not the user, so a
+        geography tree that lacks them builds on the default ones and says
+        so (:func:`woof.static.build.unstaged_recipe`).  Datasets named in
+        ``[static] geog_data_res`` are refused when they are missing."""
+        return self.recipe_only and not self.geog_data_res
+
+    @property
     def recipe_only(self) -> bool:
         """The file serves no field; its row names the WPS_GEOG datasets."""
         return self.groups == (RECIPE_GROUP,)

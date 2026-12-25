@@ -111,6 +111,8 @@ def register_cli(subparsers):
                         "forecast's change; off skips it")
     s.add_argument("--checkpoints", choices=("card", "host"), default="card",
                    help="where --slots keeps its stored states (default card)")
+    s.add_argument("--held-radiation", choices=("allow", "refuse"), default="allow",
+                   help="for scripts written before gpuwm 3.1: every window runs (allow); refuse stops and says so")
     s.add_argument("--out", type=Path, default=Path("sensitivity.npz"), help="output file (.npz)")
     _wrfinput_arguments(s)
     s.add_argument("--allow-unproven-arch", action="store_true",
@@ -538,6 +540,9 @@ def sensitivity_main(args) -> int:
             stab[opt] = v if v == "exact" else float(v)
         if (args.steps is None) == (args.minutes is None):
             raise ValueError("give the window as --steps N or --minutes M (one of them)")
+        if getattr(args, "held_radiation", "allow") != "allow":
+            raise ValueError("--held-radiation refuse: a window that calls radiation and then holds its heating runs like any "
+                             "other (docs/adjoint.md, 'Held radiation'); leave the option out")
         at = None if args.at is None else tuple(float(x) for x in args.at.split(","))
         box = None if args.box is None else tuple(float(x) for x in args.box.split(","))
         if (at is not None and len(at) != 2) or (box is not None and len(box) != 4):

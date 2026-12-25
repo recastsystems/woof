@@ -12,6 +12,10 @@ name: publish-data
 # so the data package has its own workflow file. Renaming this file, moving
 # the job, or adding an environment breaks the binding.
 #
+# A release whose physics tables did not change carries no data package, and
+# its wheel goes on asking for the one that is published: then there is nothing
+# to do here.
+#
 # No API token or secret is read. The runner proves its identity to PyPI by
 # OIDC (id-token: write).
 #
@@ -43,7 +47,23 @@ jobs:
       id-token: write
 
     steps:
+      - name: does this release carry a data package
+        id: data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -q '^recast_woof_data-' <<< "$names"; then
+            echo "carried=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "carried=no" >> "$GITHUB_OUTPUT"
+            echo "$TAG carries no recast-woof-data: the published one goes on serving it"
+          fi
+
       - name: download the release assets
+        if: steps.data.outputs.carried == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -74,6 +94,7 @@ jobs:
           done
 
       - name: publish to PyPI
+        if: steps.data.outputs.carried == 'yes'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/

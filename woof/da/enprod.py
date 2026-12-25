@@ -2128,8 +2128,12 @@ def expand_requests(fields, products, thresholds, radii, *,
     return requests
 
 
-def radius_in_cells(radius_km: float | None, latitude, longitude) -> float:
+def radius_in_cells(radius_km: float | None, latitude=None, longitude=None, *,
+                    spacing_m: float | None = None) -> float:
     """Kilometres of neighborhood radius -> grid cells.
+
+    With the grid's latitudes and longitudes, or, as in 3.0.19, with its spacing in metres as ``spacing_m`` or as the
+    second argument alone.
 
     The cell is the middle ground distance between neighbours over the
     whole grid (:func:`woof.ensemble.pool.lattice_spacing_m`), the rule of
@@ -2140,6 +2144,13 @@ def radius_in_cells(radius_km: float | None, latitude, longitude) -> float:
 
     if radius_km is None or radius_km <= 0.0:
         return 0.0
+    if longitude is None:
+        spacing_m = latitude if spacing_m is None else spacing_m
+        if spacing_m is None or spacing_m <= 0.0:
+            raise EnsembleRefusal(
+                f"a {radius_km:g} km neighborhood needs the grid spacing, and "
+                f"these wrfouts declare no usable DX global attribute")
+        return float(radius_km) * 1000.0 / float(spacing_m)
     from woof.ensemble.pool import lattice_spacing_m
     try:
         spacing_m = lattice_spacing_m(latitude, longitude)

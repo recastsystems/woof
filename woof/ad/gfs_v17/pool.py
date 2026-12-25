@@ -22,7 +22,7 @@ def default_ad_dtype():
 class HostDraws:
     """Random directions for the derivative checks: NumPy's generator, handed over as arrays of ``cp``.
 
-    Drawn on the host because cupy's generator needs cuRAND, which the GPU extras leave out; a seed gives the same
+    Drawn on the host so that no card library is needed; a seed gives the same
     directions on every card."""
 
     def __init__(self, cp, seed: int):
